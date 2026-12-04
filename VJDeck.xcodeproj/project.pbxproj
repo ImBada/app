@@ -34,6 +34,7 @@
 		1B9334E0B9290F67948BB0FB /* PlaylistViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D577785289329CD20EC9026 /* PlaylistViewModel.swift */; };
 		1C79E672DBE64483D351D6C4 /* LICENSE-signalsmith-stretch.txt in Resources */ = {isa = PBXBuildFile; fileRef = 70E6FB310BB68D6C071744BF /* LICENSE-signalsmith-stretch.txt */; };
 		1C8EB20076BEF408B3BF46C0 /* PlaylistSessionState.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD241832E8F63498D95CC450 /* PlaylistSessionState.swift */; };
+		2355ABF610DBBC17C9FFDB1A /* VJDeckCEFBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = 1C381A8A524D8C9AD5ECA1DC /* VJDeckCEFBridge.mm */; };
 		248E98B04DF516FB0DEDC279 /* VideoItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A6556DA9526AAA52002828 /* VideoItem.swift */; };
 		25612E92A61A59AEBC16C914 /* WebVideoImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 553248B88EB530609C146732 /* WebVideoImportView.swift */; };
 		25F54DE20A27F884BCBC20E3 /* PlaylistGroupExpansionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F63831474BF67C55744994B2 /* PlaylistGroupExpansionTests.swift */; };
@@ -84,6 +85,7 @@
 		54DEAD4C8A8C2ED4CF6681B9 /* LocalInputMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DE46EE067AAE4F04B1055B8 /* LocalInputMenu.swift */; };
 		555FA23A96111359574D1BFD /* PlaylistSearchHeightReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8169DAF3D4A4615F37BB7D60 /* PlaylistSearchHeightReviewTests.swift */; };
 		557AFBB75D9297CD20DE9497 /* VideoOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 269BB5960BB490BA3E433737 /* VideoOverlayView.swift */; };
+		55D3A8DE776643096D11596F /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 72117B6F2646A0F78574262D /* main.mm */; };
 		571F93FB760E90AFCB390512 /* MasterOutputViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 568DF687D9E1C91C39ACAA6E /* MasterOutputViewModel.swift */; };
 		58869D0CD8C180EE78B2F564 /* MasterOutputViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 568DF687D9E1C91C39ACAA6E /* MasterOutputViewModel.swift */; };
 		59804FACC19F17B0DB44285C /* WaveformData.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8324489353849B7B683EB5D /* WaveformData.swift */; };
@@ -268,6 +270,13 @@
 			remoteGlobalIDString = 45BF402023621063435F660E;
 			remoteInfo = VJDeckUpdateSwap;
 		};
+		DDCE9CF5CC3893A589BA5A65 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F32AA5FF3A8A3A14D31CBA3C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C48800AFFDCCB8C6636B26A7;
+			remoteInfo = VJDeckCEFHelper;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -330,6 +339,7 @@
 		05CFA5771CAC938A6107584F /* PlaylistStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistStoreTests.swift; sourceTree = "<group>"; };
 		080DEE5EEDB7ECE91480C3A9 /* PlayerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewModel.swift; sourceTree = "<group>"; };
 		09856DB76FBE7241E5023CD1 /* FrameQueueLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameQueueLifecycleTests.swift; sourceTree = "<group>"; };
+		0EA703E0F9CF86C0DF54B8D1 /* VJDeckCEFHelper */ = {isa = PBXFileReference; includeInIndex = 0; path = VJDeckCEFHelper; sourceTree = BUILT_PRODUCTS_DIR; };
 		0ECAD4DC20DD3A455B2321FF /* core-red-silent.mp4 */ = {isa = PBXFileReference; path = "core-red-silent.mp4"; sourceTree = "<group>"; };
 		107504E31D220D2DCD9553B0 /* HotCueCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotCueCacheTests.swift; sourceTree = "<group>"; };
 		132B83D1D159AC8C8BDDB30D /* MicCaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicCaptureService.swift; sourceTree = "<group>"; };
@@ -340,6 +350,7 @@
 		18929123769BAF546A6FCB4E /* PlaylistSearchRowData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchRowData.swift; sourceTree = "<group>"; };
 		19683169238481DC2A10D1DC /* SyncButtonView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncButtonView.swift; sourceTree = "<group>"; };
 		1C2A99F90F0D558CD1F0A9CB /* VJDeckApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VJDeckApp.swift; sourceTree = "<group>"; };
+		1C381A8A524D8C9AD5ECA1DC /* VJDeckCEFBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = VJDeckCEFBridge.mm; sourceTree = "<group>"; };
 		1C74912F5594476F04213CD9 /* PlaylistItemLocationCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistItemLocationCache.swift; sourceTree = "<group>"; };
 		1E3ED8390DEBDB9B0C76CE05 /* SyphonServerBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyphonServerBrowser.swift; sourceTree = "<group>"; };
 		1F55D66E9F80A79079E18897 /* PlaylistSearchLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchLibraryView.swift; sourceTree = "<group>"; };
@@ -403,6 +414,7 @@
 		7087393BF9FB62B385774FBD /* Credits.rtf */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; path = Credits.rtf; sourceTree = "<group>"; };
 		7091CE287F1E4ADFE02CF876 /* MasterPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasterPreviewView.swift; sourceTree = "<group>"; };
 		70E6FB310BB68D6C071744BF /* LICENSE-signalsmith-stretch.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE-signalsmith-stretch.txt"; sourceTree = "<group>"; };
+		72117B6F2646A0F78574262D /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
 		7400A7F638EB68D2F21C467E /* PlaylistSearchResultsTable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchResultsTable.swift; sourceTree = "<group>"; };
 		741930891DA1B30CAD9E0FA4 /* PlaylistView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistView.swift; sourceTree = "<group>"; };
 		7464A2D6077CC22DF1EA1898 /* WebVideoDownloadServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebVideoDownloadServiceTests.swift; sourceTree = "<group>"; };
@@ -501,6 +513,7 @@
 		F8921572895BCD08CBE70251 /* AudioUtils.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUtils.swift; sourceTree = "<group>"; };
 		F8CE048BDCEAD57E7B1E5C42 /* build-ffmpeg-source-tests.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-ffmpeg-source-tests.sh"; sourceTree = "<group>"; };
 		F8E9DC2E8F5441715B8DF295 /* SyncResult.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncResult.swift; sourceTree = "<group>"; };
+		F9EF6C926C758E921EF0F7AB /* VJDeckCEFBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VJDeckCEFBridge.h; sourceTree = "<group>"; };
 		FAF478B49371721B404C0B58 /* WaveformViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaveformViewModel.swift; sourceTree = "<group>"; };
 		FB291A78B9E8DEF5949E9536 /* core-blue-silent.mp4 */ = {isa = PBXFileReference; path = "core-blue-silent.mp4"; sourceTree = "<group>"; };
 		FCF49F2FC762324C736D1729 /* MediaPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPresentationTests.swift; sourceTree = "<group>"; };
@@ -527,6 +540,15 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		18BDE93BCCC67C4DA01DAA77 /* CEF */ = {
+			isa = PBXGroup;
+			children = (
+				F9EF6C926C758E921EF0F7AB /* VJDeckCEFBridge.h */,
+				1C381A8A524D8C9AD5ECA1DC /* VJDeckCEFBridge.mm */,
+			);
+			path = CEF;
+			sourceTree = "<group>";
+		};
 		3920D71270D48DDCD58852C2 /* VJDeckTests */ = {
 			isa = PBXGroup;
 			children = (
@@ -596,6 +618,7 @@
 			children = (
 				9D229F26597D097583739A79 /* bin */,
 				C19423FD077E41AF263836DE /* bin */,
+				C4DE22D90DD89D05EE5BDFEC /* CEFHelper */,
 				42F4D075D1A76BBB2D88F7ED /* Resources */,
 				4F1290F48E23DEEAF8FAA97C /* Sources */,
 				522B318CF895BF551E912531 /* Tests */,
@@ -645,6 +668,7 @@
 			isa = PBXGroup;
 			children = (
 				AE2D830FAAED99053500F757 /* VJDeck.app */,
+				0EA703E0F9CF86C0DF54B8D1 /* VJDeckCEFHelper */,
 				27A2D55348D534DFC74357A2 /* VJDeckTests.xctest */,
 				A7F0F7BF69BE3C2E75072C1F /* VJDeckUpdateSwap */,
 			);
@@ -789,6 +813,7 @@
 				DA99C7D0D84D627A4740682E /* WaveformExtractor.swift */,
 				3BE72C1A43839C0107F24DE4 /* WebBrowserCaptureService.swift */,
 				8924C33D8B0B9056C4EB9368 /* WebVideoDownloadService.swift */,
+				18BDE93BCCC67C4DA01DAA77 /* CEF */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -800,6 +825,15 @@
 			);
 			name = bin;
 			path = Frameworks/FFmpeg/bin;
+			sourceTree = "<group>";
+		};
+		C4DE22D90DD89D05EE5BDFEC /* CEFHelper */ = {
+			isa = PBXGroup;
+			children = (
+				72117B6F2646A0F78574262D /* main.mm */,
+			);
+			name = CEFHelper;
+			path = Tools/CEFHelper;
 			sourceTree = "<group>";
 		};
 		DC5D7D86DF758773CEE5F75E /* App */ = {
@@ -902,10 +936,12 @@
 				D7FE9CDB7D28BC85116B74CD /* Frameworks */,
 				3A6746D9179802A8D1C70A64 /* Embed Frameworks */,
 				8E0F04F9449307E0413B835F /* Embed Dependencies */,
+				CB985D584BCC3719A21A827B /* Embed Chromium Embedded Framework and CEF Helpers */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				C81BF0E515A21AACA0127FD4 /* PBXTargetDependency */,
 				BAF2251E6A2BA794EF8F5A3F /* PBXTargetDependency */,
 			);
 			name = VJDeck;
@@ -952,6 +988,23 @@
 			productReference = A7F0F7BF69BE3C2E75072C1F /* VJDeckUpdateSwap */;
 			productType = "com.apple.product-type.tool";
 		};
+		C48800AFFDCCB8C6636B26A7 /* VJDeckCEFHelper */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 09E60A309AEB9513E7B6F88D /* Build configuration list for PBXNativeTarget "VJDeckCEFHelper" */;
+			buildPhases = (
+				85E81A558662F584BEDFD14D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = VJDeckCEFHelper;
+			packageProductDependencies = (
+			);
+			productName = VJDeckCEFHelper;
+			productReference = 0EA703E0F9CF86C0DF54B8D1 /* VJDeckCEFHelper */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -978,6 +1031,7 @@
 			projectRoot = "";
 			targets = (
 				043BE883323BD376621710C6 /* VJDeck */,
+				C48800AFFDCCB8C6636B26A7 /* VJDeckCEFHelper */,
 				2488A610D282760E66118BCC /* VJDeckTests */,
 				45BF402023621063435F660E /* VJDeckUpdateSwap */,
 			);
@@ -1033,6 +1087,8 @@
 				"$(SRCROOT)/.web-tools/licenses/yt-dlp-Unlicense.txt",
 				"$(SRCROOT)/.web-tools/licenses/yt-dlp-Third-Party.txt",
 				"$(SRCROOT)/.web-tools/licenses/Deno-MIT.txt",
+				"$(SRCROOT)/.cef/LICENSE.txt",
+				"$(SRCROOT)/.cef/CREDITS.html",
 			);
 			name = "Embed open-source license notices";
 			outputFileListPaths = (
@@ -1046,11 +1102,32 @@
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/yt-dlp-Unlicense.txt",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/yt-dlp-Third-Party.txt",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/Deno-MIT.txt",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/CEF-BSD-3-Clause.txt",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/Chromium-Credits.html",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/README.txt",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nif [ ! -f \"$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt\" ] \\\n   || [ ! -f \"$SRCROOT/.web-tools/licenses/yt-dlp-Third-Party.txt\" ] \\\n   || [ ! -f \"$SRCROOT/.web-tools/licenses/Deno-MIT.txt\" ]; then\n  echo \"error: Missing web tool licenses. Run scripts/fetch-web-tools.sh before building VJDeck.\" >&2\n  exit 1\nfi\nLIC_DST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses\"\nmkdir -p \"$LIC_DST\"\ncp \"$SRCROOT/Notices/FFmpeg-LGPL-2.1.txt\"                    \"$LIC_DST/FFmpeg-LGPL-2.1.txt\"\ncp \"$SRCROOT/Notices/dav1d-BSD-2-Clause.txt\"                 \"$LIC_DST/dav1d-BSD-2-Clause.txt\"\ncp \"$SRCROOT/Notices/Syphon-BSD.txt\"                         \"$LIC_DST/Syphon-BSD.txt\"\ncp \"$SRCROOT/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-stretch.txt\" \"$LIC_DST/Signalsmith-Stretch.txt\"\ncp \"$SRCROOT/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-linear.txt\"  \"$LIC_DST/Signalsmith-Linear.txt\"\ncp \"$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt\"                     \"$LIC_DST/yt-dlp-Unlicense.txt\"\ncp \"$SRCROOT/.web-tools/licenses/yt-dlp-Third-Party.txt\"                   \"$LIC_DST/yt-dlp-Third-Party.txt\"\ncp \"$SRCROOT/.web-tools/licenses/Deno-MIT.txt\"                             \"$LIC_DST/Deno-MIT.txt\"\ncat > \"$LIC_DST/README.txt\" <<'EOF'\nVJDeck — Open Source Component Notices\n=======================================\n\nFFmpeg 9.0.2              (LGPL-2.1+)   — FFmpeg-LGPL-2.1.txt\n  Source: https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz\n  Shipped unmodified from upstream. Configure line: run\n  Contents/Resources/ffmpeg -version\n  The dylibs in VJDeck.app/Contents/Frameworks/ can be\n  replaced with your own builds.\n\ndav1d 1.5.1               (BSD-2-Clause) — dav1d-BSD-2-Clause.txt\n  Source: https://code.videolan.org/videolan/dav1d\n\nSignalsmith Stretch       (MIT)         — Signalsmith-Stretch.txt\nSignalsmith Linear        (MIT)         — Signalsmith-Linear.txt\n  Source: https://github.com/Signalsmith-Audio/signalsmith-stretch\n          https://github.com/Signalsmith-Audio/linear\n\nyt-dlp macOS 2026.08.19   (GPL-3.0+ combined executable)\n  Source: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.08.19\n  Notices: yt-dlp-Unlicense.txt, yt-dlp-Third-Party.txt\n\nDeno 2.9.6                (MIT)          — Deno-MIT.txt\n  Source: https://github.com/denoland/deno/releases/tag/v2.9.6\n\nSyphon                    (Simplified BSD) — Syphon-BSD.txt\n  Source: https://github.com/Syphon/Syphon-Framework\nEOF\n";
+			shellScript = "set -e\nif [ ! -f \"$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt\" ] \\\n   || [ ! -f \"$SRCROOT/.web-tools/licenses/yt-dlp-Third-Party.txt\" ] \\\n   || [ ! -f \"$SRCROOT/.web-tools/licenses/Deno-MIT.txt\" ]; then\n  echo \"error: Missing web tool licenses. Run scripts/fetch-web-tools.sh before building VJDeck.\" >&2\n  exit 1\nfi\nif [ ! -f \"$SRCROOT/.cef/LICENSE.txt\" ] || [ ! -f \"$SRCROOT/.cef/CREDITS.html\" ]; then\n  echo \"error: Missing CEF license notices. Run scripts/fetch-cef.sh before building VJDeck.\" >&2\n  exit 1\nfi\nLIC_DST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses\"\nmkdir -p \"$LIC_DST\"\ncp \"$SRCROOT/Notices/FFmpeg-LGPL-2.1.txt\"                    \"$LIC_DST/FFmpeg-LGPL-2.1.txt\"\ncp \"$SRCROOT/Notices/dav1d-BSD-2-Clause.txt\"                 \"$LIC_DST/dav1d-BSD-2-Clause.txt\"\ncp \"$SRCROOT/Notices/Syphon-BSD.txt\"                         \"$LIC_DST/Syphon-BSD.txt\"\ncp \"$SRCROOT/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-stretch.txt\" \"$LIC_DST/Signalsmith-Stretch.txt\"\ncp \"$SRCROOT/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-linear.txt\"  \"$LIC_DST/Signalsmith-Linear.txt\"\ncp \"$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt\"                     \"$LIC_DST/yt-dlp-Unlicense.txt\"\ncp \"$SRCROOT/.web-tools/licenses/yt-dlp-Third-Party.txt\"                   \"$LIC_DST/yt-dlp-Third-Party.txt\"\ncp \"$SRCROOT/.web-tools/licenses/Deno-MIT.txt\"                             \"$LIC_DST/Deno-MIT.txt\"\ncp \"$SRCROOT/.cef/LICENSE.txt\"                                             \"$LIC_DST/CEF-BSD-3-Clause.txt\"\ncp \"$SRCROOT/.cef/CREDITS.html\"                                            \"$LIC_DST/Chromium-Credits.html\"\ncat > \"$LIC_DST/README.txt\" <<'EOF'\nVJDeck — Open Source Component Notices\n=======================================\n\nFFmpeg 9.0.2              (LGPL-2.1+)   — FFmpeg-LGPL-2.1.txt\n  Source: https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz\n  Shipped unmodified from upstream. Configure line: run\n  Contents/Resources/ffmpeg -version\n  The dylibs in VJDeck.app/Contents/Frameworks/ can be\n  replaced with your own builds.\n\ndav1d 1.5.1               (BSD-2-Clause) — dav1d-BSD-2-Clause.txt\n  Source: https://code.videolan.org/videolan/dav1d\n\nSignalsmith Stretch       (MIT)         — Signalsmith-Stretch.txt\nSignalsmith Linear        (MIT)         — Signalsmith-Linear.txt\n  Source: https://github.com/Signalsmith-Audio/signalsmith-stretch\n          https://github.com/Signalsmith-Audio/linear\n\nyt-dlp macOS 2026.08.19   (GPL-3.0+ combined executable)\n  Source: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.08.19\n  Notices: yt-dlp-Unlicense.txt, yt-dlp-Third-Party.txt\n\nDeno 2.9.6                (MIT)          — Deno-MIT.txt\n  Source: https://github.com/denoland/deno/releases/tag/v2.9.6\n\nSyphon                    (Simplified BSD) — Syphon-BSD.txt\n  Source: https://github.com/Syphon/Syphon-Framework\n\nChromium Embedded Framework 150.25.31 / Chromium 150.0.7871.287\n                          (BSD-3-Clause) — CEF-BSD-3-Clause.txt\n  Chromium third-party notices          — Chromium-Credits.html\n  Prebuilt by the OBS Project:\n  https://cdn-fastly.obsproject.com/downloads/cef_binary_7871_macos_arm64_v2.tar.xz\nEOF\n";
+		};
+		CB985D584BCC3719A21A827B /* Embed Chromium Embedded Framework and CEF Helpers */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Embed Chromium Embedded Framework and CEF Helpers";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nCEF_SRC=\"$SRCROOT/.cef/Release/Chromium Embedded Framework.framework\"\nFW_DST=\"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH\"\nCEF_DST=\"$FW_DST/Chromium Embedded Framework.framework\"\nHELPER_BIN=\"$BUILT_PRODUCTS_DIR/VJDeckCEFHelper\"\nmkdir -p \"$FW_DST\"\n\n# Incremental sync so Debug rebuilds stay fast\nif [ ! -f \"$CEF_DST/Chromium Embedded Framework\" ] || [ \"$CEF_SRC/Chromium Embedded Framework\" -nt \"$CEF_DST/Chromium Embedded Framework\" ]; then\n  rsync -a --delete \"$CEF_SRC/\" \"$CEF_DST/\"\nfi\n\n# Create the 5 macOS CEF subprocess Helper app bundles\nfor SUFFIX in \"\" \" (GPU)\" \" (Renderer)\" \" (Plugin)\" \" (Alerts)\"; do\n  HNAME=\"VJDeck Helper${SUFFIX}\"\n  HAPP=\"$FW_DST/${HNAME}.app\"\n  mkdir -p \"$HAPP/Contents/MacOS\"\n  cp -f \"$HELPER_BIN\" \"$HAPP/Contents/MacOS/${HNAME}\"\n  cat > \"$HAPP/Contents/Info.plist\" <<PLIST\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>CFBundleExecutable</key><string>${HNAME}</string>\n  <key>CFBundleIdentifier</key><string>com.bada.VJDeck.helper</string>\n  <key>CFBundleName</key><string>${HNAME}</string>\n  <key>CFBundlePackageType</key><string>APPL</string>\n  <key>LSUIElement</key><true/>\n</dict></plist>\nPLIST\n  if [ \"${CODE_SIGNING_ALLOWED:-NO}\" = \"YES\" ] && [ -n \"${EXPANDED_CODE_SIGN_IDENTITY:-}\" ]; then\n    /usr/bin/codesign --force --sign \"$EXPANDED_CODE_SIGN_IDENTITY\" --timestamp=none \"$HAPP\"\n  fi\ndone\n\nif [ \"${CODE_SIGNING_ALLOWED:-NO}\" = \"YES\" ] && [ -n \"${EXPANDED_CODE_SIGN_IDENTITY:-}\" ]; then\n  /usr/bin/codesign --force --sign \"$EXPANDED_CODE_SIGN_IDENTITY\" --timestamp=none \"$CEF_DST\"\nfi\n";
 		};
 		CF73C256A096800C51EAFC58 /* Validate bundled web video tools */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -1076,7 +1153,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -euo pipefail\n\"$SRCROOT/scripts/fetch-web-tools.sh\" --verify-only\n";
+			shellScript = "set -euo pipefail\n\"$SRCROOT/scripts/fetch-web-tools.sh\" --verify-only\n\"$SRCROOT/scripts/fetch-cef.sh\" --verify-only\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -1164,6 +1241,7 @@
 				E7D22A4DFE067FE49495B75C /* TransportControlsView.swift in Sources */,
 				3FF7BB22E88B57B72D32E18F /* UnloadButton.swift in Sources */,
 				BE5C38F8686D0AA385262C5B /* VJDeckApp.swift in Sources */,
+				2355ABF610DBBC17C9FFDB1A /* VJDeckCEFBridge.mm in Sources */,
 				9B5F17772D8802466947D426 /* VideoFrameSource.swift in Sources */,
 				965A65D3C15C5AB3787C05C4 /* VideoItem.swift in Sources */,
 				557AFBB75D9297CD20DE9497 /* VideoOverlayView.swift in Sources */,
@@ -1313,6 +1391,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		85E81A558662F584BEDFD14D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				55D3A8DE776643096D11596F /* main.mm in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -1326,6 +1412,11 @@
 			target = 45BF402023621063435F660E /* VJDeckUpdateSwap */;
 			targetProxy = 47FE046BFCFBAD0EA28C8D1F /* PBXContainerItemProxy */;
 		};
+		C81BF0E515A21AACA0127FD4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C48800AFFDCCB8C6636B26A7 /* VJDeckCEFHelper */;
+			targetProxy = DDCE9CF5CC3893A589BA5A65 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -1338,7 +1429,7 @@
 				);
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -1369,7 +1460,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(PROJECT_DIR)/Frameworks",
 				);
@@ -1384,6 +1475,9 @@
 				HEADER_SEARCH_PATHS = (
 					"$(PROJECT_DIR)/Frameworks/FFmpeg/include",
 					"$(PROJECT_DIR)/Sources/ThirdParty/signalsmith",
+					"$(PROJECT_DIR)/Sources/Services/CEF",
+					"$(PROJECT_DIR)/.cef",
+					"$(PROJECT_DIR)/.cef/include",
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(PROJECT_DIR)/Frameworks/FFmpeg/lib",
@@ -1425,6 +1519,29 @@
 			};
 			name = Debug;
 		};
+		6935265FE7B3FFF253852CB0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/.cef/build/libcef_dll_wrapper/Release",
+				);
+				OTHER_LDFLAGS = (
+					"-Wl,-w",
+					"-lcef_dll_wrapper",
+					"-framework Foundation",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.bada.VJDeckCEFHelper;
+				PRODUCT_NAME = VJDeckCEFHelper;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
 		72AEE61B5AD2D36284B65E03 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1434,7 +1551,7 @@
 				);
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -1465,7 +1582,7 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(PROJECT_DIR)/Frameworks",
 				);
@@ -1486,6 +1603,9 @@
 				HEADER_SEARCH_PATHS = (
 					"$(PROJECT_DIR)/Frameworks/FFmpeg/include",
 					"$(PROJECT_DIR)/Sources/ThirdParty/signalsmith",
+					"$(PROJECT_DIR)/Sources/Services/CEF",
+					"$(PROJECT_DIR)/.cef",
+					"$(PROJECT_DIR)/.cef/include",
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(PROJECT_DIR)/Frameworks/FFmpeg/lib",
@@ -1519,8 +1639,13 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/.cef/build/libcef_dll_wrapper/Release",
+				);
 				OTHER_LDFLAGS = (
 					"-Wl,-w",
+					"-lcef_dll_wrapper",
 					"-lavcodec",
 					"-lavformat",
 					"-lavutil",
@@ -1548,6 +1673,29 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.bada.VJDeckUpdateSwap;
 				PRODUCT_NAME = VJDeckUpdateSwap;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		AC1A0AE99EB2D17EA6838B54 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(PROJECT_DIR)/.cef/build/libcef_dll_wrapper/Release",
+				);
+				OTHER_LDFLAGS = (
+					"-Wl,-w",
+					"-lcef_dll_wrapper",
+					"-framework Foundation",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.bada.VJDeckCEFHelper;
+				PRODUCT_NAME = VJDeckCEFHelper;
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 			};
@@ -1608,8 +1756,13 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/.cef/build/libcef_dll_wrapper/Release",
+				);
 				OTHER_LDFLAGS = (
 					"-Wl,-w",
+					"-lcef_dll_wrapper",
 					"-lavcodec",
 					"-lavformat",
 					"-lavutil",
@@ -1630,6 +1783,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		09E60A309AEB9513E7B6F88D /* Build configuration list for PBXNativeTarget "VJDeckCEFHelper" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6935265FE7B3FFF253852CB0 /* Debug */,
+				AC1A0AE99EB2D17EA6838B54 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		22821EC25C899D93D5C0245C /* Build configuration list for PBXNativeTarget "VJDeckUpdateSwap" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

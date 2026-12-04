@@ -94,6 +94,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         PlaylistStore.flushPendingWrites()
         FFmpegDecoder.cleanupTempFiles()
         OSCService.shared.stop()
+        #if !VJDECK_TESTING
+        WebBrowserWindowController.shared.closeForTermination()
+        VJDeckCEFRuntime.shutdown()
+        #endif
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

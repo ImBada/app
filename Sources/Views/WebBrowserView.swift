@@ -1,9 +1,7 @@
 import AppKit
 import Metal
-import ObjectiveC
 import QuartzCore
 import SwiftUI
-import WebKit
 
 struct WebBrowserView: View {
     @ObservedObject var viewModel: WebBrowserViewModel
@@ -801,20 +799,11 @@ private struct WebBrowserTabItemView: View {
     }
 }
 
-// MARK: - Multi-Tab WKWebView Host
+// MARK: - Multi-Tab Chromium (CEF) Host
 
-private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
-    weak var target: WKScriptMessageHandler?
-
-    init(target: WKScriptMessageHandler) {
-        self.target = target
-    }
-
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) {
-        target?.userContentController(userContentController, didReceive: message)
+extension VJDeckCEFTabController: WebBrowserPageController {
+    func updateMirrorSize(width: Int, height: Int) {
+        updateMirrorWidth(width, height: height)
     }
 }
 
@@ -835,6 +824,7 @@ private struct WebBrowserTabHostView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let container = TabContainerView(frame: .zero)
+        container.clipsToBounds = true
         container.wantsLayer = true
         container.layer?.backgroundColor = NSColor(red: 0.075, green: 0.075, blue: 0.09, alpha: 1).cgColor
         context.coordinator.syncTabs(
@@ -868,14 +858,13 @@ private struct WebBrowserTabHostView: NSViewRepresentable {
         private final class TabRuntime {
             let tabID: UUID
             let wrapperView: NSView
-            let webView: WKWebView
-            let delegate: TabWebViewDelegate
-            var observations: [NSKeyValueObservation] = []
+            let controller: VJDeckCEFTabController
+            let delegate: TabCEFDelegate
 
-            init(tabID: UUID, wrapperView: NSView, webView: WKWebView, delegate: TabWebViewDelegate) {
+            init(tabID: UUID, wrapperView: NSView, controller: VJDeckCEFTabController, delegate: TabCEFDelegate) {
                 self.tabID = tabID
                 self.wrapperView = wrapperView
-                self.webView = webView
+                self.controller = controller
                 self.delegate = delegate
             }
         }
@@ -908,8 +897,8 @@ private struct WebBrowserTabHostView: NSViewRepresentable {
                 runtimes[tab.id] = runtime
             }
 
-            // 3. Keep the active tab, pinned Syphon/Master tab, and all Deck-routed
-            //    tabs compositing (unhidden); hide unrelated background tabs.
+            // 3. Keep the active tab and all Deck-routed tabs compositing (unhidden);
+            //    hide unrelated background tabs.
             for (id, runtime) in runtimes {
                 let keepVisible = liveTabIDs.contains(id)
                 if runtime.wrapperView.isHidden == keepVisible {
@@ -934,116 +923,40 @@ private struct WebBrowserTabHostView: NSViewRepresentable {
         }
 
         private func createRuntime(for tab: WebBrowserTab, in container: NSView) -> TabRuntime {
-            let delegate = TabWebViewDelegate(tabID: tab.id, viewModel: viewModel)
+            let delegate = TabCEFDelegate(viewModel: viewModel)
+            let initialURL = WebBrowserURLResolver.resolve(tab.urlText)?.absoluteString
+                ?? WebBrowserURLResolver.defaultHomeURL.absoluteString
 
-            let config = WKWebViewConfiguration()
-            config.websiteDataStore = .default()
-            config.mediaTypesRequiringUserActionForPlayback = []
-            config.allowsAirPlayForMediaPlayback = false
-            config.preferences.isElementFullscreenEnabled = false
-
-            let userScript = WKUserScript(
-                source: WebBrowserVideoTrackerScript.source,
-                injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
-            )
-            config.userContentController.addUserScript(userScript)
-            config.userContentController.add(
-                WeakScriptMessageProxy(target: delegate),
-                name: WebBrowserVideoTrackerScript.messageHandlerName
+            let controller = VJDeckCEFTabController(
+                tabID: tab.id,
+                initialURL: initialURL,
+                trackerScript: WebBrowserVideoTrackerScript.source,
+                delegate: delegate
             )
 
-            let webView = WKWebView(frame: container.bounds, configuration: config)
-            webView.customUserAgent = WebBrowserViewModel.safariUserAgent
-            webView.allowsBackForwardNavigationGestures = true
-            webView.setValue(false, forKey: "drawsBackground")
-
-            // Keep WebKit pumping video frames even when covered by another tab
-            // or occluded behind other VJ windows during a live set.
-            let occlusionSel = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
-            if webView.responds(to: occlusionSel),
-               let imp = class_getMethodImplementation(type(of: webView), occlusionSel) {
-                typealias SetBoolFn = @convention(c) (AnyObject, Selector, Bool) -> Void
-                unsafeBitCast(imp, to: SetBoolFn.self)(webView, occlusionSel, false)
-            }
-
-            webView.navigationDelegate = delegate
-            webView.uiDelegate = delegate
-
-            // Opaque dark wrapper prevents covered pinned tabs from bleeding through
-            // while the front tab loads or renders transparent regions.
             let wrapper = NSView(frame: container.bounds)
+            wrapper.clipsToBounds = true
             wrapper.autoresizingMask = [.width, .height]
             wrapper.wantsLayer = true
             wrapper.layer?.backgroundColor = NSColor(red: 0.075, green: 0.075, blue: 0.09, alpha: 1).cgColor
-            wrapper.addSubview(webView)
-            pin(webView, to: wrapper)
+            wrapper.addSubview(controller.containerView)
+            pin(controller.containerView, to: wrapper)
 
             container.addSubview(wrapper)
 
             let runtime = TabRuntime(
                 tabID: tab.id,
                 wrapperView: wrapper,
-                webView: webView,
+                controller: controller,
                 delegate: delegate
             )
-            runtime.observations = observe(webView: webView, tabID: tab.id)
-
-            viewModel.attachWebView(webView, for: tab.id)
-            tab.loadInitialPageIfNeeded()
+            viewModel.attachPageController(controller, for: tab.id)
             return runtime
         }
 
-        private func observe(webView: WKWebView, tabID: UUID) -> [NSKeyValueObservation] {
-            [
-                webView.observe(\.url, options: [.new]) { [weak self, weak webView] _, _ in
-                    Task { @MainActor in
-                        guard let self, let webView else { return }
-                        self.viewModel.syncNavigationState(from: webView, for: tabID)
-                    }
-                },
-                webView.observe(\.title, options: [.new]) { [weak self, weak webView] _, _ in
-                    Task { @MainActor in
-                        guard let self, let webView else { return }
-                        self.viewModel.syncNavigationState(from: webView, for: tabID)
-                    }
-                },
-                webView.observe(\.isLoading, options: [.new]) { [weak self, weak webView] _, _ in
-                    Task { @MainActor in
-                        guard let self, let webView else { return }
-                        self.viewModel.syncNavigationState(from: webView, for: tabID)
-                    }
-                },
-                webView.observe(\.canGoBack, options: [.new]) { [weak self, weak webView] _, _ in
-                    Task { @MainActor in
-                        guard let self, let webView else { return }
-                        self.viewModel.syncNavigationState(from: webView, for: tabID)
-                    }
-                },
-                webView.observe(\.canGoForward, options: [.new]) { [weak self, weak webView] _, _ in
-                    Task { @MainActor in
-                        guard let self, let webView else { return }
-                        self.viewModel.syncNavigationState(from: webView, for: tabID)
-                    }
-                },
-                webView.observe(\.estimatedProgress, options: [.new]) { [weak self, weak webView] _, _ in
-                    Task { @MainActor in
-                        guard let self, let webView else { return }
-                        self.viewModel.syncNavigationState(from: webView, for: tabID)
-                    }
-                },
-            ]
-        }
-
         private func teardown(_ runtime: TabRuntime) {
-            runtime.observations.removeAll()
-            runtime.webView.configuration.userContentController.removeScriptMessageHandler(
-                forName: WebBrowserVideoTrackerScript.messageHandlerName
-            )
-            runtime.webView.navigationDelegate = nil
-            runtime.webView.uiDelegate = nil
-            viewModel.detachWebView(runtime.webView, for: runtime.tabID)
-            runtime.webView.stopLoading()
+            viewModel.detachPageController(runtime.controller, for: runtime.tabID)
+            runtime.controller.close()
             runtime.wrapperView.removeFromSuperview()
         }
 
@@ -1058,50 +971,88 @@ private struct WebBrowserTabHostView: NSViewRepresentable {
         }
     }
 
-    @MainActor
-    private final class TabWebViewDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-        private let tabID: UUID
+    private final class TabCEFDelegate: NSObject, VJDeckCEFTabDelegate {
         private weak var viewModel: WebBrowserViewModel?
 
-        init(tabID: UUID, viewModel: WebBrowserViewModel) {
-            self.tabID = tabID
+        init(viewModel: WebBrowserViewModel) {
             self.viewModel = viewModel
         }
 
-        func userContentController(
-            _ userContentController: WKUserContentController,
-            didReceive message: WKScriptMessage
+        func cefTab(
+            _ tabID: UUID,
+            didUpdateLoading isLoading: Bool,
+            canGoBack: Bool,
+            canGoForward: Bool
         ) {
-            guard message.name == WebBrowserVideoTrackerScript.messageHandlerName else { return }
-            viewModel?.handleTrackerMessage(message.body, for: tabID)
+            Task { @MainActor [weak viewModel] in
+                viewModel?.handleLoadingStateChange(
+                    isLoading: isLoading,
+                    canGoBack: canGoBack,
+                    canGoForward: canGoForward,
+                    for: tabID
+                )
+            }
         }
 
-        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            viewModel?.handleNavigationStart(for: tabID)
+        func cefTab(_ tabID: UUID, didUpdateURL urlString: String) {
+            Task { @MainActor [weak viewModel] in
+                viewModel?.handleAddressChange(urlString, for: tabID)
+            }
         }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            viewModel?.handleNavigationFinish(from: webView, for: tabID)
+        func cefTab(_ tabID: UUID, didUpdateTitle title: String) {
+            Task { @MainActor [weak viewModel] in
+                viewModel?.handleTitleChange(title, for: tabID)
+            }
         }
 
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            viewModel?.handleNavigationFailure(error, for: tabID)
+        func cefTab(_ tabID: UUID, didUpdateProgress progress: Double) {
+            Task { @MainActor [weak viewModel] in
+                viewModel?.handleProgressChange(progress, for: tabID)
+            }
         }
 
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            viewModel?.handleNavigationFailure(error, for: tabID)
+        func cefTabDidStartNavigation(_ tabID: UUID) {
+            Task { @MainActor [weak viewModel] in
+                viewModel?.handleNavigationStart(for: tabID)
+            }
         }
 
-        func webView(
-            _ webView: WKWebView,
-            createWebViewWith configuration: WKWebViewConfiguration,
-            for navigationAction: WKNavigationAction,
-            windowFeatures: WKWindowFeatures
-        ) -> WKWebView? {
-            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+        func cefTabDidFinishNavigation(_ tabID: UUID) {
+            Task { @MainActor [weak viewModel] in
+                viewModel?.handleNavigationFinish(for: tabID)
+            }
+        }
+
+        func cefTab(_ tabID: UUID, didFailNavigationWithError errorDescription: String) {
+            Task { @MainActor [weak viewModel] in
+                viewModel?.handleNavigationFailureMessage(errorDescription, for: tabID)
+            }
+        }
+
+        func cefTab(_ tabID: UUID, didReceiveTrackerPayload payload: [String: Any]) {
+            Task { @MainActor [weak viewModel] in
+                viewModel?.handleTrackerMessage(payload, for: tabID)
+            }
+        }
+
+        func cefTab(_ tabID: UUID, didRequestOpenPopupURL urlString: String) {
+            guard let url = URL(string: urlString) else { return }
+            Task { @MainActor [weak viewModel] in
                 viewModel?.openNewTab(url: url, select: true)
             }
-            return nil
+        }
+
+        func cefTab(_ tabID: UUID, didReceiveZeroCopy surface: IOSurfaceRef) {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    WebBrowserCaptureService.shared.deliverExternalIOSurface(surface, for: tabID)
+                }
+            } else {
+                Task { @MainActor in
+                    WebBrowserCaptureService.shared.deliverExternalIOSurface(surface, for: tabID)
+                }
+            }
         }
     }
 }

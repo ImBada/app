@@ -1,6 +1,19 @@
 import Combine
 import Foundation
-import WebKit
+
+/// Engine-agnostic interface bridging a browser tab to its live renderer (CEF Chromium).
+@MainActor
+protocol WebBrowserPageController: AnyObject {
+    func loadURLString(_ urlString: String)
+    func goBack()
+    func goForward()
+    func reload()
+    func stopLoading()
+    func evaluateJavaScript(_ script: String)
+    func setAudioMuted(_ muted: Bool)
+    func updateMirrorSize(width: Int, height: Int)
+    func close()
+}
 
 /// Normalizes address bar input (full URLs, bare hostnames, localhost, or search terms).
 enum WebBrowserURLResolver {
@@ -105,7 +118,7 @@ struct WebBrowserDetectedMedia: Equatable {
 
 /// Represents a single browser tab with its own navigation history, media state,
 /// Deck-style playback controls, source mode (`Video` / `Canvas`), mute override,
-/// and live `WKWebView`.
+/// and live Chromium (CEF) page controller.
 @MainActor
 final class WebBrowserTab: Identifiable, ObservableObject {
     static let minPlaybackRate: Double = 0.25
@@ -161,7 +174,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
 
     private static let localEditGraceNs: UInt64 = 350_000_000
 
-    weak var webView: WKWebView?
+    weak var pageController: (any WebBrowserPageController)?
 
     var hasVideo: Bool {
         detectedMedia?.sourceMode == .video
@@ -203,29 +216,22 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         lastCaptureGeometry = nil
     }
 
-    func loadInitialPageIfNeeded() {
-        guard let webView, webView.url == nil else { return }
-        if let url = WebBrowserURLResolver.resolve(urlText) ?? Optional(WebBrowserURLResolver.defaultHomeURL) {
-            load(url: url)
-        }
-    }
-
     func load(url: URL) {
         navigationError = nil
         urlText = url.absoluteString
-        webView?.load(URLRequest(url: url))
+        pageController?.loadURLString(url.absoluteString)
     }
 
-    func goBack() { webView?.goBack() }
-    func goForward() { webView?.goForward() }
+    func goBack() { pageController?.goBack() }
+    func goForward() { pageController?.goForward() }
 
     func reloadOrStop() {
-        guard let webView else { return }
+        guard let pageController else { return }
         if isLoading {
-            webView.stopLoading()
-        } else if webView.url != nil {
+            pageController.stopLoading()
+        } else if currentURL != nil {
             navigationError = nil
-            webView.reload()
+            pageController.reload()
         } else if let url = WebBrowserURLResolver.resolve(urlText) {
             load(url: url)
         }
@@ -238,7 +244,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             isCueHeld = false
             return
         }
-        webView?.evaluateJavaScript("window.__vjdeckTogglePlayPause && window.__vjdeckTogglePlayPause();")
+        pageController?.evaluateJavaScript("window.__vjdeckTogglePlayPause && window.__vjdeckTogglePlayPause();")
     }
 
     func seek(to seconds: Double) {
@@ -247,7 +253,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         lastSeekTargetTime = clamped
         lastSeekUptimeNs = DispatchTime.now().uptimeNanoseconds
         detectedMedia = media.withCurrentTime(clamped)
-        webView?.evaluateJavaScript("window.__vjdeckSeek && window.__vjdeckSeek(\(clamped));")
+        pageController?.evaluateJavaScript("window.__vjdeckSeek && window.__vjdeckSeek(\(clamped));")
     }
 
     func seek(toNormalized normalized: Double) {
@@ -269,18 +275,19 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     func setLoop(_ enabled: Bool) {
         isLooping = enabled
         let jsBool = enabled ? "true" : "false"
-        webView?.evaluateJavaScript("window.__vjdeckSetLoop && window.__vjdeckSetLoop(\(jsBool));")
+        pageController?.evaluateJavaScript("window.__vjdeckSetLoop && window.__vjdeckSetLoop(\(jsBool));")
     }
 
     func applyLoopOverrideIfNeeded() {
         let jsBool = isLooping ? "true" : "false"
-        webView?.evaluateJavaScript("window.__vjdeckSetLoop && window.__vjdeckSetLoop(\(jsBool));")
+        pageController?.evaluateJavaScript("window.__vjdeckSetLoop && window.__vjdeckSetLoop(\(jsBool));")
     }
 
     func setMuted(_ muted: Bool) {
         isPageMuted = muted
+        pageController?.setAudioMuted(muted)
         let jsBool = muted ? "true" : "false"
-        webView?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(\(jsBool));")
+        pageController?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(\(jsBool));")
     }
 
     /// Toggles mute intelligently: if unmuting from 0% volume, restores the last non-zero volume.
@@ -307,19 +314,21 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         volume = clamped
         if willUnmute {
             isPageMuted = false
+            pageController?.setAudioMuted(false)
         }
         lastVolumeEditUptimeNs = DispatchTime.now().uptimeNanoseconds
-        webView?.evaluateJavaScript("window.__vjdeckSetVolume && window.__vjdeckSetVolume(\(clamped));")
+        pageController?.evaluateJavaScript("window.__vjdeckSetVolume && window.__vjdeckSetVolume(\(clamped));")
     }
 
     func applyMuteOverrideIfNeeded() {
+        pageController?.setAudioMuted(isPageMuted)
         guard isPageMuted else { return }
-        webView?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(true);")
+        pageController?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(true);")
     }
 
     func applySourceMode() {
         let modeStr = sourceMode.rawValue
-        webView?.evaluateJavaScript("window.__vjdeckSetSourceMode && window.__vjdeckSetSourceMode('\(modeStr)');")
+        pageController?.evaluateJavaScript("window.__vjdeckSetSourceMode && window.__vjdeckSetSourceMode('\(modeStr)');")
     }
 
     func setPlaybackRate(_ rate: Double) {
@@ -396,7 +405,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     private func applyPlaybackRateToWebView(_ rate: Double) {
-        webView?.evaluateJavaScript("window.__vjdeckSetPlaybackRate && window.__vjdeckSetPlaybackRate(\(rate));")
+        pageController?.evaluateJavaScript("window.__vjdeckSetPlaybackRate && window.__vjdeckSetPlaybackRate(\(rate));")
     }
 
     func setCuePointHere() {
@@ -420,7 +429,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         if media.isPlaying {
             isCuePreviewing = false
             cuePointSeconds = clampedCue
-            webView?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(clampedCue));")
+            pageController?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(clampedCue));")
         } else {
             // If paused at a different position, save it as the new cue point (DJ CDJ behavior).
             if abs(media.currentTime - clampedCue) > 0.15 {
@@ -428,7 +437,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             }
             isCuePreviewing = true
             let cue = cuePointSeconds
-            webView?.evaluateJavaScript("window.__vjdeckCuePreview && window.__vjdeckCuePreview(\(cue));")
+            pageController?.evaluateJavaScript("window.__vjdeckCuePreview && window.__vjdeckCuePreview(\(cue));")
         }
     }
 
@@ -438,31 +447,31 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         if isCuePreviewing {
             isCuePreviewing = false
             let cue = cuePointSeconds
-            webView?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(cue));")
+            pageController?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(cue));")
         }
     }
 
     func cycleDetectedSource() {
-        webView?.evaluateJavaScript("window.__vjdeckSelectNextSource && window.__vjdeckSelectNextSource();")
+        pageController?.evaluateJavaScript("window.__vjdeckSelectNextSource && window.__vjdeckSelectNextSource();")
     }
 
     func pauseAllMedia() {
         activeNudgeRate = nil
-        webView?.evaluateJavaScript("window.__vjdeckPauseAll && window.__vjdeckPauseAll();")
+        pageController?.evaluateJavaScript("window.__vjdeckPauseAll && window.__vjdeckPauseAll();")
     }
 
     func requestMirrorRefresh() {
         applySourceMode()
-        webView?.evaluateJavaScript("window.__vjdeckForceReport && window.__vjdeckForceReport();")
+        pageController?.evaluateJavaScript("window.__vjdeckForceReport && window.__vjdeckForceReport();")
     }
 }
 
-/// JavaScript injected into each embedded WKWebView tab.
-/// Mirrors the active `<video>` (or `<canvas>`) directly onto a tiny, invisible
-/// WebGL2 `<canvas>` whose backing store is sized to the full native source
-/// resolution (`video.videoWidth × video.videoHeight`). WebKit hands that canvas's
-/// `IOSurface` directly to the host process's `WKCompositingLayer`, allowing
-/// zero-copy GPU texture extraction without ScreenCaptureKit or UI overlays.
+/// JavaScript injected into each embedded Chromium (CEF) tab.
+/// Mirrors the active `<video>` (or `<canvas>`) directly onto a full-bleed WebGL2
+/// `<canvas>` inside a hidden same-process OSR popup (`__vjdeck_mirror`).
+/// CEF intercepts `__vjdeck_mirror` as a windowless shared-texture browser and
+/// delivers native-resolution zero-copy `IOSurfaceRef` frames via `OnAcceleratedPaint`
+/// without any webpage UI or ScreenCaptureKit.
 enum WebBrowserVideoTrackerScript {
     static let messageHandlerName = "vjdeckVideoTracker"
 
@@ -485,6 +494,7 @@ enum WebBrowserVideoTrackerScript {
       let lastSignature = '';
       let lastCORSBlocked = false;
 
+      let mirrorWin = null;
       let mirrorCanvas = null;
       let gl = null;
       let program = null;
@@ -500,26 +510,55 @@ enum WebBrowserVideoTrackerScript {
         texture = null;
       }
 
+      function closeMirrorWindow() {
+        resetMirrorGL();
+        if (mirrorWin && !mirrorWin.closed) {
+          try { mirrorWin.close(); } catch (_) {}
+        }
+        mirrorWin = null;
+      }
+
+      window.addEventListener('pagehide', closeMirrorWindow);
+      window.addEventListener('beforeunload', closeMirrorWindow);
+
       function ensureMirrorGL() {
         if (gl && gl.isContextLost && gl.isContextLost()) {
           resetMirrorGL();
         }
+        if (mirrorWin && mirrorWin.closed) {
+          mirrorWin = null;
+          resetMirrorGL();
+        }
+        if (!mirrorWin) {
+          try {
+            mirrorWin = window.open('about:blank', '__vjdeck_mirror');
+          } catch (_) {
+            mirrorWin = null;
+          }
+          if (!mirrorWin || !mirrorWin.document) {
+            mirrorWin = null;
+            return false;
+          }
+          try {
+            const mdoc = mirrorWin.document;
+            mdoc.documentElement.style.cssText = 'margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;';
+            mdoc.body.style.cssText = 'margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;';
+          } catch (_) {}
+        }
         if (!mirrorCanvas) {
-          mirrorCanvas = document.createElement('canvas');
+          const mdoc = mirrorWin.document;
+          mirrorCanvas = mdoc.createElement('canvas');
           mirrorCanvas.id = MIRROR_ID;
           mirrorCanvas.width = 2;
           mirrorCanvas.height = 2;
-          mirrorCanvas.style.cssText =
-            'position:fixed;left:0;top:0;width:7px;height:5px;opacity:0.004;pointer-events:none;z-index:2147483647;';
+          mirrorCanvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;display:block;';
           mirrorCanvas.addEventListener('webglcontextlost', (e) => {
             e.preventDefault();
             gl = null;
             program = null;
             texture = null;
           }, false);
-        }
-        if (!mirrorCanvas.isConnected && document.documentElement) {
-          document.documentElement.appendChild(mirrorCanvas);
+          mdoc.body.appendChild(mirrorCanvas);
         }
         if (gl) return true;
 
@@ -538,7 +577,7 @@ enum WebBrowserVideoTrackerScript {
           out vec2 uv;
           void main() {
             vec2 p = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID >> 1) * 2 - 1);
-            uv = vec2(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5);
+            uv = vec2(p.x * 0.5 + 0.5, 1.0 - (p.y * 0.5 + 0.5));
             gl_Position = vec4(p, 0.0, 1.0);
           }`);
         gl.compileShader(vs);
@@ -860,7 +899,7 @@ enum WebBrowserVideoTrackerScript {
         if (!force && sig === lastSignature) return;
         lastSignature = sig;
         try {
-          window.webkit.messageHandlers.vjdeckVideoTracker.postMessage(payload);
+          console.debug('__VJDECK_MSG__:' + sig);
         } catch (_) {}
       }
 
@@ -1044,14 +1083,12 @@ enum WebBrowserVideoTrackerScript {
     """#
 }
 
-/// Manages multiple tabs in the Web Browser window, per-tab WebKit navigation,
+/// Manages multiple tabs in the Web Browser window, per-tab Chromium navigation,
 /// and independent per-tab Deck 1~4 GPU routing (switching tabs never breaks or
 /// reassigns any Deck until the user manually clicks that Deck from another tab).
 @MainActor
 final class WebBrowserViewModel: ObservableObject {
     private static let lastURLKey = "webBrowserLastURL"
-    static let safariUserAgent =
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15"
 
     @Published private(set) var tabs: [WebBrowserTab]
     @Published var selectedTabID: UUID
@@ -1306,20 +1343,76 @@ final class WebBrowserViewModel: ObservableObject {
         captureService.setPrimaryOutputTab(selectedTabID)
     }
 
-    // MARK: - Per-Tab WebView Event Sync
+    // MARK: - Per-Tab Browser Engine Event Sync
 
-    func attachWebView(_ webView: WKWebView, for tabID: UUID) {
+    func attachPageController(_ controller: any WebBrowserPageController, for tabID: UUID) {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
-        tab.webView = webView
+        tab.pageController = controller
         captureService.registerTab(tabID, title: tab.title)
-        captureService.attach(webView: webView, for: tabID)
+        tab.applyMuteOverrideIfNeeded()
     }
 
-    func detachWebView(_ webView: WKWebView, for tabID: UUID) {
-        captureService.detach(webView: webView, for: tabID)
-        if let tab = tabs.first(where: { $0.id == tabID }), tab.webView === webView {
-            tab.webView = nil
+    func detachPageController(_ controller: any WebBrowserPageController, for tabID: UUID) {
+        if let tab = tabs.first(where: { $0.id == tabID }), tab.pageController === controller {
+            tab.pageController = nil
         }
+    }
+
+    func handleLoadingStateChange(
+        isLoading: Bool,
+        canGoBack: Bool,
+        canGoForward: Bool,
+        for tabID: UUID
+    ) {
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        tab.isLoading = isLoading
+        tab.canGoBack = canGoBack
+        tab.canGoForward = canGoForward
+    }
+
+    func handleAddressChange(_ urlString: String, for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }),
+              !urlString.isEmpty,
+              let url = URL(string: urlString) else { return }
+        // SPA navigations (e.g. YouTube video → video) change the address without a
+        // main-frame load start, so drop the previous video's CUE point here too.
+        if let previous = tab.currentURL, !Self.isSameDocument(previous, url) {
+            tab.resetCueState()
+        }
+        tab.currentURL = url
+        if !(tabID == selectedTabID && isEditingAddressBar) {
+            tab.urlText = urlString
+        }
+        if tabID == selectedTabID {
+            UserDefaults.standard.set(urlString, forKey: Self.lastURLKey)
+        }
+    }
+
+    /// `true` when two URLs differ at most by fragment (in-page anchor jumps).
+    nonisolated static func isSameDocument(_ lhs: URL, _ rhs: URL) -> Bool {
+        func stripped(_ url: URL) -> String {
+            guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                return url.absoluteString
+            }
+            components.fragment = nil
+            return components.string ?? url.absoluteString
+        }
+        return stripped(lhs) == stripped(rhs)
+    }
+
+    func handleTitleChange(_ title: String, for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = trimmed.isEmpty ? (tab.currentURL?.host ?? "Web Browser") : trimmed
+        if tab.title != resolved {
+            tab.title = resolved
+            captureService.updateTitle(resolved, for: tabID)
+        }
+    }
+
+    func handleProgressChange(_ progress: Double, for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        tab.estimatedProgress = max(0, min(1, progress))
     }
 
     func handleNavigationStart(for tabID: UUID) {
@@ -1332,52 +1425,15 @@ final class WebBrowserViewModel: ObservableObject {
         captureService.updateExpectedSource(for: tabID, width: 0, height: 0, hasSource: false, corsBlocked: false)
     }
 
-    func handleNavigationFinish(from webView: WKWebView, for tabID: UUID) {
-        syncNavigationState(from: webView, for: tabID)
+    func handleNavigationFinish(for tabID: UUID) {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
         tab.applyMuteOverrideIfNeeded()
         tab.applyLoopOverrideIfNeeded()
         tab.requestMirrorRefresh()
     }
 
-    func syncNavigationState(from webView: WKWebView, for tabID: UUID) {
-        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
-        tab.canGoBack = webView.canGoBack
-        tab.canGoForward = webView.canGoForward
-        tab.isLoading = webView.isLoading
-        tab.estimatedProgress = webView.estimatedProgress
-
-        if let url = webView.url {
-            tab.currentURL = url
-            if !url.absoluteString.isEmpty {
-                if !(tabID == selectedTabID && isEditingAddressBar) {
-                    tab.urlText = url.absoluteString
-                }
-                if tabID == selectedTabID {
-                    UserDefaults.standard.set(url.absoluteString, forKey: Self.lastURLKey)
-                }
-            }
-        }
-
-        let trimmedTitle = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let resolvedTitle = trimmedTitle.isEmpty
-            ? (webView.url?.host ?? "Web Browser")
-            : trimmedTitle
-        if tab.title != resolvedTitle {
-            tab.title = resolvedTitle
-            captureService.updateTitle(resolvedTitle, for: tabID)
-        }
-    }
-
-    func handleNavigationFailure(_ error: Error, for tabID: UUID) {
-        let nsError = error as NSError
-        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
-            return
-        }
-        if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 {
-            return
-        }
-        tabs.first(where: { $0.id == tabID })?.navigationError = error.localizedDescription
+    func handleNavigationFailureMessage(_ message: String, for tabID: UUID) {
+        tabs.first(where: { $0.id == tabID })?.navigationError = message
     }
 
     func handleTrackerMessage(_ body: Any, for tabID: UUID) {
@@ -1451,6 +1507,9 @@ final class WebBrowserViewModel: ObservableObject {
 
         let hasSource = width > 0 && height > 0
         if tab.shouldNotifyCaptureService(width: width, height: height, hasSource: hasSource, corsBlocked: corsBlocked) {
+            if hasSource {
+                tab.pageController?.updateMirrorSize(width: width, height: height)
+            }
             captureService.updateExpectedSource(
                 for: tabID,
                 width: width,

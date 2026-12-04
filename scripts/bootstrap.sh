@@ -50,4 +50,5 @@ verify_notice Notices/dav1d-BSD-2-Clause.txt b327887de263238deaa80c34cdd2ff3e0ba
 verify_notice Notices/Syphon-BSD.txt 2d488394b367687709bc453601f423271d82d4b4d00354ade6b1d9e489aefaee
 
 "$SCRIPT_DIR/fetch-web-tools.sh" "$@"
+"$SCRIPT_DIR/fetch-cef.sh" "$@"
 echo "=== VJDeck bootstrap verified; run xcodegen generate ==="

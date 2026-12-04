@@ -33,88 +33,19 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual(query, "ambient vj visuals")
     }
 
-    // MARK: - Mirror Layer Matching
-
-    func testMirrorLayerMatcherHandlesZoomAndDimensions() {
-        // Exact match at 1x zoom
-        XCTAssertTrue(
-            WebBrowserMirrorLayerMatcher.matches(
-                layerFrame: CGRect(x: 0, y: 0, width: 7, height: 5),
-                pageZoom: 1.0,
-                surfaceWidth: 1920,
-                surfaceHeight: 1080,
-                surfacePixelFormat: kCVPixelFormatType_32BGRA,
-                expectedWidth: 1920,
-                expectedHeight: 1080
-            )
-        )
-
-        // Exact match at 1.5x page zoom (10.5 x 7.5)
-        XCTAssertTrue(
-            WebBrowserMirrorLayerMatcher.matches(
-                layerFrame: CGRect(x: 0, y: 0, width: 10.5, height: 7.5),
-                pageZoom: 1.5,
-                surfaceWidth: 1280,
-                surfaceHeight: 720,
-                surfacePixelFormat: kCVPixelFormatType_32BGRA,
-                expectedWidth: 1280,
-                expectedHeight: 720
-            )
-        )
-
-        // Rejects wrong dimensions (other layers on page)
-        XCTAssertFalse(
-            WebBrowserMirrorLayerMatcher.matches(
-                layerFrame: CGRect(x: 0, y: 0, width: 7, height: 5),
-                pageZoom: 1.0,
-                surfaceWidth: 640,
-                surfaceHeight: 360,
-                surfacePixelFormat: kCVPixelFormatType_32BGRA,
-                expectedWidth: 1920,
-                expectedHeight: 1080
-            )
-        )
-
-        // Rejects wrong layer frame
-        XCTAssertFalse(
-            WebBrowserMirrorLayerMatcher.matches(
-                layerFrame: CGRect(x: 0, y: 0, width: 512, height: 360),
-                pageZoom: 1.0,
-                surfaceWidth: 1920,
-                surfaceHeight: 1080,
-                surfacePixelFormat: kCVPixelFormatType_32BGRA,
-                expectedWidth: 1920,
-                expectedHeight: 1080
-            )
-        )
-
-        // Rejects unsupported pixel format
-        XCTAssertFalse(
-            WebBrowserMirrorLayerMatcher.matches(
-                layerFrame: CGRect(x: 0, y: 0, width: 7, height: 5),
-                pageZoom: 1.0,
-                surfaceWidth: 1920,
-                surfaceHeight: 1080,
-                surfacePixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                expectedWidth: 1920,
-                expectedHeight: 1080
-            )
-        )
-    }
-
     // MARK: - Zero-Copy IOSurface Extraction & CVPixelBuffer Wrapping
 
     func testIOSurfaceExtractorWrapsZeroCopyPixelBuffer() throws {
         let surface = try makeTestIOSurface(width: 64, height: 32, bgra: (12, 180, 240, 255))
-        let extracted = try XCTUnwrap(WebBrowserIOSurfaceExtractor.extractSurface(from: surface))
-        XCTAssertEqual(IOSurfaceGetWidth(extracted), 64)
-        XCTAssertEqual(IOSurfaceGetHeight(extracted), 32)
         XCTAssertEqual(
-            WebBrowserIOSurfaceExtractor.metalPixelFormat(for: IOSurfaceGetPixelFormat(extracted)),
+            WebBrowserIOSurfaceExtractor.metalPixelFormat(for: IOSurfaceGetPixelFormat(surface)),
             .bgra8Unorm
         )
+        XCTAssertNil(
+            WebBrowserIOSurfaceExtractor.metalPixelFormat(for: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        )
 
-        let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(extracted))
+        let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(surface))
         XCTAssertEqual(CVPixelBufferGetWidth(pb), 64)
         XCTAssertEqual(CVPixelBufferGetHeight(pb), 32)
 
@@ -440,6 +371,28 @@ final class WebBrowserDeckTests: XCTestCase {
         ], for: tab.id)
         XCTAssertEqual(tab.detectedMedia?.isLiveStream, true)
         XCTAssertEqual(tab.detectedMedia?.isSeekable, false)
+    }
+
+    @MainActor
+    func testSPAAddressChangeResetsCuePointOnlyForNewDocument() {
+        let capture = WebBrowserCaptureService.shared
+        defer { capture.setStateForTesting(isAvailable: false, pixelBuffer: nil) }
+
+        let vm = WebBrowserViewModel(captureService: capture)
+        let tab = vm.selectedTab
+        vm.handleAddressChange("https://www.youtube.com/watch?v=AAA", for: tab.id)
+        tab.cuePointSeconds = 42
+
+        // In-page anchor jumps keep the CUE point.
+        vm.handleAddressChange("https://www.youtube.com/watch?v=AAA#comments", for: tab.id)
+        XCTAssertEqual(tab.cuePointSeconds, 42, accuracy: 0.001)
+
+        // SPA navigation to a different video (no main-frame load start) clears it.
+        vm.handleAddressChange("https://www.youtube.com/watch?v=BBB", for: tab.id)
+        XCTAssertEqual(tab.cuePointSeconds, 0, accuracy: 0.001)
+        XCTAssertFalse(tab.isCueHeld)
+        XCTAssertEqual(tab.currentURL?.absoluteString, "https://www.youtube.com/watch?v=BBB")
+        XCTAssertEqual(tab.urlText, "https://www.youtube.com/watch?v=BBB")
     }
 
     @MainActor

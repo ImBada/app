@@ -37,6 +37,17 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         UserDefaults.standard.set([f.origin.x, f.origin.y, f.size.width, f.size.height], forKey: Self.stateKey)
     }
 
+    /// Closes the browser window and tears down all live CEF tabs prior to `VJDeckCEFRuntime.shutdown()`.
+    func closeForTermination() {
+        guard let w = window else { return }
+        viewModel.pauseAllMedia()
+        viewModel.disconnectAllDecks()
+        captureService.deactivate()
+        w.contentView = nil
+        w.orderOut(nil)
+        window = nil
+    }
+
     func showWindow() {
         if let window = window, window.isVisible {
             window.makeKeyAndOrderFront(nil)
