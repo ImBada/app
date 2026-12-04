@@ -350,6 +350,7 @@ targets:
       - path: Sources/Services/WebBrowserFaviconStore.swift
       - path: Sources/Utilities/FileDropURLLoader.swift
       - path: Sources/ViewModels/MIDIViewModel.swift
+      - path: Sources/ViewModels/WebBrowserMIDIController.swift
       - path: Sources/Services/AppUpdater.swift
     dependencies:
       - target: VJDeckUpdateSwap

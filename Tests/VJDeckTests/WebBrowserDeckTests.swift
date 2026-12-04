@@ -1,6 +1,5 @@
 import CoreVideo
 import IOSurface
-import Metal
 import XCTest
 
 final class WebBrowserDeckTests: XCTestCase {
@@ -37,14 +36,6 @@ final class WebBrowserDeckTests: XCTestCase {
 
     func testIOSurfaceExtractorWrapsZeroCopyPixelBuffer() throws {
         let surface = try makeTestIOSurface(width: 64, height: 32, bgra: (12, 180, 240, 255))
-        XCTAssertEqual(
-            WebBrowserIOSurfaceExtractor.metalPixelFormat(for: IOSurfaceGetPixelFormat(surface)),
-            .bgra8Unorm
-        )
-        XCTAssertNil(
-            WebBrowserIOSurfaceExtractor.metalPixelFormat(for: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
-        )
-
         let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(surface))
         XCTAssertEqual(CVPixelBufferGetWidth(pb), 64)
         XCTAssertEqual(CVPixelBufferGetHeight(pb), 32)

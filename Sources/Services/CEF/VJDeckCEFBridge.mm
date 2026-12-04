@@ -284,6 +284,23 @@ public:
     CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
 
+    /// The mirror only draws the tracker's canvas; it never opens windows.
+    bool OnBeforePopup(CefRefPtr<CefBrowser> browser,
+                       CefRefPtr<CefFrame> frame,
+                       int popup_id,
+                       const CefString &target_url,
+                       const CefString &target_frame_name,
+                       CefLifeSpanHandler::WindowOpenDisposition target_disposition,
+                       bool user_gesture,
+                       const CefPopupFeatures &popupFeatures,
+                       CefWindowInfo &windowInfo,
+                       CefRefPtr<CefClient> &client,
+                       CefBrowserSettings &settings,
+                       CefRefPtr<CefDictionaryValue> &extra_info,
+                       bool *no_javascript_access) override {
+        return true;
+    }
+
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         g_liveBrowserCount.fetch_add(1);
         if (closed_.load()) {
@@ -343,7 +360,7 @@ public:
         if (!surface) return;
         // Intentionally zero-copy. CEF documents this pooled surface as valid only during this callback
         // and asks clients to copy it into a texture they own; VJDeck instead hands the surface itself
-        // to Decks, Master Output and Syphon, which read it after the callback returns. That skips a
+        // to Decks and Master Output, which read it after the callback returns. That skips a
         // GPU copy per frame (measured at 0.4-0.7 ms of main thread per frame, ~3 ms if the copy is
         // waited for). Accepted cost: if Chromium reuses the buffer while a consumer is still reading
         // it, an output frame can tear or briefly show another frame's pixels.
@@ -394,6 +411,20 @@ public:
         return browser_;
     }
 
+    /// Loads `url` now, or right after Chromium finishes creating the browser: between
+    /// CreateBrowser and OnAfterCreated there is no browser to navigate yet.
+    void LoadURLWhenReady(const std::string &url) {
+        CefRefPtr<CefBrowser> b;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            b = browser_;
+            if (!b) pending_load_url_ = url;
+        }
+        if (b && b->GetMainFrame()) {
+            b->GetMainFrame()->LoadURL(url);
+        }
+    }
+
     void SetPendingMuted(bool muted) {
         CefRefPtr<CefBrowser> b;
         {
@@ -436,13 +467,18 @@ public:
             g_activeTabClients.insert(this);
         }
         bool muted = false;
+        std::string pendingURL;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             browser_ = browser;
             muted = pending_muted_;
+            pendingURL.swap(pending_load_url_);
         }
         if (muted && browser->GetHost()) {
             browser->GetHost()->SetAudioMuted(true);
+        }
+        if (!pendingURL.empty() && browser->GetMainFrame()) {
+            browser->GetMainFrame()->LoadURL(pendingURL);
         }
         __weak NSView *weakContainer = container_view_;
         CefWindowHandle handle = browser->GetHost() ? browser->GetHost()->GetWindowHandle() : nullptr;
@@ -491,7 +527,14 @@ public:
                        CefBrowserSettings &settings,
                        CefRefPtr<CefDictionaryValue> &extra_info,
                        bool *no_javascript_access) override {
-        if (target_frame_name.ToString() == "__vjdeck_mirror" && !is_closing_.load()) {
+        // The tracker runs in the main frame and opens the mirror on about:blank. Any other frame
+        // (an ad iframe, say) using the name gets ordinary popup handling, so it cannot take over
+        // the shared-texture mirror that feeds the Decks.
+        const std::string popupURL = target_url.ToString();
+        const bool isTrackerMirror = target_frame_name.ToString() == "__vjdeck_mirror"
+            && frame && frame->IsMain()
+            && (popupURL.empty() || popupURL == "about:blank");
+        if (isTrackerMirror && !is_closing_.load()) {
             windowInfo.SetAsWindowless(nullptr);
             windowInfo.shared_texture_enabled = true;
             settings.windowless_frame_rate = 60;
@@ -678,6 +721,7 @@ private:
     std::mutex mutex_;
     CefRefPtr<CefBrowser> browser_;
     bool pending_muted_ = false;
+    std::string pending_load_url_;
     std::atomic<bool> is_closing_{false};
     __weak NSEvent *last_key_equivalent_ = nil; // main thread only (OnKeyEvent)
 
@@ -945,10 +989,7 @@ static NSView *VJDeckFindWebContentView(NSView *root) {
         _pendingURL = [urlString UTF8String];
         return;
     }
-    CefRefPtr<CefBrowser> browser = _tabClient->GetBrowser();
-    if (browser && browser->GetMainFrame()) {
-        browser->GetMainFrame()->LoadURL([urlString UTF8String]);
-    }
+    _tabClient->LoadURLWhenReady([urlString UTF8String]);
 }
 
 - (void)goBack {

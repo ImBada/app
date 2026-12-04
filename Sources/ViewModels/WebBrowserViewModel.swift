@@ -362,6 +362,7 @@ final class WebBrowserViewModel: ObservableObject {
         tab.navigationError = nil
         tab.detectedMedia = nil
         tab.clearAudioIndicator()
+        tab.isEditingText = false
         tab.resetCueState()
         tab.clearActiveSpeedNudge()
         tab.resetCaptureGeometryCache()
@@ -386,6 +387,7 @@ final class WebBrowserViewModel: ObservableObject {
         let corsBlocked = (dict["corsBlocked"] as? Bool) ?? false
         tab.isAudibleIfUnmuted = (dict["audibleIfUnmuted"] as? Bool) ?? false
         tab.isAudible = (dict["audible"] as? Bool) ?? false
+        tab.isEditingText = (dict["editingText"] as? Bool) ?? false
 
         guard found else {
             if tab.detectedMedia != nil {

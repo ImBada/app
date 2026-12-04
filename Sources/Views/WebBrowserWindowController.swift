@@ -11,8 +11,27 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     nonisolated static let stateKey = "webBrowserWindowState"
 
     private var window: NSWindow?
-    let viewModel = WebBrowserViewModel()
+    let viewModel: WebBrowserViewModel
+    /// The playback bar's MIDI, OSC and keyboard mappings (`MIDIMappingStore.browser`).
+    let midiController: WebBrowserMIDIController
     private let captureService = WebBrowserCaptureService.shared
+
+    override init() {
+        let viewModel = WebBrowserViewModel()
+        self.viewModel = viewModel
+        midiController = WebBrowserMIDIController(
+            viewModel: viewModel,
+            midi: MIDIViewModel(deck: MIDIMappingStore.browserDeck)
+        )
+        super.init()
+        // A closed window's tabs have no page to control (a minimized one still plays).
+        midiController.isEnabled = { [weak self] in self?.window != nil }
+        // Keys typed into a page's text field reach the page, not Deck or Browser mappings.
+        MIDIViewModel.isTextEntryInWebPage = { [weak self] event in
+            guard let self, let window = self.window, event.window === window else { return false }
+            return self.viewModel.selectedTab.isEditingText
+        }
+    }
 
     var isWindowVisible: Bool {
         window?.isVisible == true
@@ -45,6 +64,8 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     /// Closes the browser window and tears down all live CEF tabs prior to `VJDeckCEFRuntime.shutdown()`.
     func closeForTermination() {
         guard let w = window else { return }
+        midiController.midi.cancelMapping()
+        midiController.releaseHeldInputs()
         viewModel.pauseAllMedia()
         viewModel.disconnectAllDecks()
         captureService.deactivate()
@@ -70,6 +91,7 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         let contentView = WebBrowserView(
             viewModel: viewModel,
             captureService: captureService,
+            midi: midiController.midi,
             onCloseWindow: { [weak self] in
                 self?.window?.performClose(nil)
             }
@@ -119,6 +141,8 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let closingWindow = notification.object as? NSWindow, closingWindow === self.window else { return }
+        midiController.midi.cancelMapping()
+        midiController.releaseHeldInputs()
         viewModel.pauseAllMedia()
         viewModel.disconnectAllDecks()
         viewModel.resetSessionState()

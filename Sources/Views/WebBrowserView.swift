@@ -6,6 +6,7 @@ import SwiftUI
 struct WebBrowserView: View {
     @ObservedObject var viewModel: WebBrowserViewModel
     @ObservedObject var captureService: WebBrowserCaptureService
+    @ObservedObject var midi: MIDIViewModel
     var onCloseWindow: () -> Void = {}
     @FocusState var isAddressBarFocused: Bool
     @ObservedObject var bookmarkStore = WebBrowserBookmarkStore.shared
@@ -107,7 +108,7 @@ struct WebBrowserView: View {
             .background(Color.black)
 
             Divider().overlay(Color.white.opacity(0.12))
-            WebBrowserPlaybackBar(tab: viewModel.selectedTab)
+            WebBrowserPlaybackBar(tab: viewModel.selectedTab, midi: midi)
         }
         .background(Color(red: 0.075, green: 0.075, blue: 0.09))
     }
@@ -359,7 +360,7 @@ struct WebBrowserView: View {
         return min(maxTabWidth, max(minTabWidth, fitted.rounded(.down)))
     }
 
-    // MARK: - Row 3: Deck Routing, GPU Source Mode & Syphon
+    // MARK: - Row 3: Deck Routing, GPU Source Mode & Input Mapping
 
     private var captureRoutingBar: some View {
         HStack(spacing: 8) {
@@ -382,7 +383,7 @@ struct WebBrowserView: View {
 
             Spacer(minLength: 4)
 
-            // Trailing: GPU status, Video/Canvas source mode, source switcher & Syphon
+            // Trailing: GPU status, Video/Canvas source mode, source switcher & input mapping
             captureStatusPill
                 #if DEBUG
                 .contextMenu {
@@ -451,48 +452,20 @@ struct WebBrowserView: View {
                 .frame(height: 16)
                 .overlay(Color.white.opacity(0.12))
 
-            // Syphon Output Pill
-            Button {
-                captureService.isSyphonEnabled.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Image("SyphonIcon")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 11, height: 11)
-                        .opacity(captureService.isSyphonEnabled ? 0.95 : 0.4)
-
-                    Text(captureService.syphonServerName)
-                        .font(.system(size: 10, weight: .medium))
-                        .lineLimit(1)
-
-                    if captureService.isSyphonEnabled {
-                        Circle()
-                            .fill(captureService.syphonHasClients ? Color.green : Color.cyan.opacity(0.75))
-                            .frame(width: 5, height: 5)
-                    }
-                }
-                .foregroundColor(captureService.isSyphonEnabled ? .white.opacity(0.88) : .white.opacity(0.45))
-                .padding(.horizontal, 8)
-                .frame(height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(captureService.isSyphonEnabled ? Color.cyan.opacity(0.14) : Color.white.opacity(0.05))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5)
-                        .stroke(
-                            captureService.isSyphonEnabled ? Color.cyan.opacity(0.4) : Color.white.opacity(0.08),
-                            lineWidth: 1
-                        )
-                )
+            // Input mapping: the playback bar's controls take MIDI, OSC and keyboard
+            // assignments like a Deck's.
+            WebBrowserIconButton(
+                icon: "link",
+                isActive: midi.isMappingMode,
+                activeColor: .orange,
+                width: 28,
+                height: 24,
+                help: midi.isMappingMode
+                    ? "Exit mapping mode"
+                    : "Map MIDI, OSC or keyboard input to the playback controls"
+            ) {
+                midi.toggleMappingMode()
             }
-            .buttonStyle(.plain)
-            .help(
-                captureService.isSyphonEnabled
-                    ? "Publishing active tab to Syphon server '\(captureService.syphonServerName)'. Click to stop."
-                    : "Click to publish active tab over Syphon."
-            )
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)

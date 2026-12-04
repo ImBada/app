@@ -130,6 +130,22 @@ final class WebBrowserBookmarkTests: XCTestCase {
     }
 
     @MainActor
+    func testUnreadableDataIsBackedUpOnlyOnce() throws {
+        let (defaults, _) = try makeDefaults()
+        let raw = Data("[{\"title\": 42}]".utf8)
+        defaults.set(raw, forKey: WebBrowserBookmarkStore.storageKey)
+        // A backup an earlier launch already wrote.
+        let earlierBackup = WebBrowserBookmarkStore.unreadableBackupKeyPrefix + "1"
+        defaults.set(raw, forKey: earlierBackup)
+
+        _ = WebBrowserBookmarkStore(defaults: defaults)
+        let backups = defaults.dictionaryRepresentation().keys.filter {
+            $0.hasPrefix(WebBrowserBookmarkStore.unreadableBackupKeyPrefix)
+        }
+        XCTAssertEqual(backups, [earlierBackup])
+    }
+
+    @MainActor
     func testDataThatIsNotAListIsBackedUpAndDefaultsShown() throws {
         let (defaults, _) = try makeDefaults()
         defaults.set(Data("not json".utf8), forKey: WebBrowserBookmarkStore.storageKey)

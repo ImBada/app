@@ -419,7 +419,8 @@ struct MainContentView: View {
                      .playlistLoadDeck1, .playlistLoadDeck2,
                      .playlistLoadDeck3, .playlistLoadDeck4,
                      .masterCrossfade, .masterCrossfadeA, .masterCrossfadeB,
-                     .masterOpacity, .masterToggle:
+                     .masterOpacity, .masterToggle,
+                     .seekBackward, .seekForward:
                     break // Handled by respective controllers
                 }
             }

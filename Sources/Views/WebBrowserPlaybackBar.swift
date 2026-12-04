@@ -52,10 +52,74 @@ struct WebBrowserIconButton: View {
     }
 }
 
+// MARK: - Input Mapping
+
+extension View {
+    /// Lets a playback-bar control be assigned to MIDI, OSC or a key, like the Deck's controls.
+    func webBrowserMappable(_ action: MIDIAction, midi: MIDIViewModel, cornerRadius: CGFloat = 5) -> some View {
+        modifier(WebBrowserMappableControl(action: action, midi: midi, cornerRadius: cornerRadius))
+    }
+}
+
+/// In mapping mode, covers the control so a click picks its action for assignment instead of
+/// operating it (disabled controls included), colored like the Deck's mappable buttons.
+private struct WebBrowserMappableControl: ViewModifier {
+    let action: MIDIAction
+    @ObservedObject var midi: MIDIViewModel
+    let cornerRadius: CGFloat
+
+    @State private var isHovering = false
+
+    private var isPending: Bool { midi.pendingAction == action }
+    private var hasMapping: Bool { midi.store.hasMapping(for: action) }
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if midi.isMappingMode {
+                let shape = RoundedRectangle(cornerRadius: cornerRadius)
+                shape
+                    .fill(fillColor)
+                    .overlay(shape.stroke(borderColor, lineWidth: isPending ? 2 : 1))
+                    .contentShape(shape)
+                    .onTapGesture { midi.selectActionForMapping(action) }
+                    .onHover { isHovering = $0 }
+                    .help(helpText)
+            }
+        }
+    }
+
+    private var fillColor: Color {
+        if isPending { return .orange.opacity(0.3) }
+        if hasMapping { return .green.opacity(isHovering ? 0.25 : 0.12) }
+        return .orange.opacity(isHovering ? 0.15 : 0.08)
+    }
+
+    private var borderColor: Color {
+        if isPending { return .orange }
+        if hasMapping { return .green.opacity(0.6) }
+        return .orange.opacity(0.4)
+    }
+
+    private var helpText: String {
+        let inputs = action.requiresMIDICC ? "MIDI CC/OSC" : "MIDI/OSC/Key"
+        if isPending {
+            return action.requiresMIDICC
+                ? "Move a MIDI CC or OSC control to assign..."
+                : "Press a MIDI button, OSC control, or keyboard key to assign..."
+        }
+        if let displayString = midi.store.displayString(for: action) {
+            return "\(action.rawValue) — \(displayString). Click to assign another \(inputs)"
+        }
+        return "Click to assign \(inputs) → \(action.rawValue)"
+    }
+}
+
 // MARK: - Bottom Dock: Deck-Style Playback Control Bar
 
 struct WebBrowserPlaybackBar: View {
     @ObservedObject var tab: WebBrowserTab
+    /// The browser's own mappings; in mapping mode a click on a control picks its action.
+    let midi: MIDIViewModel
 
     private var video: WebBrowserDetectedMedia? {
         guard let media = tab.detectedMedia, media.sourceMode == .video else { return nil }
@@ -75,10 +139,10 @@ struct WebBrowserPlaybackBar: View {
             Divider().frame(height: 16).overlay(Color.white.opacity(0.12))
             // Sized before the seek bar, so the timeline narrows to its minimum before the speed
             // buttons give up their labels.
-            WebBrowserRateControl(tab: tab, isEnabled: hasVideo)
+            WebBrowserRateControl(tab: tab, midi: midi, isEnabled: hasVideo)
                 .layoutPriority(1)
             Divider().frame(height: 16).overlay(Color.white.opacity(0.12))
-            WebBrowserVolumeControl(tab: tab)
+            WebBrowserVolumeControl(tab: tab, midi: midi)
         }
         // The same 8 pt inset as the browser's top area.
         .padding(8)
@@ -95,6 +159,7 @@ struct WebBrowserPlaybackBar: View {
             ) {
                 tab.togglePlayPause()
             }
+            .webBrowserMappable(.playPause, midi: midi)
 
             WebBrowserCueButton(
                 tabID: tab.id,
@@ -105,6 +170,7 @@ struct WebBrowserPlaybackBar: View {
                 onRelease: { tab.cueRelease() },
                 onSetCueHere: { tab.setCuePointHere() }
             )
+            .webBrowserMappable(.cue, midi: midi)
 
             WebBrowserIconButton(
                 icon: "repeat",
@@ -117,22 +183,25 @@ struct WebBrowserPlaybackBar: View {
             ) {
                 tab.toggleLoop()
             }
+            .webBrowserMappable(.loopToggle, midi: midi)
 
             WebBrowserIconButton(
                 icon: "gobackward.5",
                 disabled: !isSeekable,
                 help: "Back 5s"
             ) {
-                tab.seekBy(-5)
+                tab.seekBy(-WebBrowserMIDIController.seekStep)
             }
+            .webBrowserMappable(.seekBackward, midi: midi)
 
             WebBrowserIconButton(
                 icon: "goforward.5",
                 disabled: !isSeekable,
                 help: "Forward 5s"
             ) {
-                tab.seekBy(5)
+                tab.seekBy(WebBrowserMIDIController.seekStep)
             }
+            .webBrowserMappable(.seekForward, midi: midi)
         }
     }
 }
@@ -603,7 +672,11 @@ private struct WebBrowserSeekBar: View {
 
 private struct WebBrowserRateControl: View {
     @ObservedObject var tab: WebBrowserTab
+    let midi: MIDIViewModel
     let isEnabled: Bool
+
+    /// While the fader is dragged, MIDI/OSC Rate Fader values wait (as on a Deck).
+    @State private var isDraggingFader = false
 
     @ObservedObject private var settings = AppSettings.shared
 
@@ -651,6 +724,7 @@ private struct WebBrowserRateControl: View {
                 onPress: { tab.beginSpeedNudge(slowRate) },
                 onRelease: { tab.endSpeedNudge() }
             )
+            .webBrowserMappable(.nudgeSlow, midi: midi, cornerRadius: 4)
 
             // Live speed readout (click to reset base speed, right-click for presets)
             Button {
@@ -688,6 +762,7 @@ private struct WebBrowserRateControl: View {
                 }
             }
             .help("Playback speed — click to reset to 1.00×, right-click for presets")
+            .webBrowserMappable(.playbackRateReset, midi: midi, cornerRadius: 4)
 
             // Momentary hold FAST nudge (matches Deck's AppSettings.shared.fastRate)
             WebBrowserHoldSpeedButton(
@@ -700,6 +775,7 @@ private struct WebBrowserRateControl: View {
                 onPress: { tab.beginSpeedNudge(fastRate) },
                 onRelease: { tab.endSpeedNudge() }
             )
+            .webBrowserMappable(.nudgeFast, midi: midi, cornerRadius: 4)
 
             // Precision hardware horizontal rate fader (1.00x dead-center)
             GeometryReader { geo in
@@ -713,23 +789,31 @@ private struct WebBrowserRateControl: View {
                     DragGesture(minimumDistance: 0)
                         .onChanged { drag in
                             guard isEnabled else { return }
+                            setFaderDragging(true)
                             let f = max(0, min(1, Double(drag.location.x / width)))
-                            var next: Double
-                            if abs(f - 0.5) < 0.035 {
-                                next = 1.0
-                            } else {
-                                next = WebBrowserTab.rate(forNormalizedFader: f)
-                                next = (next * 20).rounded() / 20.0
-                            }
+                            let next = WebBrowserTab.snappedRate(forNormalizedFader: f)
                             if abs(next - tab.playbackRate) >= 0.001 {
                                 tab.setPlaybackRate(next)
                             }
                         }
+                        .onEnded { _ in
+                            setFaderDragging(false)
+                        }
                 )
             }
+            // A fader removed mid-drag (e.g. the compact layout swapping in) never sees its
+            // drag end.
+            .onDisappear { setFaderDragging(false) }
             .frame(width: 74, height: 24)
             .help("Drag to adjust sustained playback speed (0.25× – 2.00×)")
+            .webBrowserMappable(.playbackRate, midi: midi, cornerRadius: 4)
         }
+    }
+
+    private func setFaderDragging(_ dragging: Bool) {
+        guard isDraggingFader != dragging else { return }
+        isDraggingFader = dragging
+        midi.setLocalEditing(.playbackRate, isEditing: dragging)
     }
 
     private func drawRateFader(context: inout GraphicsContext, size: CGSize) {
@@ -856,6 +940,16 @@ private struct WebBrowserHoldSpeedButton: View {
 
 private struct WebBrowserVolumeControl: View {
     @ObservedObject var tab: WebBrowserTab
+    let midi: MIDIViewModel
+
+    /// While the slider is dragged, MIDI/OSC Volume values wait (as on a Deck).
+    @State private var isDragging = false
+
+    private func setDragging(_ dragging: Bool) {
+        guard isDragging != dragging else { return }
+        isDragging = dragging
+        midi.setLocalEditing(.volume, isEditing: dragging)
+    }
 
     private var effectivelyMuted: Bool {
         tab.isPageMuted || tab.volume <= 0.001
@@ -877,6 +971,7 @@ private struct WebBrowserVolumeControl: View {
             ) {
                 tab.toggleMute()
             }
+            .webBrowserMappable(.muteToggle, midi: midi)
 
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
@@ -906,14 +1001,20 @@ private struct WebBrowserVolumeControl: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { drag in
+                            setDragging(true)
                             let raw = max(0, min(1, Double(drag.location.x / width)))
                             let stepped = (raw * 100).rounded() / 100.0
                             tab.setVolume(stepped)
                         }
+                        .onEnded { _ in
+                            setDragging(false)
+                        }
                 )
             }
+            .onDisappear { setDragging(false) }
             .frame(width: 60, height: 24)
             .help("Tab audio volume (\(Int((displayedVolume * 100).rounded()))%)")
+            .webBrowserMappable(.volume, midi: midi, cornerRadius: 4)
         }
     }
 }

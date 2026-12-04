@@ -472,6 +472,42 @@ enum WebBrowserVideoTrackerScript {
         return { audible, audibleIfUnmuted };
       }
 
+      // Whether the user is typing into the page, so VJDeck's keyboard mappings let the keys
+      // through. Follows focus into shadow roots and same-origin frames; a cross-origin frame
+      // cannot be inspected and counts as not typing.
+      const nonTextInputTypes = new Set([
+        'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'
+      ]);
+      function isTextEntryElement(el) {
+        if (!el || el.disabled) return false;
+        if (el.isContentEditable) return true;
+        const tag = el.tagName;
+        if (tag === 'TEXTAREA') return !el.readOnly;
+        if (tag === 'SELECT') return true;
+        if (tag === 'INPUT') {
+          return !el.readOnly && !nonTextInputTypes.has(String(el.type || 'text').toLowerCase());
+        }
+        const role = el.getAttribute ? el.getAttribute('role') : null;
+        return role === 'textbox' || role === 'searchbox' || role === 'combobox';
+      }
+      function isEditingText() {
+        if (!document.hasFocus()) return false;
+        let el = document.activeElement;
+        for (let depth = 0; el && depth < 16; depth++) {
+          if (el.shadowRoot && el.shadowRoot.activeElement) {
+            el = el.shadowRoot.activeElement;
+          } else if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+            let inner = null;
+            try { inner = el.contentDocument && el.contentDocument.activeElement; } catch (_) {}
+            if (!inner) return false;
+            el = inner;
+          } else {
+            break;
+          }
+        }
+        return isTextEntryElement(el);
+      }
+
       function report(force) {
         const picked = pickCandidate();
         let payload;
@@ -544,6 +580,7 @@ enum WebBrowserVideoTrackerScript {
         const audio = audioState();
         payload.audible = audio.audible;
         payload.audibleIfUnmuted = audio.audibleIfUnmuted;
+        payload.editingText = isEditingText();
         const sig = JSON.stringify(payload);
         if (!force && sig === lastSignature) return;
         lastSignature = sig;
@@ -726,6 +763,13 @@ enum WebBrowserVideoTrackerScript {
           report(false);
         }, true);
       });
+
+      // Focus moves report right away; activeElement settles after focusout and blur.
+      const reportFocusChange = () => setTimeout(() => report(false), 0);
+      document.addEventListener('focusin', reportFocusChange, true);
+      document.addEventListener('focusout', reportFocusChange, true);
+      window.addEventListener('focus', reportFocusChange);
+      window.addEventListener('blur', reportFocusChange);
 
       setInterval(() => report(false), 180);
       report(true);

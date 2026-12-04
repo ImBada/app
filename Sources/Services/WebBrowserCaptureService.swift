@@ -3,7 +3,6 @@ import Combine
 import CoreVideo
 import Foundation
 import IOSurface
-import Metal
 
 /// Source element type mirrored directly from Chromium's GPU texture into VJDeck.
 enum WebBrowserSourceMode: String, CaseIterable, Identifiable {
@@ -24,7 +23,7 @@ enum WebBrowserSourceMode: String, CaseIterable, Identifiable {
 
 /// Lock-protected, actor-independent store for the latest zero-copy browser frames
 /// (`IOSurface`-backed `CVPixelBuffer`) keyed per tab ID, plus a pinned primary tab
-/// for Master Output and Syphon. Display-link render threads read directly without
+/// for Master Output. Display-link render threads read directly without
 /// crossing `@MainActor`.
 final class WebBrowserSharedFrameStore: @unchecked Sendable {
     static let shared = WebBrowserSharedFrameStore()
@@ -93,24 +92,9 @@ final class WebBrowserSharedFrameStore: @unchecked Sendable {
     }
 }
 
-/// Zero-copy helpers for the `IOSurfaceRef` frames Chromium (CEF) hands over from
-/// `OnAcceleratedPaint`: Metal pixel-format mapping and `CVPixelBuffer` wrapping.
+/// Zero-copy helper for the `IOSurfaceRef` frames Chromium (CEF) hands over from
+/// `OnAcceleratedPaint`.
 enum WebBrowserIOSurfaceExtractor {
-    static func metalPixelFormat(for surfaceFormat: OSType) -> MTLPixelFormat? {
-        switch surfaceFormat {
-        case kCVPixelFormatType_32BGRA:
-            return .bgra8Unorm
-        case kCVPixelFormatType_32RGBA:
-            return .rgba8Unorm
-        case kCVPixelFormatType_64RGBAHalf:
-            return .rgba16Float
-        case kCVPixelFormatType_ARGB2101010LEPacked:
-            return .bgr10a2Unorm
-        default:
-            return nil
-        }
-    }
-
     /// Zero-copy wraps an `IOSurfaceRef` in a Metal-compatible `CVPixelBuffer`.
     static func wrapInPixelBuffer(_ surface: IOSurfaceRef) -> CVPixelBuffer? {
         let attrs: [CFString: Any] = [
@@ -152,11 +136,6 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         var hasActiveSource = false
         var isCORSBlocked = false
         var state: CaptureState = .waitingForSource
-        /// Last surface CEF delivered while a source was active; replayed when this tab
-        /// becomes the pinned Syphon output. Cleared whenever the source goes away.
-        /// It is CEF's pooled buffer, so a replay can show a newer frame (zero-copy trade-off,
-        /// see `deliverExternalIOSurface`).
-        var lastSurface: IOSurfaceRef?
 
         init(tabID: UUID) {
             self.tabID = tabID
@@ -164,7 +143,6 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
     }
 
     static let shared = WebBrowserCaptureService()
-    nonisolated static let syphonSuffix = "Browser"
 
     @Published private(set) var isAvailable = false
     /// Per-tab capture states for the browser toolbar.
@@ -173,64 +151,13 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
     @Published private(set) var tabTitles: [UUID: String] = [:]
     /// Tab IDs currently alive in the browser window.
     @Published private(set) var activeTabIDs: Set<UUID> = []
-    /// Active tab ID published to Syphon and Master Output (`Browser` source).
+    /// Active tab ID for the Master Output `Browser` source.
     @Published private(set) var primaryOutputTabID: UUID?
 
-    @Published var isSyphonEnabled: Bool = true {
-        didSet {
-            if isAvailable {
-                if isSyphonEnabled {
-                    startSyphonServer()
-                } else {
-                    stopSyphonServer()
-                }
-            }
-        }
-    }
-    @Published private(set) var syphonServerName: String = ""
-    @Published private(set) var syphonHasClients: Bool = false
     @Published var pageTitle: String = "Web Browser"
 
-    private let device: MTLDevice?
-    private let commandQueue: MTLCommandQueue?
-    private var textureCache: [IOSurfaceID: MTLTexture] = [:]
-
-    nonisolated(unsafe) private var syphonService: SyphonOutputService?
-    nonisolated private let syphonLock = NSLock()
-    private var syphonNameObserver: AnyCancellable?
-    private var syphonRestartWork: DispatchWorkItem?
-
     private var sessions: [UUID: TabCaptureSession] = [:]
-    private var syphonClientPollTimer: Timer?
     nonisolated private let frameStore = WebBrowserSharedFrameStore.shared
-
-    override init() {
-        let dev = MTLCreateSystemDefaultDevice()
-        self.device = dev
-        self.commandQueue = dev?.makeCommandQueue()
-        super.init()
-        self.syphonServerName = Self.resolvedSyphonName(baseName: AppSettings.shared.syphonBaseName)
-
-        syphonNameObserver = AppSettings.shared.$syphonBaseName
-            .removeDuplicates()
-            .dropFirst()
-            .sink { [weak self] _ in
-                self?.syphonRestartWork?.cancel()
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self, self.isAvailable, self.isSyphonEnabled else { return }
-                    self.startSyphonServer()
-                }
-                self?.syphonRestartWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
-            }
-    }
-
-    static func resolvedSyphonName(baseName: String) -> String {
-        let trimmed = baseName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanBase = (trimmed.isEmpty ? "VJDeck" : trimmed)
-            .replacingOccurrences(of: #"\s+\d+$"#, with: "", options: .regularExpression)
-        return "\(cleanBase) \(syphonSuffix)"
-    }
 
     func state(for tabID: UUID) -> CaptureState {
         tabStates[tabID] ?? (isAvailable ? .waitingForSource : .idle)
@@ -307,22 +234,14 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
             setTabState(.waitingForSource, for: session)
             tabStates[id] = .waitingForSource
         }
-        if isSyphonEnabled {
-            startSyphonServer()
-        }
-        startSyphonClientPolling()
     }
 
     func deactivate() {
-        stopSyphonClientPolling()
-        // Drops every retained CEF surface (`lastSurface`) along with the sessions.
         sessions.removeAll()
-        textureCache.removeAll()
         tabStates.removeAll()
         tabTitles.removeAll()
         activeTabIDs.removeAll()
         primaryOutputTabID = nil
-        stopSyphonServer()
         frameStore.clearAll()
         isAvailable = false
     }
@@ -361,14 +280,6 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
             pageTitle = title
         } else {
             pageTitle = "Web Browser"
-        }
-        // Publish latest surface of newly pinned primary tab to Syphon right away.
-        if isAvailable,
-           let tabID,
-           let session = sessions[tabID],
-           session.hasActiveSource,
-           let surface = session.lastSurface {
-            processSurface(surface, for: session)
         }
     }
 
@@ -416,33 +327,7 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
     }
 
     private func clearFrame(for session: TabCaptureSession) {
-        session.lastSurface = nil
         frameStore.store(nil, for: session.tabID)
-    }
-
-    // MARK: - Syphon Client Polling
-
-    private func startSyphonClientPolling() {
-        stopSyphonClientPolling()
-        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.refreshSyphonClientState()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        syphonClientPollTimer = timer
-    }
-
-    private func stopSyphonClientPolling() {
-        syphonClientPollTimer?.invalidate()
-        syphonClientPollTimer = nil
-    }
-
-    private func refreshSyphonClientState() {
-        let clients = syphonLock.withLock { syphonService?.hasClients ?? false }
-        if syphonHasClients != clients {
-            syphonHasClients = clients
-        }
     }
 
     // MARK: - Zero-Copy GPU Publishing
@@ -451,16 +336,11 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
     ///
     /// Intentional trade-off: CEF documents this surface as pooled and valid only during the
     /// callback (clients should copy it into a texture they own). It is published as-is instead,
-    /// and Decks, Master Output and Syphon read it later, to avoid a GPU copy per frame. If
+    /// and Decks and Master Output read it later, to avoid a GPU copy per frame. If
     /// Chromium reuses the buffer while it is still being read, an output frame can tear or
     /// briefly show another frame's pixels.
     func deliverExternalIOSurface(_ surface: IOSurfaceRef, for tabID: UUID) {
         guard isAvailable, let session = sessions[tabID], session.hasActiveSource else { return }
-        session.lastSurface = surface
-        processSurface(surface, for: session)
-    }
-
-    private func processSurface(_ surface: IOSurfaceRef, for session: TabCaptureSession) {
         let width = IOSurfaceGetWidth(surface)
         let height = IOSurfaceGetHeight(surface)
         guard width > 0, height > 0 else { return }
@@ -468,16 +348,6 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         // Publish zero-copy CVPixelBuffer into this tab's slot (Decks + Preview + Master Output)
         if let pixelBuffer = WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(surface) {
             frameStore.store(pixelBuffer, for: session.tabID)
-        }
-
-        // Publish zero-copy MTLTexture to Syphon if this tab is the pinned primary output tab
-        if primaryOutputTabID == session.tabID,
-           isSyphonEnabled,
-           let syphon = syphonLock.withLock({ syphonService }),
-           let texture = metalTexture(for: surface),
-           let commandBuffer = commandQueue?.makeCommandBuffer() {
-            syphon.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
-            commandBuffer.commit()
         }
 
         setTabState(.live(width: width, height: height), for: session)
@@ -488,71 +358,5 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
             session.state = next
             tabStates[session.tabID] = next
         }
-    }
-
-    private func metalTexture(for surface: IOSurfaceRef) -> MTLTexture? {
-        guard let device else { return nil }
-        let width = IOSurfaceGetWidth(surface)
-        let height = IOSurfaceGetHeight(surface)
-        let surfaceFormat = IOSurfaceGetPixelFormat(surface)
-        guard let pixelFormat = WebBrowserIOSurfaceExtractor.metalPixelFormat(for: surfaceFormat) else {
-            return nil
-        }
-
-        let surfaceID = IOSurfaceGetID(surface)
-        if surfaceID != 0,
-           let cached = textureCache[surfaceID],
-           cached.width == width,
-           cached.height == height,
-           cached.pixelFormat == pixelFormat {
-            return cached
-        }
-
-        let desc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: pixelFormat,
-            width: width,
-            height: height,
-            mipmapped: false
-        )
-        desc.usage = [.shaderRead]
-        guard let texture = device.makeTexture(descriptor: desc, iosurface: surface, plane: 0) else {
-            return nil
-        }
-
-        if surfaceID != 0 {
-            if textureCache.count >= 4 {
-                textureCache.removeAll()
-            }
-            textureCache[surfaceID] = texture
-        }
-        return texture
-    }
-
-    // MARK: - Syphon Management
-
-    private func startSyphonServer() {
-        guard let device else { return }
-        let name = Self.resolvedSyphonName(baseName: AppSettings.shared.syphonBaseName)
-        syphonServerName = name
-
-        syphonLock.lock()
-        let old = syphonService
-        let service = SyphonOutputService(device: device)
-        service.start(name: name)
-        syphonService = service
-        syphonLock.unlock()
-
-        old?.stop()
-    }
-
-    private func stopSyphonServer() {
-        syphonLock.lock()
-        let old = syphonService
-        syphonService = nil
-        syphonLock.unlock()
-
-        old?.stop()
-        textureCache.removeAll()
-        syphonHasClients = false
     }
 }

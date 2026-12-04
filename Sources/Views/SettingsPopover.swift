@@ -678,10 +678,14 @@ struct SettingsView: View {
 
     private var mappingSection: some View {
         let isPlaylist = selectedDeck == 0
-        let isMaster = selectedDeck == 5
-        let deckStore = isMaster
-            ? MIDIMappingStore.master
-            : (isPlaylist ? .playlist : .forDeck(selectedDeck))
+        let isMaster = selectedDeck == MIDIMappingStore.masterDeck
+        let isBrowser = selectedDeck == MIDIMappingStore.browserDeck
+        let deckStore: MIDIMappingStore = isMaster
+            ? .master
+            : isBrowser ? .browser : (isPlaylist ? .playlist : .forDeck(selectedDeck))
+        let category: MIDIAction.Category = isMaster
+            ? .master
+            : isBrowser ? .browser : (isPlaylist ? .playlist : .transport)
 
         return VStack(alignment: .leading, spacing: 18) {
             settingsCard("OSC Input") {
@@ -689,13 +693,23 @@ struct SettingsView: View {
             }
 
             settingsCard("Target") {
-                Picker("", selection: $selectedDeck) {
-                    ForEach(1...4, id: \.self) { Text("Deck \($0)").tag($0) }
-                    Text("Playlist").tag(0)
-                    Text("Master").tag(5)
+                // A menu rather than a segmented control: seven targets no
+                // longer fit the Settings window's minimum width.
+                HStack(spacing: 16) {
+                    settingsRowText("Mapping Target", caption: "Deck or surface the assignments below control")
+                    Spacer()
+                    Picker("Mapping Target", selection: $selectedDeck) {
+                        ForEach(1...4, id: \.self) { Text("Deck \($0)").tag($0) }
+                        Divider()
+                        Text("Playlist").tag(0)
+                        Text("Master").tag(MIDIMappingStore.masterDeck)
+                        Text("Browser").tag(MIDIMappingStore.browserDeck)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 220)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
+                .frame(minHeight: 36)
 
                 Divider()
 
@@ -706,7 +720,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     MIDIMappingListView(
                         deckStore: deckStore,
-                        category: isMaster ? .master : (isPlaylist ? .playlist : .transport)
+                        category: category
                     )
                 }
                 settingsCaption(

@@ -105,7 +105,9 @@ final class WebBrowserBookmarkStore: ObservableObject {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.storageKey) {
             let loaded = Self.decodeLeniently(data)
-            if loaded.hadFailures {
+            // The unreadable list stays stored as is (a newer build may read it), so back it up
+            // only once rather than on every launch.
+            if loaded.hadFailures, !Self.hasUnreadableBackup(of: data, in: defaults) {
                 let backupKey = Self.unreadableBackupKeyPrefix + String(Int(Date().timeIntervalSince1970))
                 defaults.set(data, forKey: backupKey)
                 print("[Web Browser] Some bookmarks could not be read; original data kept in \(backupKey)")
@@ -116,6 +118,12 @@ final class WebBrowserBookmarkStore: ObservableObject {
             bookmarks = Self.defaultSites.map { WebBrowserBookmark(title: $0.title, urlString: $0.urlString) }
         }
         rebuildMatchIndex()
+    }
+
+    private static func hasUnreadableBackup(of data: Data, in defaults: UserDefaults) -> Bool {
+        defaults.dictionaryRepresentation().contains { key, value in
+            key.hasPrefix(unreadableBackupKeyPrefix) && (value as? Data) == data
+        }
     }
 
     /// Decodes each bookmark on its own so one bad entry does not discard the rest. `bookmarks`

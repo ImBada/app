@@ -68,6 +68,13 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         }
     }
 
+    /// The fader's rate as set by a drag or a MIDI fader: it snaps to `1.00×` around the center
+    /// detent and moves in 0.05 steps elsewhere.
+    static func snappedRate(forNormalizedFader position: Double) -> Double {
+        if abs(position - 0.5) < 0.035 { return defaultPlaybackRate }
+        return (rate(forNormalizedFader: position) * 20).rounded() / 20
+    }
+
     static func normalizedFader(forRate rate: Double) -> Double {
         let r = max(minPlaybackRate, min(maxPlaybackRate, rate))
         if r <= defaultPlaybackRate {
@@ -121,6 +128,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     /// Sound would play if the tab's mute were lifted (tracker report), so unmuting can show the
     /// speaker before the page's next report.
     var isAudibleIfUnmuted = false
+    /// A text field in the page has focus (tracker report): keyboard mappings let keys through.
+    var isEditingText = false
     private var lastSeekTargetTime: Double?
     private var lastSeekUptimeNs: UInt64 = 0
     private var lastRateEditUptimeNs: UInt64 = 0
