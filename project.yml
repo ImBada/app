@@ -341,6 +341,10 @@ targets:
       - path: Sources/Services/WebVideoDownloadService.swift
       - path: Sources/Services/WebBrowserCaptureService.swift
       - path: Sources/ViewModels/WebBrowserViewModel.swift
+      - path: Sources/ViewModels/WebBrowserViewModel+Bookmarks.swift
+      - path: Sources/ViewModels/WebBrowserTab.swift
+      - path: Sources/ViewModels/WebBrowserURLResolver.swift
+      - path: Sources/ViewModels/WebBrowserVideoTrackerScript.swift
       - path: Sources/ViewModels/WebBrowserCommand.swift
       - path: Sources/Models/WebBrowserBookmark.swift
       - path: Sources/Services/WebBrowserFaviconStore.swift

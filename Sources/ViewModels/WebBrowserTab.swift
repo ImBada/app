@@ -1,0 +1,403 @@
+import Combine
+import Foundation
+
+struct WebBrowserDetectedMedia: Equatable {
+    let sourceMode: WebBrowserSourceMode
+    let sourceWidth: Int
+    let sourceHeight: Int
+    let isPlaying: Bool
+    let isMuted: Bool
+    let volume: Double
+    let isLooping: Bool
+    let playbackRate: Double
+    let currentTime: Double
+    let duration: Double
+    let isLiveStream: Bool
+    let isAdPlaying: Bool
+    let sourceCount: Int
+    let activeIndex: Int
+    let isCORSBlocked: Bool
+
+    var resolutionLabel: String? {
+        guard sourceWidth > 0, sourceHeight > 0 else { return nil }
+        return "\(sourceWidth)×\(sourceHeight)"
+    }
+
+    var isSeekable: Bool {
+        sourceMode == .video && !isLiveStream && duration > 0
+    }
+
+    func withCurrentTime(_ newTime: Double) -> WebBrowserDetectedMedia {
+        WebBrowserDetectedMedia(
+            sourceMode: sourceMode,
+            sourceWidth: sourceWidth,
+            sourceHeight: sourceHeight,
+            isPlaying: isPlaying,
+            isMuted: isMuted,
+            volume: volume,
+            isLooping: isLooping,
+            playbackRate: playbackRate,
+            currentTime: newTime,
+            duration: duration,
+            isLiveStream: isLiveStream,
+            isAdPlaying: isAdPlaying,
+            sourceCount: sourceCount,
+            activeIndex: activeIndex,
+            isCORSBlocked: isCORSBlocked
+        )
+    }
+}
+
+/// Represents a single browser tab with its own navigation history, media state,
+/// Deck-style playback controls, source mode (`Video` / `Canvas`), mute override,
+/// and live Chromium (CEF) page controller.
+@MainActor
+final class WebBrowserTab: Identifiable, ObservableObject {
+    static let minPlaybackRate: Double = 0.25
+    static let maxPlaybackRate: Double = 2.0
+    static let defaultPlaybackRate: Double = 1.0
+
+    /// Piecewise-linear mapping that places `1.00×` dead-center (`0.5`) on the fader:
+    /// `[0.0, 0.5] -> [0.25×, 1.00×]`, `[0.5, 1.0] -> [1.00×, 2.00×]`.
+    static func rate(forNormalizedFader position: Double) -> Double {
+        let p = max(0, min(1, position))
+        if p <= 0.5 {
+            return minPlaybackRate + (p / 0.5) * (defaultPlaybackRate - minPlaybackRate)
+        } else {
+            return defaultPlaybackRate + ((p - 0.5) / 0.5) * (maxPlaybackRate - defaultPlaybackRate)
+        }
+    }
+
+    static func normalizedFader(forRate rate: Double) -> Double {
+        let r = max(minPlaybackRate, min(maxPlaybackRate, rate))
+        if r <= defaultPlaybackRate {
+            return 0.5 * (r - minPlaybackRate) / (defaultPlaybackRate - minPlaybackRate)
+        } else {
+            return 0.5 + 0.5 * (r - defaultPlaybackRate) / (maxPlaybackRate - defaultPlaybackRate)
+        }
+    }
+
+    let id: UUID
+    @Published var urlText: String
+    @Published var currentURL: URL?
+    @Published var title: String
+    @Published var canGoBack = false
+    @Published var canGoForward = false
+    @Published var isLoading = false
+    @Published var estimatedProgress: Double = 0
+    @Published var navigationError: String?
+    @Published var detectedMedia: WebBrowserDetectedMedia?
+    @Published var isPageMuted = false
+    @Published var volume: Double = 1.0
+    @Published var isLooping = true
+    @Published var playbackRate: Double = 1.0
+    @Published private(set) var activeNudgeRate: Double?
+    @Published var cuePointSeconds: Double = 0
+    @Published var isCueHeld = false
+    @Published var sourceMode: WebBrowserSourceMode = .video
+
+    private var isCuePreviewing = false
+    private var lastNonZeroVolume: Double = 1.0
+    private var lastSeekTargetTime: Double?
+    private var lastSeekUptimeNs: UInt64 = 0
+    private var lastRateEditUptimeNs: UInt64 = 0
+    private var lastVolumeEditUptimeNs: UInt64 = 0
+    private var lastCaptureGeometry: (width: Int, height: Int, hasSource: Bool, corsBlocked: Bool)?
+
+    private static let localEditGraceNs: UInt64 = 350_000_000
+
+    weak var pageController: (any WebBrowserPageController)?
+
+    var hasVideo: Bool {
+        detectedMedia?.sourceMode == .video
+    }
+
+    /// The live rate currently applied to the video (temporary hold nudge if active, otherwise sustained fader rate).
+    var effectivePlaybackRate: Double {
+        activeNudgeRate ?? playbackRate
+    }
+
+    var isSpeedNudging: Bool {
+        activeNudgeRate != nil
+    }
+
+    init(
+        id: UUID = UUID(),
+        initialURLString: String = WebBrowserURLResolver.defaultHomeURL.absoluteString,
+        title: String = "New Tab"
+    ) {
+        self.id = id
+        self.urlText = initialURLString
+        self.title = title
+    }
+
+    func shouldNotifyCaptureService(width: Int, height: Int, hasSource: Bool, corsBlocked: Bool) -> Bool {
+        let next = (width: width, height: height, hasSource: hasSource, corsBlocked: corsBlocked)
+        if let prev = lastCaptureGeometry,
+           prev.width == next.width,
+           prev.height == next.height,
+           prev.hasSource == next.hasSource,
+           prev.corsBlocked == next.corsBlocked {
+            return false
+        }
+        lastCaptureGeometry = next
+        return true
+    }
+
+    func resetCaptureGeometryCache() {
+        lastCaptureGeometry = nil
+    }
+
+    func load(url: URL) {
+        navigationError = nil
+        urlText = url.absoluteString
+        pageController?.loadURLString(url.absoluteString)
+    }
+
+    func goBack() { pageController?.goBack() }
+    func goForward() { pageController?.goForward() }
+
+    func reloadOrStop() {
+        guard let pageController else { return }
+        if isLoading {
+            pageController.stopLoading()
+        } else if currentURL != nil {
+            navigationError = nil
+            pageController.reload()
+        } else if let url = WebBrowserURLResolver.resolve(urlText) {
+            load(url: url)
+        }
+    }
+
+    func togglePlayPause() {
+        if isCueHeld {
+            isCueHeld = false
+            if isCuePreviewing {
+                // CUE + Play during a held preview commits playback: releasing CUE no longer snaps
+                // back (standard DJ deck behavior).
+                isCuePreviewing = false
+                return
+            }
+            // CUE was pressed while playing (now paused at the cue point): Play resumes playback.
+        }
+        pageController?.evaluateJavaScript("window.__vjdeckTogglePlayPause && window.__vjdeckTogglePlayPause();")
+    }
+
+    func seek(to seconds: Double) {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        let clamped = max(0, min(media.duration, seconds))
+        lastSeekTargetTime = clamped
+        lastSeekUptimeNs = DispatchTime.now().uptimeNanoseconds
+        detectedMedia = media.withCurrentTime(clamped)
+        pageController?.evaluateJavaScript("window.__vjdeckSeek && window.__vjdeckSeek(\(clamped));")
+    }
+
+    func seek(toNormalized normalized: Double) {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        let clamped = max(0, min(1, normalized))
+        seek(to: clamped * media.duration)
+    }
+
+    func seekBy(_ deltaSeconds: Double) {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        let target = max(0, min(media.duration, media.currentTime + deltaSeconds))
+        seek(to: target)
+    }
+
+    func toggleLoop() {
+        setLoop(!isLooping)
+    }
+
+    func setLoop(_ enabled: Bool) {
+        isLooping = enabled
+        let jsBool = enabled ? "true" : "false"
+        pageController?.evaluateJavaScript("window.__vjdeckSetLoop && window.__vjdeckSetLoop(\(jsBool));")
+    }
+
+    func applyLoopOverrideIfNeeded() {
+        let jsBool = isLooping ? "true" : "false"
+        pageController?.evaluateJavaScript("window.__vjdeckSetLoop && window.__vjdeckSetLoop(\(jsBool));")
+    }
+
+    func setMuted(_ muted: Bool) {
+        isPageMuted = muted
+        pageController?.setAudioMuted(muted)
+        let jsBool = muted ? "true" : "false"
+        pageController?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(\(jsBool));")
+    }
+
+    /// Toggles mute intelligently: if unmuting from 0% volume, restores the last non-zero volume.
+    func toggleMute() {
+        if isPageMuted || volume <= 0.001 {
+            if volume <= 0.001 {
+                let restored = max(0.05, min(1.0, lastNonZeroVolume))
+                setVolume(restored)
+            } else {
+                setMuted(false)
+            }
+        } else {
+            setMuted(true)
+        }
+    }
+
+    func setVolume(_ value: Double) {
+        let clamped = max(0, min(1, value))
+        if clamped > 0.01 {
+            lastNonZeroVolume = clamped
+        }
+        let willUnmute = clamped > 0.001 && isPageMuted
+        guard abs(clamped - volume) >= 0.004 || willUnmute else { return }
+        volume = clamped
+        if willUnmute {
+            isPageMuted = false
+            pageController?.setAudioMuted(false)
+        }
+        lastVolumeEditUptimeNs = DispatchTime.now().uptimeNanoseconds
+        pageController?.evaluateJavaScript("window.__vjdeckSetVolume && window.__vjdeckSetVolume(\(clamped));")
+    }
+
+    func applyMuteOverrideIfNeeded() {
+        pageController?.setAudioMuted(isPageMuted)
+        guard isPageMuted else { return }
+        pageController?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(true);")
+    }
+
+    func applySourceMode() {
+        let modeStr = sourceMode.rawValue
+        pageController?.evaluateJavaScript("window.__vjdeckSetSourceMode && window.__vjdeckSetSourceMode('\(modeStr)');")
+    }
+
+    func setPlaybackRate(_ rate: Double) {
+        let clamped = max(Self.minPlaybackRate, min(Self.maxPlaybackRate, rate))
+        guard abs(clamped - playbackRate) >= 0.001 else { return }
+        playbackRate = clamped
+        lastRateEditUptimeNs = DispatchTime.now().uptimeNanoseconds
+        guard activeNudgeRate == nil else { return }
+        applyPlaybackRateToWebView(clamped)
+    }
+
+    func resetPlaybackRate() {
+        setPlaybackRate(Self.defaultPlaybackRate)
+    }
+
+    /// Temporarily overrides `<video>.playbackRate` while a fixed-speed Slow/Fast
+    /// button is held down, matching VJDeck's Deck nudge behavior.
+    func beginSpeedNudge(_ rate: Double) {
+        let clamped = max(Self.minPlaybackRate, min(Self.maxPlaybackRate, rate))
+        activeNudgeRate = clamped
+        applyPlaybackRateToWebView(clamped)
+    }
+
+    /// Releases the momentary speed nudge and immediately restores the sustained `playbackRate`.
+    func endSpeedNudge() {
+        guard activeNudgeRate != nil else { return }
+        activeNudgeRate = nil
+        lastRateEditUptimeNs = DispatchTime.now().uptimeNanoseconds
+        applyPlaybackRateToWebView(playbackRate)
+    }
+
+    func clearActiveSpeedNudge() {
+        activeNudgeRate = nil
+    }
+
+    func resetCueState() {
+        cuePointSeconds = 0
+        isCueHeld = false
+        isCuePreviewing = false
+        lastSeekTargetTime = nil
+        lastSeekUptimeNs = 0
+    }
+
+    func shouldAcceptTelemetryRate(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
+        guard !isSpeedNudging else { return false }
+        return nowNs < lastRateEditUptimeNs || (nowNs - lastRateEditUptimeNs) >= Self.localEditGraceNs
+    }
+
+    func shouldAcceptTelemetryVolume(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
+        nowNs < lastVolumeEditUptimeNs || (nowNs - lastVolumeEditUptimeNs) >= Self.localEditGraceNs
+    }
+
+    func resolvedTelemetryCurrentTime(_ reportedTime: Double, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Double {
+        guard let target = lastSeekTargetTime else { return reportedTime }
+        if nowNs >= lastSeekUptimeNs && (nowNs - lastSeekUptimeNs) < Self.localEditGraceNs {
+            if abs(reportedTime - target) <= 1.2 {
+                lastSeekTargetTime = nil
+                return reportedTime
+            }
+            return target
+        }
+        lastSeekTargetTime = nil
+        return reportedTime
+    }
+
+    func syncVolumeFromTelemetry(_ reportedVolume: Double) {
+        let clamped = max(0, min(1, reportedVolume))
+        if clamped > 0.01 {
+            lastNonZeroVolume = clamped
+        }
+        if abs(volume - clamped) > 0.01 {
+            volume = clamped
+        }
+    }
+
+    private func applyPlaybackRateToWebView(_ rate: Double) {
+        pageController?.evaluateJavaScript("window.__vjdeckSetPlaybackRate && window.__vjdeckSetPlaybackRate(\(rate));")
+    }
+
+    func setCuePointHere() {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        cuePointSeconds = max(0, min(media.duration, media.currentTime))
+    }
+
+    func setCuePoint(atNormalized normalized: Double) {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        let clamped = max(0, min(1, normalized))
+        cuePointSeconds = clamped * media.duration
+    }
+
+    /// DJ-style CUE press:
+    /// - While playing: jumps back to `cuePointSeconds` and pauses.
+    /// - While paused: updates cue point if moved away, then plays while held.
+    func cuePress() {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        isCueHeld = true
+        let clampedCue = max(0, min(media.duration, cuePointSeconds))
+        if media.isPlaying {
+            isCuePreviewing = false
+            cuePointSeconds = clampedCue
+            pageController?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(clampedCue));")
+        } else {
+            // If paused at a different position, save it as the new cue point (DJ CDJ behavior).
+            if abs(media.currentTime - clampedCue) > 0.15 {
+                cuePointSeconds = max(0, min(media.duration, media.currentTime))
+            }
+            isCuePreviewing = true
+            let cue = cuePointSeconds
+            pageController?.evaluateJavaScript("window.__vjdeckCuePreview && window.__vjdeckCuePreview(\(cue));")
+        }
+    }
+
+    func cueRelease() {
+        guard isCueHeld else { return }
+        isCueHeld = false
+        if isCuePreviewing {
+            isCuePreviewing = false
+            let cue = cuePointSeconds
+            pageController?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(cue));")
+        }
+    }
+
+    func cycleDetectedSource() {
+        pageController?.evaluateJavaScript("window.__vjdeckSelectNextSource && window.__vjdeckSelectNextSource();")
+    }
+
+    func pauseAllMedia() {
+        activeNudgeRate = nil
+        pageController?.evaluateJavaScript("window.__vjdeckPauseAll && window.__vjdeckPauseAll();")
+    }
+
+    func requestMirrorRefresh() {
+        applySourceMode()
+        pageController?.evaluateJavaScript("window.__vjdeckForceReport && window.__vjdeckForceReport();")
+    }
+}

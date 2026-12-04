@@ -51,6 +51,12 @@ struct WebBrowserBookmark: Identifiable, Codable, Equatable, Hashable {
     }
 }
 
+/// A page that can be bookmarked, with a readable name.
+struct WebBrowserBookmarkablePage: Equatable {
+    let title: String
+    let url: URL
+}
+
 /// Persistent, user-ordered Web Browser bookmarks. Starts with a few video/visual sites so
 /// the list is useful on first run; the user can edit or remove them like any bookmark.
 @MainActor
