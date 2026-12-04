@@ -317,12 +317,18 @@ public:
             if (browser->GetHost()) browser->GetHost()->CloseBrowser(true);
             return;
         }
+        // A force close can run OnBeforeClose synchronously, which takes `mutex_`: close a replaced
+        // mirror only after releasing the lock (it deadlocked the main thread when held).
+        CefRefPtr<CefBrowser> replaced;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (browser_ && browser_.get() != browser.get() && browser_->GetHost()) {
-                browser_->GetHost()->CloseBrowser(true);
+            if (browser_ && browser_.get() != browser.get()) {
+                replaced = browser_;
             }
             browser_ = browser;
+        }
+        if (replaced && replaced->GetHost()) {
+            replaced->GetHost()->CloseBrowser(true);
         }
         if (browser && browser->GetHost()) {
             browser->GetHost()->WasResized();
@@ -903,6 +909,13 @@ public:
     CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
     CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
 
+    /// CefBrowserHost::CreateBrowser only posts the creation, and CEF keeps the parent NSView as a
+    /// raw pointer. Holding it here (CEF holds this client until creation runs) keeps a tab closed in
+    /// that gap from freeing the view CEF is about to add the browser to. Main thread only.
+    void HoldParentUntilCreated(NSView *parentView) {
+        creation_parent_ = parentView;
+    }
+
     CefRefPtr<CefBrowser> GetBrowser() {
         std::lock_guard<std::mutex> lock(mutex_);
         return browser_;
@@ -945,18 +958,31 @@ public:
             b = browser_;
             browser_ = nullptr;
         }
-        if (b && b->GetHost()) {
-            b->GetHost()->CloseBrowser(true);
+        if (b) {
+            CloseWindowedBrowser(b);
         }
     }
 
     // CefLifeSpanHandler
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         g_liveBrowserCount.fetch_add(1);
+        NSView *parentView = creation_parent_;
+        creation_parent_ = nil;
         if (is_closing_.load()) {
             // The tab was closed while Chromium was still creating this browser, so CloseAll() had
-            // nothing to close yet. OnBeforeClose still balances the live count.
-            if (browser->GetHost()) browser->GetHost()->CloseBrowser(true);
+            // nothing to close yet. OnBeforeClose still balances the live count. CEF is mid-creation
+            // here and keeps using the browser after this returns, while tearing down its view
+            // destroys it synchronously, so close from a later task. The task also carries the last
+            // reference to the parent view: freeing it here would tear the browser view down now.
+            std::function<void()> closeLater = [browser, parentView]() {
+                CloseWindowedBrowser(browser);
+                (void)parentView;
+            };
+            if (!CefPostTask(TID_UI, new VJDeckClosureTask(closeLater))) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    closeLater();
+                });
+            }
             return;
         }
         {
@@ -992,6 +1018,18 @@ public:
                 sub.frame = container.bounds;
             }
         });
+    }
+
+    /// This browser is windowed: CEF hosts it in its own NSView inside the tab's container. Returning
+    /// false (the default) makes CEF send -performClose: to that view's NSWindow, which is the whole
+    /// Web Browser window. When the page has no beforeunload/unload handlers (the tracker script adds
+    /// one, so this means a page it has not reached yet: a tab still loading, an error page) CEF
+    /// calls DoClose synchronously inside CloseBrowser(), while the tab is still in the window, and
+    /// the window closed with the tab. A page calling window.close() reaches here too. Returning true
+    /// keeps the window open; tearing down the browser's NSView (CloseWindowedBrowser) is what
+    /// completes the close.
+    bool DoClose(CefRefPtr<CefBrowser> browser) override {
+        return true;
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
@@ -1244,6 +1282,22 @@ public:
     }
 
 private:
+    /// Closes a windowed tab browser. On macOS the browser's lifetime is tied to its CEF host NSView
+    /// (the view CEF adds to the tab's container; only that superview owns it): removing the view
+    /// deallocates it, and its dealloc calls WindowDestroyed, which force-closes the browser without
+    /// consulting DoClose (runs unload handlers if the page has any, then OnBeforeClose). Calling
+    /// CloseBrowser() afterwards would dispatch those handlers a second time, and before the removal
+    /// it would only reach DoClose, which never destroys this browser. Runs on the main (CEF UI)
+    /// thread, never from inside a CEF callback for the same browser.
+    static void CloseWindowedBrowser(CefRefPtr<CefBrowser> browser) {
+        CefRefPtr<CefBrowserHost> host = browser->GetHost();
+        if (!host) return;
+        @autoreleasepool {
+            NSView *browserView = (__bridge NSView *)host->GetWindowHandle();
+            [browserView removeFromSuperview];
+        }
+    }
+
     // Entries are never evicted: an element already reloaded in CORS mode depends on its URL staying
     // proxied for every later Range request. Past the cap new upgrades are simply not offered.
     static constexpr size_t kMaxCORSMediaURLs = 256;
@@ -1310,6 +1364,7 @@ private:
     __weak id<VJDeckCEFTabDelegate> delegate_;
     CefRefPtr<VJDeckMirrorClient> mirror_client_;
     __weak NSView *container_view_;
+    NSView *creation_parent_ = nil; // main thread only; see HoldParentUntilCreated
     std::mutex mutex_;
     CefRefPtr<CefBrowser> browser_;
     bool pending_muted_ = false;
@@ -1571,7 +1626,10 @@ static NSView *VJDeckFindWebContentView(NSView *root) {
     windowInfo.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
 
     CefBrowserSettings browserSettings;
-    CefBrowserHost::CreateBrowser(windowInfo, _tabClient.get(), _pendingURL, browserSettings, nullptr, nullptr);
+    _tabClient->HoldParentUntilCreated(_containerView);
+    if (!CefBrowserHost::CreateBrowser(windowInfo, _tabClient.get(), _pendingURL, browserSettings, nullptr, nullptr)) {
+        _tabClient->HoldParentUntilCreated(nil);
+    }
 }
 
 - (void)dealloc {
