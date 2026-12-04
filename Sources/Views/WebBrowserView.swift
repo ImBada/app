@@ -16,17 +16,14 @@ struct WebBrowserView: View {
     @State var popoverFocusReturn = PopoverFocusReturn()
     @State private var isHoveringAddressBar = false
 
-    /// The top area's spacing: the tab strip's side inset, and the gap above the address bar,
-    /// between it and the tabs, and below the tabs.
+    /// The top area's spacing: the side inset of the tab strip and routing row, and the gap above
+    /// the address bar and below each row.
     private static let chromeInset: CGFloat = 8
     /// Room for the traffic lights (with the unified compact toolbar they end at x = 72).
     private static let trafficLightsInset: CGFloat = 72 + chromeInset
     /// Toolbar row height in full screen, where the titlebar is hidden.
     private static let fullScreenToolbarHeight: CGFloat = 40
     private static let tabHeight: CGFloat = 24
-    private static let tabSpacing: CGFloat = 4
-    private static let minTabWidth: CGFloat = 110
-    private static let maxTabWidth: CGFloat = 200
     /// The narrowest window that still fits the playback bar with its speed buttons in their compact form.
     static let minimumSize = CGSize(width: 700, height: 440)
 
@@ -61,8 +58,6 @@ struct WebBrowserView: View {
     private func browserLayout(titlebarHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
             browserChrome(titlebarHeight: titlebarHeight)
-            Divider().overlay(Color.white.opacity(0.08))
-            captureRoutingBar
             Divider().overlay(Color.white.opacity(0.10))
 
             HStack(spacing: 0) {
@@ -113,7 +108,7 @@ struct WebBrowserView: View {
         .background(Color(red: 0.075, green: 0.075, blue: 0.09))
     }
 
-    // MARK: - Rows 1–2: Toolbar and Tab Strip
+    // MARK: - Rows 1–3: Toolbar, Tab Strip and Routing Row
 
     private func browserChrome(titlebarHeight: CGFloat) -> some View {
         let hasTitlebar = titlebarHeight > 0
@@ -123,6 +118,7 @@ struct WebBrowserView: View {
                 leadingInset: hasTitlebar ? Self.trafficLightsInset : Self.chromeInset
             )
             tabBar
+            captureRoutingBar
         }
         .background(WebBrowserChromePalette.background)
         .overlay(alignment: .bottom) {
@@ -315,76 +311,40 @@ struct WebBrowserView: View {
     // MARK: - Tab Strip
 
     private var tabBar: some View {
-        GeometryReader { geo in
-            let tabWidth = Self.tabWidth(available: geo.size.width - 2 * Self.chromeInset, count: viewModel.tabs.count)
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Self.tabSpacing) {
-                        ForEach(viewModel.tabs) { tab in
-                            WebBrowserTabItemView(
-                                tab: tab,
-                                isSelected: tab.id == viewModel.selectedTabID,
-                                width: tabWidth,
-                                height: Self.tabHeight,
-                                routedDecks: viewModel.deckNumbers(for: tab.id),
-                                canClose: viewModel.tabs.count > 1,
-                                onSelect: { viewModel.selectTab(tab.id) },
-                                onClose: { _ = viewModel.closeTab(tab.id) },
-                                onDuplicate: { _ = viewModel.duplicateTab(tab.id) },
-                                onReload: { tab.reloadOrStop() },
-                                onCloseOthers: { viewModel.closeOtherTabs(keeping: tab.id) }
-                            )
-                            .id(tab.id)
-                        }
-                    }
-                    .padding(.horizontal, Self.chromeInset)
-                    .frame(minWidth: geo.size.width, maxHeight: .infinity, alignment: .leading)
-                    // Inside the scroll content so empty strip space still drags the window.
-                    .background(WebBrowserTitlebarDragArea())
-                }
-                .onChange(of: viewModel.selectedTabID) { _, newID in
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        proxy.scrollTo(newID, anchor: .center)
-                    }
-                }
-            }
-        }
-        .frame(height: Self.tabHeight)
-        .padding(.bottom, Self.chromeInset)
+        WebBrowserTabStrip(viewModel: viewModel, inset: Self.chromeInset, tabHeight: Self.tabHeight)
+            .padding(.bottom, Self.chromeInset)
     }
 
-    /// Tabs share the strip like Chrome's, between a minimum (then the strip scrolls) and a maximum.
-    private static func tabWidth(available: CGFloat, count: Int) -> CGFloat {
-        let count = max(count, 1)
-        let fitted = (available - tabSpacing * CGFloat(count - 1)) / CGFloat(count)
-        return min(maxTabWidth, max(minTabWidth, fitted.rounded(.down)))
-    }
+    // MARK: - Routing Row: Deck Routing, Source Mode & Input Mapping
 
-    // MARK: - Row 3: Deck Routing, GPU Source Mode & Input Mapping
-
+    /// The selected tab's Deck routing and capture controls, on the top area's background below
+    /// the tabs, aligned with the tab strip and the toolbar's trailing buttons.
     private var captureRoutingBar: some View {
         HStack(spacing: 8) {
-            // Per-tab pinned Deck Routing Pills (leading)
-            HStack(spacing: 4) {
-                Text("DECK")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.4))
+            // The Decks this tab feeds (leading)
+            HStack(spacing: 6) {
+                Text("Deck")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(0.5))
+                    .padding(.leading, 4)
 
                 if viewModel.availableDeckNumbers.isEmpty {
                     Text("None")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.35))
                 } else {
-                    ForEach(viewModel.availableDeckNumbers, id: \.self) { deckNum in
-                        deckRoutingButton(for: deckNum)
+                    HStack(spacing: 4) {
+                        ForEach(viewModel.availableDeckNumbers, id: \.self) { deckNum in
+                            deckRoutingButton(for: deckNum)
+                        }
                     }
                 }
             }
 
             Spacer(minLength: 4)
 
-            // Trailing: GPU status, Video/Canvas source mode, source switcher & input mapping
-            captureStatusPill
+            // Trailing: capture status, Video/Canvas source mode, source switcher & input mapping
+            captureStatusLabel
                 #if DEBUG
                 .contextMenu {
                     Button(viewModel.showMiniPreview ? "Hide GPU Texture Preview (Debug)" : "Show GPU Texture Preview (Debug)") {
@@ -408,21 +368,18 @@ struct WebBrowserView: View {
                         }
                         .foregroundColor(selected ? .cyan : .white.opacity(0.6))
                         .padding(.horizontal, 8)
-                        .frame(height: 22)
+                        .frame(height: 20)
                         .background(
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(selected ? Color.cyan.opacity(0.18) : Color.clear)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(selected ? Color.cyan.opacity(0.16) : Color.clear)
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(2)
-            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-            )
+            .background(WebBrowserChromePalette.shape.fill(WebBrowserChromePalette.control))
             .help("Video mirrors raw <video> GPU frames at native resolution; Canvas mirrors WebGL/2D <canvas> visualizers")
 
             if let media = viewModel.selectedTab.detectedMedia, media.sourceCount > 1 {
@@ -433,16 +390,13 @@ struct WebBrowserView: View {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.system(size: 9, weight: .semibold))
                         Text("\(media.activeIndex + 1)/\(media.sourceCount)")
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
                     }
                     .foregroundColor(.white.opacity(0.8))
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5)
-                            .stroke(Color.white.opacity(0.1), lineWidth: 1)
-                    )
+                    .background(WebBrowserChromePalette.shape.fill(WebBrowserChromePalette.control))
+                    .contentShape(WebBrowserChromePalette.shape)
                 }
                 .buttonStyle(.plain)
                 .help("Switch between detected media elements in this tab")
@@ -453,13 +407,13 @@ struct WebBrowserView: View {
                 .overlay(Color.white.opacity(0.12))
 
             // Input mapping: the playback bar's controls take MIDI, OSC and keyboard
-            // assignments like a Deck's.
-            WebBrowserIconButton(
+            // assignments like a Deck's. It sits below the toolbar's "⋮" button, like it borderless.
+            WebBrowserToolbarButton(
                 icon: "link",
+                iconSize: 13,
                 isActive: midi.isMappingMode,
                 activeColor: .orange,
-                width: 28,
-                height: 24,
+                height: Self.tabHeight,
                 help: midi.isMappingMode
                     ? "Exit mapping mode"
                     : "Map MIDI, OSC or keyboard input to the playback controls"
@@ -467,9 +421,10 @@ struct WebBrowserView: View {
                 midi.toggleMappingMode()
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color(red: 0.07, green: 0.07, blue: 0.09))
+        .frame(height: Self.tabHeight)
+        .padding(.horizontal, Self.chromeInset)
+        .padding(.bottom, Self.chromeInset)
+        .background(WebBrowserTitlebarDragArea())
     }
 
     private func deckRoutingButton(for deckNum: Int) -> some View {
@@ -495,44 +450,49 @@ struct WebBrowserView: View {
         }
     }
 
+    /// Plain text while capturing (the source's size); a symbol only marks a state that needs
+    /// the user.
     @ViewBuilder
-    private var captureStatusPill: some View {
+    private var captureStatusLabel: some View {
         switch captureService.state(for: viewModel.selectedTabID) {
         case .idle:
-            statusChip(color: .gray, text: "Idle")
+            statusLabel("Idle", textOpacity: 0.4)
         case .waitingForSource:
-            let label = viewModel.selectedTab.sourceMode == .video ? "Waiting for <video>" : "Waiting for <canvas>"
-            statusChip(color: .orange, text: label)
+            let label = viewModel.selectedTab.sourceMode == .video ? "Waiting for video" : "Waiting for canvas"
+            statusLabel(label, symbol: "hourglass", tint: .orange)
                 .help("Play a video in this tab, or switch to Canvas mode for WebGL visualizers")
         case .live(let width, let height):
-            statusChip(color: .green, text: "GPU \(width)×\(height)")
+            statusLabel("\(width)×\(height)", textOpacity: 0.78)
                 .help("Zero-copy native GPU IOSurface texture (no screen capture)")
         case .corsBlocked:
-            statusChip(color: .red, text: "CORS Blocked")
+            statusLabel("CORS blocked", symbol: "exclamationmark.triangle.fill", tint: .red)
                 .help("This cross-origin <video> blocks WebGL texture access without CORS headers")
         case .error(let message):
-            statusChip(color: .red, text: message)
+            statusLabel(message, symbol: "exclamationmark.triangle.fill", tint: .red)
                 .help(message)
         }
     }
 
-    private func statusChip(color: Color, text: String) -> some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
+    private func statusLabel(
+        _ text: String,
+        symbol: String? = nil,
+        tint: Color = .white,
+        textOpacity: Double = 0.7
+    ) -> some View {
+        HStack(spacing: 4) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(tint.opacity(0.9))
+            }
             Text(text)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundColor(.white.opacity(0.85))
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundColor(.white.opacity(textOpacity))
                 .lineLimit(1)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 4)
         .frame(height: 24)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
-        .overlay(
-            RoundedRectangle(cornerRadius: 5)
-                .stroke(color.opacity(0.35), lineWidth: 1)
-        )
+        .contentShape(Rectangle())
     }
 
     private func navigationErrorBanner(_ error: String) -> some View {

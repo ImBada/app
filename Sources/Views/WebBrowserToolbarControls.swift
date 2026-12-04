@@ -3,7 +3,8 @@ import SwiftUI
 
 // MARK: - Palette
 
-/// Colors for the browser's top area (toolbar and tab strip), which shares one background.
+/// Colors for the browser's top area (toolbar, tab strip and Deck routing row), which shares one
+/// background.
 enum WebBrowserChromePalette {
     static let background = Color(red: 0.125, green: 0.125, blue: 0.145)
     static let backgroundNSColor = NSColor(red: 0.125, green: 0.125, blue: 0.145, alpha: 1)
@@ -12,6 +13,9 @@ enum WebBrowserChromePalette {
     static let fieldHover = Color.white.opacity(0.135)
     static let fieldFocused = Color.black.opacity(0.22)
     static let tabHover = Color.white.opacity(0.05)
+    /// The routing row's Deck buttons, status and source switch: quieter than the address bar.
+    static let control = Color.white.opacity(0.06)
+    static let controlHover = Color.white.opacity(0.11)
 
     /// One corner radius for the address bar, tabs and button highlights.
     static let cornerRadius: CGFloat = 8
@@ -27,6 +31,8 @@ struct WebBrowserToolbarButton: View {
     let icon: String
     var iconSize: CGFloat = 14
     var isActive: Bool = false
+    var activeColor: Color = .cyan
+    var height: CGFloat = 28
     var disabled: Bool = false
     let help: String
     let action: () -> Void
@@ -36,7 +42,7 @@ struct WebBrowserToolbarButton: View {
             Image(systemName: icon)
                 .font(.system(size: iconSize, weight: .regular))
         }
-        .buttonStyle(WebBrowserToolbarButtonStyle(isActive: isActive))
+        .buttonStyle(WebBrowserToolbarButtonStyle(isActive: isActive, activeColor: activeColor, height: height))
         .disabled(disabled)
         .help(help)
     }
@@ -44,34 +50,38 @@ struct WebBrowserToolbarButton: View {
 
 struct WebBrowserToolbarButtonStyle: ButtonStyle {
     var isActive: Bool = false
+    var activeColor: Color = .cyan
+    var height: CGFloat = 28
 
     func makeBody(configuration: Configuration) -> some View {
-        ToolbarButtonBody(configuration: configuration, isActive: isActive)
+        ToolbarButtonBody(configuration: configuration, isActive: isActive, activeColor: activeColor, height: height)
     }
 }
 
 private struct ToolbarButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let isActive: Bool
+    let activeColor: Color
+    let height: CGFloat
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
 
     private var fill: Color {
         guard isEnabled else { return .clear }
         if configuration.isPressed { return Color.white.opacity(0.18) }
-        if isActive { return Color.cyan.opacity(isHovering ? 0.24 : 0.16) }
+        if isActive { return activeColor.opacity(isHovering ? 0.24 : 0.16) }
         return isHovering ? Color.white.opacity(0.10) : .clear
     }
 
     private var foreground: Color {
         guard isEnabled else { return .white.opacity(0.28) }
-        return isActive ? .cyan : .white.opacity(0.86)
+        return isActive ? activeColor : .white.opacity(0.86)
     }
 
     var body: some View {
         configuration.label
             .foregroundColor(foreground)
-            .frame(width: 28, height: 28)
+            .frame(width: 28, height: height)
             .background(WebBrowserChromePalette.shape.fill(fill))
             .contentShape(WebBrowserChromePalette.shape)
             .onHover { isHovering = $0 }
@@ -160,7 +170,7 @@ private final class MenuActionTarget: NSObject {
 
 // MARK: - Titlebar Drag Area
 
-/// Background for empty toolbar and tab strip space: drags the window, and a double-click runs the
+/// Background for empty toolbar, tab strip and routing row space: drags the window, and a double-click runs the
 /// system titlebar action (zoom or minimize), as the native titlebar would.
 struct WebBrowserTitlebarDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {

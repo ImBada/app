@@ -5,21 +5,45 @@ import SwiftUI
 
 /// Chrome-style tab: the selected tab is a filled rounded pill with a close button, the others are
 /// plain until hovered. A speaker after the icon shows while the page plays sound (or the tab is
-/// muted) and toggles mute.
+/// muted) and toggles mute. As the strip fills up, a tab drops its extras, then its title, and
+/// finally shows one centered control: its icon, or the close button when selected.
 struct WebBrowserTabItemView: View {
     @ObservedObject var tab: WebBrowserTab
     let isSelected: Bool
+    /// Tracked by the strip, whose separators depend on it.
+    let isHovering: Bool
     let width: CGFloat
     let height: CGFloat
     let routedDecks: [Int]
     let canClose: Bool
+    let onHover: (Bool) -> Void
     let onSelect: () -> Void
     let onClose: () -> Void
     let onDuplicate: () -> Void
     let onReload: () -> Void
     let onCloseOthers: () -> Void
 
-    @State private var isHovering = false
+    private static let leadingPadding: CGFloat = 10
+    private static let trailingPadding: CGFloat = 5
+    /// Below this width a tab shows one centered control instead of its icon and title.
+    private static let iconOnlyWidth: CGFloat = 40
+    /// Room for the icon, a sliver of the title and the close button.
+    private static let closeButtonWidth: CGFloat = 64
+    private static let audioButtonWidth: CGFloat = 96
+    private static let deckBadgesWidth: CGFloat = 150
+
+    /// The selected tab keeps its close button over its icon, like Chrome's.
+    private var showsCenteredClose: Bool {
+        isSelected && canClose && width < Self.closeButtonWidth
+    }
+
+    private var isCompact: Bool {
+        width < Self.iconOnlyWidth || showsCenteredClose
+    }
+
+    private var showsCloseButton: Bool {
+        canClose && (isHovering || isSelected) && width >= Self.closeButtonWidth
+    }
 
     private var hasMedia: Bool {
         tab.detectedMedia != nil
@@ -95,7 +119,7 @@ struct WebBrowserTabItemView: View {
 
     @ViewBuilder
     private var deckBadges: some View {
-        if !routedDecks.isEmpty {
+        if !routedDecks.isEmpty && width >= Self.deckBadgesWidth {
             HStack(spacing: 2) {
                 ForEach(routedDecks, id: \.self) { deckNum in
                     Text("D\(deckNum)")
@@ -116,7 +140,7 @@ struct WebBrowserTabItemView: View {
     }
 
     private var showsAudioButton: Bool {
-        isMuted || tab.showsAudioIndicator
+        (isMuted || tab.showsAudioIndicator) && width >= Self.audioButtonWidth
     }
 
     @ViewBuilder
@@ -155,33 +179,48 @@ struct WebBrowserTabItemView: View {
         }
     }
 
-    var body: some View {
-        HStack(spacing: 7) {
-            leadingIcon
-                .overlay(alignment: .bottomTrailing) { mediaDot }
-
-            audioButton
-                .padding(.leading, -3)
-
-            title
-
-            deckBadges
-
-            if canClose && (isHovering || isSelected) {
+    @ViewBuilder
+    private var content: some View {
+        if isCompact {
+            if showsCenteredClose {
                 closeButton
+            } else {
+                leadingIcon
+                    .overlay(alignment: .bottomTrailing) { mediaDot }
             }
+        } else {
+            HStack(spacing: 7) {
+                leadingIcon
+                    .overlay(alignment: .bottomTrailing) { mediaDot }
+
+                audioButton
+                    .padding(.leading, -3)
+
+                title
+
+                deckBadges
+
+                if showsCloseButton {
+                    closeButton
+                }
+            }
+            .animation(.easeOut(duration: 0.07), value: showsAudioButton)
+            .animation(.easeOut(duration: 0.07), value: isMuted)
+            .padding(.leading, Self.leadingPadding)
+            .padding(.trailing, Self.trailingPadding)
         }
-        .animation(.easeOut(duration: 0.07), value: showsAudioButton)
-        .animation(.easeOut(duration: 0.07), value: isMuted)
-        .padding(.leading, 10)
-        .padding(.trailing, 5)
-        .frame(width: width, height: height)
-        .background(WebBrowserChromePalette.shape.fill(backgroundFillColor))
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
-        .onHover { isHovering = $0 }
-        .contextMenu { tabContextMenuItems }
-        .help(tab.currentURL?.absoluteString ?? tab.title)
+    }
+
+    var body: some View {
+        content
+            .frame(width: width, height: height)
+            .clipped()
+            .background(WebBrowserChromePalette.shape.fill(backgroundFillColor))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onSelect)
+            .onHover(perform: onHover)
+            .contextMenu { tabContextMenuItems }
+            .help(tab.currentURL?.absoluteString ?? tab.title)
     }
 }
 
