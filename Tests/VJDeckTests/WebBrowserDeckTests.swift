@@ -135,7 +135,21 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertFalse(output.isBrowserSourceAvailable)
         XCTAssertNil(output.deckA)
         XCTAssertFalse(output.renderSnapshot().usesBrowserA)
+
+        // ...but keeps it pending and persisted, so it returns with the browser window. Termination
+        // closes the browser after Master state was saved, which must not reset it to Deck 1.
+        XCTAssertEqual(defaults.integer(forKey: "masterOutputDeckA"), MasterOutputViewModel.browserSourceID)
+        capture.setStateForTesting(isAvailable: true, pixelBuffer: nil)
+        XCTAssertEqual(output.deckA, MasterOutputViewModel.browserSourceID)
+        output.savePersistentState()
+        capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
+        XCTAssertEqual(defaults.integer(forKey: "masterOutputDeckA"), MasterOutputViewModel.browserSourceID)
         output.deactivate()
+
+        let relaunched = MasterOutputViewModel()
+        capture.setStateForTesting(isAvailable: true, pixelBuffer: nil)
+        XCTAssertEqual(relaunched.deckA, MasterOutputViewModel.browserSourceID)
+        relaunched.deactivate()
     }
 
     @MainActor
@@ -371,6 +385,47 @@ final class WebBrowserDeckTests: XCTestCase {
         ], for: tab.id)
         XCTAssertEqual(tab.detectedMedia?.isLiveStream, true)
         XCTAssertEqual(tab.detectedMedia?.isSeekable, false)
+    }
+
+    @MainActor
+    func testPlayDuringCueHoldResumesAfterCueStopButCommitsPreview() {
+        let capture = WebBrowserCaptureService.shared
+        defer { capture.setStateForTesting(isAvailable: false, pixelBuffer: nil) }
+
+        let vm = WebBrowserViewModel(captureService: capture)
+        let tab = vm.selectedTab
+        let page = RecordingPageController()
+        tab.pageController = page
+        func telemetry(playing: Bool, time: Double) -> [String: Any] {
+            [
+                "found": true, "mode": "video", "sourceWidth": 1920, "sourceHeight": 1080,
+                "isPlaying": playing, "isMuted": false, "volume": 1.0, "isLooping": true,
+                "playbackRate": 1.0, "currentTime": time, "duration": 180.0, "isLive": false,
+                "count": 1, "activeIndex": 0, "corsBlocked": false,
+            ]
+        }
+        let toggle = "__vjdeckTogglePlayPause"
+
+        // CUE while playing stops at the cue point; Play while CUE is still held resumes playback.
+        vm.handleTrackerMessage(telemetry(playing: true, time: 30), for: tab.id)
+        tab.cuePress()
+        XCTAssertTrue(tab.isCueHeld)
+        page.scripts.removeAll()
+        tab.togglePlayPause()
+        XCTAssertTrue(page.scripts.contains { $0.contains(toggle) })
+        XCTAssertFalse(tab.isCueHeld)
+        tab.cueRelease()
+
+        // CUE held as a preview while paused at the cue: Play commits the (already running) playback,
+        // so neither Play nor the later CUE release touches the video.
+        vm.handleTrackerMessage(telemetry(playing: false, time: 0), for: tab.id)
+        tab.cuePress()
+        XCTAssertTrue(tab.isCueHeld)
+        page.scripts.removeAll()
+        tab.togglePlayPause()
+        tab.cueRelease()
+        XCTAssertFalse(tab.isCueHeld)
+        XCTAssertFalse(page.scripts.contains { $0.contains(toggle) || $0.contains("__vjdeckCueStop") })
     }
 
     @MainActor
@@ -680,4 +735,18 @@ final class WebBrowserDeckTests: XCTestCase {
         }
         return surface
     }
+}
+
+private final class RecordingPageController: WebBrowserPageController {
+    var scripts: [String] = []
+
+    func loadURLString(_ urlString: String) {}
+    func goBack() {}
+    func goForward() {}
+    func reload() {}
+    func stopLoading() {}
+    func evaluateJavaScript(_ script: String) { scripts.append(script) }
+    func setAudioMuted(_ muted: Bool) {}
+    func updateMirrorSize(width: Int, height: Int) {}
+    func close() {}
 }

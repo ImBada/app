@@ -97,13 +97,13 @@ final class MasterOutputViewModel: ObservableObject {
     @Published var deckA: Int? {
         didSet {
             if deckA != nil { pendingDeckA = nil }
-            UserDefaults.standard.set(deckA ?? 0, forKey: Self.deckAKey)
+            UserDefaults.standard.set(deckA ?? pendingDeckA ?? 0, forKey: Self.deckAKey)
         }
     }
     @Published var deckB: Int? {
         didSet {
             if deckB != nil { pendingDeckB = nil }
-            UserDefaults.standard.set(deckB ?? 0, forKey: Self.deckBKey)
+            UserDefaults.standard.set(deckB ?? pendingDeckB ?? 0, forKey: Self.deckBKey)
         }
     }
     @Published var crossfade: Float = 0.5 {
@@ -225,10 +225,15 @@ final class MasterOutputViewModel: ObservableObject {
                 let wasAvailable = self.isBrowserSourceAvailable
                 self.isBrowserSourceAvailable = available
                 if !available && wasAvailable {
+                    // Keep the Browser choice pending (and persisted) so it comes back with the
+                    // browser window, including on the next launch: termination closes the
+                    // browser after Master state was saved.
                     if self.deckA == Self.browserSourceID {
+                        self.pendingDeckA = Self.browserSourceID
                         self.deckA = nil
                     }
                     if self.deckB == Self.browserSourceID {
+                        self.pendingDeckB = Self.browserSourceID
                         self.deckB = nil
                     }
                 } else if available {
@@ -285,8 +290,8 @@ final class MasterOutputViewModel: ObservableObject {
     func savePersistentState() {
         crossfadeSaveWork?.cancel()
         crossfadeSaveWork = nil
-        UserDefaults.standard.set(deckA ?? 0, forKey: Self.deckAKey)
-        UserDefaults.standard.set(deckB ?? 0, forKey: Self.deckBKey)
+        UserDefaults.standard.set(deckA ?? pendingDeckA ?? 0, forKey: Self.deckAKey)
+        UserDefaults.standard.set(deckB ?? pendingDeckB ?? 0, forKey: Self.deckBKey)
         UserDefaults.standard.set(crossfade, forKey: Self.crossfadeKey)
         UserDefaults.standard.set(blendMode.rawValue, forKey: Self.blendModeKey)
     }

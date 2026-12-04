@@ -60,6 +60,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        #if !VJDECK_TESTING
+        // Cmd+Q typed into a focused web page reaches the menu from inside a CEF task (Chromium
+        // forwards unhandled key events while CefDoMessageLoopWork() runs). Shutting CEF down there
+        // would tear it down under its own stack, so ask again once that work has returned.
+        if VJDeckCEFRuntime.isRunningMessageLoopWork() {
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            return .terminateCancel
+        }
+        #endif
         let updater = AppUpdater.shared
         let restarting = updater.isRestartingToUpdate
         let alert = NSAlert()
@@ -221,13 +230,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Helpers
 
-    /// Negative filter: could this window be a deck? Used for initial tagging before identifier is set.
+    private static let nonDeckWindowTitles: Set<String> = [
+        MasterOutputWindowController.windowTitle,
+        PlaylistWindowController.windowTitle,
+        SettingsWindowController.windowTitle,
+        WebBrowserWindowController.windowTitle,
+    ]
+
+    /// Window notifications and the launch-time passes that call this all run on the main thread.
     private func isDeckWindowCandidate(_ window: NSWindow) -> Bool {
-        !(window is NSPanel) && !window.className.contains("NSStatusBar")
-            && window.title != MasterOutputWindowController.windowTitle
-            && window.title != PlaylistWindowController.windowTitle
-            && window.title != SettingsWindowController.windowTitle
-            && window.title != WebBrowserWindowController.windowTitle
+        MainActor.assumeIsolated {
+            DeckWindowGeometry.isDeckWindowCandidate(window, excludingTitles: Self.nonDeckWindowTitles)
+        }
     }
 
     private func isDeckWindow(_ window: NSWindow) -> Bool {

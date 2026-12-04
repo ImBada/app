@@ -640,7 +640,7 @@ private struct WebBrowserRateControl: View {
             .disabled(!isEnabled)
             .contextMenu {
                 ForEach(Self.presets, id: \.self) { preset in
-                    Button(String(format: "%.2g×", preset)) {
+                    Button(Self.formatCompactRate(preset)) {
                         tab.setPlaybackRate(preset)
                     }
                 }

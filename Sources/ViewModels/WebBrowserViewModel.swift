@@ -239,10 +239,14 @@ final class WebBrowserTab: Identifiable, ObservableObject {
 
     func togglePlayPause() {
         if isCueHeld {
-            // CUE + Play locks playback (standard DJ deck behavior)
-            isCuePreviewing = false
             isCueHeld = false
-            return
+            if isCuePreviewing {
+                // CUE + Play during a held preview commits playback: releasing CUE no longer snaps
+                // back (standard DJ deck behavior).
+                isCuePreviewing = false
+                return
+            }
+            // CUE was pressed while playing (now paused at the cue point): Play resumes playback.
         }
         pageController?.evaluateJavaScript("window.__vjdeckTogglePlayPause && window.__vjdeckTogglePlayPause();")
     }
@@ -486,6 +490,7 @@ enum WebBrowserVideoTrackerScript {
 
       let sourceMode = 'video'; // 'video' | 'canvas'
       let pinnedElement = null;
+      let canvasTarget = null; // canvas the per-frame loop blits; re-picked by report()
       let activeVideo = null;
       let activeVideoCallbackId = null;
       let rafId = null;
@@ -636,9 +641,40 @@ enum WebBrowserVideoTrackerScript {
         }
       }
 
+      // Walking the whole DOM (and every shadow root) is expensive on heavy pages, so element lists are
+      // cached. They refresh after light-DOM changes (at most every 400 ms), every 1.5 s regardless
+      // (shadow-root changes are not observed), or as soon as a cached element is detached.
+      const CANDIDATE_REFRESH_MIN_MS = 400;
+      const CANDIDATE_REFRESH_MAX_MS = 1500;
+      const candidateCache = {};
+      let domGeneration = 0;
+      try {
+        new MutationObserver(() => { domGeneration++; })
+          .observe(document, { childList: true, subtree: true });
+      } catch (_) {}
+
+      function invalidateCandidateCache() {
+        for (const key of Object.keys(candidateCache)) delete candidateCache[key];
+      }
+
+      function collectCached(tagName) {
+        const now = performance.now();
+        const cached = candidateCache[tagName];
+        if (cached) {
+          const age = now - cached.time;
+          const stale = age >= CANDIDATE_REFRESH_MAX_MS
+            || (cached.generation !== domGeneration && age >= CANDIDATE_REFRESH_MIN_MS)
+            || cached.elements.some(el => !el.isConnected);
+          if (!stale) return cached.elements;
+        }
+        const elements = [];
+        collectElements(document, tagName, elements);
+        candidateCache[tagName] = { elements, time: now, generation: domGeneration };
+        return elements;
+      }
+
       function getVideoCandidates() {
-        const raw = [];
-        collectElements(document, 'VIDEO', raw);
+        const raw = collectCached('VIDEO');
         const candidates = [];
         for (const v of raw) {
           const vw = v.videoWidth || 0;
@@ -659,8 +695,7 @@ enum WebBrowserVideoTrackerScript {
       }
 
       function getCanvasCandidates() {
-        const raw = [];
-        collectElements(document, 'CANVAS', raw);
+        const raw = collectCached('CANVAS');
         const candidates = [];
         for (const c of raw) {
           const cw = c.width || 0;
@@ -772,9 +807,13 @@ enum WebBrowserVideoTrackerScript {
         const step = () => {
           rafId = null;
           if (sourceMode === 'canvas') {
-            const picked = pickCandidate();
-            if (picked.candidate) {
-              blitElement(picked.candidate.el, picked.candidate.width, picked.candidate.height);
+            // Per-frame blits reuse report()'s pick instead of re-walking the DOM every frame.
+            if (!canvasTarget || !canvasTarget.isConnected) {
+              const picked = pickCandidate();
+              canvasTarget = picked.candidate ? picked.candidate.el : null;
+            }
+            if (canvasTarget && canvasTarget.width > 0 && canvasTarget.height > 0) {
+              blitElement(canvasTarget, canvasTarget.width, canvasTarget.height);
             }
             rafId = window.requestAnimationFrame(step);
           } else if (activeVideo && !activeVideo.requestVideoFrameCallback) {
@@ -830,6 +869,7 @@ enum WebBrowserVideoTrackerScript {
       function report(force) {
         const picked = pickCandidate();
         let payload;
+        canvasTarget = (picked.candidate && sourceMode === 'canvas') ? picked.candidate.el : null;
         if (!picked.candidate) {
           detachVideoCallback();
           lastCORSBlocked = false;
@@ -915,6 +955,7 @@ enum WebBrowserVideoTrackerScript {
       };
 
       window.__vjdeckForceReport = function() {
+        invalidateCandidateCache();
         const picked = pickCandidate();
         if (picked.candidate) {
           blitElement(picked.candidate.el, picked.candidate.width, picked.candidate.height);
@@ -1347,8 +1388,9 @@ final class WebBrowserViewModel: ObservableObject {
 
     func attachPageController(_ controller: any WebBrowserPageController, for tabID: UUID) {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        // Runs inside SwiftUI's makeNSView/updateNSView, so it must not publish capture state; tabs are
+        // already registered when created and when the window opens (registerAllTabsWithCaptureService).
         tab.pageController = controller
-        captureService.registerTab(tabID, title: tab.title)
         tab.applyMuteOverrideIfNeeded()
     }
 

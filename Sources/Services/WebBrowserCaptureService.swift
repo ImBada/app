@@ -154,6 +154,8 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         var state: CaptureState = .waitingForSource
         /// Last surface CEF delivered while a source was active; replayed when this tab
         /// becomes the pinned Syphon output. Cleared whenever the source goes away.
+        /// It is CEF's pooled buffer, so a replay can show a newer frame (zero-copy trade-off,
+        /// see `deliverExternalIOSurface`).
         var lastSurface: IOSurfaceRef?
 
         init(tabID: UUID) {
@@ -446,6 +448,12 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
     // MARK: - Zero-Copy GPU Publishing
 
     /// Direct zero-copy `IOSurface` handoff from CEF `OnAcceleratedPaint`.
+    ///
+    /// Intentional trade-off: CEF documents this surface as pooled and valid only during the
+    /// callback (clients should copy it into a texture they own). It is published as-is instead,
+    /// and Decks, Master Output and Syphon read it later, to avoid a GPU copy per frame. If
+    /// Chromium reuses the buffer while it is still being read, an output frame can tear or
+    /// briefly show another frame's pixels.
     func deliverExternalIOSurface(_ surface: IOSurfaceRef, for tabID: UUID) {
         guard isAvailable, let session = sessions[tabID], session.hasActiveSource else { return }
         session.lastSurface = surface

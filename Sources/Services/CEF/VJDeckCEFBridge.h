@@ -18,14 +18,18 @@ didUpdateLoading:(BOOL)isLoading
 - (void)cefTab:(NSUUID *)tabID didReceiveTrackerPayload:(NSDictionary<NSString *, id> *)payload;
 - (void)cefTab:(NSUUID *)tabID didRequestOpenPopupURL:(NSString *)urlString;
 /// Delivered synchronously from CEF `OnAcceleratedPaint` on the CEF UI thread (the main thread under
-/// `external_message_pump`) for zero-copy Metal/CVPixelBuffer handoff. Implementations must tolerate
-/// being called off the main thread.
+/// `external_message_pump`) for zero-copy Metal/CVPixelBuffer handoff. The surface is CEF's pooled
+/// shared texture, used past the callback on purpose (see OnAcceleratedPaint in the bridge).
+/// Implementations must tolerate being called off the main thread.
 - (void)cefTab:(NSUUID *)tabID didReceiveZeroCopyIOSurface:(IOSurfaceRef)surface;
 @end
 
 @interface VJDeckCEFRuntime : NSObject
 + (BOOL)ensureInitialized;
 + (BOOL)isInitialized;
+/// True while a CEF task runs on the main thread (inside CefDoMessageLoopWork). Quitting from there,
+/// e.g. Cmd+Q forwarded from a focused web page, must be deferred until the work returns.
++ (BOOL)isRunningMessageLoopWork;
 + (void)shutdown;
 @end
 

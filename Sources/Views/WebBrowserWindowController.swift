@@ -29,7 +29,7 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     }
 
     func saveState() {
-        guard let w = window, w.isVisible else {
+        guard let w = window, w.isVisible || w.isMiniaturized else {
             UserDefaults.standard.removeObject(forKey: Self.stateKey)
             return
         }
@@ -49,7 +49,12 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     }
 
     func showWindow() {
-        if let window = window, window.isVisible {
+        // Any live window is reused (a minimized one reports !isVisible); building a second one would
+        // create a second Chromium browser for every tab.
+        if let window {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
             window.makeKeyAndOrderFront(nil)
             return
         }

@@ -3,7 +3,9 @@
 #import <IOSurface/IOSurface.h>
 #import <objc/runtime.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <mutex>
 #include <set>
 #include <string>
@@ -85,47 +87,114 @@ namespace {
 
 static std::atomic<bool> g_cefInitialized{false};
 static std::atomic<bool> g_cefShuttingDown{false};
-static std::atomic<bool> g_pumpWorkScheduled{false};
 static std::atomic<bool> g_inDoWork{false};
+static std::atomic<bool> g_reentrancyDetected{false};
+static std::atomic<bool> g_cefInitFailed{false};
+// CEF documents OnContextInitialized as the point after which browsers may be created; with an
+// external pump that arrives on a later pump pass than CefInitialize() returning. Browser creations
+// requested earlier wait here (main thread only).
+static bool g_contextReady = false;
+static NSMutableArray<dispatch_block_t> *g_pendingContextBlocks = nil;
+
+static void PerformWhenContextReady(dispatch_block_t block) {
+    if (g_contextReady) {
+        block();
+        return;
+    }
+    if (!g_pendingContextBlocks) g_pendingContextBlocks = [NSMutableArray array];
+    [g_pendingContextBlocks addObject:[block copy]];
+}
 static std::atomic<int> g_liveBrowserCount{0};
 static CefScopedLibraryLoader *g_libraryLoader = nullptr;
-static dispatch_source_t g_pumpTimer = nil;
-static dispatch_source_t g_heartbeatTimer = nil;
+
+// The pump lives on CFRunLoop primitives in kCFRunLoopCommonModes (not GCD). Chromium's
+// CATransactionCoordinator spins a nested run loop in its own common mode during live window
+// resize while it waits for a frame at the new size; GCD's main queue is not drained there
+// when the nested loop runs inside a main-queue block, which stalled resizing until timeout.
+static CFRunLoopSourceRef g_workSource = nullptr;     // immediate work (thread-safe signal)
+static CFRunLoopTimerRef g_delayedWorkTimer = nullptr; // delayed work, re-armed per request
+static CFRunLoopTimerRef g_heartbeatTimer = nullptr;   // ~30 Hz safety net
 
 class VJDeckTabClient;
 static std::mutex g_clientsMutex;
 static std::set<CefRefPtr<VJDeckTabClient>> g_activeTabClients;
 
-static void PerformCEFMessageLoopWork() {
-    if (!g_cefInitialized.load() || g_cefShuttingDown.load()) return;
-    if (g_inDoWork.exchange(true)) return;
-    CefDoMessageLoopWork();
-    g_inDoWork.store(false);
+static void SignalImmediateWork() {
+    CFRunLoopSourceRef source = g_workSource;
+    if (!source) return;
+    CFRunLoopSourceSignal(source);
+    CFRunLoopWakeUp(CFRunLoopGetMain());
 }
 
-static void ScheduleCEFMessageLoopWork(int64_t delay_ms) {
+static void PerformCEFMessageLoopWork() {
     if (!g_cefInitialized.load() || g_cefShuttingDown.load()) return;
+    if (g_inDoWork.exchange(true)) {
+        // Re-entered from a nested run loop inside CefDoMessageLoopWork(); CEF must not be pumped
+        // re-entrantly, so run again as soon as the outer call returns.
+        g_reentrancyDetected.store(true);
+        return;
+    }
+    CefDoMessageLoopWork();
+    g_inDoWork.store(false);
+    if (g_reentrancyDetected.exchange(false)) {
+        SignalImmediateWork();
+    }
+}
+
+static void ArmDelayedWorkTimer(int64_t delay_ms) {
+    if (!g_delayedWorkTimer) return;
+    CFRunLoopTimerSetNextFireDate(g_delayedWorkTimer, CFAbsoluteTimeGetCurrent() + delay_ms / 1000.0);
+}
+
+/// Called by CEF from any thread.
+static void ScheduleCEFMessageLoopWork(int64_t delay_ms) {
+    if (g_cefShuttingDown.load()) return;
     if (delay_ms <= 0) {
-        if (g_pumpWorkScheduled.exchange(true)) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            g_pumpWorkScheduled.store(false);
+        SignalImmediateWork();
+        return;
+    }
+    const int64_t clampedMs = std::min<int64_t>(delay_ms, 50);
+    if (pthread_main_np()) {
+        ArmDelayedWorkTimer(clampedMs);
+        return;
+    }
+    CFRunLoopRef mainLoop = CFRunLoopGetMain();
+    CFRunLoopPerformBlock(mainLoop, kCFRunLoopCommonModes, ^{
+        ArmDelayedWorkTimer(clampedMs);
+    });
+    CFRunLoopWakeUp(mainLoop);
+}
+
+static void InstallMessagePumpRunLoopSources() {
+    if (g_workSource) return;
+    CFRunLoopRef mainLoop = CFRunLoopGetMain();
+
+    CFRunLoopSourceContext context = {};
+    context.perform = [](void *) { PerformCEFMessageLoopWork(); };
+    g_workSource = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context);
+    CFRunLoopAddSource(mainLoop, g_workSource, kCFRunLoopCommonModes);
+
+    // Repeating with an effectively infinite interval so it stays valid and is re-armed with
+    // CFRunLoopTimerSetNextFireDate (a one-shot timer would invalidate itself after firing).
+    g_delayedWorkTimer = CFRunLoopTimerCreateWithHandler(
+        kCFAllocatorDefault, DBL_MAX, 1.0e10, 0, 0, ^(CFRunLoopTimerRef) {
             PerformCEFMessageLoopWork();
         });
-    } else {
-        int64_t clampedMs = delay_ms > 50 ? 50 : delay_ms;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!g_cefInitialized.load() || g_cefShuttingDown.load()) return;
-            if (!g_pumpTimer) {
-                g_pumpTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-                dispatch_source_set_event_handler(g_pumpTimer, ^{
-                    PerformCEFMessageLoopWork();
-                });
-                dispatch_resume(g_pumpTimer);
-            }
-            dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, clampedMs * NSEC_PER_MSEC);
-            dispatch_source_set_timer(g_pumpTimer, when, DISPATCH_TIME_FOREVER, 2 * NSEC_PER_MSEC);
+    CFRunLoopAddTimer(mainLoop, g_delayedWorkTimer, kCFRunLoopCommonModes);
+
+    g_heartbeatTimer = CFRunLoopTimerCreateWithHandler(
+        kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 0.016, 1.0 / 30.0, 0, 0, ^(CFRunLoopTimerRef) {
+            PerformCEFMessageLoopWork();
         });
-    }
+    CFRunLoopTimerSetTolerance(g_heartbeatTimer, 0.005);
+    CFRunLoopAddTimer(mainLoop, g_heartbeatTimer, kCFRunLoopCommonModes);
+}
+
+static void RemoveMessagePumpRunLoopSources() {
+    // Invalidate but never release: CEF threads may still race a final Signal during shutdown.
+    if (g_heartbeatTimer) CFRunLoopTimerInvalidate(g_heartbeatTimer);
+    if (g_delayedWorkTimer) CFRunLoopTimerInvalidate(g_delayedWorkTimer);
+    if (g_workSource) CFRunLoopSourceInvalidate(g_workSource);
 }
 
 class VJDeckCEFApp : public CefApp, public CefBrowserProcessHandler {
@@ -141,11 +210,24 @@ public:
         command_line->AppendSwitch("disable-background-timer-throttling");
         command_line->AppendSwitch("disable-renderer-backgrounding");
         command_line->AppendSwitch("disable-backgrounding-occluded-windows");
+        // Trade-off: cookies in ChromiumProfile are encrypted with Chromium's fixed mock key instead of a
+        // Keychain secret. A real "Safe Storage" Keychain item makes macOS prompt for access (every
+        // re-signed build, and when another Chromium-based app already owns the item), which must never
+        // interrupt a live set. The profile is protected only by the user account's file permissions.
         command_line->AppendSwitch("use-mock-keychain");
     }
 
     void OnScheduleMessagePumpWork(int64_t delay_ms) override {
         ScheduleCEFMessageLoopWork(delay_ms);
+    }
+
+    void OnContextInitialized() override {
+        g_contextReady = true;
+        NSArray<dispatch_block_t> *pending = [g_pendingContextBlocks copy];
+        [g_pendingContextBlocks removeAllObjects];
+        for (dispatch_block_t block in pending) {
+            block();
+        }
     }
 
     IMPLEMENT_REFCOUNTING(VJDeckCEFApp);
@@ -179,6 +261,13 @@ public:
         }
     }
 
+    /// Permanent close (tab closing): unlike CloseMirror() on navigation, a mirror that finishes
+    /// creating afterwards is closed immediately.
+    void Shutdown() {
+        closed_.store(true);
+        CloseMirror();
+    }
+
     void CloseMirror() {
         CefRefPtr<CefBrowser> browser;
         {
@@ -196,6 +285,10 @@ public:
 
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         g_liveBrowserCount.fetch_add(1);
+        if (closed_.load()) {
+            if (browser->GetHost()) browser->GetHost()->CloseBrowser(true);
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (browser_ && browser_.get() != browser.get() && browser_->GetHost()) {
@@ -247,6 +340,12 @@ public:
         if (type != PET_VIEW) return;
         IOSurfaceRef surface = reinterpret_cast<IOSurfaceRef>(info.shared_texture_io_surface);
         if (!surface) return;
+        // Intentionally zero-copy. CEF documents this pooled surface as valid only during this callback
+        // and asks clients to copy it into a texture they own; VJDeck instead hands the surface itself
+        // to Decks, Master Output and Syphon, which read it after the callback returns. That skips a
+        // GPU copy per frame (measured at 0.4-0.7 ms of main thread per frame, ~3 ms if the copy is
+        // waited for). Accepted cost: if Chromium reuses the buffer while a consumer is still reading
+        // it, an output frame can tear or briefly show another frame's pixels.
         id<VJDeckCEFTabDelegate> del = delegate_;
         if (del) {
             [del cefTab:tab_id_ didReceiveZeroCopyIOSurface:surface];
@@ -260,6 +359,7 @@ private:
     CefRefPtr<CefBrowser> browser_;
     int width_ = 1280;
     int height_ = 720;
+    std::atomic<bool> closed_{false};
 
     IMPLEMENT_REFCOUNTING(VJDeckMirrorClient);
 };
@@ -306,7 +406,7 @@ public:
     void CloseAll() {
         is_closing_.store(true);
         if (mirror_client_) {
-            mirror_client_->CloseMirror();
+            mirror_client_->Shutdown();
         }
         CefRefPtr<CefBrowser> b;
         {
@@ -322,6 +422,12 @@ public:
     // CefLifeSpanHandler
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         g_liveBrowserCount.fetch_add(1);
+        if (is_closing_.load()) {
+            // The tab was closed while Chromium was still creating this browser, so CloseAll() had
+            // nothing to close yet. OnBeforeClose still balances the live count.
+            if (browser->GetHost()) browser->GetHost()->CloseBrowser(true);
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(g_clientsMutex);
             g_activeTabClients.insert(this);
@@ -390,6 +496,10 @@ public:
             *no_javascript_access = false;
             return false;
         }
+
+        // Popup blocking is disabled globally so the tracker's script-opened mirror works; page popups are
+        // filtered here instead, and only user-initiated ones (link clicks, buttons) become tabs.
+        if (!user_gesture) return true;
 
         std::string urlStr = target_url.ToString();
         if (!urlStr.empty() && urlStr != "about:blank") {
@@ -598,9 +708,13 @@ private:
     return g_cefInitialized.load();
 }
 
++ (BOOL)isRunningMessageLoopWork {
+    return g_inDoWork.load();
+}
+
 + (BOOL)ensureInitialized {
     if (g_cefInitialized.load()) return YES;
-    if (g_cefShuttingDown.load()) return NO;
+    if (g_cefShuttingDown.load() || g_cefInitFailed.load()) return NO;
 
     InstallCefAppProtocolOnNSApp();
 
@@ -649,38 +763,25 @@ private:
         CefString(&settings.cache_path).FromString([path UTF8String]);
     }
 
+    InstallMessagePumpRunLoopSources();
     if (!CefInitialize(main_args, settings, app.get(), nullptr)) {
         NSLog(@"[VJDeckCEF] CefInitialize failed");
+        // CEF can only be initialized once per process; a second attempt crashes.
+        g_cefInitFailed.store(true);
+        RemoveMessagePumpRunLoopSources();
         return NO;
     }
 
     g_cefInitialized.store(true);
-
-    // Light 30Hz safety heartbeat so Chromium timers never starve between OnScheduleMessagePumpWork calls.
-    g_heartbeatTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    dispatch_source_set_timer(g_heartbeatTimer,
-                              dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC),
-                              33 * NSEC_PER_MSEC,
-                              5 * NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(g_heartbeatTimer, ^{
-        PerformCEFMessageLoopWork();
-    });
-    dispatch_resume(g_heartbeatTimer);
-
+    SignalImmediateWork();
     return YES;
 }
 
 + (void)shutdown {
     if (!g_cefInitialized.load() || g_cefShuttingDown.exchange(true)) return;
 
-    if (g_heartbeatTimer) {
-        dispatch_source_cancel(g_heartbeatTimer);
-        g_heartbeatTimer = nil;
-    }
-    if (g_pumpTimer) {
-        dispatch_source_cancel(g_pumpTimer);
-        g_pumpTimer = nil;
-    }
+    RemoveMessagePumpRunLoopSources();
+    [g_pendingContextBlocks removeAllObjects];
 
     // Close any still-open tabs & OSR mirrors before CefShutdown().
     std::vector<CefRefPtr<VJDeckTabClient>> clients;
@@ -692,6 +793,14 @@ private:
         client->CloseAll();
     }
     clients.clear();
+
+    if (g_inDoWork.load()) {
+        // Reached from inside a CEF task (AppDelegate defers such quits, so this is a fallback):
+        // pumping or CefShutdown() here would tear CEF down under its own stack. The helper processes
+        // exit together with the browser process.
+        NSLog(@"[VJDeckCEF] shutdown requested inside CEF work; skipping CefShutdown");
+        return;
+    }
 
     // Pump CEF work until all browsers complete OnBeforeClose (bounded to ~600ms).
     for (int i = 0; i < 60 && g_liveBrowserCount.load() > 0; i++) {
@@ -724,6 +833,8 @@ private:
     VJDeckCEFContainerView *_containerView;
     CefRefPtr<VJDeckMirrorClient> _mirrorClient;
     CefRefPtr<VJDeckTabClient> _tabClient;
+    BOOL _browserCreationPending;
+    std::string _pendingURL;
 }
 
 - (NSUUID *)tabID {
@@ -750,16 +861,28 @@ private:
 
     _mirrorClient = new VJDeckMirrorClient(tabID, delegate);
     _tabClient = new VJDeckTabClient(tabID, trackerScript, delegate, _mirrorClient, _containerView);
+    _pendingURL = initialURL.length > 0 ? [initialURL UTF8String] : "https://www.youtube.com";
+    _browserCreationPending = YES;
+
+    __weak VJDeckCEFTabController *weakSelf = self;
+    PerformWhenContextReady(^{
+        [weakSelf createBrowserIfPending];
+    });
+    return self;
+}
+
+- (void)createBrowserIfPending {
+    if (!_browserCreationPending || !_tabClient || g_cefShuttingDown.load()) return;
+    _browserCreationPending = NO;
 
     CefWindowInfo windowInfo;
-    windowInfo.SetAsChild((__bridge CefWindowHandle)_containerView, CefRect(0, 0, 640, 360));
+    NSRect bounds = _containerView.bounds;
+    windowInfo.SetAsChild((__bridge CefWindowHandle)_containerView,
+                          CefRect(0, 0, std::max(1, (int)bounds.size.width), std::max(1, (int)bounds.size.height)));
     windowInfo.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
 
     CefBrowserSettings browserSettings;
-    std::string urlStr = initialURL.length > 0 ? [initialURL UTF8String] : "https://www.youtube.com";
-    CefBrowserHost::CreateBrowser(windowInfo, _tabClient.get(), urlStr, browserSettings, nullptr, nullptr);
-
-    return self;
+    CefBrowserHost::CreateBrowser(windowInfo, _tabClient.get(), _pendingURL, browserSettings, nullptr, nullptr);
 }
 
 - (void)dealloc {
@@ -768,6 +891,10 @@ private:
 
 - (void)loadURLString:(NSString *)urlString {
     if (!_tabClient || urlString.length == 0) return;
+    if (_browserCreationPending) {
+        _pendingURL = [urlString UTF8String];
+        return;
+    }
     CefRefPtr<CefBrowser> browser = _tabClient->GetBrowser();
     if (browser && browser->GetMainFrame()) {
         browser->GetMainFrame()->LoadURL([urlString UTF8String]);
@@ -818,12 +945,13 @@ private:
 }
 
 - (void)close {
+    _browserCreationPending = NO;
     if (_tabClient) {
         _tabClient->CloseAll();
         _tabClient = nullptr;
     }
     if (_mirrorClient) {
-        _mirrorClient->CloseMirror();
+        _mirrorClient->Shutdown();
         _mirrorClient = nullptr;
     }
 }
