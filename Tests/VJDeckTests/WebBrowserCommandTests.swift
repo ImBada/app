@@ -30,6 +30,7 @@ final class WebBrowserCommandTests: XCTestCase {
             WebBrowserShortcut.command(for: try keyDown("b", keyCode: 0x0B, modifiers: [.command, .option])),
             .toggleBookmarks
         )
+        XCTAssertEqual(WebBrowserShortcut.command(for: try keyDown(",", keyCode: 0x2B, modifiers: .command)), .openSettings)
     }
 
     func testFallsBackToKeyCodeForNonLatinInputAndShiftedBrackets() throws {
@@ -41,6 +42,8 @@ final class WebBrowserCommandTests: XCTestCase {
             .previousTab
         )
         XCTAssertEqual(WebBrowserShortcut.command(for: try keyDown("[", keyCode: 0x21, modifiers: .command)), .back)
+        // Russian ЙЦУКЕН types `б` on the comma key.
+        XCTAssertEqual(WebBrowserShortcut.command(for: try keyDown("б", keyCode: 0x2B, modifiers: .command)), .openSettings)
     }
 
     func testLatinLayoutsMatchByTypedCharacterNotKeyPosition() throws {
@@ -50,7 +53,7 @@ final class WebBrowserCommandTests: XCTestCase {
         XCTAssertEqual(WebBrowserShortcut.command(for: try keyDown("w", keyCode: 0x06, modifiers: .command)), .closeTab)
         // Dvorak: ⌘P sits on the ANSI R position, ⌘, on the ANSI W position.
         XCTAssertNil(WebBrowserShortcut.command(for: try keyDown("p", keyCode: 0x0F, modifiers: .command)))
-        XCTAssertNil(WebBrowserShortcut.command(for: try keyDown(",", keyCode: 0x0D, modifiers: .command)))
+        XCTAssertEqual(WebBrowserShortcut.command(for: try keyDown(",", keyCode: 0x0D, modifiers: .command)), .openSettings)
         // German QWERTZ: ⌘+ is on the ANSI ] position.
         XCTAssertNil(WebBrowserShortcut.command(for: try keyDown("+", keyCode: 0x1E, modifiers: .command)))
         // Braces count as brackets only with ⇧.
@@ -69,6 +72,7 @@ final class WebBrowserCommandTests: XCTestCase {
         let keyCodes: [Character: UInt16] = [
             "t": 0x11, "w": 0x0D, "l": 0x25, "r": 0x0F, "d": 0x02, "b": 0x0B, "[": 0x21, "]": 0x1E,
             "1": 0x12, "2": 0x13, "3": 0x14, "4": 0x15, "5": 0x17, "6": 0x16, "7": 0x1A, "8": 0x1C, "9": 0x19,
+            ",": 0x2B,
         ]
         for shortcut in WebBrowserShortcut.all {
             var flags: NSEvent.ModifierFlags = []

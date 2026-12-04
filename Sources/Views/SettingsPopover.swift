@@ -9,7 +9,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
 
-    func showWindow() {
+    /// Opens the Settings window, or brings it to the front. With a `section`, shows that section;
+    /// otherwise a newly opened window starts at General and an open one keeps its section.
+    func showWindow(section: SettingsSection? = nil) {
+        if let section {
+            SettingsNavigation.shared.section = section
+        } else if window == nil {
+            SettingsNavigation.shared.section = .general
+        }
         if let window {
             window.makeKeyAndOrderFront(nil)
             return
@@ -59,11 +66,12 @@ struct SettingsButton: View {
     }
 }
 
-private enum SettingsSection: String, CaseIterable, Identifiable {
+enum SettingsSection: String, CaseIterable, Identifiable {
     case general = "General"
     case playback = "Playback"
     case output = "Output"
     case cache = "Cache"
+    case browser = "Browser"
     case audio = "Audio"
     case mapping = "Mapping"
 
@@ -75,6 +83,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .playback: return "gauge.with.dots.needle.67percent"
         case .output: return "rectangle.inset.filled.and.person.filled"
         case .cache: return "externaldrive"
+        case .browser: return "globe"
         case .audio: return "speaker.wave.2"
         case .mapping: return "link"
         }
@@ -86,17 +95,25 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .playback: return "Speed and playback behavior"
         case .output: return "Syphon and master output"
         case .cache: return "Memory and downloaded video storage"
+        case .browser: return "Web Browser cookies and cache"
         case .audio: return "Synchronization, processing, and devices"
         case .mapping: return "MIDI, OSC, and keyboard assignments"
         }
     }
 }
 
+/// The Settings window's selected section, shared so other windows can open a given section.
+@MainActor
+final class SettingsNavigation: ObservableObject {
+    static let shared = SettingsNavigation()
+    @Published var section: SettingsSection = .general
+}
+
 struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var updater = AppUpdater.shared
     @ObservedObject private var playlistViewModel = PlaylistViewModel.shared
-    @State private var selectedSection: SettingsSection = .general
+    @ObservedObject private var navigation = SettingsNavigation.shared
     @State private var selectedDeck: Int = 1
     @State private var inputDevices: [AudioInputDevice] = []
     @State private var outputDevices: [AudioOutputDevice] = []
@@ -104,6 +121,14 @@ struct SettingsView: View {
     @State private var isWebVideoCacheBusy = false
     @State private var isClearCacheConfirmationPresented = false
     @State private var webVideoCacheMessage: String?
+    @ObservedObject private var browsingData = WebBrowserBrowsingData.shared
+    @State private var browsingDataToConfirm: BrowsingDataKind = .cookies
+    @State private var isBrowsingDataConfirmationPresented = false
+
+    private var selectedSection: SettingsSection {
+        get { navigation.section }
+        nonmutating set { navigation.section = newValue }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -141,6 +166,18 @@ struct SettingsView: View {
             }
         } message: {
             Text(clearCacheConfirmationMessage)
+        }
+        .alert(
+            browsingDataConfirmationTitle,
+            isPresented: $isBrowsingDataConfirmationPresented,
+            presenting: browsingDataToConfirm
+        ) { kind in
+            Button("Cancel", role: .cancel) {}
+            Button(kind == .cookies ? "Delete Cookies" : "Clear Cache", role: .destructive) {
+                browsingData.clear(kind)
+            }
+        } message: { kind in
+            Text(browsingDataConfirmationMessage(for: kind))
         }
         .onChange(of: settings.webVideoCacheLimitGB) { _, _ in
             enforceWebVideoCacheLimit()
@@ -225,6 +262,8 @@ struct SettingsView: View {
             outputSection
         case .cache:
             cacheSection
+        case .browser:
+            browserSection
         case .audio:
             audioSection
         case .mapping:
@@ -419,6 +458,74 @@ struct SettingsView: View {
                     webVideoCacheMessage ?? "Downloaded web videos are reused across decks"
                 )
             }
+        }
+    }
+
+    private var browserSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsCard("Browsing Data") {
+                HStack {
+                    settingsRowText(
+                        "Cookies",
+                        caption: "Signs you out of most websites in the Web Browser"
+                    )
+                    Spacer()
+                    if browsingData.clearingKind == .cookies {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Button("Delete Cookies…", role: .destructive) {
+                        confirmBrowsingDataClear(.cookies)
+                    }
+                    .controlSize(.small)
+                    .disabled(browsingData.isBusy)
+                }
+                Divider()
+                HStack {
+                    settingsRowText(
+                        "Cached Images and Files",
+                        caption: browsingData.diskCacheBytes.map { "Using \(Self.byteCount($0))" } ?? "Calculating size…"
+                    )
+                    Spacer()
+                    if browsingData.clearingKind == .cache {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Button("Clear Cache…", role: .destructive) {
+                        confirmBrowsingDataClear(.cache)
+                    }
+                    .controlSize(.small)
+                    .disabled(browsingData.isBusy || browsingData.diskCacheBytes == 0)
+                }
+                settingsCaption(
+                    browsingData.resultMessage ?? "Applies to all Web Browser tabs. Bookmarks are kept."
+                )
+            }
+        }
+        .task {
+            await browsingData.refreshDiskCacheSize()
+        }
+    }
+
+    private func confirmBrowsingDataClear(_ kind: BrowsingDataKind) {
+        browsingDataToConfirm = kind
+        isBrowsingDataConfirmationPresented = true
+    }
+
+    private var browsingDataConfirmationTitle: String {
+        switch browsingDataToConfirm {
+        case .cookies: return "Delete Web Browser Cookies?"
+        case .cache: return "Clear Web Browser Cache?"
+        }
+    }
+
+    private func browsingDataConfirmationMessage(for kind: BrowsingDataKind) -> String {
+        switch kind {
+        case .cookies:
+            return "You will be signed out of most websites in the Web Browser. Sites that keep sign-in data elsewhere may stay signed in. Reload open pages to see the change."
+        case .cache:
+            let size = browsingData.diskCacheBytes.map { " (\(Self.byteCount($0)))" } ?? ""
+            return "Cached images and files\(size) will be removed. Pages may load more slowly the next time you visit them."
         }
     }
 

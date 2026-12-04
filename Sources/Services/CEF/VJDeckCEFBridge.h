@@ -29,6 +29,12 @@ didUpdateLoading:(BOOL)isLoading
 - (void)cefTab:(NSUUID *)tabID didReceiveZeroCopyIOSurface:(IOSurfaceRef)surface;
 @end
 
+typedef NS_OPTIONS(NSUInteger, VJDeckCEFBrowsingData) {
+    VJDeckCEFBrowsingDataCookies = 1 << 0,
+    /// Chromium's HTTP and code caches.
+    VJDeckCEFBrowsingDataCache = 1 << 1,
+};
+
 @interface VJDeckCEFRuntime : NSObject
 + (BOOL)ensureInitialized;
 + (BOOL)isInitialized;
@@ -36,6 +42,14 @@ didUpdateLoading:(BOOL)isLoading
 /// e.g. Cmd+Q forwarded from a focused web page, must be deferred until the work returns.
 + (BOOL)isRunningMessageLoopWork;
 + (void)shutdown;
+/// Where Chromium keeps its disk cache: the ~/Library/Caches counterpart of the profile directory.
++ (nullable NSURL *)diskCacheDirectoryURL;
+/// Deletes the Web Browser's cookies and/or disk cache. While Chromium is running this goes through
+/// Chromium; otherwise the files are removed directly. `completion` runs on the main thread with NO
+/// when any requested part failed. Call on the main thread.
++ (void)clearBrowsingData:(VJDeckCEFBrowsingData)dataTypes
+               completion:(void (^)(BOOL success))completion
+    NS_SWIFT_NAME(clearBrowsingData(_:completion:));
 @end
 
 @interface VJDeckCEFTabController : NSObject

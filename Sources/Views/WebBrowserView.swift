@@ -305,6 +305,9 @@ struct WebBrowserView: View {
             perform(.reload)
         })
         menu.addItem(.webBrowserAction("Open Location…", key: "l") { perform(.focusAddressBar) })
+        menu.addItem(.separator())
+
+        menu.addItem(.webBrowserAction("Settings…", key: ",") { perform(.openSettings) })
         return menu
     }
 

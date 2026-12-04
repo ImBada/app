@@ -15,6 +15,8 @@ enum WebBrowserCommand: Equatable {
     case selectTab(index: Int)
     case bookmarkPage
     case toggleBookmarks
+    /// App Settings, opened at the Browser section.
+    case openSettings
 }
 
 struct WebBrowserShortcut {
@@ -35,6 +37,7 @@ struct WebBrowserShortcut {
         WebBrowserShortcut(command: .nextTab, key: "]", modifiers: [.command, .shift]),
         WebBrowserShortcut(command: .bookmarkPage, key: "d", modifiers: .command),
         WebBrowserShortcut(command: .toggleBookmarks, key: "b", modifiers: [.command, .option]),
+        WebBrowserShortcut(command: .openSettings, key: ",", modifiers: .command),
     ] + (1...9).map { number in
         WebBrowserShortcut(command: .selectTab(index: number - 1), key: Character("\(number)"), modifiers: .command)
     }
@@ -45,6 +48,7 @@ struct WebBrowserShortcut {
     private static let ansiKeys: [UInt16: Character] = [
         0x11: "t", 0x0D: "w", 0x25: "l", 0x0F: "r", 0x02: "d", 0x0B: "b", 0x21: "[", 0x1E: "]",
         0x12: "1", 0x13: "2", 0x14: "3", 0x15: "4", 0x17: "5", 0x16: "6", 0x1A: "7", 0x1C: "8", 0x19: "9",
+        0x2B: ",",
     ]
 
     /// ⇧ turns the bracket keys into braces on US-style layouts.

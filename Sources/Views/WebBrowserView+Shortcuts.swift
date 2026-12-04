@@ -50,6 +50,8 @@ extension WebBrowserView {
             presentBookmarkEditorForCurrentPage()
         case .toggleBookmarks:
             viewModel.showBookmarksSidebar.toggle()
+        case .openSettings:
+            SettingsWindowController.shared.showWindow(section: .browser)
         }
     }
 }
