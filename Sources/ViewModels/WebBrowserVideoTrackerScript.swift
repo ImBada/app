@@ -23,9 +23,22 @@ enum WebBrowserVideoTrackerScript {
       let canvasTarget = null; // canvas the per-frame loop blits; re-picked by report()
       let activeVideo = null;
       let activeVideoCallbackId = null;
+      // Size and time of the active video's last decodable frame, so it can stay the source
+      // while it seeks or reloads (see isHoldingFrame).
+      let activeFrameWidth = 0;
+      let activeFrameHeight = 0;
+      let activeLastReadyAt = 0;
+      // Timing last reported for the active video while it had a frame, reported again while a
+      // held reload has no metadata, so the playback bar does not blink to LIVE / 0:00.
+      let activeTiming = null;
+      // Bumped whenever the active video's frame-callback chain is (re)armed; older chains stop.
+      let frameCallbackToken = 0;
       let rafId = null;
       let forceMuteState = null;
       let loopOverride = true;
+      // Deck playback range, normalized to the active video's duration (null: whole video).
+      let rangeStart = null;
+      let rangeEnd = null;
       let lastSignature = '';
       let lastCORSBlocked = false;
 
@@ -203,18 +216,54 @@ enum WebBrowserVideoTrackerScript {
         return elements;
       }
 
+      function hasDecodableFrame(v) {
+        return v.readyState >= 2 && v.videoWidth >= 16 && v.videoHeight >= 16;
+      }
+
+      // A video without a current frame is normally skipped. The mirrored video drops to that
+      // state while it seeks into an unbuffered range or reloads its source; skipping it then
+      // would switch the mirror to another video's still frame, or to black when it is the only
+      // video. Instead it stays the source and the mirror holds its last frame until a new one
+      // decodes. A source that is not actively fetching (emptied, or suspended at metadata, e.g.
+      // a paused video given new media) is held only briefly, for players that clear src before
+      // setting the next one; otherwise another playing video could never take over.
+      const HOLD_IDLE_SOURCE_MS = 3000;
+      function isHoldingFrame(v) {
+        if (v !== activeVideo || !v.isConnected || activeFrameWidth < 16 || activeFrameHeight < 16) return false;
+        if (v.seeking) return true;
+        const loading = !!v.currentSrc && !v.error && v.networkState === HTMLMediaElement.NETWORK_LOADING;
+        return loading || performance.now() - activeLastReadyAt < HOLD_IDLE_SOURCE_MS;
+      }
+
+      function noteActiveFrameReady(v) {
+        activeFrameWidth = v.videoWidth;
+        activeFrameHeight = v.videoHeight;
+        activeLastReadyAt = performance.now();
+      }
+
       function getVideoCandidates() {
         const raw = collectCached('VIDEO');
         const candidates = [];
         for (const v of raw) {
-          const vw = v.videoWidth || 0;
-          const vh = v.videoHeight || 0;
-          if (vw < 16 || vh < 16 || v.readyState < 2) continue;
+          let vw = v.videoWidth || 0;
+          let vh = v.videoHeight || 0;
+          let holding = false;
+          if (hasDecodableFrame(v)) {
+            if (v === activeVideo) noteActiveFrameReady(v);
+          } else if (isHoldingFrame(v)) {
+            holding = true;
+            if (vw < 16 || vh < 16) {
+              vw = activeFrameWidth;
+              vh = activeFrameHeight;
+            }
+          } else {
+            continue;
+          }
           const rect = v.getBoundingClientRect();
           const playing = !v.paused && !v.ended;
           const pixels = vw * vh;
           const layoutArea = Math.max(0, rect.width) * Math.max(0, rect.height);
-          candidates.push({ el: v, width: vw, height: vh, playing, pixels, layoutArea });
+          candidates.push({ el: v, width: vw, height: vh, playing, pixels, layoutArea, holding });
         }
         candidates.sort((a, b) => {
           if (a.playing !== b.playing) return a.playing ? -1 : 1;
@@ -246,18 +295,31 @@ enum WebBrowserVideoTrackerScript {
         return candidates;
       }
 
+      // The pinned element if listed, else a mirrored video holding its last frame (which must
+      // not lose its place to another video mid-seek), else the best-ranked candidate.
+      function preferredIndex(list) {
+        if (pinnedElement) {
+          const idx = list.findIndex(c => c.el === pinnedElement);
+          if (idx >= 0) return idx;
+        }
+        if (activeVideo) {
+          const idx = list.findIndex(c => c.el === activeVideo && c.holding);
+          if (idx >= 0) return idx;
+        }
+        return 0;
+      }
+
       function pickCandidate() {
         const list = sourceMode === 'canvas' ? getCanvasCandidates() : getVideoCandidates();
         if (!list.length) {
           pinnedElement = null;
           return { candidate: null, count: 0, index: 0 };
         }
-        if (pinnedElement) {
-          const idx = list.findIndex(c => c.el === pinnedElement);
-          if (idx >= 0) return { candidate: list[idx], count: list.length, index: idx };
+        if (pinnedElement && !list.some(c => c.el === pinnedElement)) {
           pinnedElement = null;
         }
-        return { candidate: list[0], count: list.length, index: 0 };
+        const idx = preferredIndex(list);
+        return { candidate: list[idx], count: list.length, index: idx };
       }
 
       function clampedDimensions(w, h) {
@@ -294,6 +356,7 @@ enum WebBrowserVideoTrackerScript {
           return true;
         } catch (err) {
           const isSecurity = err && (err.name === 'SecurityError' || String(err).includes('SecurityError'));
+          if (isSecurity && el.tagName === 'VIDEO') requestCORSUpgrade(el);
           if (isSecurity && !lastCORSBlocked) {
             lastCORSBlocked = true;
             report(true);
@@ -301,6 +364,150 @@ enum WebBrowserVideoTrackerScript {
           return false;
         }
       }
+
+      // A cross-origin <video> loaded without `crossorigin` is opaque, so texImage2D above throws
+      // SecurityError. VJDeck asks the native side to proxy that exact media URL with CORS headers
+      // (most media CDNs omit them), and once it replies the element is reloaded with
+      // crossOrigin="anonymous" at the same position and play state. Each URL is tried once per page.
+      const corsRequestedURLs = new Set();
+      const corsUpgradedVideos = new WeakMap(); // video -> media URL it was upgraded for
+
+      function mediaURLWithoutHash(v) {
+        const src = (v && v.currentSrc) || '';
+        const hash = src.indexOf('#');
+        return hash >= 0 ? src.slice(0, hash) : src;
+      }
+
+      function requestCORSUpgrade(v) {
+        if (v.crossOrigin !== null || v.srcObject) return;
+        const url = mediaURLWithoutHash(v);
+        if (!/^https?:/i.test(url) || corsRequestedURLs.has(url)) return;
+        corsRequestedURLs.add(url);
+        try { console.debug('__VJDECK_CORS__:' + url); } catch (_) {}
+      }
+
+      // `state` carries the position and play state over from an earlier reload that failed.
+      function reloadVideoKeepingState(v, crossOrigin, onFailure, state) {
+        const wasPaused = state ? state.wasPaused : v.paused;
+        const time = state ? state.time : (Number.isFinite(v.currentTime) ? v.currentTime : 0);
+        const rate = state ? state.rate : (Number(v.playbackRate) || 1.0);
+        // With preload="none" a reloaded element fetches nothing and never reaches loadedmetadata,
+        // so ask for metadata during the reload and give the page its own value back afterwards.
+        const preloadAttr = v.getAttribute('preload');
+        if (v.preload === 'none') v.preload = 'metadata';
+        let settled = false;
+        const cleanup = () => {
+          v.removeEventListener('loadedmetadata', onReady);
+          v.removeEventListener('error', onError, true);
+          if (preloadAttr === null) {
+            v.removeAttribute('preload');
+          } else {
+            v.setAttribute('preload', preloadAttr);
+          }
+        };
+        const onReady = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          try { if (time > 0 && Number.isFinite(v.duration) && time < v.duration) v.currentTime = time; } catch (_) {}
+          try { v.playbackRate = rate; } catch (_) {}
+          if (wasPaused) {
+            try { v.pause(); } catch (_) {}
+          } else {
+            const p = v.play();
+            if (p && p.catch) p.catch(() => {});
+          }
+          if (activeVideo === v) detachVideoCallback();
+          report(true);
+        };
+        const fail = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (onFailure) onFailure({ wasPaused, time, rate });
+        };
+        // Capture phase also sees errors fired at <source> children, which do not bubble. Those fire
+        // for every candidate the element skips, so only the last one failing (no source left) counts.
+        const onError = (e) => {
+          if (settled) return;
+          if (e.target === v) {
+            fail();
+          } else if (e.target && e.target.tagName === 'SOURCE' && e.target.parentNode === v) {
+            setTimeout(() => {
+              if (v.networkState === HTMLMediaElement.NETWORK_NO_SOURCE && v.readyState === 0) fail();
+            }, 0);
+          }
+        };
+        v.addEventListener('loadedmetadata', onReady);
+        v.addEventListener('error', onError, true);
+        if (crossOrigin) {
+          v.crossOrigin = crossOrigin;
+        } else {
+          v.removeAttribute('crossorigin');
+        }
+        v.load();
+        // load() pauses the element; resume now so playback (and loading) does not wait for metadata.
+        if (!wasPaused) {
+          const p = v.play();
+          if (p && p.catch) p.catch(() => {});
+        }
+      }
+
+      // The proxy must drop a URL before its element goes back to no-cors, or that reload would be
+      // proxied too (without cookies) and fail the same way.
+      const pendingRevokes = new Map(); // url -> callbacks waiting for the proxy to drop it
+      function afterCORSRevoke(url, fn) {
+        let waiting = pendingRevokes.get(url);
+        if (!waiting) {
+          waiting = [];
+          pendingRevokes.set(url, waiting);
+          try { console.debug('__VJDECK_CORS_REVOKE__:' + url); } catch (_) {}
+          // Go ahead anyway if no reply comes (the tab is closing).
+          setTimeout(() => window.__vjdeckCorsRevoked(url), 2000);
+        }
+        waiting.push(fn);
+      }
+
+      window.__vjdeckCorsRevoked = function(url) {
+        const waiting = pendingRevokes.get(url);
+        if (!waiting) return;
+        pendingRevokes.delete(url);
+        for (const fn of waiting) {
+          try { fn(); } catch (_) {}
+        }
+      };
+
+      window.__vjdeckCorsUpgradeReady = function(url) {
+        const videos = [];
+        collectElements(document, 'VIDEO', videos);
+        for (const v of videos) {
+          if (v.crossOrigin !== null || v.srcObject || mediaURLWithoutHash(v) !== url) continue;
+          corsUpgradedVideos.set(v, url);
+          reloadVideoKeepingState(v, 'anonymous', (state) => {
+            // The proxied CORS load failed (e.g. the media needs cookies): restore the original
+            // no-cors element so the page keeps playing; the Deck stays "CORS blocked".
+            corsUpgradedVideos.delete(v);
+            afterCORSRevoke(url, () => reloadVideoKeepingState(v, null, null, state));
+          });
+        }
+      };
+
+      // A page that later points an upgraded element at other media (SPA navigation) would load the
+      // new URL in CORS mode without the proxy and fail. Put such an element back in no-cors mode;
+      // if the new media is cross-origin too, the next blit requests an upgrade for it.
+      // Checked on `error` as well, in case currentSrc was not updated yet when `loadstart` fired.
+      const releaseRetargetedUpgrade = (e) => {
+        const v = e.target;
+        if (!v || v.tagName !== 'VIDEO' || !corsUpgradedVideos.has(v)) return;
+        if (mediaURLWithoutHash(v) === corsUpgradedVideos.get(v)) return;
+        corsUpgradedVideos.delete(v);
+        if (v.crossOrigin === 'anonymous') {
+          v.removeAttribute('crossorigin');
+          v.load();
+        }
+      };
+      document.addEventListener('loadstart', releaseRetargetedUpgrade, true);
+      document.addEventListener('error', releaseRetargetedUpgrade, true);
 
       function detachVideoCallback() {
         if (activeVideo && activeVideoCallbackId !== null && activeVideo.cancelVideoFrameCallback) {
@@ -315,21 +522,36 @@ enum WebBrowserVideoTrackerScript {
         detachVideoCallback();
         activeVideo = v;
         lastCORSBlocked = false;
+        activeFrameWidth = 0;
+        activeFrameHeight = 0;
+        activeTiming = null;
 
-        if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+        if (hasDecodableFrame(v)) {
+          noteActiveFrameReady(v);
           blitElement(v, v.videoWidth, v.videoHeight);
         }
+        armVideoFrameCallback(v);
+      }
 
-        if (v.requestVideoFrameCallback) {
-          const onFrame = () => {
-            if (activeVideo !== v || sourceMode !== 'video') return;
-            if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
-              blitElement(v, v.videoWidth, v.videoHeight);
-            }
-            activeVideoCallbackId = v.requestVideoFrameCallback(onFrame);
-          };
-          activeVideoCallbackId = v.requestVideoFrameCallback(onFrame);
+      // (Re)starts the per-frame blit chain for the active video. Also called when the active
+      // video loads new media while held (see isHoldingFrame): it is never detached then, and a
+      // pending callback is not guaranteed to survive the media reload.
+      function armVideoFrameCallback(v) {
+        if (!v.requestVideoFrameCallback) return;
+        if (activeVideoCallbackId !== null && v.cancelVideoFrameCallback) {
+          try { v.cancelVideoFrameCallback(activeVideoCallbackId); } catch (_) {}
         }
+        const token = ++frameCallbackToken;
+        const onFrame = () => {
+          if (activeVideo !== v || sourceMode !== 'video' || token !== frameCallbackToken) return;
+          if (rangeStart !== null) enforcePlaybackRange(v, false);
+          if (hasDecodableFrame(v)) {
+            noteActiveFrameReady(v);
+            blitElement(v, v.videoWidth, v.videoHeight);
+          }
+          activeVideoCallbackId = v.requestVideoFrameCallback(onFrame);
+        };
+        activeVideoCallbackId = v.requestVideoFrameCallback(onFrame);
       }
 
       function ensureCanvasLoop() {
@@ -530,9 +752,19 @@ enum WebBrowserVideoTrackerScript {
             if (!v.requestVideoFrameCallback) ensureCanvasLoop();
             const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
             const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
-            const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
-            const isLive = !Number.isFinite(v.duration) || v.duration <= 0 || v.duration > 86400 * 7;
-            const cur = Number.isFinite(v.currentTime) && v.currentTime >= 0 ? Math.round(v.currentTime * 10) / 10 : 0;
+            let timing;
+            if (c.holding && activeTiming && !(Number.isFinite(v.duration) && v.duration > 0)) {
+              timing = activeTiming;
+            } else {
+              const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+              const isLive = !Number.isFinite(v.duration) || v.duration <= 0 || v.duration > 86400 * 7;
+              timing = {
+                currentTime: Number.isFinite(v.currentTime) && v.currentTime >= 0 ? Math.round(v.currentTime * 10) / 10 : 0,
+                duration: isLive ? 0 : Math.round(dur * 10) / 10,
+                isLive
+              };
+              if (!c.holding) activeTiming = timing;
+            }
             payload = {
               found: true,
               mode: 'video',
@@ -543,9 +775,9 @@ enum WebBrowserVideoTrackerScript {
               volume: typeof v.volume === 'number' ? Math.round(v.volume * 100) / 100 : 1.0,
               isLooping: !!loopOverride,
               playbackRate: Number(v.playbackRate) || 1.0,
-              currentTime: cur,
-              duration: isLive ? 0 : Math.round(dur * 10) / 10,
-              isLive: isLive,
+              currentTime: timing.currentTime,
+              duration: timing.duration,
+              isLive: timing.isLive,
               isAdPlaying: adPlaying,
               count: picked.count,
               activeIndex: picked.index,
@@ -603,7 +835,8 @@ enum WebBrowserVideoTrackerScript {
       window.__vjdeckForceReport = function() {
         invalidateCandidateCache();
         const picked = pickCandidate();
-        if (picked.candidate) {
+        // A held video has no frame to upload; re-blitting it would replace the held frame.
+        if (picked.candidate && !picked.candidate.holding) {
           blitElement(picked.candidate.el, picked.candidate.width, picked.candidate.height);
         }
         report(true);
@@ -622,11 +855,7 @@ enum WebBrowserVideoTrackerScript {
       function activeTargetVideo() {
         const list = getVideoCandidates();
         if (!list.length) return null;
-        if (pinnedElement && pinnedElement.tagName === 'VIDEO') {
-          const match = list.find(c => c.el === pinnedElement);
-          if (match) return match.el;
-        }
-        return list[0].el;
+        return list[preferredIndex(list)].el;
       }
 
       window.__vjdeckTogglePlayPause = function() {
@@ -646,6 +875,62 @@ enum WebBrowserVideoTrackerScript {
         if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
         const target = Math.max(0, Math.min(v.duration, Number(seconds) || 0));
         try { v.currentTime = target; } catch (_) {}
+        report(true);
+      };
+
+      window.__vjdeckSetPlaying = function(playing) {
+        const v = activeTargetVideo();
+        if (!v) return;
+        if (playing) {
+          if (v.paused) {
+            const p = v.play();
+            if (p && p.catch) p.catch(() => {});
+          }
+        } else if (!v.paused) {
+          v.pause();
+        }
+        setTimeout(() => report(true), 60);
+      };
+
+      function playbackRangeSeconds(v) {
+        if (rangeStart === null || !v) return null;
+        const d = v.duration;
+        if (!Number.isFinite(d) || d <= 0 || d > 86400 * 7) return null;
+        return { start: rangeStart * d, end: rangeEnd * d };
+      }
+
+      // Keeps the active video inside the Deck's playback range: playback from outside it (or from
+      // its out point) starts at the in point, and reaching the out point loops or pauses there.
+      // Ads keep their own timeline.
+      function enforcePlaybackRange(v, starting) {
+        if (v !== activeVideo || (v.paused && !starting)) return;
+        const r = playbackRangeSeconds(v);
+        if (!r) return;
+        const t = v.currentTime;
+        const atEnd = t >= r.end - 0.04;
+        if (!atEnd && t >= r.start - 0.05) return;
+        if (isAdPlaying(v)) return;
+        if (starting || !atEnd || loopOverride) {
+          try { v.currentTime = r.start; } catch (_) {}
+        } else {
+          try { v.pause(); } catch (_) {}
+          try { v.currentTime = r.end; } catch (_) {}
+          setTimeout(() => report(true), 0);
+        }
+      }
+
+      window.__vjdeckSetPlaybackRange = function(start, end) {
+        const s = Number(start);
+        const e = Number(end);
+        if (start === null || end === null || !Number.isFinite(s) || !Number.isFinite(e) || e <= s) {
+          rangeStart = null;
+          rangeEnd = null;
+        } else {
+          rangeStart = Math.max(0, Math.min(1, s));
+          rangeEnd = Math.max(0, Math.min(1, e));
+          const v = activeTargetVideo();
+          if (v) enforcePlaybackRange(v, false);
+        }
         report(true);
       };
 
@@ -749,9 +1034,13 @@ enum WebBrowserVideoTrackerScript {
             if (v === activeVideo) {
               syncVideoLoop(v);
             }
+            if (evt === 'play' && v === activeVideo && rangeStart !== null) {
+              enforcePlaybackRange(v, true);
+            }
             if (evt === 'ended' && loopOverride && v === activeVideo && !isAdPlaying(v)) {
               try {
-                v.currentTime = 0;
+                const range = playbackRangeSeconds(v);
+                v.currentTime = range ? range.start : 0;
                 const p = v.play();
                 if (p && p.catch) p.catch(() => {});
               } catch (_) {}
@@ -759,10 +1048,18 @@ enum WebBrowserVideoTrackerScript {
             if (v === activeVideo && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
               blitElement(v, v.videoWidth, v.videoHeight);
             }
+            if (evt === 'loadeddata' && v === activeVideo) {
+              armVideoFrameCallback(v);
+            }
           }
           report(false);
         }, true);
       });
+
+      // Backstop for the per-frame range check (e.g. no requestVideoFrameCallback).
+      document.addEventListener('timeupdate', (e) => {
+        if (rangeStart !== null && e.target && e.target === activeVideo) enforcePlaybackRange(e.target, false);
+      }, true);
 
       // Focus moves report right away; activeElement settles after focusout and blur.
       const reportFocusChange = () => setTimeout(() => report(false), 0);

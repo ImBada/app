@@ -343,6 +343,7 @@ targets:
       - path: Sources/ViewModels/WebBrowserViewModel.swift
       - path: Sources/ViewModels/WebBrowserViewModel+Bookmarks.swift
       - path: Sources/ViewModels/WebBrowserTab.swift
+      - path: Sources/ViewModels/WebBrowserDeckLink.swift
       - path: Sources/ViewModels/WebBrowserURLResolver.swift
       - path: Sources/ViewModels/WebBrowserVideoTrackerScript.swift
       - path: Sources/ViewModels/WebBrowserCommand.swift

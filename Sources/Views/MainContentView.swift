@@ -302,7 +302,8 @@ struct MainContentView: View {
                                     ? "Auto Sync: the audio is outside the playback range, which keeps looping until the audio returns"
                                     : "Auto Sync"
                             )
-                            .disabled(playerViewModel.isStillImage)
+                            // Auto Sync matches against the loaded file's audio; a web page has none.
+                            .disabled(playerViewModel.isStillImage || playerViewModel.browserInputActive)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -395,7 +396,7 @@ struct MainContentView: View {
                     if !pvm.isStillImage { pvm.isMuted.toggle() }
                 case .openFile: pvm.openFile()
                 case .autoSync:
-                    guard !pvm.isStillImage else { return }
+                    guard !pvm.isStillImage, !pvm.browserInputActive else { return }
                     if svm.isActive { svm.stopSync() }
                     else {
                         svm.startSync(
@@ -699,8 +700,7 @@ private final class DeckMIDIHoldState: ObservableObject {
         mode: MIDIRelativeMode,
         on player: PlayerViewModel
     ) {
-        guard action.isRelative, delta != 0,
-              player.isVideoLoaded, !player.isStillImage else { return }
+        guard action.isRelative, delta != 0, player.hasPlayableTimeline else { return }
         let now = DispatchTime.now().uptimeNanoseconds
         if mode == .centeredVelocity {
             if action == .jogWheel {

@@ -20,7 +20,8 @@ struct VideoOverlayView: View {
     }
 
     private var shouldShowAudioOutputButton: Bool {
-        !playerViewModel.isStillImage
+        // A web page plays through the system output, not the Deck's.
+        !playerViewModel.isStillImage && !playerViewModel.browserInputActive
             && (isHovering || midi.isMappingMode || hasCustomAudioOutput || isAudioOutputPopoverPresented)
     }
 
@@ -56,8 +57,7 @@ struct VideoOverlayView: View {
                     }
                     #endif
 
-                    if playerViewModel.isVideoLoaded,
-                       !playerViewModel.isStillImage,
+                    if playerViewModel.hasPlayableTimeline,
                        abs(playerViewModel.currentRate - 1.0) > 0.0001 {
                         Text(String(format: "x%.2f", playerViewModel.currentRate))
                             .font(.system(size: 13, weight: .bold, design: .monospaced))

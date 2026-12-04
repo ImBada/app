@@ -480,7 +480,7 @@ final class WebBrowserViewModel: ObservableObject {
             deck.disconnectBrowserInput()
         } else {
             captureService.registerTab(targetTab.id, title: targetTab.title)
-            if deck.connectBrowserInput(tabID: targetTab.id, title: targetTab.title) {
+            if deck.connectBrowserInput(tab: targetTab) {
                 targetTab.requestMirrorRefresh()
             }
         }

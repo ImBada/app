@@ -119,6 +119,12 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     @Published var cuePointSeconds: Double = 0
     @Published var isCueHeld = false
     @Published var sourceMode: WebBrowserSourceMode = .video
+    /// Hot cues, markers and playback range a Deck routed to this tab sets on its video
+    /// (normalized 0–1). Kept on the tab so every Deck showing it shares them; cleared when the
+    /// tab moves to another video.
+    @Published var hotCues: [Double?] = HotCueSlots.empty
+    @Published var markers: [Double] = []
+    @Published private(set) var playbackRange: PlaybackRange?
 
     private var isCuePreviewing = false
     private var lastNonZeroVolume: Double = 1.0
@@ -215,6 +221,29 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             // CUE was pressed while playing (now paused at the cue point): Play resumes playback.
         }
         pageController?.evaluateJavaScript("window.__vjdeckTogglePlayPause && window.__vjdeckTogglePlayPause();")
+    }
+
+    /// Plays or pauses the video outright (Deck hot cues and Stop need a state, not a toggle).
+    func setPlaying(_ playing: Bool) {
+        if isCueHeld {
+            isCueHeld = false
+            isCuePreviewing = false
+        }
+        let jsBool = playing ? "true" : "false"
+        pageController?.evaluateJavaScript("window.__vjdeckSetPlaying && window.__vjdeckSetPlaying(\(jsBool));")
+    }
+
+    /// Limits playback to `range` of the video: it starts at the in point and ends, or loops, at
+    /// the out point. Enforced in the page, frame by frame.
+    func setPlaybackRange(_ range: PlaybackRange?) {
+        guard range != playbackRange else { return }
+        playbackRange = range
+        applyPlaybackRange()
+    }
+
+    private func applyPlaybackRange() {
+        let args = playbackRange.map { "\($0.start), \($0.end)" } ?? "null, null"
+        pageController?.evaluateJavaScript("window.__vjdeckSetPlaybackRange && window.__vjdeckSetPlaybackRange(\(args));")
     }
 
     func seek(to seconds: Double) {
@@ -378,12 +407,17 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         activeNudgeRate = nil
     }
 
+    /// The tab moved to another video: its cue, hot cues, markers and range belonged to the old one.
     func resetCueState() {
         cuePointSeconds = 0
         isCueHeld = false
         isCuePreviewing = false
         lastSeekTargetTime = nil
         lastSeekUptimeNs = 0
+        if hotCues.contains(where: { $0 != nil }) { hotCues = HotCueSlots.empty }
+        if !markers.isEmpty { markers = [] }
+        // A same-document (SPA) navigation keeps the page script, so clear its range too.
+        setPlaybackRange(nil)
     }
 
     func shouldAcceptTelemetryRate(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {

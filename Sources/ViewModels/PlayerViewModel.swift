@@ -108,7 +108,12 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var stillImageZoomPercent: Double = 100
     @Published private(set) var stillImageIsMirrored = false
     @Published var isLooping: Bool = true {
-        didSet { playerService.isLooping = isLooping }
+        didSet {
+            playerService.isLooping = isLooping
+            if let tab = linkedBrowserTab, !isApplyingBrowserState, tab.isLooping != isLooping {
+                tab.setLoop(isLooping)
+            }
+        }
     }
     @Published var audioProcessing: AudioProcessingState = .idle
     @Published var loadedVideoURL: URL?
@@ -192,6 +197,23 @@ final class PlayerViewModel: ObservableObject {
     private var browserActiveTabsObserver: AnyCancellable?
     private var browserTitleObserver: AnyCancellable?
     private var browserTabTitlesObserver: AnyCancellable?
+    /// While a tab is routed here, the Deck's transport controls its video (see WebBrowserDeckLink).
+    private var browserLink: WebBrowserDeckLink?
+    /// The Deck's own loop, rate, volume and mute, which mirror the tab while linked.
+    private var deckSettingsBeforeBrowserLink: (isLooping: Bool, baseRate: Float, volume: Float, isMuted: Bool)?
+    /// Set while copying the tab's state in, so it is not sent back to the tab.
+    private var isApplyingBrowserState = false
+    /// The routed tab has a video the Deck controls.
+    @Published private(set) var browserVideoLinked = false
+    private var browserVideoSeekable = false
+
+    /// The Web Browser tab whose video the Deck's transport controls.
+    var linkedBrowserTab: WebBrowserTab? { browserLink?.tab }
+
+    /// Media the transport, timeline and rate controls act on: a loaded file or a routed tab's video.
+    var hasPlayableTimeline: Bool {
+        (isVideoLoaded && !isStillImage) || browserVideoLinked
+    }
 
     private var isLiveExternalInputActive: Bool {
         syphonInputActive || browserInputActive
@@ -275,9 +297,15 @@ final class PlayerViewModel: ObservableObject {
         // Independent timer for UI time display (decoupled from video display link)
         // Added to .common mode so it fires during mouse drag (fader/scratch tracking)
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            guard let self, let t = self.playerService.audioCurrentTime else { return }
-            MainActor.assumeIsolated {
-                self.playbackClock.advance(to: t)
+            guard let self else { return }
+            if let t = self.playerService.audioCurrentTime {
+                MainActor.assumeIsolated {
+                    self.playbackClock.advance(to: t)
+                }
+            } else {
+                MainActor.assumeIsolated {
+                    self.advanceBrowserClock()
+                }
             }
         }
         RunLoop.current.add(timer, forMode: .common)
@@ -880,6 +908,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func togglePlayPause() {
+        if let tab = linkedBrowserTab {
+            if browserVideoLinked { tab.togglePlayPause() }
+            return
+        }
         if isStillImage {
             if playbackState == .playing {
                 pauseStillImageRotation()
@@ -894,6 +926,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func play() {
+        if let tab = linkedBrowserTab {
+            if browserVideoLinked { tab.setPlaying(true) }
+            return
+        }
         if isStillImage {
             startStillImageRotation()
             return
@@ -902,6 +938,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func pause() {
+        if let tab = linkedBrowserTab {
+            if browserVideoLinked { tab.setPlaying(false) }
+            return
+        }
         if isStillImage {
             pauseStillImageRotation()
             return
@@ -1055,6 +1095,11 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func cuePress() {
+        // A routed tab's CUE is the playback bar's CUE, so both share one cue point.
+        if let tab = linkedBrowserTab {
+            tab.cuePress()
+            return
+        }
         guard !isStillImage else { return }
         if playbackState == .playing {
             // Rule 3: jump to cue marker, pause. If no marker exists yet,
@@ -1087,6 +1132,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func cueRelease() {
+        if let tab = linkedBrowserTab {
+            tab.cueRelease()
+            return
+        }
         guard isCueHeld else { return }
         let shouldSnapBack = !cuePlayLocked
         let cue = reachableCuePoint
@@ -1102,6 +1151,11 @@ final class PlayerViewModel: ObservableObject {
     /// Called when the play button is tapped during a cue hold — commits to
     /// playback so releasing CUE does not snap back.
     func cueLockPlay() {
+        if let tab = linkedBrowserTab {
+            // Play during a held CUE commits playback on the tab (see WebBrowserTab.togglePlayPause).
+            if tab.isCueHeld { tab.togglePlayPause() }
+            return
+        }
         guard isCueHeld else { return }
         cuePlayLocked = true
         if playbackState != .playing {
@@ -1110,6 +1164,14 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func stop() {
+        if let tab = linkedBrowserTab {
+            guard browserVideoLinked else { return }
+            tab.setPlaying(false)
+            if hasSeekableTimeline {
+                seek(toNormalized: playbackRange?.start ?? 0)
+            }
+            return
+        }
         if isStillImage {
             resetStillImagePlayback()
             return
@@ -1207,10 +1269,22 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var currentRate: Float = DeckPlaybackRate.defaultRate
     @Published private(set) var activeNudgeRate: Float?
     @Published var volume: Float = 1.0 {
-        didSet { if !isMuted { playerService.setVolume(volume) } }
+        didSet {
+            if let tab = linkedBrowserTab {
+                if !isApplyingBrowserState { tab.setVolume(Double(volume)) }
+                return
+            }
+            if !isMuted { playerService.setVolume(volume) }
+        }
     }
     @Published var isMuted: Bool = false {
-        didSet { playerService.setVolume(isMuted ? 0 : volume) }
+        didSet {
+            if let tab = linkedBrowserTab {
+                if !isApplyingBrowserState, tab.isPageMuted != isMuted { tab.setMuted(isMuted) }
+                return
+            }
+            playerService.setVolume(isMuted ? 0 : volume)
+        }
     }
     @Published var deckAudioOutput: DeckAudioOutput = .appDefault {
         didSet {
@@ -1243,6 +1317,15 @@ final class PlayerViewModel: ObservableObject {
     func setBasePlaybackRate(_ rate: Float) {
         let rate = DeckPlaybackRate.clamped(rate)
         basePlaybackRate = rate
+
+        if let tab = linkedBrowserTab {
+            guard browserVideoLinked else { return }
+            // The tab keeps a held nudge in control and applies this rate on release.
+            // Float → Double would send 1.0499999523 for 1.05.
+            tab.setPlaybackRate((Double(rate) * 10_000).rounded() / 10_000)
+            if !isNudging { currentRate = rate }
+            return
+        }
 
         // Keep an active nudge in control until it is released. Its release path
         // will pick up the latest fader position.
@@ -1311,6 +1394,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func setTemporaryNudgeRate(_ rate: Float?) {
+        if browserLink != nil {
+            setBrowserNudgeRate(rate)
+            return
+        }
         guard !isLiveExternalInputActive, !isStillImage else { return }
 
         if let rate, rate.isFinite, rate > 0 {
@@ -1344,6 +1431,13 @@ final class PlayerViewModel: ObservableObject {
 
     @discardableResult
     func seek(toNormalized position: Double) -> Bool {
+        if let link = browserLink {
+            guard hasSeekableTimeline else { return false }
+            let targetPosition = clampedToPlaybackRange(position)
+            updateVisiblePosition(toNormalized: targetPosition)
+            link.seek(toSeconds: targetPosition * durationSeconds)
+            return true
+        }
         let targetPosition = clampedToPlaybackRange(position)
         let previousPosition = normalizedPosition
         updateVisiblePosition(toNormalized: targetPosition)
@@ -1357,6 +1451,12 @@ final class PlayerViewModel: ObservableObject {
     /// DJ scratch seek — updates position and renders frame while paused, with audio
     func scratchSeek(toNormalized position: Double) {
         let targetPosition = clampedToPlaybackRange(position)
+        if let link = browserLink {
+            guard hasSeekableTimeline else { return }
+            updateVisiblePosition(toNormalized: targetPosition)
+            link.scrubSeek(toSeconds: targetPosition * durationSeconds)
+            return
+        }
         updateVisiblePosition(toNormalized: targetPosition)
         playerService.scratchSeek(toNormalized: targetPosition)
     }
@@ -1365,6 +1465,7 @@ final class PlayerViewModel: ObservableObject {
         if previewSeekStartPosition == nil {
             previewSeekStartPosition = normalizedPosition
         }
+        guard browserLink == nil else { return }
         playerService.beginPreviewSeek()
     }
 
@@ -1373,6 +1474,12 @@ final class PlayerViewModel: ObservableObject {
             previewSeekStartPosition = normalizedPosition
         }
         let targetPosition = clampedToPlaybackRange(position)
+        if let link = browserLink {
+            guard hasSeekableTimeline else { return }
+            updateVisiblePosition(toNormalized: targetPosition)
+            link.scrubSeek(toSeconds: targetPosition * durationSeconds)
+            return
+        }
         updateVisiblePosition(toNormalized: targetPosition)
         playerService.updatePreviewSeek(toNormalized: targetPosition)
     }
@@ -1381,6 +1488,10 @@ final class PlayerViewModel: ObservableObject {
         let targetPosition = clampedToPlaybackRange(position)
         let fallbackPosition = previewSeekStartPosition
         previewSeekStartPosition = nil
+        if browserLink != nil {
+            seek(toNormalized: targetPosition)
+            return
+        }
         updateVisiblePosition(toNormalized: targetPosition)
         guard playerService.endPreviewSeek(toNormalized: targetPosition) else {
             if let fallbackPosition {
@@ -1393,6 +1504,10 @@ final class PlayerViewModel: ObservableObject {
     func commitPreviewSeek() {
         let fallbackPosition = previewSeekStartPosition
         previewSeekStartPosition = nil
+        if let link = browserLink {
+            link.flushScrubSeek()
+            return
+        }
         guard playerService.commitPreviewSeek() else {
             if let fallbackPosition {
                 updateVisiblePosition(toNormalized: fallbackPosition)
@@ -1414,10 +1529,15 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func startScratch(initialDisplacementSeconds: Double = 0) {
+        guard browserLink == nil else { return }
         playerService.startScratch(initialDisplacementSeconds: initialDisplacementSeconds)
     }
 
     func endScratch() {
+        if let link = browserLink {
+            link.flushScrubSeek()
+            return
+        }
         playerService.endScratch()
     }
 
@@ -1555,8 +1675,20 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Web Browser Input
 
+    /// Shows a Web Browser tab on this Deck. Passing the tab also links the Deck's transport to the
+    /// tab's video: play, CUE, loop, seeking, rate, nudges, jog, volume, hot cues, markers and the
+    /// playback range all act on it, and the Deck shows its state.
+    @discardableResult
+    func connectBrowserInput(tab: WebBrowserTab) -> Bool {
+        connectBrowserInput(tabID: tab.id, title: tab.title, linking: tab)
+    }
+
     @discardableResult
     func connectBrowserInput(tabID: UUID? = nil, title: String? = nil) -> Bool {
+        connectBrowserInput(tabID: tabID, title: title, linking: nil)
+    }
+
+    private func connectBrowserInput(tabID: UUID?, title: String?, linking tab: WebBrowserTab?) -> Bool {
         guard permitMediaChangeOrPresentNotice() else { return false }
         let wasBrowserInput = browserInputActive
         if !wasBrowserInput {
@@ -1570,10 +1702,16 @@ final class PlayerViewModel: ObservableObject {
         browserInputTabID = tabID
         browserInputTitle = title ?? WebBrowserCaptureService.shared.title(for: tabID)
         browserInputActive = true
+        if let tab {
+            linkBrowserTab(tab)
+        } else {
+            unlinkBrowserTab()
+        }
         return true
     }
 
     func disconnectBrowserInput() {
+        unlinkBrowserTab()
         browserInputLock.lock()
         hasBrowserInput = false
         activeBrowserTabID = nil
@@ -1584,9 +1722,176 @@ final class PlayerViewModel: ObservableObject {
         browserInputTabID = nil
     }
 
+    private func linkBrowserTab(_ tab: WebBrowserTab) {
+        guard browserLink?.tab !== tab else { return }
+        if browserLink == nil {
+            deckSettingsBeforeBrowserLink = (isLooping, basePlaybackRate, volume, isMuted)
+        } else {
+            endBrowserLink()
+        }
+        browserLink = WebBrowserDeckLink(tab: tab) { [weak self] state in
+            self?.applyLinkedBrowserState(state)
+        }
+        if let state = browserLink?.state {
+            applyLinkedBrowserState(state)
+        }
+    }
+
+    /// Ends the link and gives the Deck back its own loop, rate, volume and mute.
+    private func unlinkBrowserTab() {
+        guard browserLink != nil else { return }
+        endBrowserLink()
+        if let saved = deckSettingsBeforeBrowserLink {
+            deckSettingsBeforeBrowserLink = nil
+            isLooping = saved.isLooping
+            basePlaybackRate = saved.baseRate
+            volume = saved.volume
+            isMuted = saved.isMuted
+        }
+        currentRate = basePlaybackRate
+    }
+
+    /// Releases anything the Deck holds on the tab and clears the tab's timeline from the Deck.
+    private func endBrowserLink() {
+        guard let link = browserLink else { return }
+        // A CUE held through the Deck would otherwise keep previewing on a tab it no longer controls.
+        if isCueHeld { link.tab?.cueRelease() }
+        if isNudging {
+            if wasPlayingBeforeNudge {
+                link.tab?.endSpeedNudge()
+            } else {
+                link.stopNudgeScrub()
+            }
+        }
+        link.invalidate()
+        browserLink = nil
+        isNudging = false
+        wasPlayingBeforeNudge = false
+        activeNudgeRate = nil
+        browserVideoLinked = false
+        browserVideoSeekable = false
+        previewSeekStartPosition = nil
+        playbackState = .idle
+        durationSeconds = 0
+        playbackClock.jump(to: 0)
+        cuePoint = 0.0
+        isCueHeld = false
+        cuePlayLocked = false
+        markers = []
+        hotCues = HotCueSlots.empty
+        playbackRange = nil
+        updateRenderState { state in
+            state.normalizedPosition = 0
+            state.duration = 0
+            state.markers = []
+            state.hotCues = []
+            state.cuePoint = 0.0
+            state.playbackRange = nil
+        }
+    }
+
+    private func applyLinkedBrowserState(_ state: WebBrowserDeckLink.State) {
+        guard browserLink != nil else { return }
+        isApplyingBrowserState = true
+        defer { isApplyingBrowserState = false }
+
+        if browserVideoLinked != state.hasVideo { browserVideoLinked = state.hasVideo }
+        browserVideoSeekable = state.isSeekable
+        let nextState: PlaybackState = state.hasVideo ? (state.isPlaying ? .playing : .paused) : .idle
+        if playbackState != nextState { playbackState = nextState }
+        if durationSeconds != state.duration {
+            durationSeconds = state.duration
+            updateRenderState { $0.duration = state.duration }
+        }
+
+        if isLooping != state.isLooping { isLooping = state.isLooping }
+        let baseRate = DeckPlaybackRate.clamped(Float(state.playbackRate))
+        if basePlaybackRate != baseRate { basePlaybackRate = baseRate }
+        // The Deck's own nudge or paused scrub owns the shown rate until it is released.
+        if !isNudging {
+            let nudge = state.nudgeRate.map { Float($0) }
+            if activeNudgeRate != nudge { activeNudgeRate = nudge }
+            let rate = nudge ?? Float(state.playbackRate)
+            if abs(currentRate - rate) > 0.0001 { currentRate = rate }
+        }
+        let tabVolume = Float(state.volume)
+        if abs(volume - tabVolume) > 0.004 { volume = tabVolume }
+        if isMuted != state.isMuted { isMuted = state.isMuted }
+
+        if cuePoint != state.cuePoint {
+            cuePoint = state.cuePoint
+            updateRenderState { $0.cuePoint = state.cuePoint }
+        }
+        if isCueHeld != state.isCueHeld { isCueHeld = state.isCueHeld }
+        if cuePlayLocked { cuePlayLocked = false }
+
+        let tabHotCues = HotCueSlots.normalized(state.hotCues)
+        if hotCues != tabHotCues {
+            hotCues = tabHotCues
+            updateHotCueRenderState()
+        }
+        if markers != state.markers {
+            markers = state.markers
+            updateRenderState { $0.markers = state.markers }
+        }
+        if playbackRange != state.playbackRange {
+            playbackRange = state.playbackRange
+            updateRenderState { $0.playbackRange = state.playbackRange }
+        }
+        advanceBrowserClock()
+    }
+
+    /// Slow/Fast and jog bends on a routed tab: a rate change while playing, like a file, and a
+    /// seek-driven scrub while paused (forward at the fast rate, backward for slow).
+    private func setBrowserNudgeRate(_ rate: Float?) {
+        guard let link = browserLink, let tab = link.tab else { return }
+        if let rate, rate.isFinite, rate > 0 {
+            guard browserVideoLinked else { return }
+            if !isNudging {
+                isNudging = true
+                wasPlayingBeforeNudge = playbackState == .playing
+            }
+            activeNudgeRate = rate
+            currentRate = rate
+            if wasPlayingBeforeNudge {
+                tab.beginSpeedNudge(Double(rate))
+            } else if hasSeekableTimeline {
+                let scrubRate = rate < 1.0 ? -(1.0 - rate) * 5.0 : rate
+                link.startNudgeScrub(rate: Double(scrubRate), from: currentTimeSeconds)
+            }
+        } else {
+            if isNudging {
+                if wasPlayingBeforeNudge {
+                    tab.endSpeedNudge()
+                } else {
+                    link.stopNudgeScrub()
+                }
+            }
+            isNudging = false
+            wasPlayingBeforeNudge = false
+            activeNudgeRate = nil
+            currentRate = Float(tab.playbackRate)
+        }
+    }
+
+    /// Runs the Deck clock on the routed tab's interpolated playback time.
+    private func advanceBrowserClock() {
+        guard let link = browserLink, let time = link.currentTime() else { return }
+        // Seeks made in the page (or while paused) show at once, not on the clock's next redraw.
+        if abs(time - playbackClock.seconds) > 0.25 {
+            playbackClock.jump(to: time)
+        } else {
+            playbackClock.advance(to: time)
+        }
+    }
+
     /// Toggle marker at normalized position. If one exists nearby, remove it; otherwise add.
     func toggleMarker(at position: Double, removeRadius: Double? = nil) {
-        guard !isLiveExternalInputActive, !isStillImage else { return }
+        if browserLink != nil {
+            guard hasSeekableTimeline else { return }
+        } else {
+            guard !isLiveExternalInputActive, !isStillImage else { return }
+        }
         let threshold = removeRadius ?? (durationSeconds > 0 ? 2.0 / durationSeconds : 0.01)  // ~2 seconds
         if let idx = markers.firstIndex(where: { abs($0 - position) < threshold }) {
             markers.remove(at: idx)
@@ -1595,6 +1900,7 @@ final class PlayerViewModel: ObservableObject {
             markers.sort()
         }
         updateRenderState { $0.markers = markers }
+        linkedBrowserTab?.markers = markers
         saveMarkersToCache()
     }
 
@@ -1634,6 +1940,7 @@ final class PlayerViewModel: ObservableObject {
             }
             hotCues[index] = min(1, max(0, position))
             updateHotCueRenderState()
+            linkedBrowserTab?.hotCues = hotCues
         }
     }
 
@@ -1647,6 +1954,7 @@ final class PlayerViewModel: ObservableObject {
         guard hotCues[index] != nil else { return }
         hotCues[index] = nil
         updateHotCueRenderState()
+        linkedBrowserTab?.hotCues = hotCues
     }
 
     func restoreHotCues(_ cached: [Double?]) {
@@ -1654,8 +1962,12 @@ final class PlayerViewModel: ObservableObject {
         updateHotCueRenderState()
     }
 
-    private var hasSeekableTimeline: Bool {
-        isVideoLoaded && !isStillImage && !isLiveExternalInputActive
+    /// A timeline that can seek: a loaded video or audio file, or a routed tab's on-demand video.
+    var hasSeekableTimeline: Bool {
+        if browserLink != nil {
+            return browserVideoSeekable && durationSeconds.isFinite && durationSeconds > 0
+        }
+        return isVideoLoaded && !isStillImage && !isLiveExternalInputActive
             && durationSeconds.isFinite && durationSeconds > 0
     }
 
@@ -1728,7 +2040,11 @@ final class PlayerViewModel: ObservableObject {
         if range != playbackRange {
             playbackRange = range
             updateRenderState { $0.playbackRange = range }
-            playerService.setPlaybackRange(range)
+            if let tab = linkedBrowserTab {
+                tab.setPlaybackRange(range)
+            } else {
+                playerService.setPlaybackRange(range)
+            }
         }
         if persist { savePlaybackRangeToCache() }
         movePlayheadIntoPlaybackRange()
