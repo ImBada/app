@@ -194,11 +194,11 @@ final class WebBrowserBookmarkTests: XCTestCase {
         let store = WebBrowserBookmarkStore(defaults: defaults)
         store.removeBookmark(store.bookmarks[0].id) // YouTube
         store.moveBookmarks(fromOffsets: IndexSet(integer: 3), toOffset: 0) // Bilibili first
-        XCTAssertEqual(store.bookmarks.map(\.title), ["Bilibili", "Twitch", "Vimeo", "Shadertoy"])
+        XCTAssertEqual(store.bookmarks.map(\.title), ["Bilibili", "Twitch", "Vimeo", "Shadertoy", "Niconico"])
         XCTAssertFalse(store.hasAllDefaultSites)
 
         store.restoreDefaultSites()
-        XCTAssertEqual(store.bookmarks.map(\.title), ["Bilibili", "Twitch", "Vimeo", "Shadertoy", "YouTube"])
+        XCTAssertEqual(store.bookmarks.map(\.title), ["Bilibili", "Twitch", "Vimeo", "Shadertoy", "Niconico", "YouTube"])
         XCTAssertTrue(store.hasAllDefaultSites)
     }
 

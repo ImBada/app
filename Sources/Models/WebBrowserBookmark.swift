@@ -70,6 +70,7 @@ final class WebBrowserBookmarkStore: ObservableObject {
         ("Vimeo", "https://vimeo.com"),
         ("Shadertoy", "https://www.shadertoy.com"),
         ("Bilibili", "https://www.bilibili.com"),
+        ("Niconico", "https://www.nicovideo.jp"),
     ]
 
     /// Prefix for copies of stored bookmark data that could not be read, kept so a decode
