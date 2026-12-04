@@ -140,6 +140,28 @@ final class WebBrowserBookmarkTests: XCTestCase {
         })
     }
 
+    func testAddressDisplayStringElidesSchemeAndWWW() {
+        XCTAssertEqual(WebBrowserURLResolver.displayString(for: "https://www.youtube.com/"), "youtube.com")
+        XCTAssertEqual(
+            WebBrowserURLResolver.displayString(for: "https://gametechmall.com/product/detail.html?product_no=1326"),
+            "gametechmall.com/product/detail.html?product_no=1326"
+        )
+        XCTAssertEqual(WebBrowserURLResolver.displayString(for: "http://localhost:8080/"), "localhost:8080")
+        XCTAssertEqual(WebBrowserURLResolver.displayString(for: "https://a.tv/x/"), "a.tv/x/")
+        XCTAssertEqual(WebBrowserURLResolver.displayString(for: "https://www.com/"), "www.com")
+        XCTAssertEqual(WebBrowserURLResolver.displayString(for: "about:blank"), "about:blank")
+        XCTAssertEqual(WebBrowserURLResolver.displayString(for: "my search"), "my search")
+    }
+
+    @MainActor
+    func testAddressDraftDoesNotReplaceTheCommittedAddress() throws {
+        let tab = WebBrowserTab(initialURLString: "https://www.youtube.com/")
+        tab.urlText = "https://example.com/typed-but-not-submitted"
+        XCTAssertEqual(tab.committedAddress, "https://www.youtube.com/")
+        tab.load(url: try XCTUnwrap(URL(string: "https://vimeo.com/1")))
+        XCTAssertEqual(tab.committedAddress, "https://vimeo.com/1")
+    }
+
     func testWebAddressResolverRejectsSearchTerms() {
         XCTAssertEqual(WebBrowserURLResolver.resolveWebAddress("vimeo.com/1")?.absoluteString, "https://vimeo.com/1")
         XCTAssertEqual(WebBrowserURLResolver.resolveWebAddress("localhost:8080")?.absoluteString, "http://localhost:8080")

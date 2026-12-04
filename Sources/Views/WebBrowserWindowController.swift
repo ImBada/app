@@ -22,7 +22,12 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         guard let saved = UserDefaults.standard.array(forKey: Self.stateKey) as? [Double],
               saved.count == 4 else { return }
         showWindow()
-        let rect = NSRect(x: saved[0], y: saved[1], width: saved[2], height: saved[3])
+        // A frame saved before the minimum size grew must not come back narrower than it.
+        let minimum = WebBrowserView.minimumSize
+        let rect = NSRect(
+            x: saved[0], y: saved[1],
+            width: max(saved[2], minimum.width), height: max(saved[3], minimum.height)
+        )
         if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) {
             window?.setFrame(rect, display: true)
         }
@@ -72,16 +77,27 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
 
         let newWindow = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
+        // The toolbar row fills the titlebar beside the traffic lights. The title stays set (hidden)
+        // because the deck-window filter and the Window menu identify the window by it.
         newWindow.title = Self.windowTitle
+        newWindow.titleVisibility = .hidden
         newWindow.titlebarAppearsTransparent = true
-        newWindow.backgroundColor = NSColor(red: 0.075, green: 0.075, blue: 0.09, alpha: 1)
-        newWindow.contentView = NSHostingView(rootView: contentView)
+        newWindow.titlebarSeparatorStyle = .none
+        // An empty unified compact toolbar makes the titlebar 40 pt and centers the traffic lights in
+        // it, which gives the toolbar row the same 8 pt inset as the tab strip.
+        newWindow.toolbar = NSToolbar(identifier: "WebBrowserToolbar")
+        newWindow.toolbarStyle = .unifiedCompact
+        newWindow.backgroundColor = WebBrowserChromePalette.backgroundNSColor
+        let hostingView = NSHostingView(rootView: contentView)
+        // Only the minimum size: an intrinsic size would pull the window to the content's ideal size.
+        hostingView.sizingOptions = [.minSize]
+        newWindow.contentView = hostingView
         newWindow.isReleasedWhenClosed = false
-        newWindow.minSize = NSSize(width: 780, height: 440)
+        newWindow.minSize = WebBrowserView.minimumSize
         newWindow.tabbingMode = .disallowed
         newWindow.isRestorable = false
         newWindow.delegate = self
@@ -92,6 +108,14 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     }
 
     // MARK: - NSWindowDelegate
+
+    /// Hide the (empty) toolbar with the menu bar in full screen, so the content starts at the top.
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        proposedOptions.union([.autoHideMenuBar, .autoHideToolbar])
+    }
 
     func windowWillClose(_ notification: Notification) {
         guard let closingWindow = notification.object as? NSWindow, closingWindow === self.window else { return }

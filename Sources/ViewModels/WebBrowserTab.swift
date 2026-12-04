@@ -79,6 +79,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
 
     let id: UUID
     @Published var urlText: String
+    /// The address the tab has loaded or is loading; unlike `urlText`, never an unsubmitted draft.
+    @Published var committedAddress: String
     @Published var currentURL: URL?
     @Published var title: String
     @Published var canGoBack = false
@@ -87,6 +89,21 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     @Published var estimatedProgress: Double = 0
     @Published var navigationError: String?
     @Published var detectedMedia: WebBrowserDetectedMedia?
+    /// The page is playing sound (unmuted media or WebAudio), as reported by the tracker script.
+    var isAudible = false {
+        didSet {
+            guard isAudible != oldValue else { return }
+            if isAudible {
+                showAudioIndicator()
+            } else {
+                holdAudioIndicator()
+            }
+        }
+    }
+    /// Drives the tab's speaker icon: on as soon as the page is audible, off only after
+    /// `audioIndicatorHold` of silence, so short gaps (buffering, or the moment between unmuting and
+    /// the page's next report) don't make the icon blink.
+    @Published private(set) var showsAudioIndicator = false
     @Published var isPageMuted = false
     @Published var volume: Double = 1.0
     @Published var isLooping = true
@@ -98,6 +115,12 @@ final class WebBrowserTab: Identifiable, ObservableObject {
 
     private var isCuePreviewing = false
     private var lastNonZeroVolume: Double = 1.0
+    private var audioIndicatorOffTask: Task<Void, Never>?
+    /// How long the speaker icon outlasts the sound (tests shorten it).
+    var audioIndicatorHold: Duration = .milliseconds(1500)
+    /// Sound would play if the tab's mute were lifted (tracker report), so unmuting can show the
+    /// speaker before the page's next report.
+    var isAudibleIfUnmuted = false
     private var lastSeekTargetTime: Double?
     private var lastSeekUptimeNs: UInt64 = 0
     private var lastRateEditUptimeNs: UInt64 = 0
@@ -128,6 +151,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     ) {
         self.id = id
         self.urlText = initialURLString
+        self.committedAddress = initialURLString
         self.title = title
     }
 
@@ -151,6 +175,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     func load(url: URL) {
         navigationError = nil
         urlText = url.absoluteString
+        committedAddress = url.absoluteString
         pageController?.loadURLString(url.absoluteString)
     }
 
@@ -220,6 +245,9 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     func setMuted(_ muted: Bool) {
+        if !muted && isPageMuted {
+            noteUnmuted()
+        }
         isPageMuted = muted
         pageController?.setAudioMuted(muted)
         let jsBool = muted ? "true" : "false"
@@ -247,6 +275,9 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         }
         let willUnmute = clamped > 0.001 && isPageMuted
         guard abs(clamped - volume) >= 0.004 || willUnmute else { return }
+        if willUnmute {
+            noteUnmuted()
+        }
         volume = clamped
         if willUnmute {
             isPageMuted = false
@@ -254,6 +285,44 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         }
         lastVolumeEditUptimeNs = DispatchTime.now().uptimeNanoseconds
         pageController?.evaluateJavaScript("window.__vjdeckSetVolume && window.__vjdeckSetVolume(\(clamped));")
+    }
+
+    /// Navigation: the old page's sound is gone, so the icon goes without the hold.
+    func clearAudioIndicator() {
+        isAudible = false
+        audioIndicatorOffTask?.cancel()
+        audioIndicatorOffTask = nil
+        isAudibleIfUnmuted = false
+        showsAudioIndicator = false
+    }
+
+    private func showAudioIndicator() {
+        audioIndicatorOffTask?.cancel()
+        audioIndicatorOffTask = nil
+        if !showsAudioIndicator {
+            showsAudioIndicator = true
+        }
+    }
+
+    private func holdAudioIndicator() {
+        audioIndicatorOffTask?.cancel()
+        let hold = audioIndicatorHold
+        audioIndicatorOffTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: hold)
+            guard let self, !Task.isCancelled, !self.isAudible else { return }
+            self.audioIndicatorOffTask = nil
+            self.showsAudioIndicator = false
+        }
+    }
+
+    /// The page reports sound only on its next update, so a tab with sound gets its speaker back
+    /// immediately instead of blinking out between the muted and audible icons.
+    private func noteUnmuted() {
+        guard isAudibleIfUnmuted else { return }
+        showAudioIndicator()
+        if !isAudible {
+            holdAudioIndicator()
+        }
     }
 
     func applyMuteOverrideIfNeeded() {

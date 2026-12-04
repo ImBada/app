@@ -73,12 +73,15 @@ struct WebBrowserPlaybackBar: View {
             Divider().frame(height: 16).overlay(Color.white.opacity(0.12))
             WebBrowserSeekBar(tab: tab, video: video)
             Divider().frame(height: 16).overlay(Color.white.opacity(0.12))
+            // Sized before the seek bar, so the timeline narrows to its minimum before the speed
+            // buttons give up their labels.
             WebBrowserRateControl(tab: tab, isEnabled: hasVideo)
+                .layoutPriority(1)
             Divider().frame(height: 16).overlay(Color.white.opacity(0.12))
             WebBrowserVolumeControl(tab: tab)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        // The same 8 pt inset as the browser's top area.
+        .padding(8)
         .background(Color(red: 0.068, green: 0.068, blue: 0.086))
     }
 
@@ -131,6 +134,26 @@ struct WebBrowserPlaybackBar: View {
                 tab.seekBy(5)
             }
         }
+    }
+}
+
+/// A monospaced time as wide as `template`, which reserves the label's width.
+private struct TimeLabel: View {
+    let text: String
+    let template: String
+    let alignment: Alignment
+    let weight: Font.Weight
+    let color: Color
+
+    var body: some View {
+        ZStack(alignment: alignment) {
+            Text(template).hidden()
+            Text(text).foregroundColor(color)
+        }
+        .font(.system(size: 10, weight: weight, design: .monospaced))
+        .monospacedDigit()
+        .lineLimit(1)
+        .fixedSize()
     }
 }
 
@@ -220,6 +243,9 @@ private struct WebBrowserSeekBar: View {
     @State private var hoverFraction: Double?
     @State private var showRemainingTime = false
 
+    /// Room for both time labels and a usable timeline.
+    static let minimumWidth: CGFloat = 200
+
     private var isSeekable: Bool { video?.isSeekable == true }
     private var duration: Double { video?.duration ?? 0 }
 
@@ -242,6 +268,13 @@ private struct WebBrowserSeekBar: View {
         return max(0, min(1, tab.cuePointSeconds / duration))
     }
 
+    /// The duration with its digits as zeros ("00:00", or "000:00" past 100 minutes). Both time
+    /// labels reserve exactly this width, so the timeline sits next to them without empty space
+    /// and does not shift while the time counts.
+    private var timeTemplate: String {
+        String(TimeFormatter.format(seconds: duration).map { $0.isNumber ? "0" : $0 })
+    }
+
     private var trailingTimeLabel: String {
         guard isSeekable else { return "00:00" }
         if showRemainingTime {
@@ -260,32 +293,32 @@ private struct WebBrowserSeekBar: View {
             } else if video == nil {
                 noVideoTimeline
             } else {
-                Text(TimeFormatter.format(seconds: displayedSeconds))
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundColor(dragFraction != nil ? .cyan : .white.opacity(0.85))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(width: 42, alignment: .trailing)
+                TimeLabel(
+                    text: TimeFormatter.format(seconds: displayedSeconds),
+                    template: timeTemplate,
+                    alignment: .trailing,
+                    weight: .semibold,
+                    color: dragFraction != nil ? .cyan : .white.opacity(0.85)
+                )
 
                 timelineTrack
 
                 Button {
                     showRemainingTime.toggle()
                 } label: {
-                    Text(trailingTimeLabel)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundColor(.white.opacity(0.5))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(width: 46, alignment: .leading)
+                    TimeLabel(
+                        text: trailingTimeLabel,
+                        template: showRemainingTime ? "-" + timeTemplate : timeTemplate,
+                        alignment: .leading,
+                        weight: .medium,
+                        color: .white.opacity(0.5)
+                    )
                 }
                 .buttonStyle(.plain)
                 .help(showRemainingTime ? "Remaining time (click for total duration)" : "Total duration (click for remaining time)")
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(minWidth: Self.minimumWidth, maxWidth: .infinity)
         .onChange(of: tab.id) { _, _ in
             dragFraction = nil
             hoverFraction = nil
@@ -598,11 +631,20 @@ private struct WebBrowserRateControl: View {
     }
 
     var body: some View {
+        // Both nudge buttons drop their rate together when the bar is too narrow for it.
+        ViewThatFits(in: .horizontal) {
+            controls(isCompact: false)
+            controls(isCompact: true)
+        }
+    }
+
+    private func controls(isCompact: Bool) -> some View {
         HStack(spacing: 4) {
             // Momentary hold SLOW nudge (matches Deck's AppSettings.shared.slowRate)
             WebBrowserHoldSpeedButton(
                 tabID: tab.id,
-                label: "◀ \(Self.formatCompactRate(slowRate))",
+                label: isCompact ? "◀" : "◀ \(Self.formatCompactRate(slowRate))",
+                isCompact: isCompact,
                 accentColor: .cyan,
                 isEnabled: isEnabled,
                 helpText: "Hold to temporarily slow to \(String(format: "%.2f×", slowRate)) (matches Deck Speed Control setting)",
@@ -650,7 +692,8 @@ private struct WebBrowserRateControl: View {
             // Momentary hold FAST nudge (matches Deck's AppSettings.shared.fastRate)
             WebBrowserHoldSpeedButton(
                 tabID: tab.id,
-                label: "\(Self.formatCompactRate(fastRate)) ▶",
+                label: isCompact ? "▶" : "\(Self.formatCompactRate(fastRate)) ▶",
+                isCompact: isCompact,
                 accentColor: .orange,
                 isEnabled: isEnabled,
                 helpText: "Hold to temporarily speed up to \(String(format: "%.2f×", fastRate)) (matches Deck Speed Control setting)",
@@ -730,6 +773,8 @@ private struct WebBrowserRateControl: View {
 private struct WebBrowserHoldSpeedButton: View {
     let tabID: UUID
     let label: String
+    /// Shows only the arrow in a square button; the rate stays in the tooltip.
+    let isCompact: Bool
     let accentColor: Color
     let isEnabled: Bool
     let helpText: String
@@ -741,16 +786,23 @@ private struct WebBrowserHoldSpeedButton: View {
 
     private var highlight: Bool { isPressed && isEnabled }
 
-    var body: some View {
+    private var foregroundColor: Color {
+        !isEnabled ? .white.opacity(0.22) : highlight ? accentColor : .white.opacity(0.8)
+    }
+
+    private var labelText: some View {
         Text(label)
             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
             .monospacedDigit()
-            .foregroundColor(
-                !isEnabled ? .white.opacity(0.22)
-                    : highlight ? accentColor : .white.opacity(0.8)
-            )
-            .padding(.horizontal, 6)
-            .frame(height: 24)
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundColor(foregroundColor)
+    }
+
+    var body: some View {
+        labelText
+            .padding(.horizontal, isCompact ? 0 : 6)
+            .frame(width: isCompact ? 24 : nil, height: 24)
             .background(
                 RoundedRectangle(cornerRadius: 4)
                     .fill(

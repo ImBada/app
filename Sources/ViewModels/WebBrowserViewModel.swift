@@ -321,6 +321,7 @@ final class WebBrowserViewModel: ObservableObject {
             tab.resetCueState()
         }
         tab.currentURL = url
+        tab.committedAddress = urlString
         if !(tabID == selectedTabID && isEditingAddressBar) {
             tab.urlText = urlString
         }
@@ -360,6 +361,7 @@ final class WebBrowserViewModel: ObservableObject {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
         tab.navigationError = nil
         tab.detectedMedia = nil
+        tab.clearAudioIndicator()
         tab.resetCueState()
         tab.clearActiveSpeedNudge()
         tab.resetCaptureGeometryCache()
@@ -382,6 +384,8 @@ final class WebBrowserViewModel: ObservableObject {
               let dict = body as? [String: Any] else { return }
         let found = (dict["found"] as? Bool) ?? false
         let corsBlocked = (dict["corsBlocked"] as? Bool) ?? false
+        tab.isAudibleIfUnmuted = (dict["audibleIfUnmuted"] as? Bool) ?? false
+        tab.isAudible = (dict["audible"] as? Bool) ?? false
 
         guard found else {
             if tab.detectedMedia != nil {

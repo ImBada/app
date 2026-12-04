@@ -13,12 +13,53 @@ struct WebBrowserView: View {
     let favicons = WebBrowserFaviconStore.shared
     @State var bookmarkEditorTarget: BookmarkEditorTarget?
     @State var popoverFocusReturn = PopoverFocusReturn()
+    @State private var isHoveringAddressBar = false
+
+    /// The top area's spacing: the tab strip's side inset, and the gap above the address bar,
+    /// between it and the tabs, and below the tabs.
+    private static let chromeInset: CGFloat = 8
+    /// Room for the traffic lights (with the unified compact toolbar they end at x = 72).
+    private static let trafficLightsInset: CGFloat = 72 + chromeInset
+    /// Toolbar row height in full screen, where the titlebar is hidden.
+    private static let fullScreenToolbarHeight: CGFloat = 40
+    private static let tabHeight: CGFloat = 24
+    private static let tabSpacing: CGFloat = 4
+    private static let minTabWidth: CGFloat = 110
+    private static let maxTabWidth: CGFloat = 200
+    /// The narrowest window that still fits the playback bar with its speed buttons in their compact form.
+    static let minimumSize = CGSize(width: 700, height: 440)
 
     var body: some View {
+        // The window has a full-size content view: the toolbar row fills the titlebar (40 pt with
+        // the window's empty unified compact toolbar, traffic lights centered in it), so it reads
+        // the titlebar height (0 in full screen, where the toolbar hides with the menu bar).
+        GeometryReader { proxy in
+            browserLayout(titlebarHeight: proxy.safeAreaInsets.top)
+                .ignoresSafeArea(.container, edges: .top)
+        }
+        // The hosting view turns this into the window's resize limit (NSWindow.minSize alone is
+        // overwritten by it).
+        .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
+        .background(keyboardShortcutsLayer)
+        .preferredColorScheme(.dark)
+        .animation(.easeInOut(duration: 0.16), value: viewModel.showMiniPreview)
+        .animation(.easeInOut(duration: 0.16), value: viewModel.showBookmarksSidebar)
+        .onChange(of: viewModel.selectedTabID) { _, _ in
+            isAddressBarFocused = false
+        }
+        .onChange(of: viewModel.addressBarFocusTrigger) { _, _ in
+            Task { @MainActor in
+                isAddressBarFocused = true
+            }
+        }
+        .onReceive(viewModel.commands) { command in
+            perform(command)
+        }
+    }
+
+    private func browserLayout(titlebarHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
-            navigationBar
-            Divider().overlay(Color.white.opacity(0.08))
-            tabBar
+            browserChrome(titlebarHeight: titlebarHeight)
             Divider().overlay(Color.white.opacity(0.08))
             captureRoutingBar
             Divider().overlay(Color.white.opacity(0.10))
@@ -69,176 +110,253 @@ struct WebBrowserView: View {
             WebBrowserPlaybackBar(tab: viewModel.selectedTab)
         }
         .background(Color(red: 0.075, green: 0.075, blue: 0.09))
-        .background(keyboardShortcutsLayer)
-        .preferredColorScheme(.dark)
-        .animation(.easeInOut(duration: 0.16), value: viewModel.showMiniPreview)
-        .animation(.easeInOut(duration: 0.16), value: viewModel.showBookmarksSidebar)
-        .onChange(of: viewModel.selectedTabID) { _, _ in
-            isAddressBarFocused = false
+    }
+
+    // MARK: - Rows 1–2: Toolbar and Tab Strip
+
+    private func browserChrome(titlebarHeight: CGFloat) -> some View {
+        let hasTitlebar = titlebarHeight > 0
+        return VStack(spacing: 0) {
+            toolbar(
+                height: hasTitlebar ? max(titlebarHeight, 36) : Self.fullScreenToolbarHeight,
+                leadingInset: hasTitlebar ? Self.trafficLightsInset : Self.chromeInset
+            )
+            tabBar
         }
-        .onChange(of: viewModel.addressBarFocusTrigger) { _, _ in
-            Task { @MainActor in
-                isAddressBarFocused = true
-            }
-        }
-        .onReceive(viewModel.commands) { command in
-            perform(command)
+        .background(WebBrowserChromePalette.background)
+        .overlay(alignment: .bottom) {
+            pageLoadProgressBar
         }
     }
 
-    // MARK: - Row 1: Navigation Bar
-
-    private var navigationBar: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 2) {
-                toolbarIconButton(
-                    icon: "chevron.left",
-                    disabled: !viewModel.canGoBack,
-                    help: "Back (⌘[)"
-                ) {
-                    viewModel.goBack()
-                }
-
-                toolbarIconButton(
-                    icon: "chevron.right",
-                    disabled: !viewModel.canGoForward,
-                    help: "Forward (⌘])"
-                ) {
-                    viewModel.goForward()
-                }
-
-                toolbarIconButton(
-                    icon: viewModel.isLoading ? "xmark" : "arrow.clockwise",
-                    help: viewModel.isLoading ? "Stop Loading" : "Reload (⌘R)"
-                ) {
-                    viewModel.reloadOrStop()
-                }
+    private func toolbar(height: CGFloat, leadingInset: CGFloat) -> some View {
+        HStack(spacing: 2) {
+            WebBrowserToolbarButton(
+                icon: "arrow.left",
+                disabled: !viewModel.canGoBack,
+                help: "Back (⌘[)"
+            ) {
+                viewModel.goBack()
             }
 
-            // Address / Search Field
-            ZStack(alignment: .bottom) {
-                HStack(spacing: 6) {
-                    Image(systemName: "globe")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.white.opacity(0.45))
-
-                    TextField(
-                        "Enter URL or search…",
-                        text: Binding(
-                            get: { viewModel.urlText },
-                            set: { viewModel.urlText = $0 }
-                        )
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundColor(.white.opacity(0.92))
-                    .focused($isAddressBarFocused)
-                    .onChange(of: isAddressBarFocused) { _, focused in
-                        viewModel.isEditingAddressBar = focused
-                    }
-                    .onSubmit {
-                        viewModel.isEditingAddressBar = false
-                        viewModel.loadInputURL()
-                        isAddressBarFocused = false
-                    }
-
-                    if !viewModel.urlText.isEmpty && isAddressBarFocused {
-                        Button {
-                            viewModel.urlText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundColor(.white.opacity(0.35))
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if let page = viewModel.bookmarkablePage {
-                        bookmarkStarButton(isSaved: bookmarkStore.isBookmarked(page.url))
-                    }
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.white.opacity(0.07))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(
-                            isAddressBarFocused ? Color.cyan.opacity(0.55) : Color.white.opacity(0.09),
-                            lineWidth: 1
-                        )
-                )
-
-                if viewModel.isLoading && viewModel.estimatedProgress > 0 && viewModel.estimatedProgress < 1 {
-                    GeometryReader { geo in
-                        Rectangle()
-                            .fill(Color.cyan.opacity(0.85))
-                            .frame(width: geo.size.width * CGFloat(viewModel.estimatedProgress), height: 2)
-                    }
-                    .frame(height: 2)
-                    .clipShape(RoundedRectangle(cornerRadius: 1))
-                    .padding(.horizontal, 2)
-                }
+            WebBrowserToolbarButton(
+                icon: "arrow.right",
+                disabled: !viewModel.canGoForward,
+                help: "Forward (⌘])"
+            ) {
+                viewModel.goForward()
             }
 
-            toolbarIconButton(
+            WebBrowserToolbarButton(
+                icon: viewModel.isLoading ? "xmark" : "arrow.clockwise",
+                help: viewModel.isLoading ? "Stop Loading" : "Reload (⌘R)"
+            ) {
+                viewModel.reloadOrStop()
+            }
+
+            addressBar(height: height - 2 * Self.chromeInset)
+                .padding(.horizontal, 6)
+
+            WebBrowserToolbarButton(icon: "plus", iconSize: 15, help: "New Tab (⌘T)") {
+                viewModel.openNewTab(focusAddressBar: true)
+            }
+
+            WebBrowserToolbarButton(
                 icon: "bookmark",
+                iconSize: 13,
                 isActive: viewModel.showBookmarksSidebar,
-                activeColor: .cyan,
                 help: viewModel.showBookmarksSidebar ? "Hide Bookmarks (⌥⌘B)" : "Show Bookmarks (⌥⌘B)"
             ) {
                 viewModel.showBookmarksSidebar.toggle()
             }
+
+            WebBrowserOverflowMenuButton(help: "Customize and Control") {
+                overflowMenu()
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color(red: 0.09, green: 0.09, blue: 0.11))
+        .padding(.leading, leadingInset)
+        .padding(.trailing, Self.chromeInset)
+        .frame(height: height)
+        .background(WebBrowserTitlebarDragArea())
     }
 
-    // MARK: - Row 2: Tab Strip
+    /// Unfocused, shows the loaded page's address without scheme or "www."; focused, the editable
+    /// text (focusing selects it all, like clicking Chrome's omnibox). A draft typed but not
+    /// submitted stays in the field for the next focus instead of passing for the loaded page.
+    private func addressBar(height: CGFloat) -> some View {
+        let committedAddress = viewModel.selectedTab.committedAddress
+        let showsDisplayAddress = !isAddressBarFocused && !committedAddress.isEmpty
+        return HStack(spacing: 6) {
+            Image(systemName: addressBarIcon)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white.opacity(0.6))
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+                .onTapGesture { isAddressBarFocused = true }
+
+            ZStack(alignment: .leading) {
+                TextField(
+                    "Search or enter address",
+                    text: Binding(
+                        get: { viewModel.urlText },
+                        set: { viewModel.urlText = $0 }
+                    )
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundColor(.white.opacity(0.92))
+                .focused($isAddressBarFocused)
+                .opacity(showsDisplayAddress ? 0 : 1)
+                .onChange(of: isAddressBarFocused) { _, focused in
+                    viewModel.isEditingAddressBar = focused
+                }
+                .onSubmit {
+                    viewModel.isEditingAddressBar = false
+                    viewModel.loadInputURL()
+                    isAddressBarFocused = false
+                }
+
+                if showsDisplayAddress {
+                    Text(WebBrowserURLResolver.displayString(for: committedAddress))
+                        .font(.system(size: 13))
+                        .foregroundColor(.white.opacity(0.9))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { isAddressBarFocused = true }
+                }
+            }
+
+            if !viewModel.urlText.isEmpty && isAddressBarFocused {
+                Button {
+                    viewModel.urlText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(.white.opacity(0.4))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let page = viewModel.bookmarkablePage {
+                bookmarkStarButton(isSaved: bookmarkStore.isBookmarked(page.url))
+            }
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 8)
+        .frame(height: height)
+        .background(WebBrowserChromePalette.shape.fill(addressBarFill))
+        .overlay(
+            WebBrowserChromePalette.shape
+                .stroke(isAddressBarFocused ? Color.cyan.opacity(0.6) : Color.clear, lineWidth: 1.5)
+        )
+        .onHover { isHoveringAddressBar = $0 }
+    }
+
+    private var addressBarFill: Color {
+        if isAddressBarFocused { return WebBrowserChromePalette.fieldFocused }
+        return isHoveringAddressBar ? WebBrowserChromePalette.fieldHover : WebBrowserChromePalette.field
+    }
+
+    private var addressBarIcon: String {
+        let address = viewModel.selectedTab.committedAddress
+        if isAddressBarFocused || address.isEmpty { return "magnifyingglass" }
+        switch URL(string: address)?.scheme?.lowercased() {
+        case "https": return "lock"
+        case "http": return "info.circle"
+        default: return "globe"
+        }
+    }
+
+    @ViewBuilder
+    private var pageLoadProgressBar: some View {
+        let progress = viewModel.estimatedProgress
+        if viewModel.isLoading && progress > 0 && progress < 1 {
+            GeometryReader { geo in
+                Rectangle()
+                    .fill(Color.cyan.opacity(0.85))
+                    .frame(width: geo.size.width * CGFloat(progress), height: 2)
+            }
+            .frame(height: 2)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func overflowMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(.webBrowserAction("New Tab", key: "t") { perform(.newTab) })
+        menu.addItem(.webBrowserAction("Close Tab", key: "w") { perform(.closeTab) })
+        menu.addItem(.separator())
+
+        let page = viewModel.bookmarkablePage
+        let isSaved = page.map { bookmarkStore.isBookmarked($0.url) } ?? false
+        menu.addItem(.webBrowserAction(
+            isSaved ? "Edit Bookmark…" : "Bookmark This Page…",
+            key: "d",
+            isEnabled: page != nil
+        ) { perform(.bookmarkPage) })
+        menu.addItem(.webBrowserAction(
+            viewModel.showBookmarksSidebar ? "Hide Bookmarks" : "Show Bookmarks",
+            key: "b",
+            modifiers: [.command, .option]
+        ) { perform(.toggleBookmarks) })
+        menu.addItem(.separator())
+
+        menu.addItem(.webBrowserAction(viewModel.isLoading ? "Stop Loading" : "Reload", key: "r") {
+            perform(.reload)
+        })
+        menu.addItem(.webBrowserAction("Open Location…", key: "l") { perform(.focusAddressBar) })
+        return menu
+    }
+
+    // MARK: - Tab Strip
 
     private var tabBar: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(viewModel.tabs) { tab in
-                        WebBrowserTabItemView(
-                            tab: tab,
-                            isSelected: tab.id == viewModel.selectedTabID,
-                            routedDecks: viewModel.deckNumbers(for: tab.id),
-                            canClose: viewModel.tabs.count > 1,
-                            onSelect: { viewModel.selectTab(tab.id) },
-                            onClose: { _ = viewModel.closeTab(tab.id) },
-                            onDuplicate: { _ = viewModel.duplicateTab(tab.id) },
-                            onReload: { tab.reloadOrStop() },
-                            onCloseOthers: { viewModel.closeOtherTabs(keeping: tab.id) }
-                        )
-                        .id(tab.id)
+        GeometryReader { geo in
+            let tabWidth = Self.tabWidth(available: geo.size.width - 2 * Self.chromeInset, count: viewModel.tabs.count)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Self.tabSpacing) {
+                        ForEach(viewModel.tabs) { tab in
+                            WebBrowserTabItemView(
+                                tab: tab,
+                                isSelected: tab.id == viewModel.selectedTabID,
+                                width: tabWidth,
+                                height: Self.tabHeight,
+                                routedDecks: viewModel.deckNumbers(for: tab.id),
+                                canClose: viewModel.tabs.count > 1,
+                                onSelect: { viewModel.selectTab(tab.id) },
+                                onClose: { _ = viewModel.closeTab(tab.id) },
+                                onDuplicate: { _ = viewModel.duplicateTab(tab.id) },
+                                onReload: { tab.reloadOrStop() },
+                                onCloseOthers: { viewModel.closeOtherTabs(keeping: tab.id) }
+                            )
+                            .id(tab.id)
+                        }
                     }
-
-                    WebBrowserIconButton(
-                        icon: "plus",
-                        width: 24,
-                        height: 24,
-                        help: "New Tab (⌘T)"
-                    ) {
-                        viewModel.openNewTab(focusAddressBar: true)
-                    }
-                    .padding(.leading, 2)
+                    .padding(.horizontal, Self.chromeInset)
+                    .frame(minWidth: geo.size.width, maxHeight: .infinity, alignment: .leading)
+                    // Inside the scroll content so empty strip space still drags the window.
+                    .background(WebBrowserTitlebarDragArea())
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-            }
-            .onChange(of: viewModel.selectedTabID) { _, newID in
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    proxy.scrollTo(newID, anchor: .center)
+                .onChange(of: viewModel.selectedTabID) { _, newID in
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        proxy.scrollTo(newID, anchor: .center)
+                    }
                 }
             }
         }
-        .frame(height: 34)
-        .background(Color(red: 0.056, green: 0.056, blue: 0.072))
+        .frame(height: Self.tabHeight)
+        .padding(.bottom, Self.chromeInset)
+    }
+
+    /// Tabs share the strip like Chrome's, between a minimum (then the strip scrolls) and a maximum.
+    private static func tabWidth(available: CGFloat, count: Int) -> CGFloat {
+        let count = max(count, 1)
+        let fitted = (available - tabSpacing * CGFloat(count - 1)) / CGFloat(count)
+        return min(maxTabWidth, max(minTabWidth, fitted.rounded(.down)))
     }
 
     // MARK: - Row 3: Deck Routing, GPU Source Mode & Syphon
@@ -542,25 +660,5 @@ struct WebBrowserView: View {
                 .foregroundColor(.white.opacity(0.85))
                 .lineLimit(1)
         }
-    }
-
-    private func toolbarIconButton(
-        icon: String,
-        isActive: Bool = false,
-        activeColor: Color = .cyan,
-        disabled: Bool = false,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        WebBrowserIconButton(
-            icon: icon,
-            isActive: isActive,
-            activeColor: activeColor,
-            disabled: disabled,
-            width: 26,
-            height: 26,
-            help: help,
-            action: action
-        )
     }
 }

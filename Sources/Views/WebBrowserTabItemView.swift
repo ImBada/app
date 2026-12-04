@@ -1,11 +1,16 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Tab Item Pill
+// MARK: - Tab Item
 
+/// Chrome-style tab: the selected tab is a filled rounded pill with a close button, the others are
+/// plain until hovered. A speaker after the icon shows while the page plays sound (or the tab is
+/// muted) and toggles mute.
 struct WebBrowserTabItemView: View {
     @ObservedObject var tab: WebBrowserTab
     let isSelected: Bool
+    let width: CGFloat
+    let height: CGFloat
     let routedDecks: [Int]
     let canClose: Bool
     let onSelect: () -> Void
@@ -25,42 +30,67 @@ struct WebBrowserTabItemView: View {
     }
 
     private var backgroundFillColor: Color {
-        if isSelected { return Color.white.opacity(0.15) }
-        if isHovering { return Color.white.opacity(0.075) }
-        return Color.white.opacity(0.03)
+        if isSelected { return WebBrowserChromePalette.field }
+        return isHovering ? WebBrowserChromePalette.tabHover : .clear
     }
 
-    private var borderStrokeColor: Color {
-        if isSelected && isBoundToDeck { return Color.cyan.opacity(0.65) }
-        if isSelected { return Color.white.opacity(0.24) }
-        if isBoundToDeck { return Color.cyan.opacity(0.26) }
-        return Color.white.opacity(0.06)
-    }
-
-    private var idleIconName: String {
-        guard hasMedia else { return "globe" }
-        return tab.sourceMode == .canvas ? "sparkles" : "play.circle"
-    }
-
-    private var idleIconColor: Color {
-        if isBoundToDeck { return .cyan }
-        if hasMedia { return .green }
-        return .white.opacity(0.45)
+    private var pageURL: URL? {
+        guard let url = tab.currentURL,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return nil }
+        return url
     }
 
     @ViewBuilder
-    private var leadingIndicator: some View {
+    private var leadingIcon: some View {
         if tab.isLoading {
             ProgressView()
                 .controlSize(.mini)
-                .scaleEffect(0.6)
-                .frame(width: 14, height: 14)
+                .scaleEffect(0.8)
+                .frame(width: 16, height: 16)
+        } else if let pageURL {
+            WebBrowserFaviconView(
+                store: WebBrowserFaviconStore.shared,
+                url: pageURL,
+                fallbackTitle: tab.title,
+                size: 16
+            )
         } else {
-            Image(systemName: idleIconName)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(idleIconColor)
-                .frame(width: 14, height: 14)
+            Image(systemName: "globe")
+                .font(.system(size: 12, weight: .regular))
+                .foregroundColor(.white.opacity(0.55))
+                .frame(width: 16, height: 16)
         }
+    }
+
+    /// Dot on the icon: cyan when the tab feeds a deck, green when it has a mirrorable source.
+    @ViewBuilder
+    private var mediaDot: some View {
+        if isBoundToDeck || hasMedia {
+            Circle()
+                .fill(isBoundToDeck ? Color.cyan : Color.green)
+                .frame(width: 6, height: 6)
+                .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1))
+                .offset(x: 2, y: 2)
+        }
+    }
+
+    /// Long titles fade out at the trailing edge instead of ending in an ellipsis.
+    private var title: some View {
+        Text(tab.title)
+            .font(.system(size: 12))
+            .foregroundColor(isSelected ? .white.opacity(0.94) : .white.opacity(0.72))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .clipped()
+            .mask(
+                HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 16)
+                }
+            )
     }
 
     @ViewBuilder
@@ -79,6 +109,41 @@ struct WebBrowserTabItemView: View {
         }
     }
 
+    /// The tab's own mute (all of its audio), not the capture video's volume: another element can
+    /// still play while that video sits at zero.
+    private var isMuted: Bool {
+        tab.isPageMuted
+    }
+
+    private var showsAudioButton: Bool {
+        isMuted || tab.showsAudioIndicator
+    }
+
+    @ViewBuilder
+    private var audioButton: some View {
+        if showsAudioButton {
+            Button {
+                tab.setMuted(!tab.isPageMuted)
+            } label: {
+                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 10, weight: .medium))
+                    .contentTransition(.symbolEffect(.replace, options: .speed(3)))
+            }
+            .buttonStyle(TabInlineButtonStyle())
+            .help(isMuted ? "Unmute Tab" : "Mute Tab")
+            .transition(.opacity)
+        }
+    }
+
+    private var closeButton: some View {
+        Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.system(size: 9, weight: .semibold))
+        }
+        .buttonStyle(TabInlineButtonStyle())
+        .help("Close Tab (⌘W)")
+    }
+
     @ViewBuilder
     private var tabContextMenuItems: some View {
         Button("Reload Tab", action: onReload)
@@ -91,59 +156,55 @@ struct WebBrowserTabItemView: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
-            leadingIndicator
+        HStack(spacing: 7) {
+            leadingIcon
+                .overlay(alignment: .bottomTrailing) { mediaDot }
 
-            Text(tab.title)
-                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                .foregroundColor(isSelected ? .white.opacity(0.95) : .white.opacity(0.65))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            audioButton
+                .padding(.leading, -3)
+
+            title
 
             deckBadges
 
-            if tab.isPageMuted || tab.volume <= 0.001 {
-                Button {
-                    tab.toggleMute()
-                } label: {
-                    Image(systemName: "speaker.slash.fill")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundColor(.orange.opacity(0.9))
-                        .frame(width: 14, height: 14)
-                }
-                .buttonStyle(.plain)
-                .help("Tab is muted. Click to unmute.")
-            }
-
             if canClose && (isHovering || isSelected) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundColor(.white.opacity(0.6))
-                        .frame(width: 16, height: 16)
-                        .background(Color.white.opacity(0.08), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Close Tab (⌘W)")
+                closeButton
             }
         }
-        .padding(.horizontal, 8)
-        .frame(minWidth: 120, idealWidth: 168, maxWidth: 224, minHeight: 26, maxHeight: 26)
-        .background(RoundedRectangle(cornerRadius: 6).fill(backgroundFillColor))
-        .overlay(alignment: .bottom) {
-            if isSelected {
-                Capsule()
-                    .fill(isBoundToDeck ? Color.cyan : Color.white.opacity(0.65))
-                    .frame(height: 1.5)
-                    .padding(.horizontal, 10)
-            }
-        }
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(borderStrokeColor, lineWidth: 1))
+        .animation(.easeOut(duration: 0.07), value: showsAudioButton)
+        .animation(.easeOut(duration: 0.07), value: isMuted)
+        .padding(.leading, 10)
+        .padding(.trailing, 5)
+        .frame(width: width, height: height)
+        .background(WebBrowserChromePalette.shape.fill(backgroundFillColor))
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
         .onHover { isHovering = $0 }
         .contextMenu { tabContextMenuItems }
         .help(tab.currentURL?.absoluteString ?? tab.title)
+    }
+}
+
+/// Small borderless button inside a tab (speaker, close) with a rounded hover highlight.
+private struct TabInlineButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        TabInlineButtonBody(configuration: configuration)
+    }
+}
+
+private struct TabInlineButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    @State private var isHovering = false
+
+    var body: some View {
+        configuration.label
+            .foregroundColor(.white.opacity(isHovering ? 0.95 : 0.72))
+            .frame(width: 18, height: 18)
+            .background(
+                WebBrowserChromePalette.smallShape
+                    .fill(Color.white.opacity(configuration.isPressed ? 0.2 : isHovering ? 0.14 : 0))
+            )
+            .contentShape(WebBrowserChromePalette.smallShape)
+            .onHover { isHovering = $0 }
     }
 }

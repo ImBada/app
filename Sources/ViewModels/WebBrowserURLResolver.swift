@@ -47,4 +47,24 @@ enum WebBrowserURLResolver {
         }
         return nil
     }
+
+    /// The address bar text shown while it is not being edited, Chrome style: an http(s) URL loses
+    /// its scheme, a leading "www." and a lone trailing slash. Any other text is returned unchanged.
+    static func displayString(for text: String) -> String {
+        guard let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(),
+              let schemeEnd = text.range(of: "://") else {
+            return text
+        }
+        var display = text[schemeEnd.upperBound...]
+        if host.hasPrefix("www."), host.dropFirst(4).contains("."), display.lowercased().hasPrefix("www.") {
+            display = display.dropFirst(4)
+        }
+        if display.hasSuffix("/"), !display.dropLast().contains(where: { "/?#".contains($0) }) {
+            display = display.dropLast()
+        }
+        return String(display)
+    }
 }
