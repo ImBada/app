@@ -1,6 +1,12 @@
 import Combine
 import Foundation
 
+/// A page that can be bookmarked, with a readable name.
+struct WebBrowserBookmarkablePage: Equatable {
+    let title: String
+    let url: URL
+}
+
 /// Engine-agnostic interface bridging a browser tab to its live renderer (CEF Chromium).
 @MainActor
 protocol WebBrowserPageController: AnyObject {
@@ -20,6 +26,19 @@ enum WebBrowserURLResolver {
     static let defaultHomeURL = URL(string: "https://www.youtube.com")!
 
     static func resolve(_ rawInput: String) -> URL? {
+        if let url = resolveWebAddress(rawInput) {
+            return url
+        }
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var components = URLComponents(string: "https://www.google.com/search")
+        components?.queryItems = [URLQueryItem(name: "q", value: trimmed)]
+        return components?.url
+    }
+
+    /// Like `resolve`, but only for input that is already a web address (an http/https URL, a
+    /// bare host with a dot, or a local address). Returns nil instead of building a search URL.
+    static func resolveWebAddress(_ rawInput: String) -> URL? {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -47,26 +66,8 @@ enum WebBrowserURLResolver {
                 return url
             }
         }
-
-        var components = URLComponents(string: "https://www.google.com/search")
-        components?.queryItems = [URLQueryItem(name: "q", value: trimmed)]
-        return components?.url
+        return nil
     }
-}
-
-struct WebBrowserPreset: Identifiable, Hashable {
-    let id: String
-    let title: String
-    let urlString: String
-    let systemImage: String
-
-    static let defaults: [WebBrowserPreset] = [
-        WebBrowserPreset(id: "youtube", title: "YouTube", urlString: "https://www.youtube.com", systemImage: "play.rectangle"),
-        WebBrowserPreset(id: "twitch", title: "Twitch", urlString: "https://www.twitch.tv", systemImage: "dot.radiowaves.left.and.right"),
-        WebBrowserPreset(id: "vimeo", title: "Vimeo", urlString: "https://vimeo.com", systemImage: "film"),
-        WebBrowserPreset(id: "shadertoy", title: "Shadertoy", urlString: "https://www.shadertoy.com", systemImage: "sparkles"),
-        WebBrowserPreset(id: "bilibili", title: "Bilibili", urlString: "https://www.bilibili.com", systemImage: "tv"),
-    ]
 }
 
 struct WebBrowserDetectedMedia: Equatable {
@@ -1130,12 +1131,20 @@ enum WebBrowserVideoTrackerScript {
 @MainActor
 final class WebBrowserViewModel: ObservableObject {
     private static let lastURLKey = "webBrowserLastURL"
+    private static let showBookmarksKey = "webBrowserShowBookmarks"
 
     @Published private(set) var tabs: [WebBrowserTab]
     @Published var selectedTabID: UUID
 
+    /// Right sidebar with the bookmark list.
+    @Published var showBookmarksSidebar = UserDefaults.standard.bool(forKey: showBookmarksKey) {
+        didSet { UserDefaults.standard.set(showBookmarksSidebar, forKey: Self.showBookmarksKey) }
+    }
+    /// Debug-only GPU texture preview sidebar (Debug builds; right-click the GPU status chip).
     @Published var showMiniPreview = false
     @Published var addressBarFocusTrigger: Int = 0
+    /// Shortcuts a focused web page left unhandled, for the window to perform.
+    let commands = PassthroughSubject<WebBrowserCommand, Never>()
     @Published private(set) var availableDeckNumbers: [Int] = []
     /// Maps each routed Deck number (1...4) to the specific Browser tab ID it is bound to.
     @Published private(set) var deckTabAssignments: [Int: UUID] = [:]
@@ -1334,6 +1343,48 @@ final class WebBrowserViewModel: ObservableObject {
         selectedTab.load(url: url)
     }
 
+    // MARK: - Bookmarks
+
+    /// The page in the selected tab that can be bookmarked (http/https only).
+    var bookmarkablePage: WebBrowserBookmarkablePage? {
+        guard let url = selectedTab.currentURL,
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+        let title = selectedTab.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = Self.isPlaceholderTitle(title, for: url)
+            ? (WebBrowserBookmark.displayHost(for: url) ?? url.absoluteString)
+            : title
+        return WebBrowserBookmarkablePage(title: name, url: url)
+    }
+
+    /// Titles a tab shows before its page reports one: the window or new-tab name, or the
+    /// address itself (new tabs and popups start with the host; Chromium uses the URL for pages
+    /// without a <title>).
+    nonisolated static func isPlaceholderTitle(_ title: String, for url: URL) -> Bool {
+        if title.isEmpty || title == "Web Browser" || title == "New Tab" { return true }
+        let lowered = title.lowercased()
+        if let host = url.host?.lowercased(), lowered == host { return true }
+        let absolute = url.absoluteString.lowercased()
+        let withoutScheme = absolute.components(separatedBy: "://").dropFirst().joined(separator: "://")
+        return lowered == absolute || lowered == withoutScheme
+            || lowered + "/" == withoutScheme || lowered + "/" == absolute
+    }
+
+    /// Bookmarks the selected tab's page (or returns its existing bookmark).
+    @discardableResult
+    func bookmarkCurrentPage(in store: WebBrowserBookmarkStore) -> WebBrowserBookmark? {
+        guard let page = bookmarkablePage else { return nil }
+        return store.addBookmark(title: page.title, url: page.url)
+    }
+
+    func openBookmark(_ bookmark: WebBrowserBookmark, inNewTab: Bool) {
+        guard let url = bookmark.url else { return }
+        if inNewTab {
+            openNewTab(url: url, select: true)
+        } else {
+            load(url: url)
+        }
+    }
+
     func goBack() { selectedTab.goBack() }
     func goForward() { selectedTab.goForward() }
     func reloadOrStop() { selectedTab.reloadOrStop() }
@@ -1450,6 +1501,12 @@ final class WebBrowserViewModel: ObservableObject {
             tab.title = resolved
             captureService.updateTitle(resolved, for: tabID)
         }
+    }
+
+    func handleFaviconChange(_ urls: [String], for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }),
+              let iconURL = urls.lazy.compactMap({ URL(string: $0) }).first else { return }
+        WebBrowserFaviconStore.shared.noteIconURL(iconURL, forPage: tab.currentURL)
     }
 
     func handleProgressChange(_ progress: Double, for tabID: UUID) {

@@ -8,6 +8,86 @@ struct WebBrowserView: View {
     @ObservedObject var captureService: WebBrowserCaptureService
     var onCloseWindow: () -> Void = {}
     @FocusState private var isAddressBarFocused: Bool
+    @ObservedObject private var bookmarkStore = WebBrowserBookmarkStore.shared
+    /// Not observed here: only the favicon views redraw when an icon loads.
+    private let favicons = WebBrowserFaviconStore.shared
+    @State private var bookmarkEditorTarget: BookmarkEditorTarget?
+    @State private var popoverFocusReturn = PopoverFocusReturn()
+
+    private struct BookmarkEditorTarget: Identifiable, Equatable {
+        let id: UUID
+        let isNew: Bool
+    }
+
+    /// Gives keyboard focus back to the web page when the bookmark popover closes. Otherwise SwiftUI
+    /// moves focus to the address bar, and the next key press (e.g. Space to pause) edits the URL.
+    @MainActor
+    private final class PopoverFocusReturn {
+        private weak var page: VJDeckCEFTabController?
+        private var shouldRestore: Bool?
+        private var didClose = false
+        /// Set when a mouse-down lands outside the popover while it is open; that click decides
+        /// focus, so it is not overridden.
+        private var clickedElsewhere = false
+        private var mouseMonitor: Any?
+
+        /// Remembers the page if it has focus as the popover opens.
+        func capture(page: VJDeckCEFTabController?) {
+            stopMonitoring()
+            shouldRestore = nil
+            didClose = false
+            clickedElsewhere = false
+            guard let page, page.pageHasKeyboardFocus else {
+                self.page = nil
+                return
+            }
+            self.page = page
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            ) { [weak self] event in
+                let isInPopover = event.window.map { NSStringFromClass(type(of: $0)).contains("Popover") } ?? false
+                if !isInPopover {
+                    MainActor.assumeIsolated { self?.clickedElsewhere = true }
+                }
+                return event
+            }
+        }
+
+        func popoverWillClose() {
+            shouldRestore = page != nil && !clickedElsewhere
+            restoreIfReady()
+        }
+
+        func popoverDidClose() {
+            didClose = true
+            restoreIfReady()
+        }
+
+        private func restoreIfReady() {
+            guard didClose, let shouldRestore else { return }
+            self.shouldRestore = nil
+            stopMonitoring()
+            guard shouldRestore, let page else { return }
+            self.page = nil
+            // After SwiftUI has moved focus for the closed popover.
+            DispatchQueue.main.async {
+                page.focusPage()
+            }
+        }
+
+        private func stopMonitoring() {
+            if let mouseMonitor {
+                NSEvent.removeMonitor(mouseMonitor)
+                self.mouseMonitor = nil
+            }
+        }
+
+        deinit {
+            if let mouseMonitor {
+                NSEvent.removeMonitor(mouseMonitor)
+            }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,11 +114,28 @@ struct WebBrowserView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black)
 
+                if viewModel.showBookmarksSidebar {
+                    Divider().overlay(Color.white.opacity(0.1))
+                    WebBrowserBookmarksSidebar(
+                        store: bookmarkStore,
+                        favicons: favicons,
+                        currentPage: viewModel.bookmarkablePage,
+                        onOpen: { bookmark, inNewTab in
+                            viewModel.openBookmark(bookmark, inNewTab: inNewTab)
+                        },
+                        onAddCurrentPage: { viewModel.bookmarkCurrentPage(in: bookmarkStore) },
+                        onClose: { viewModel.showBookmarksSidebar = false }
+                    )
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+
+                #if DEBUG
                 if viewModel.showMiniPreview {
                     Divider().overlay(Color.white.opacity(0.1))
                     miniPreviewSidebar
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
+                #endif
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
@@ -50,6 +147,7 @@ struct WebBrowserView: View {
         .background(keyboardShortcutsLayer)
         .preferredColorScheme(.dark)
         .animation(.easeInOut(duration: 0.16), value: viewModel.showMiniPreview)
+        .animation(.easeInOut(duration: 0.16), value: viewModel.showBookmarksSidebar)
         .onChange(of: viewModel.selectedTabID) { _, _ in
             isAddressBarFocused = false
         }
@@ -58,49 +156,61 @@ struct WebBrowserView: View {
                 isAddressBarFocused = true
             }
         }
+        .onReceive(viewModel.commands) { command in
+            perform(command)
+        }
     }
 
     // MARK: - Keyboard Shortcuts (Window-Scoped)
 
+    /// Handles shortcuts while an app control has focus. While the web page has focus, Chromium
+    /// takes the keys and forwards the ones the page ignores through `viewModel.commands`.
     private var keyboardShortcutsLayer: some View {
         Group {
-            Button("") { viewModel.openNewTab(focusAddressBar: true) }
-                .keyboardShortcut("t", modifiers: .command)
-            Button("") {
-                if !viewModel.closeTab(viewModel.selectedTabID) {
-                    onCloseWindow()
-                }
-            }
-            .keyboardShortcut("w", modifiers: .command)
-            Button("") { isAddressBarFocused = true }
-                .keyboardShortcut("l", modifiers: .command)
-            Button("") { viewModel.reloadOrStop() }
-                .keyboardShortcut("r", modifiers: .command)
-            Button("") { viewModel.goBack() }
-                .keyboardShortcut("[", modifiers: .command)
-            Button("") { viewModel.goForward() }
-                .keyboardShortcut("]", modifiers: .command)
-            Button("") { viewModel.selectPreviousTab() }
-                .keyboardShortcut("[", modifiers: [.command, .shift])
-            Button("") { viewModel.selectNextTab() }
-                .keyboardShortcut("]", modifiers: [.command, .shift])
-            ForEach(0..<9, id: \.self) { index in
-                Button("") {
-                    if index == 8 {
-                        if let last = viewModel.tabs.last {
-                            viewModel.selectTab(last.id)
-                        }
-                    } else {
-                        viewModel.selectTab(at: index)
-                    }
-                }
-                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+            ForEach(Array(WebBrowserShortcut.all.enumerated()), id: \.offset) { _, shortcut in
+                Button("") { perform(shortcut.command) }
+                    .keyboardShortcut(KeyEquivalent(shortcut.key), modifiers: shortcut.modifiers)
             }
         }
         .labelsHidden()
         .frame(width: 0, height: 0)
         .opacity(0)
         .allowsHitTesting(false)
+    }
+
+    private func perform(_ command: WebBrowserCommand) {
+        switch command {
+        case .newTab:
+            viewModel.openNewTab(focusAddressBar: true)
+        case .closeTab:
+            if !viewModel.closeTab(viewModel.selectedTabID) {
+                onCloseWindow()
+            }
+        case .focusAddressBar:
+            isAddressBarFocused = true
+        case .reload:
+            viewModel.reloadOrStop()
+        case .back:
+            viewModel.goBack()
+        case .forward:
+            viewModel.goForward()
+        case .previousTab:
+            viewModel.selectPreviousTab()
+        case .nextTab:
+            viewModel.selectNextTab()
+        case .selectTab(let index):
+            if index == 8 {
+                if let last = viewModel.tabs.last {
+                    viewModel.selectTab(last.id)
+                }
+            } else {
+                viewModel.selectTab(at: index)
+            }
+        case .bookmarkPage:
+            presentBookmarkEditorForCurrentPage()
+        case .toggleBookmarks:
+            viewModel.showBookmarksSidebar.toggle()
+        }
     }
 
     // MARK: - Row 1: Navigation Bar
@@ -169,6 +279,10 @@ struct WebBrowserView: View {
                         }
                         .buttonStyle(.plain)
                     }
+
+                    if let page = viewModel.bookmarkablePage {
+                        bookmarkStarButton(isSaved: bookmarkStore.isBookmarked(page.url))
+                    }
                 }
                 .padding(.horizontal, 8)
                 .frame(height: 26)
@@ -196,40 +310,13 @@ struct WebBrowserView: View {
                 }
             }
 
-            // Quick Site Presets
-            Menu {
-                ForEach(WebBrowserPreset.defaults) { preset in
-                    Button {
-                        if let url = URL(string: preset.urlString) {
-                            viewModel.load(url: url)
-                        }
-                    } label: {
-                        Label(preset.title, systemImage: preset.systemImage)
-                    }
-                }
-            } label: {
-                Image(systemName: "bookmark")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.white.opacity(0.75))
-                    .frame(width: 26, height: 26)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5)
-                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                    )
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Quick Video Sites")
-
             toolbarIconButton(
-                icon: "sidebar.right",
-                isActive: viewModel.showMiniPreview,
+                icon: "bookmark",
+                isActive: viewModel.showBookmarksSidebar,
                 activeColor: .cyan,
-                help: viewModel.showMiniPreview ? "Hide Native GPU Texture Preview" : "Show Native GPU Texture Preview"
+                help: viewModel.showBookmarksSidebar ? "Hide Bookmarks (⌥⌘B)" : "Show Bookmarks (⌥⌘B)"
             ) {
-                viewModel.showMiniPreview.toggle()
+                viewModel.showBookmarksSidebar.toggle()
             }
         }
         .padding(.horizontal, 10)
@@ -306,6 +393,13 @@ struct WebBrowserView: View {
 
             // Trailing: GPU status, Video/Canvas source mode, source switcher & Syphon
             captureStatusPill
+                #if DEBUG
+                .contextMenu {
+                    Button(viewModel.showMiniPreview ? "Hide GPU Texture Preview (Debug)" : "Show GPU Texture Preview (Debug)") {
+                        viewModel.showMiniPreview.toggle()
+                    }
+                }
+                #endif
 
             // Source mode toggle: Video (<video>) vs Canvas (<canvas> / WebGL) for the selected tab
             HStack(spacing: 2) {
@@ -562,6 +656,51 @@ struct WebBrowserView: View {
         .padding(10)
         .frame(width: 252)
         .background(Color(red: 0.065, green: 0.065, blue: 0.085))
+    }
+
+    // MARK: - Bookmark Star
+
+    private func bookmarkStarButton(isSaved: Bool) -> some View {
+        Button {
+            if bookmarkEditorTarget != nil {
+                bookmarkEditorTarget = nil
+            } else {
+                presentBookmarkEditorForCurrentPage()
+            }
+        } label: {
+            Image(systemName: isSaved ? "star.fill" : "star")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(isSaved ? Color(red: 1.0, green: 0.8, blue: 0.25) : .white.opacity(0.45))
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isSaved ? "Edit Bookmark (⌘D)" : "Bookmark This Page (⌘D)")
+        .popover(item: $bookmarkEditorTarget, arrowEdge: .bottom) { target in
+            WebBrowserBookmarkEditorPopover(
+                store: bookmarkStore,
+                favicons: favicons,
+                bookmarkID: target.id,
+                isNew: target.isNew,
+                onDismiss: { bookmarkEditorTarget = nil }
+            )
+            .onDisappear { popoverFocusReturn.popoverDidClose() }
+        }
+        .onChange(of: bookmarkEditorTarget) { oldValue, newValue in
+            if oldValue != nil && newValue == nil {
+                popoverFocusReturn.popoverWillClose()
+            }
+        }
+    }
+
+    /// Bookmarks the page in the selected tab if needed, then opens the star popover to name it
+    /// or remove it again.
+    private func presentBookmarkEditorForCurrentPage() {
+        guard let page = viewModel.bookmarkablePage else { return }
+        let existing = bookmarkStore.bookmark(matching: page.url)
+        guard let bookmark = existing ?? viewModel.bookmarkCurrentPage(in: bookmarkStore) else { return }
+        popoverFocusReturn.capture(page: viewModel.selectedTab.pageController as? VJDeckCEFTabController)
+        bookmarkEditorTarget = BookmarkEditorTarget(id: bookmark.id, isNew: existing == nil)
     }
 
     private func previewInfoRow(label: String, value: String) -> some View {
@@ -871,6 +1010,7 @@ private struct WebBrowserTabHostView: NSViewRepresentable {
 
         private let viewModel: WebBrowserViewModel
         private var runtimes: [UUID: TabRuntime] = [:]
+        private var lastSelectedTabID: UUID?
 
         init(viewModel: WebBrowserViewModel) {
             self.viewModel = viewModel
@@ -883,6 +1023,8 @@ private struct WebBrowserTabHostView: NSViewRepresentable {
             liveTabIDs: Set<UUID>
         ) {
             let validIDs = Set(tabs.map(\.id))
+            // Checked before tabs are hidden or closed, which moves AppKit focus elsewhere.
+            let pageHadFocus = runtimes.values.contains { $0.controller.pageHasKeyboardFocus }
 
             // 1. Tear down closed tabs
             for existingID in Array(runtimes.keys) where !validIDs.contains(existingID) {
@@ -912,6 +1054,17 @@ private struct WebBrowserTabHostView: NSViewRepresentable {
                container.subviews.last !== selectedRuntime.wrapperView {
                 selectedRuntime.wrapperView.frame = container.bounds
                 container.addSubview(selectedRuntime.wrapperView, positioned: .above, relativeTo: nil)
+            }
+
+            // 5. Typing follows the selected tab: when a page had keyboard focus, hand it to the new
+            //    tab's page. Otherwise keys would reach the previous tab, which may still be live on a
+            //    Deck (Space would pause that output).
+            if selectedTabID != lastSelectedTabID {
+                lastSelectedTabID = selectedTabID
+                if pageHadFocus, let selectedRuntime = runtimes[selectedTabID],
+                   !selectedRuntime.controller.pageHasKeyboardFocus {
+                    selectedRuntime.controller.focusPage()
+                }
             }
         }
 
@@ -1006,6 +1159,12 @@ private struct WebBrowserTabHostView: NSViewRepresentable {
             }
         }
 
+        func cefTab(_ tabID: UUID, didUpdateFaviconURLs urls: [String]) {
+            Task { @MainActor [weak viewModel] in
+                viewModel?.handleFaviconChange(urls, for: tabID)
+            }
+        }
+
         func cefTab(_ tabID: UUID, didUpdateProgress progress: Double) {
             Task { @MainActor [weak viewModel] in
                 viewModel?.handleProgressChange(progress, for: tabID)
@@ -1041,6 +1200,17 @@ private struct WebBrowserTabHostView: NSViewRepresentable {
             Task { @MainActor [weak viewModel] in
                 viewModel?.openNewTab(url: url, select: true)
             }
+        }
+
+        func cefTab(_ tabID: UUID, handleKeyEquivalent event: NSEvent, perform: Bool) -> Bool {
+            guard let command = WebBrowserShortcut.command(for: event) else { return false }
+            if perform {
+                // Runs after the CEF callback returns; Close Tab tears down a browser.
+                Task { @MainActor [weak viewModel] in
+                    viewModel?.commands.send(command)
+                }
+            }
+            return true
         }
 
         func cefTab(_ tabID: UUID, didReceiveZeroCopy surface: IOSurfaceRef) {

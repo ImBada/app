@@ -19,6 +19,7 @@
 #include "include/cef_browser_process_handler.h"
 #include "include/cef_client.h"
 #include "include/cef_display_handler.h"
+#include "include/cef_keyboard_handler.h"
 #include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
 #include "include/cef_render_handler.h"
@@ -369,7 +370,8 @@ private:
 class VJDeckTabClient : public CefClient,
                         public CefLifeSpanHandler,
                         public CefLoadHandler,
-                        public CefDisplayHandler {
+                        public CefDisplayHandler,
+                        public CefKeyboardHandler {
 public:
     VJDeckTabClient(NSUUID *tabID,
                     NSString *trackerScript,
@@ -385,6 +387,7 @@ public:
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
     CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
     CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
+    CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
 
     CefRefPtr<CefBrowser> GetBrowser() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -596,6 +599,42 @@ public:
         });
     }
 
+    void OnFaviconURLChange(CefRefPtr<CefBrowser> browser, const std::vector<CefString> &icon_urls) override {
+        NSMutableArray<NSString *> *urls = [NSMutableArray arrayWithCapacity:icon_urls.size()];
+        for (const auto &iconURL : icon_urls) {
+            std::string value = iconURL.ToString();
+            NSString *string = value.empty() ? nil : [NSString stringWithUTF8String:value.c_str()];
+            if (string) [urls addObject:string];
+        }
+        __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
+        NSUUID *tid = tab_id_;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakDel cefTab:tid didUpdateFaviconURLs:urls];
+        });
+    }
+
+    // CefKeyboardHandler
+    // A focused Chromium view claims every key equivalent, so SwiftUI `.keyboardShortcut` buttons
+    // never see ⌘T/⌘W/⌘D…. Keys the page leaves unhandled come back here before CEF offers them to
+    // the main menu; window shortcuts are handed to the delegate and kept from the menu (⌘W would
+    // otherwise close the whole window).
+    bool OnKeyEvent(CefRefPtr<CefBrowser> browser,
+                    const CefKeyEvent &event,
+                    CefEventHandle os_event) override {
+        NSEvent *nsEvent = (__bridge NSEvent *)os_event;
+        if (!nsEvent || nsEvent.type != NSEventTypeKeyDown ||
+            !(nsEvent.modifierFlags & NSEventModifierFlagCommand)) {
+            return false;
+        }
+        id<VJDeckCEFTabDelegate> del = delegate_;
+        if (!del) return false;
+        // One key press can arrive as RAWKEYDOWN plus CHAR with the same NSEvent; perform it once.
+        bool isPress = event.type == KEYEVENT_RAWKEYDOWN || event.type == KEYEVENT_KEYDOWN;
+        bool perform = isPress && nsEvent != last_key_equivalent_;
+        if (perform) last_key_equivalent_ = nsEvent;
+        return [del cefTab:tab_id_ handleKeyEquivalent:nsEvent perform:perform];
+    }
+
     void OnLoadingProgressChange(CefRefPtr<CefBrowser> browser, double progress) override {
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
@@ -640,6 +679,7 @@ private:
     CefRefPtr<CefBrowser> browser_;
     bool pending_muted_ = false;
     std::atomic<bool> is_closing_{false};
+    __weak NSEvent *last_key_equivalent_ = nil; // main thread only (OnKeyEvent)
 
     IMPLEMENT_REFCOUNTING(VJDeckTabClient);
 };
@@ -828,6 +868,16 @@ private:
 
 // MARK: - VJDeckCEFTabController
 
+/// Chromium's keyboard-focusable page view (RenderWidgetHostViewCocoa) inside a tab container.
+static NSView *VJDeckFindWebContentView(NSView *root) {
+    for (NSView *subview in root.subviews) {
+        if ([NSStringFromClass([subview class]) containsString:@"RenderWidgetHostView"]) return subview;
+        NSView *found = VJDeckFindWebContentView(subview);
+        if (found) return found;
+    }
+    return nil;
+}
+
 @implementation VJDeckCEFTabController {
     NSUUID *_tabID;
     VJDeckCEFContainerView *_containerView;
@@ -942,6 +992,24 @@ private:
 - (void)updateMirrorWidth:(NSInteger)width height:(NSInteger)height {
     if (!_mirrorClient) return;
     _mirrorClient->UpdateSize((int)width, (int)height);
+}
+
+- (BOOL)pageHasKeyboardFocus {
+    NSResponder *responder = _containerView.window.firstResponder;
+    return [responder isKindOfClass:[NSView class]] && [(NSView *)responder isDescendantOf:_containerView];
+}
+
+- (void)focusPage {
+    NSWindow *window = _containerView.window;
+    if (!window) return;
+    NSView *webView = VJDeckFindWebContentView(_containerView);
+    if (webView && !webView.hiddenOrHasHiddenAncestor) {
+        [window makeFirstResponder:webView];
+        return;
+    }
+    if (!_tabClient) return;
+    CefRefPtr<CefBrowser> browser = _tabClient->GetBrowser();
+    if (browser) browser->GetHost()->SetFocus(true);
 }
 
 - (void)close {
