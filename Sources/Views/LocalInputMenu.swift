@@ -45,8 +45,11 @@ struct LocalInputMenu: View, Equatable {
             guard let playerViewModel else { return }
             if playerViewModel.browserInputActive {
                 playerViewModel.disconnectBrowserInput()
-            } else if playerViewModel.connectBrowserInput() {
-                WebBrowserWindowController.shared.showWindow()
+            } else {
+                let targetTab = WebBrowserWindowController.shared.viewModel.selectedTab
+                if playerViewModel.connectBrowserInput(tabID: targetTab.id, title: targetTab.title) {
+                    WebBrowserWindowController.shared.showWindow()
+                }
             }
         }
     }

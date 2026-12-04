@@ -141,23 +141,27 @@ final class WebBrowserDeckTests: XCTestCase {
 
         let surface = try makeTestIOSurface(width: 32, height: 18, bgra: (0, 255, 0, 255))
         let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(surface))
-        capture.setStateForTesting(isAvailable: true, pixelBuffer: pb, pageTitle: "Live YouTube Set")
-
         let deck = PlayerViewModel()
         defer { deck.cleanup() }
         PlaylistViewModel.shared.activeDecks = [1: deck]
 
         let browserVM = WebBrowserViewModel(captureService: capture)
+        let tab1 = browserVM.selectedTab
+        tab1.title = "Live YouTube Set"
+        capture.setStateForTesting(isAvailable: true, pixelBuffer: pb, pageTitle: "Live YouTube Set", tabID: tab1.id)
+
         XCTAssertEqual(browserVM.availableDeckNumbers, [1])
         XCTAssertTrue(browserVM.routedDeckNumbers.isEmpty)
 
         browserVM.toggleDeckRouting(1)
         XCTAssertTrue(deck.browserInputActive)
+        XCTAssertEqual(deck.browserInputTabID, tab1.id)
         XCTAssertEqual(deck.browserInputTitle, "Live YouTube Set")
         XCTAssertTrue(deck.hasPreviewContent)
         XCTAssertTrue(deck.isLiveExternalInputForDisplayLink)
         XCTAssertTrue(deck.copyMediaFrameSnapshot().pixelBuffer === pb)
         XCTAssertEqual(browserVM.routedDeckNumbers, [1])
+        XCTAssertEqual(browserVM.deckNumbers(for: tab1.id), [1])
 
         // Closing the browser automatically disconnects the deck.
         capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
@@ -210,9 +214,11 @@ final class WebBrowserDeckTests: XCTestCase {
 
         let surface = try makeTestIOSurface(width: 32, height: 18, bgra: (10, 20, 30, 255))
         let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(surface))
-        capture.setStateForTesting(isAvailable: true, pixelBuffer: pb)
 
         let vm = WebBrowserViewModel(captureService: capture)
+        let tabID = vm.selectedTabID
+        capture.setStateForTesting(isAvailable: true, pixelBuffer: pb, tabID: tabID)
+
         vm.handleTrackerMessage([
             "found": true,
             "mode": "video",
@@ -224,14 +230,14 @@ final class WebBrowserDeckTests: XCTestCase {
             "count": 1,
             "activeIndex": 0,
             "corsBlocked": false,
-        ])
+        ], for: tabID)
         XCTAssertEqual(vm.detectedMedia?.sourceWidth, 1920)
-        XCTAssertNotNil(WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer())
+        XCTAssertNotNil(WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer(for: tabID))
 
         // Starting navigation clears stale video metadata & live frame immediately.
-        vm.handleNavigationStart()
+        vm.handleNavigationStart(for: tabID)
         XCTAssertNil(vm.detectedMedia)
-        XCTAssertNil(WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer())
+        XCTAssertNil(WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer(for: tabID))
 
         // Re-populate and verify resetSessionState clears state cleanly on window close.
         vm.handleTrackerMessage([
@@ -245,14 +251,96 @@ final class WebBrowserDeckTests: XCTestCase {
             "count": 2,
             "activeIndex": 1,
             "corsBlocked": false,
-        ])
+        ], for: tabID)
+        _ = vm.openNewTab(url: URL(string: "https://www.twitch.tv"))
+        XCTAssertEqual(vm.tabs.count, 2)
         vm.isEditingAddressBar = true
         vm.resetSessionState()
+        XCTAssertEqual(vm.tabs.count, 1)
         XCTAssertNil(vm.detectedMedia)
         XCTAssertFalse(vm.isEditingAddressBar)
         XCTAssertFalse(vm.canGoBack)
         XCTAssertFalse(vm.canGoForward)
         XCTAssertFalse(vm.isLoading)
+    }
+
+    @MainActor
+    func testPinnedDeckRoutingAcrossMultipleTabs() throws {
+        let capture = WebBrowserCaptureService.shared
+        let previousDecks = PlaylistViewModel.shared.activeDecks
+        defer {
+            PlaylistViewModel.shared.activeDecks = previousDecks
+            capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
+        }
+
+        let deck1 = PlayerViewModel()
+        let deck2 = PlayerViewModel()
+        defer {
+            deck1.cleanup()
+            deck2.cleanup()
+        }
+        PlaylistViewModel.shared.activeDecks = [1: deck1, 2: deck2]
+
+        let vm = WebBrowserViewModel(captureService: capture)
+        let tab1 = vm.selectedTab
+        tab1.title = "Tab One"
+        let pb1 = try XCTUnwrap(
+            WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(
+                try makeTestIOSurface(width: 32, height: 18, bgra: (0, 0, 255, 255))
+            )
+        )
+        capture.setStateForTesting(isAvailable: true, pixelBuffer: pb1, pageTitle: "Tab One", tabID: tab1.id)
+
+        // Closing the sole remaining tab returns false so the window can close.
+        XCTAssertFalse(vm.closeTab(tab1.id))
+
+        // Pin Tab 1 to Deck 1.
+        vm.toggleDeckRouting(1)
+        XCTAssertEqual(deck1.browserInputTabID, tab1.id)
+        XCTAssertTrue(deck1.copyMediaFrameSnapshot().pixelBuffer === pb1)
+        XCTAssertEqual(vm.deckNumbers(for: tab1.id), [1])
+
+        // Open and switch to Tab 2 — Deck 1 MUST stay pinned to Tab 1!
+        let tab2 = vm.openNewTab(url: URL(string: "https://www.shadertoy.com"))
+        tab2.title = "Tab Two"
+        let pb2 = try XCTUnwrap(
+            WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(
+                try makeTestIOSurface(width: 32, height: 18, bgra: (255, 0, 0, 255))
+            )
+        )
+        capture.setStateForTesting(isAvailable: true, pixelBuffer: pb2, pageTitle: "Tab Two", tabID: tab2.id)
+
+        XCTAssertEqual(vm.selectedTabID, tab2.id)
+        XCTAssertEqual(deck1.browserInputTabID, tab1.id)
+        XCTAssertTrue(deck1.copyMediaFrameSnapshot().pixelBuffer === pb1)
+        XCTAssertTrue(vm.liveCompositingTabIDs.contains(tab1.id))
+        XCTAssertTrue(vm.liveCompositingTabIDs.contains(tab2.id))
+
+        // Pin Tab 2 to Deck 2 simultaneously — Deck 1 keeps Tab 1, Deck 2 gets Tab 2!
+        vm.toggleDeckRouting(2)
+        XCTAssertEqual(deck1.browserInputTabID, tab1.id)
+        XCTAssertEqual(deck2.browserInputTabID, tab2.id)
+        XCTAssertTrue(deck1.copyMediaFrameSnapshot().pixelBuffer === pb1)
+        XCTAssertTrue(deck2.copyMediaFrameSnapshot().pixelBuffer === pb2)
+
+        // Manually pressing Deck 1 while on Tab 2 reassigns Deck 1 to Tab 2 (does not disconnect).
+        vm.toggleDeckRouting(1)
+        XCTAssertTrue(deck1.browserInputActive)
+        XCTAssertEqual(deck1.browserInputTabID, tab2.id)
+        XCTAssertTrue(deck1.copyMediaFrameSnapshot().pixelBuffer === pb2)
+        XCTAssertEqual(vm.deckNumbers(for: tab1.id), [])
+        XCTAssertEqual(vm.deckNumbers(for: tab2.id), [1, 2])
+
+        // Pressing Deck 1 again from Tab 2 (which owns Deck 1) disconnects Deck 1.
+        vm.toggleDeckRouting(1)
+        XCTAssertFalse(deck1.browserInputActive)
+        XCTAssertTrue(deck2.browserInputActive)
+        XCTAssertEqual(deck2.browserInputTabID, tab2.id)
+
+        // Closing Tab 2 disconnects Deck 2 cleanly while Tab 1 remains open.
+        XCTAssertTrue(vm.closeTab(tab2.id))
+        XCTAssertFalse(deck2.browserInputActive)
+        XCTAssertEqual(vm.selectedTabID, tab1.id)
     }
 
     @MainActor

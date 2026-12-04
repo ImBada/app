@@ -181,13 +181,17 @@ final class PlayerViewModel: ObservableObject {
     nonisolated(unsafe) private var hasSyphonInput = false
     private var syphonRetireObserver: Any?
 
-    // Web Browser live input
+    // Web Browser live input (pinned to a specific tab ID)
     @Published var browserInputActive = false
+    @Published private(set) var browserInputTabID: UUID?
     @Published var browserInputTitle: String = "Web Browser"
     private let browserInputLock = NSLock()
     nonisolated(unsafe) private var hasBrowserInput = false
+    nonisolated(unsafe) private var activeBrowserTabID: UUID?
     private var browserAvailabilityObserver: AnyCancellable?
+    private var browserActiveTabsObserver: AnyCancellable?
     private var browserTitleObserver: AnyCancellable?
+    private var browserTabTitlesObserver: AnyCancellable?
 
     private var isLiveExternalInputActive: Bool {
         syphonInputActive || browserInputActive
@@ -306,16 +310,32 @@ final class PlayerViewModel: ObservableObject {
             }
         }
 
-        // Auto-disconnect Web Browser input if the browser window closes
+        // Auto-disconnect Web Browser input if the browser window or bound tab closes
         browserAvailabilityObserver = WebBrowserCaptureService.shared.$isAvailable
             .dropFirst()
             .sink { [weak self] available in
                 guard let self, !available, self.browserInputActive else { return }
                 self.disconnectBrowserInput()
             }
+        browserActiveTabsObserver = WebBrowserCaptureService.shared.$activeTabIDs
+            .dropFirst()
+            .sink { [weak self] activeIDs in
+                guard let self,
+                      self.browserInputActive,
+                      let boundTabID = self.browserInputTabID,
+                      !activeIDs.contains(boundTabID) else { return }
+                self.disconnectBrowserInput()
+            }
         browserTitleObserver = WebBrowserCaptureService.shared.$pageTitle
             .sink { [weak self] title in
-                guard let self else { return }
+                guard let self, self.browserInputTabID == nil else { return }
+                self.browserInputTitle = title
+            }
+        browserTabTitlesObserver = WebBrowserCaptureService.shared.$tabTitles
+            .sink { [weak self] titles in
+                guard let self,
+                      let boundTabID = self.browserInputTabID,
+                      let title = titles[boundTabID] else { return }
                 self.browserInputTitle = title
             }
     }
@@ -424,10 +444,11 @@ final class PlayerViewModel: ObservableObject {
     ) -> MediaFrameSnapshot {
         browserInputLock.lock()
         let isBrowser = hasBrowserInput
+        let tabID = activeBrowserTabID
         browserInputLock.unlock()
         if isBrowser {
             return MediaFrameSnapshot(
-                pixelBuffer: WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer(),
+                pixelBuffer: WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer(for: tabID),
                 renderState: .identity,
                 sourceID: nil
             )
@@ -1149,8 +1170,12 @@ final class PlayerViewModel: ObservableObject {
         disconnectBrowserInput()
         browserAvailabilityObserver?.cancel()
         browserAvailabilityObserver = nil
+        browserActiveTabsObserver?.cancel()
+        browserActiveTabsObserver = nil
         browserTitleObserver?.cancel()
         browserTitleObserver = nil
+        browserTabTitlesObserver?.cancel()
+        browserTabTitlesObserver = nil
         if let observer = syphonRetireObserver {
             NotificationCenter.default.removeObserver(observer)
             syphonRetireObserver = nil
@@ -1531,14 +1556,19 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Web Browser Input
 
     @discardableResult
-    func connectBrowserInput() -> Bool {
+    func connectBrowserInput(tabID: UUID? = nil, title: String? = nil) -> Bool {
         guard permitMediaChangeOrPresentNotice() else { return false }
-        disconnectSyphonInput()
-        unloadVideo()
+        let wasBrowserInput = browserInputActive
+        if !wasBrowserInput {
+            disconnectSyphonInput()
+            unloadVideo()
+        }
         browserInputLock.lock()
         hasBrowserInput = true
+        activeBrowserTabID = tabID
         browserInputLock.unlock()
-        browserInputTitle = WebBrowserCaptureService.shared.pageTitle
+        browserInputTabID = tabID
+        browserInputTitle = title ?? WebBrowserCaptureService.shared.title(for: tabID)
         browserInputActive = true
         return true
     }
@@ -1546,8 +1576,12 @@ final class PlayerViewModel: ObservableObject {
     func disconnectBrowserInput() {
         browserInputLock.lock()
         hasBrowserInput = false
+        activeBrowserTabID = nil
         browserInputLock.unlock()
+        // Drop active flag before clearing tabID so CombineLatest observers never
+        // observe a transient (active: true, tabID: nil) state.
         browserInputActive = false
+        browserInputTabID = nil
     }
 
     /// Toggle marker at normalized position. If one exists nearby, remove it; otherwise add.

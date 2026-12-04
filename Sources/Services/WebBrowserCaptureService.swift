@@ -24,33 +24,74 @@ enum WebBrowserSourceMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// Lock-protected, actor-independent store for the latest zero-copy browser frame
-/// (`IOSurface`-backed `CVPixelBuffer`) so display-link render threads (Decks,
-/// Master Output, Mini Preview) can read frames without crossing `@MainActor`.
+/// Lock-protected, actor-independent store for the latest zero-copy browser frames
+/// (`IOSurface`-backed `CVPixelBuffer`) keyed per tab ID, plus a pinned primary tab
+/// for Master Output and Syphon. Display-link render threads read directly without
+/// crossing `@MainActor`.
 final class WebBrowserSharedFrameStore: @unchecked Sendable {
     static let shared = WebBrowserSharedFrameStore()
 
     private let lock = NSLock()
-    private var latestPixelBuffer: CVPixelBuffer?
+    private var framesByTabID: [UUID: CVPixelBuffer] = [:]
+    private var primaryTabID: UUID?
+    private var fallbackBuffer: CVPixelBuffer?
 
-    func store(_ buffer: CVPixelBuffer?) {
+    func setPrimaryTabID(_ tabID: UUID?) {
         lock.lock()
-        latestPixelBuffer = buffer
+        primaryTabID = tabID
         lock.unlock()
     }
 
-    func copyLatestPixelBuffer() -> CVPixelBuffer? {
+    func store(_ buffer: CVPixelBuffer?, for tabID: UUID) {
         lock.lock()
-        let buffer = latestPixelBuffer
+        if let buffer {
+            framesByTabID[tabID] = buffer
+        } else {
+            framesByTabID.removeValue(forKey: tabID)
+        }
         lock.unlock()
-        return buffer
     }
 
-    var hasLatestFrame: Bool {
+    func storeFallback(_ buffer: CVPixelBuffer?) {
         lock.lock()
-        let has = latestPixelBuffer != nil
+        fallbackBuffer = buffer
         lock.unlock()
-        return has
+    }
+
+    func removeTab(_ tabID: UUID) {
+        lock.lock()
+        framesByTabID.removeValue(forKey: tabID)
+        if primaryTabID == tabID {
+            primaryTabID = nil
+        }
+        lock.unlock()
+    }
+
+    func clearAll() {
+        lock.lock()
+        framesByTabID.removeAll()
+        primaryTabID = nil
+        fallbackBuffer = nil
+        lock.unlock()
+    }
+
+    /// Returns the latest zero-copy frame for a specific browser tab (used by Deck 1~4
+    /// and the per-tab GPU preview sidebar). If `tabID` is `nil`, returns the pinned
+    /// primary tab's frame (used by Master Output).
+    func copyLatestPixelBuffer(for tabID: UUID? = nil) -> CVPixelBuffer? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let tabID {
+            return framesByTabID[tabID] ?? fallbackBuffer
+        }
+        if let primaryTabID, let buffer = framesByTabID[primaryTabID] {
+            return buffer
+        }
+        return fallbackBuffer
+    }
+
+    func hasLatestFrame(for tabID: UUID? = nil) -> Bool {
+        copyLatestPixelBuffer(for: tabID) != nil
     }
 }
 
@@ -145,10 +186,10 @@ enum WebBrowserMirrorLayerMatcher {
     }
 }
 
-/// Observes the `WKCompositingLayer` backing our native-resolution WebGL2 mirror
-/// canvas inside `WKWebView`, extracts each incoming `IOSurface` directly on the
-/// GPU (zero CPU copy, zero ScreenCaptureKit), publishes it to Syphon, and exposes
-/// it as a zero-copy `CVPixelBuffer` to Decks and Master Output.
+/// Manages per-tab zero-copy GPU `IOSurface` extraction across all active/routed
+/// `WKWebView` tabs simultaneously. Each tab publishes its own `CVPixelBuffer` so
+/// multiple tabs can drive different Decks (e.g. Tab 1 → Deck 1, Tab 2 → Deck 2)
+/// independently without switching tabs disturbing any live Deck.
 @MainActor
 final class WebBrowserCaptureService: NSObject, ObservableObject {
     enum CaptureState: Equatable {
@@ -164,12 +205,42 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         }
     }
 
+    private final class TabCaptureSession {
+        let tabID: UUID
+        weak var webView: WKWebView?
+        weak var attachedLayer: CALayer?
+        var contentsObservation: NSKeyValueObservation?
+        var expectedWidth: Int = 0
+        var expectedHeight: Int = 0
+        var hasActiveSource = false
+        var isCORSBlocked = false
+        var state: CaptureState = .waitingForSource
+
+        init(tabID: UUID, webView: WKWebView? = nil) {
+            self.tabID = tabID
+            self.webView = webView
+        }
+
+        func detachLayer() {
+            contentsObservation?.invalidate()
+            contentsObservation = nil
+            attachedLayer = nil
+        }
+    }
+
     static let shared = WebBrowserCaptureService()
     nonisolated static let syphonSuffix = "Browser"
 
     @Published private(set) var isAvailable = false
-    @Published private(set) var state: CaptureState = .idle
-    @Published var sourceMode: WebBrowserSourceMode = .video
+    /// Per-tab capture states for the browser toolbar.
+    @Published private(set) var tabStates: [UUID: CaptureState] = [:]
+    /// Per-tab titles for Decks displaying `[Browser] <tab title>`.
+    @Published private(set) var tabTitles: [UUID: String] = [:]
+    /// Tab IDs currently alive in the browser window.
+    @Published private(set) var activeTabIDs: Set<UUID> = []
+    /// Active tab ID published to Syphon and Master Output (`Browser` source).
+    @Published private(set) var primaryOutputTabID: UUID?
+
     @Published var isSyphonEnabled: Bool = true {
         didSet {
             if isAvailable {
@@ -194,14 +265,8 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
     private var syphonNameObserver: AnyCancellable?
     private var syphonRestartWork: DispatchWorkItem?
 
-    private weak var observedWebView: WKWebView?
-    private weak var attachedLayer: CALayer?
-    private var contentsObservation: NSKeyValueObservation?
+    private var sessions: [UUID: TabCaptureSession] = [:]
     private var watchTimer: Timer?
-    private var expectedSurfaceSize: (width: Int, height: Int) = (0, 0)
-    private var hasActiveSource = false
-    private var isCORSBlocked = false
-
     nonisolated private let frameStore = WebBrowserSharedFrameStore.shared
 
     override init() {
@@ -232,38 +297,80 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         return "\(cleanBase) \(syphonSuffix)"
     }
 
+    func state(for tabID: UUID) -> CaptureState {
+        tabStates[tabID] ?? (isAvailable ? .waitingForSource : .idle)
+    }
+
+    func title(for tabID: UUID?) -> String {
+        if let tabID, let t = tabTitles[tabID], !t.isEmpty {
+            return t
+        }
+        return pageTitle
+    }
+
     // MARK: - Frame Access (Display-link threads)
 
-    nonisolated func copyLatestPixelBuffer() -> CVPixelBuffer? {
-        frameStore.copyLatestPixelBuffer()
+    nonisolated func copyLatestPixelBuffer(for tabID: UUID? = nil) -> CVPixelBuffer? {
+        frameStore.copyLatestPixelBuffer(for: tabID)
     }
 
     nonisolated var hasLatestFrame: Bool {
-        frameStore.hasLatestFrame
+        frameStore.hasLatestFrame(for: nil)
     }
 
     #if VJDECK_TESTING
-    func setStateForTesting(isAvailable: Bool, pixelBuffer: CVPixelBuffer?, pageTitle: String = "Test Browser") {
+    func setStateForTesting(
+        isAvailable: Bool,
+        pixelBuffer: CVPixelBuffer?,
+        pageTitle: String = "Test Browser",
+        tabID: UUID? = nil
+    ) {
         self.pageTitle = pageTitle
-        frameStore.store(pixelBuffer)
-        self.isAvailable = isAvailable
-        if let pixelBuffer {
-            self.state = .live(
-                width: CVPixelBufferGetWidth(pixelBuffer),
-                height: CVPixelBufferGetHeight(pixelBuffer)
-            )
+        if let tabID {
+            if isAvailable {
+                activeTabIDs.insert(tabID)
+                tabTitles[tabID] = pageTitle
+                frameStore.store(pixelBuffer, for: tabID)
+                if primaryOutputTabID == nil {
+                    primaryOutputTabID = tabID
+                    frameStore.setPrimaryTabID(tabID)
+                }
+                if let pixelBuffer {
+                    tabStates[tabID] = .live(
+                        width: CVPixelBufferGetWidth(pixelBuffer),
+                        height: CVPixelBufferGetHeight(pixelBuffer)
+                    )
+                } else {
+                    tabStates[tabID] = .waitingForSource
+                }
+            } else {
+                activeTabIDs.remove(tabID)
+                tabTitles.removeValue(forKey: tabID)
+                tabStates.removeValue(forKey: tabID)
+                frameStore.removeTab(tabID)
+            }
         } else {
-            self.state = isAvailable ? .waitingForSource : .idle
+            if isAvailable {
+                frameStore.storeFallback(pixelBuffer)
+            } else {
+                activeTabIDs.removeAll()
+                tabTitles.removeAll()
+                tabStates.removeAll()
+                primaryOutputTabID = nil
+                frameStore.clearAll()
+            }
         }
+        self.isAvailable = isAvailable
     }
     #endif
 
-    // MARK: - Lifecycle
+    // MARK: - Window Lifecycle
 
     func activate() {
         isAvailable = true
-        if state == .idle {
-            state = .waitingForSource
+        for (id, session) in sessions where session.state == .idle {
+            setTabState(.waitingForSource, for: session)
+            tabStates[id] = .waitingForSource
         }
         if isSyphonEnabled {
             startSyphonServer()
@@ -271,41 +378,138 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         startWatchTimer()
     }
 
-    func attach(to webView: WKWebView) {
-        observedWebView = webView
-        scanAndAttachMirrorLayer()
+    func deactivate() {
+        stopWatchTimer()
+        for session in sessions.values {
+            session.detachLayer()
+        }
+        sessions.removeAll()
+        tabStates.removeAll()
+        tabTitles.removeAll()
+        activeTabIDs.removeAll()
+        primaryOutputTabID = nil
+        stopSyphonServer()
+        frameStore.clearAll()
+        isAvailable = false
     }
 
-    func detach(from webView: WKWebView) {
-        guard observedWebView === webView else { return }
-        detachLayer()
-        observedWebView = nil
+    // MARK: - Per-Tab Lifecycle
+
+    func registerTab(_ tabID: UUID, title: String) {
+        activeTabIDs.insert(tabID)
+        tabTitles[tabID] = title
+        let session = sessions[tabID] ?? {
+            let s = TabCaptureSession(tabID: tabID)
+            sessions[tabID] = s
+            return s
+        }()
+        if tabStates[tabID] == nil || (isAvailable && tabStates[tabID] == .idle) {
+            let next: CaptureState = isAvailable ? .waitingForSource : .idle
+            session.state = next
+            tabStates[tabID] = next
+        }
+        if primaryOutputTabID == nil {
+            setPrimaryOutputTab(tabID)
+        }
     }
 
-    func updateExpectedSource(width: Int, height: Int, hasSource: Bool, corsBlocked: Bool) {
-        isCORSBlocked = corsBlocked
-        hasActiveSource = hasSource && !corsBlocked && width > 0 && height > 0
-        expectedSurfaceSize = hasActiveSource ? (width, height) : (0, 0)
+    func updateTitle(_ title: String, for tabID: UUID) {
+        tabTitles[tabID] = title
+        if primaryOutputTabID == tabID {
+            pageTitle = title
+        }
+    }
+
+    func setPrimaryOutputTab(_ tabID: UUID?) {
+        primaryOutputTabID = tabID
+        frameStore.setPrimaryTabID(tabID)
+        if let tabID, let title = tabTitles[tabID] {
+            pageTitle = title
+        } else {
+            pageTitle = "Web Browser"
+        }
+        // Publish latest surface of newly pinned primary tab to Syphon right away.
+        if let tabID, let session = sessions[tabID], let layer = session.attachedLayer {
+            processLayerContents(layer.contents, for: session)
+        }
+    }
+
+    func attach(webView: WKWebView, for tabID: UUID) {
+        activeTabIDs.insert(tabID)
+        let session = sessions[tabID] ?? {
+            let s = TabCaptureSession(tabID: tabID, webView: webView)
+            sessions[tabID] = s
+            return s
+        }()
+
+        if session.webView !== webView {
+            session.detachLayer()
+            frameStore.store(nil, for: tabID)
+            session.webView = webView
+            if isAvailable && !session.hasActiveSource {
+                setTabState(.waitingForSource, for: session)
+            }
+        }
+        scanAndAttachMirrorLayer(for: session)
+    }
+
+    func detach(webView: WKWebView, for tabID: UUID) {
+        guard let session = sessions[tabID], session.webView === webView else { return }
+        session.detachLayer()
+        session.webView = nil
+    }
+
+    func removeTab(_ tabID: UUID) {
+        if let session = sessions.removeValue(forKey: tabID) {
+            session.detachLayer()
+        }
+        activeTabIDs.remove(tabID)
+        tabStates.removeValue(forKey: tabID)
+        tabTitles.removeValue(forKey: tabID)
+        frameStore.removeTab(tabID)
+        if primaryOutputTabID == tabID {
+            primaryOutputTabID = nil
+            frameStore.setPrimaryTabID(nil)
+        }
+    }
+
+    func updateExpectedSource(
+        for tabID: UUID,
+        width: Int,
+        height: Int,
+        hasSource: Bool,
+        corsBlocked: Bool
+    ) {
+        let session = sessions[tabID] ?? {
+            let s = TabCaptureSession(tabID: tabID)
+            sessions[tabID] = s
+            return s
+        }()
+
+        session.isCORSBlocked = corsBlocked
+        session.hasActiveSource = hasSource && !corsBlocked && width > 0 && height > 0
+        session.expectedWidth = session.hasActiveSource ? width : 0
+        session.expectedHeight = session.hasActiveSource ? height : 0
 
         if corsBlocked {
-            detachLayer()
-            frameStore.store(nil)
-            state = .corsBlocked
+            session.detachLayer()
+            frameStore.store(nil, for: tabID)
+            setTabState(.corsBlocked, for: session)
             return
         }
 
-        if !hasActiveSource {
-            detachLayer()
-            frameStore.store(nil)
+        if !session.hasActiveSource {
+            session.detachLayer()
+            frameStore.store(nil, for: tabID)
             if isAvailable {
-                state = .waitingForSource
+                setTabState(.waitingForSource, for: session)
             }
             return
         }
 
-        if let layer = attachedLayer {
+        if let layer = session.attachedLayer {
             let matchesCurrent: Bool
-            if let webView = observedWebView,
+            if let webView = session.webView,
                let surface = WebBrowserIOSurfaceExtractor.extractSurface(from: layer.contents) {
                 matchesCurrent = WebBrowserMirrorLayerMatcher.matches(
                     layerFrame: layer.frame,
@@ -313,35 +517,22 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
                     surfaceWidth: IOSurfaceGetWidth(surface),
                     surfaceHeight: IOSurfaceGetHeight(surface),
                     surfacePixelFormat: IOSurfaceGetPixelFormat(surface),
-                    expectedWidth: expectedSurfaceSize.width,
-                    expectedHeight: expectedSurfaceSize.height
+                    expectedWidth: session.expectedWidth,
+                    expectedHeight: session.expectedHeight
                 )
             } else {
                 matchesCurrent = false
             }
 
             if matchesCurrent {
-                processLayerContents(layer.contents)
+                processLayerContents(layer.contents, for: session)
             } else {
-                detachLayer()
-                scanAndAttachMirrorLayer()
+                session.detachLayer()
+                scanAndAttachMirrorLayer(for: session)
             }
         } else {
-            scanAndAttachMirrorLayer()
+            scanAndAttachMirrorLayer(for: session)
         }
-    }
-
-    func deactivate() {
-        stopWatchTimer()
-        detachLayer()
-        observedWebView = nil
-        expectedSurfaceSize = (0, 0)
-        hasActiveSource = false
-        isCORSBlocked = false
-        stopSyphonServer()
-        frameStore.store(nil)
-        state = .idle
-        isAvailable = false
     }
 
     // MARK: - Layer Discovery & Observation
@@ -368,41 +559,47 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
             syphonHasClients = clients
         }
 
-        guard isAvailable, hasActiveSource, let webView = observedWebView, let rootLayer = webView.layer else {
-            return
-        }
+        guard isAvailable else { return }
 
-        if let current = attachedLayer {
-            let stillValid: Bool
-            if isLayer(current, descendantOf: rootLayer) {
-                if let surface = WebBrowserIOSurfaceExtractor.extractSurface(from: current.contents) {
-                    stillValid = WebBrowserMirrorLayerMatcher.matches(
-                        layerFrame: current.frame,
-                        pageZoom: webView.pageZoom,
-                        surfaceWidth: IOSurfaceGetWidth(surface),
-                        surfaceHeight: IOSurfaceGetHeight(surface),
-                        surfacePixelFormat: IOSurfaceGetPixelFormat(surface),
-                        expectedWidth: expectedSurfaceSize.width,
-                        expectedHeight: expectedSurfaceSize.height
-                    )
+        for session in sessions.values {
+            guard session.hasActiveSource,
+                  let webView = session.webView,
+                  let rootLayer = webView.layer else {
+                continue
+            }
+
+            if let current = session.attachedLayer {
+                let stillValid: Bool
+                if isLayer(current, descendantOf: rootLayer) {
+                    if let surface = WebBrowserIOSurfaceExtractor.extractSurface(from: current.contents) {
+                        stillValid = WebBrowserMirrorLayerMatcher.matches(
+                            layerFrame: current.frame,
+                            pageZoom: webView.pageZoom,
+                            surfaceWidth: IOSurfaceGetWidth(surface),
+                            surfaceHeight: IOSurfaceGetHeight(surface),
+                            surfacePixelFormat: IOSurfaceGetPixelFormat(surface),
+                            expectedWidth: session.expectedWidth,
+                            expectedHeight: session.expectedHeight
+                        )
+                    } else {
+                        stillValid = true
+                    }
                 } else {
-                    stillValid = true
+                    stillValid = false
                 }
-            } else {
-                stillValid = false
+                if stillValid {
+                    continue
+                }
+                session.detachLayer()
             }
-            if stillValid {
-                return
-            }
-            detachLayer()
-        }
 
-        scanAndAttachMirrorLayer()
+            scanAndAttachMirrorLayer(for: session)
+        }
     }
 
-    private func scanAndAttachMirrorLayer() {
-        guard hasActiveSource,
-              let webView = observedWebView,
+    private func scanAndAttachMirrorLayer(for session: TabCaptureSession) {
+        guard session.hasActiveSource,
+              let webView = session.webView,
               let rootLayer = webView.layer else {
             return
         }
@@ -411,37 +608,33 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         guard let mirrorLayer = findMirrorLayer(
             in: rootLayer,
             pageZoom: zoom,
-            expectedWidth: expectedSurfaceSize.width,
-            expectedHeight: expectedSurfaceSize.height
+            expectedWidth: session.expectedWidth,
+            expectedHeight: session.expectedHeight
         ) else {
             return
         }
 
-        if mirrorLayer === attachedLayer {
+        if mirrorLayer === session.attachedLayer {
             return
         }
 
-        detachLayer()
-        attachedLayer = mirrorLayer
-        contentsObservation = mirrorLayer.observe(\.contents, options: [.initial, .new]) { [weak self] layer, _ in
+        session.detachLayer()
+        session.attachedLayer = mirrorLayer
+        let tabID = session.tabID
+        session.contentsObservation = mirrorLayer.observe(\.contents, options: [.initial, .new]) { [weak self] layer, _ in
             let contents = layer.contents
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
-                    self?.processLayerContents(contents)
+                    guard let self, let liveSession = self.sessions[tabID] else { return }
+                    self.processLayerContents(contents, for: liveSession)
                 }
             } else {
                 Task { @MainActor [weak self] in
-                    self?.processLayerContents(contents)
+                    guard let self, let liveSession = self.sessions[tabID] else { return }
+                    self.processLayerContents(contents, for: liveSession)
                 }
             }
         }
-    }
-
-    private func detachLayer() {
-        contentsObservation?.invalidate()
-        contentsObservation = nil
-        attachedLayer = nil
-        textureCache.removeAll()
     }
 
     private func findMirrorLayer(
@@ -490,21 +683,22 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
 
     // MARK: - Zero-Copy GPU Publishing
 
-    private func processLayerContents(_ contents: Any?) {
-        guard isAvailable, hasActiveSource else { return }
+    private func processLayerContents(_ contents: Any?, for session: TabCaptureSession) {
+        guard isAvailable, session.hasActiveSource else { return }
         guard let surface = WebBrowserIOSurfaceExtractor.extractSurface(from: contents) else { return }
 
         let width = IOSurfaceGetWidth(surface)
         let height = IOSurfaceGetHeight(surface)
         guard width > 0, height > 0 else { return }
 
-        // Publish zero-copy CVPixelBuffer to Decks & Master Output
+        // Publish zero-copy CVPixelBuffer into this tab's slot (Decks + Preview + Master Output)
         if let pixelBuffer = WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(surface) {
-            frameStore.store(pixelBuffer)
+            frameStore.store(pixelBuffer, for: session.tabID)
         }
 
-        // Publish zero-copy MTLTexture directly to Syphon
-        if isSyphonEnabled,
+        // Publish zero-copy MTLTexture to Syphon if this tab is the pinned primary output tab
+        if primaryOutputTabID == session.tabID,
+           isSyphonEnabled,
            let syphon = syphonLock.withLock({ syphonService }),
            let texture = metalTexture(for: surface),
            let commandBuffer = commandQueue?.makeCommandBuffer() {
@@ -512,9 +706,13 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
             commandBuffer.commit()
         }
 
-        let nextState: CaptureState = .live(width: width, height: height)
-        if state != nextState {
-            state = nextState
+        setTabState(.live(width: width, height: height), for: session)
+    }
+
+    private func setTabState(_ next: CaptureState, for session: TabCaptureSession) {
+        if session.state != next {
+            session.state = next
+            tabStates[session.tabID] = next
         }
     }
 

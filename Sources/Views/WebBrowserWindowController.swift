@@ -44,10 +44,14 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         }
 
         captureService.activate()
+        viewModel.registerAllTabsWithCaptureService()
 
         let contentView = WebBrowserView(
             viewModel: viewModel,
-            captureService: captureService
+            captureService: captureService,
+            onCloseWindow: { [weak self] in
+                self?.window?.performClose(nil)
+            }
         )
 
         let newWindow = NSWindow(

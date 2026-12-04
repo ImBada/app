@@ -73,7 +73,102 @@ struct WebBrowserDetectedMedia: Equatable {
     }
 }
 
-/// JavaScript injected into the embedded WKWebView.
+/// Represents a single browser tab with its own navigation history, media state,
+/// source mode (`Video` / `Canvas`), mute override, and live `WKWebView`.
+@MainActor
+final class WebBrowserTab: Identifiable, ObservableObject {
+    let id: UUID
+    @Published var urlText: String
+    @Published var currentURL: URL?
+    @Published var title: String
+    @Published var canGoBack = false
+    @Published var canGoForward = false
+    @Published var isLoading = false
+    @Published var estimatedProgress: Double = 0
+    @Published var navigationError: String?
+    @Published var detectedMedia: WebBrowserDetectedMedia?
+    @Published var isPageMuted = false
+    @Published var sourceMode: WebBrowserSourceMode = .video
+
+    weak var webView: WKWebView?
+
+    init(
+        id: UUID = UUID(),
+        initialURLString: String = WebBrowserURLResolver.defaultHomeURL.absoluteString,
+        title: String = "New Tab"
+    ) {
+        self.id = id
+        self.urlText = initialURLString
+        self.title = title
+    }
+
+    func loadInitialPageIfNeeded() {
+        guard let webView, webView.url == nil else { return }
+        if let url = WebBrowserURLResolver.resolve(urlText) ?? Optional(WebBrowserURLResolver.defaultHomeURL) {
+            load(url: url)
+        }
+    }
+
+    func load(url: URL) {
+        navigationError = nil
+        urlText = url.absoluteString
+        webView?.load(URLRequest(url: url))
+    }
+
+    func goBack() { webView?.goBack() }
+    func goForward() { webView?.goForward() }
+
+    func reloadOrStop() {
+        guard let webView else { return }
+        if isLoading {
+            webView.stopLoading()
+        } else if webView.url != nil {
+            navigationError = nil
+            webView.reload()
+        } else if let url = WebBrowserURLResolver.resolve(urlText) {
+            load(url: url)
+        }
+    }
+
+    func togglePlayPause() {
+        webView?.evaluateJavaScript("window.__vjdeckTogglePlayPause && window.__vjdeckTogglePlayPause();")
+    }
+
+    func setMuted(_ muted: Bool) {
+        isPageMuted = muted
+        let jsBool = muted ? "true" : "false"
+        webView?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(\(jsBool));")
+    }
+
+    func applyMuteOverrideIfNeeded() {
+        guard isPageMuted else { return }
+        webView?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(true);")
+    }
+
+    func applySourceMode() {
+        let modeStr = sourceMode.rawValue
+        webView?.evaluateJavaScript("window.__vjdeckSetSourceMode && window.__vjdeckSetSourceMode('\(modeStr)');")
+    }
+
+    func setPlaybackRate(_ rate: Double) {
+        webView?.evaluateJavaScript("window.__vjdeckSetPlaybackRate && window.__vjdeckSetPlaybackRate(\(rate));")
+    }
+
+    func cycleDetectedSource() {
+        webView?.evaluateJavaScript("window.__vjdeckSelectNextSource && window.__vjdeckSelectNextSource();")
+    }
+
+    func pauseAllMedia() {
+        webView?.evaluateJavaScript("window.__vjdeckPauseAll && window.__vjdeckPauseAll();")
+    }
+
+    func requestMirrorRefresh() {
+        applySourceMode()
+        webView?.evaluateJavaScript("window.__vjdeckForceReport && window.__vjdeckForceReport();")
+    }
+}
+
+/// JavaScript injected into each embedded WKWebView tab.
 /// Mirrors the active `<video>` (or `<canvas>`) directly onto a tiny, invisible
 /// WebGL2 `<canvas>` whose backing store is sized to the full native source
 /// resolution (`video.videoWidth × video.videoHeight`). WebKit hands that canvas's
@@ -100,7 +195,6 @@ enum WebBrowserVideoTrackerScript {
       let lastSignature = '';
       let lastCORSBlocked = false;
 
-      // Persistent offscreen-styled WebGL2 mirror canvas (7x5 CSS px, nearly invisible)
       let mirrorCanvas = null;
       let gl = null;
       let program = null;
@@ -328,7 +422,6 @@ enum WebBrowserVideoTrackerScript {
         activeVideo = v;
         lastCORSBlocked = false;
 
-        // Upload current frame immediately (covers paused & newly loaded videos)
         if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
           blitElement(v, v.videoWidth, v.videoHeight);
         }
@@ -468,8 +561,6 @@ enum WebBrowserVideoTrackerScript {
 
       window.__vjdeckSetMuted = function(muted) {
         const shouldMute = !!muted;
-        // Only enforce mute override when app-level mute is ON; when OFF, let
-        // the page's own player controls manage mute state freely.
         forceMuteState = shouldMute ? true : null;
         const videos = [];
         collectElements(document, 'VIDEO', videos);
@@ -503,7 +594,6 @@ enum WebBrowserVideoTrackerScript {
         report(true);
       };
 
-      // Update immediately on playback/seek/resolution changes (including paused scrubbing)
       ['play', 'pause', 'playing', 'ended', 'loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'resize', 'ratechange', 'volumechange'].forEach(evt => {
         document.addEventListener(evt, (e) => {
           if (sourceMode === 'video' && e.target && e.target.tagName === 'VIDEO') {
@@ -522,157 +612,300 @@ enum WebBrowserVideoTrackerScript {
     """#
 }
 
-/// Drives the embedded Web Browser window, navigation, native GPU mirror script,
-/// and one-click live routing into VJDeck decks.
+/// Manages multiple tabs in the Web Browser window, per-tab WebKit navigation,
+/// and independent per-tab Deck 1~4 GPU routing (switching tabs never breaks or
+/// reassigns any Deck until the user manually clicks that Deck from another tab).
 @MainActor
 final class WebBrowserViewModel: ObservableObject {
     private static let lastURLKey = "webBrowserLastURL"
     static let safariUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15"
 
-    @Published var urlText: String
-    @Published private(set) var currentURL: URL?
-    @Published private(set) var pageTitle: String = "Web Browser"
-    @Published private(set) var canGoBack = false
-    @Published private(set) var canGoForward = false
-    @Published private(set) var isLoading = false
-    @Published private(set) var estimatedProgress: Double = 0
-    @Published private(set) var navigationError: String?
-    @Published private(set) var detectedMedia: WebBrowserDetectedMedia?
-    @Published var isPageMuted = false
+    @Published private(set) var tabs: [WebBrowserTab]
+    @Published var selectedTabID: UUID
+
     @Published var showMiniPreview = false
-    var isEditingAddressBar = false
-
+    @Published var addressBarFocusTrigger: Int = 0
     @Published private(set) var availableDeckNumbers: [Int] = []
-    @Published private(set) var routedDeckNumbers: Set<Int> = []
+    /// Maps each routed Deck number (1...4) to the specific Browser tab ID it is bound to.
+    @Published private(set) var deckTabAssignments: [Int: UUID] = [:]
 
-    weak var webView: WKWebView?
+    var isEditingAddressBar = false
     let captureService: WebBrowserCaptureService
+
     private var cancellables = Set<AnyCancellable>()
     private var deckBrowserObservers: [Int: AnyCancellable] = [:]
+    private var selectedTabObserver: AnyCancellable?
+
+    var selectedTab: WebBrowserTab {
+        tabs.first(where: { $0.id == selectedTabID }) ?? tabs[0]
+    }
+
+    /// All tab IDs currently routed to at least one Deck (1...4).
+    var routedTabIDs: Set<UUID> {
+        Set(deckTabAssignments.values)
+    }
+
+    /// All deck numbers currently bound to any tab.
+    var routedDeckNumbers: Set<Int> {
+        Set(deckTabAssignments.keys)
+    }
+
+    /// Sorted deck numbers currently bound to a specific tab.
+    func deckNumbers(for tabID: UUID) -> [Int] {
+        deckTabAssignments.compactMap { $0.value == tabID ? $0.key : nil }.sorted()
+    }
+
+    /// Title of the tab currently assigned to `deckNumber`, if any.
+    func assignedTabTitle(for deckNumber: Int) -> String? {
+        guard let tabID = deckTabAssignments[deckNumber] else { return nil }
+        return tabs.first(where: { $0.id == tabID })?.title
+    }
+
+    /// All tab IDs that must remain compositing (`isHidden = false`) so their GPU
+    /// `IOSurface`s keep pumping 60fps frames even when covered by another tab.
+    var liveCompositingTabIDs: Set<UUID> {
+        var ids = routedTabIDs
+        ids.insert(selectedTabID)
+        return ids
+    }
+
+    // Convenience accessors forwarding the selected tab for top-bar UI bindings
+    var urlText: String {
+        get { selectedTab.urlText }
+        set {
+            selectedTab.urlText = newValue
+            objectWillChange.send()
+        }
+    }
+    var pageTitle: String { selectedTab.title }
+    var canGoBack: Bool { selectedTab.canGoBack }
+    var canGoForward: Bool { selectedTab.canGoForward }
+    var isLoading: Bool { selectedTab.isLoading }
+    var estimatedProgress: Double { selectedTab.estimatedProgress }
+    var navigationError: String? { selectedTab.navigationError }
+    var detectedMedia: WebBrowserDetectedMedia? { selectedTab.detectedMedia }
+    var isPageMuted: Bool { selectedTab.isPageMuted }
 
     init(captureService: WebBrowserCaptureService? = nil) {
         self.captureService = captureService ?? .shared
         let saved = UserDefaults.standard.string(forKey: Self.lastURLKey)
-        self.urlText = saved?.isEmpty == false ? saved! : WebBrowserURLResolver.defaultHomeURL.absoluteString
+        let initialURL = (saved?.isEmpty == false) ? saved! : WebBrowserURLResolver.defaultHomeURL.absoluteString
+        let initialTab = WebBrowserTab(initialURLString: initialURL, title: "Web Browser")
+        self.tabs = [initialTab]
+        self.selectedTabID = initialTab.id
 
+        self.captureService.registerTab(initialTab.id, title: initialTab.title)
+        self.captureService.setPrimaryOutputTab(initialTab.id)
+
+        observeSelectedTab()
         observeDecks()
-        observeSourceMode()
     }
 
-    // MARK: - Navigation
+    // MARK: - Tab Management
 
-    func loadInitialPageIfNeeded() {
-        guard let webView, webView.url == nil else { return }
-        if let url = WebBrowserURLResolver.resolve(urlText) ?? Optional(WebBrowserURLResolver.defaultHomeURL) {
-            load(url: url)
+    @discardableResult
+    func openNewTab(
+        url: URL? = nil,
+        select: Bool = true,
+        focusAddressBar: Bool = false
+    ) -> WebBrowserTab {
+        let initialURLString = url?.absoluteString ?? WebBrowserURLResolver.defaultHomeURL.absoluteString
+        let title = url?.host ?? "New Tab"
+        let tab = WebBrowserTab(initialURLString: initialURLString, title: title)
+        tabs.append(tab)
+        captureService.registerTab(tab.id, title: tab.title)
+        if select {
+            selectTab(tab.id)
+        }
+        if focusAddressBar {
+            addressBarFocusTrigger &+= 1
+        }
+        return tab
+    }
+
+    func selectTab(_ id: UUID) {
+        guard tabs.contains(where: { $0.id == id }) else { return }
+        if selectedTabID != id {
+            isEditingAddressBar = false
+            selectedTabID = id
+            observeSelectedTab()
+            captureService.setPrimaryOutputTab(id)
+            selectedTab.requestMirrorRefresh()
+            // Switching tabs never changes any Deck's bound tab.
         }
     }
 
+    func selectTab(at index: Int) {
+        guard tabs.indices.contains(index) else { return }
+        selectTab(tabs[index].id)
+    }
+
+    func selectNextTab() {
+        guard tabs.count > 1,
+              let idx = tabs.firstIndex(where: { $0.id == selectedTabID }) else { return }
+        selectTab(tabs[(idx + 1) % tabs.count].id)
+    }
+
+    func selectPreviousTab() {
+        guard tabs.count > 1,
+              let idx = tabs.firstIndex(where: { $0.id == selectedTabID }) else { return }
+        selectTab(tabs[(idx - 1 + tabs.count) % tabs.count].id)
+    }
+
+    @discardableResult
+    func duplicateTab(_ id: UUID) -> WebBrowserTab? {
+        guard let source = tabs.first(where: { $0.id == id }) else { return nil }
+        let url = source.currentURL ?? WebBrowserURLResolver.resolve(source.urlText)
+        let copy = WebBrowserTab(
+            initialURLString: url?.absoluteString ?? WebBrowserURLResolver.defaultHomeURL.absoluteString,
+            title: source.title
+        )
+        copy.sourceMode = source.sourceMode
+        if let idx = tabs.firstIndex(where: { $0.id == id }) {
+            tabs.insert(copy, at: idx + 1)
+        } else {
+            tabs.append(copy)
+        }
+        captureService.registerTab(copy.id, title: copy.title)
+        selectTab(copy.id)
+        return copy
+    }
+
+    /// Closes the specified tab. Returns `false` if it was the last tab (caller may close the window).
+    @discardableResult
+    func closeTab(_ id: UUID) -> Bool {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return true }
+        guard tabs.count > 1 else { return false }
+
+        let closing = tabs[idx]
+        closing.pauseAllMedia()
+        disconnectDecks(boundTo: id)
+        captureService.removeTab(id)
+        tabs.remove(at: idx)
+
+        if selectedTabID == id {
+            let nextIdx = min(idx, tabs.count - 1)
+            selectedTabID = tabs[nextIdx].id
+            observeSelectedTab()
+        }
+        captureService.setPrimaryOutputTab(selectedTabID)
+        return true
+    }
+
+    func closeOtherTabs(keeping id: UUID) {
+        guard tabs.contains(where: { $0.id == id }) else { return }
+        for tab in tabs where tab.id != id {
+            tab.pauseAllMedia()
+            disconnectDecks(boundTo: tab.id)
+            captureService.removeTab(tab.id)
+        }
+        tabs.removeAll { $0.id != id }
+        if selectedTabID != id {
+            selectedTabID = id
+            observeSelectedTab()
+        }
+        captureService.setPrimaryOutputTab(id)
+    }
+
+    // MARK: - Selected Tab Navigation & Media Actions
+
     func loadInputURL() {
-        guard let url = WebBrowserURLResolver.resolve(urlText) else { return }
+        guard let url = WebBrowserURLResolver.resolve(selectedTab.urlText) else { return }
         load(url: url)
     }
 
     func load(url: URL) {
-        navigationError = nil
-        urlText = url.absoluteString
         UserDefaults.standard.set(url.absoluteString, forKey: Self.lastURLKey)
-        webView?.load(URLRequest(url: url))
+        selectedTab.load(url: url)
     }
 
-    func goBack() {
-        webView?.goBack()
-    }
+    func goBack() { selectedTab.goBack() }
+    func goForward() { selectedTab.goForward() }
+    func reloadOrStop() { selectedTab.reloadOrStop() }
+    func togglePlayPause() { selectedTab.togglePlayPause() }
+    func toggleMute() { selectedTab.setMuted(!selectedTab.isPageMuted) }
+    func setPlaybackRate(_ rate: Double) { selectedTab.setPlaybackRate(rate) }
+    func cycleDetectedSource() { selectedTab.cycleDetectedSource() }
 
-    func goForward() {
-        webView?.goForward()
-    }
-
-    func reloadOrStop() {
-        guard let webView else { return }
-        if isLoading {
-            webView.stopLoading()
-        } else if webView.url != nil {
-            navigationError = nil
-            webView.reload()
-        } else {
-            loadInputURL()
+    func setSelectedTabSourceMode(_ mode: WebBrowserSourceMode) {
+        let tab = selectedTab
+        if tab.sourceMode != mode {
+            tab.sourceMode = mode
+            tab.applySourceMode()
         }
     }
 
-    // MARK: - Page Media Controls
-
-    func togglePlayPause() {
-        webView?.evaluateJavaScript("window.__vjdeckTogglePlayPause && window.__vjdeckTogglePlayPause();")
-    }
-
-    func toggleMute() {
-        isPageMuted.toggle()
-        let jsBool = isPageMuted ? "true" : "false"
-        webView?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(\(jsBool));")
-    }
-
-    /// Re-applies app-level mute after navigation only when toolbar mute is ON,
-    /// so sites' own mute buttons aren't overridden when toolbar mute is OFF.
-    func applyMuteOverrideIfNeeded() {
-        guard isPageMuted else { return }
-        webView?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(true);")
-    }
-
-    func handleNavigationStart() {
-        navigationError = nil
-        detectedMedia = nil
-        captureService.updateExpectedSource(width: 0, height: 0, hasSource: false, corsBlocked: false)
+    func pauseAllMedia() {
+        for tab in tabs {
+            tab.pauseAllMedia()
+        }
     }
 
     func resetSessionState() {
-        detectedMedia = nil
-        canGoBack = false
-        canGoForward = false
-        isLoading = false
-        estimatedProgress = 0
-        navigationError = nil
+        let lastURL = selectedTab.currentURL?.absoluteString
+            ?? UserDefaults.standard.string(forKey: Self.lastURLKey)
+            ?? WebBrowserURLResolver.defaultHomeURL.absoluteString
+        let cleanTab = WebBrowserTab(initialURLString: lastURL, title: "Web Browser")
+        tabs = [cleanTab]
+        selectedTabID = cleanTab.id
         isEditingAddressBar = false
+        observeSelectedTab()
     }
 
-    func applySourceMode() {
-        let modeStr = captureService.sourceMode.rawValue
-        webView?.evaluateJavaScript("window.__vjdeckSetSourceMode && window.__vjdeckSetSourceMode('\(modeStr)');")
+    func registerAllTabsWithCaptureService() {
+        for tab in tabs {
+            captureService.registerTab(tab.id, title: tab.title)
+        }
+        captureService.setPrimaryOutputTab(selectedTabID)
     }
 
-    func setPlaybackRate(_ rate: Double) {
-        webView?.evaluateJavaScript("window.__vjdeckSetPlaybackRate && window.__vjdeckSetPlaybackRate(\(rate));")
+    // MARK: - Per-Tab WebView Event Sync
+
+    func attachWebView(_ webView: WKWebView, for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        tab.webView = webView
+        captureService.registerTab(tabID, title: tab.title)
+        captureService.attach(webView: webView, for: tabID)
     }
 
-    func cycleDetectedSource() {
-        webView?.evaluateJavaScript("window.__vjdeckSelectNextSource && window.__vjdeckSelectNextSource();")
+    func detachWebView(_ webView: WKWebView, for tabID: UUID) {
+        captureService.detach(webView: webView, for: tabID)
+        if let tab = tabs.first(where: { $0.id == tabID }), tab.webView === webView {
+            tab.webView = nil
+        }
     }
 
-    func pauseAllMedia() {
-        webView?.evaluateJavaScript("window.__vjdeckPauseAll && window.__vjdeckPauseAll();")
+    func handleNavigationStart(for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        tab.navigationError = nil
+        tab.detectedMedia = nil
+        captureService.updateExpectedSource(for: tabID, width: 0, height: 0, hasSource: false, corsBlocked: false)
     }
 
-    func requestMirrorRefresh() {
-        applySourceMode()
-        webView?.evaluateJavaScript("window.__vjdeckForceReport && window.__vjdeckForceReport();")
+    func handleNavigationFinish(from webView: WKWebView, for tabID: UUID) {
+        syncNavigationState(from: webView, for: tabID)
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        tab.applyMuteOverrideIfNeeded()
+        tab.requestMirrorRefresh()
     }
 
-    // MARK: - WebView Event Sync
-
-    func syncNavigationState(from webView: WKWebView) {
-        canGoBack = webView.canGoBack
-        canGoForward = webView.canGoForward
-        isLoading = webView.isLoading
-        estimatedProgress = webView.estimatedProgress
+    func syncNavigationState(from webView: WKWebView, for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        tab.canGoBack = webView.canGoBack
+        tab.canGoForward = webView.canGoForward
+        tab.isLoading = webView.isLoading
+        tab.estimatedProgress = webView.estimatedProgress
 
         if let url = webView.url {
-            currentURL = url
+            tab.currentURL = url
             if !url.absoluteString.isEmpty {
-                if !isEditingAddressBar {
-                    urlText = url.absoluteString
+                if !(tabID == selectedTabID && isEditingAddressBar) {
+                    tab.urlText = url.absoluteString
                 }
-                UserDefaults.standard.set(url.absoluteString, forKey: Self.lastURLKey)
+                if tabID == selectedTabID {
+                    UserDefaults.standard.set(url.absoluteString, forKey: Self.lastURLKey)
+                }
             }
         }
 
@@ -680,13 +913,13 @@ final class WebBrowserViewModel: ObservableObject {
         let resolvedTitle = trimmedTitle.isEmpty
             ? (webView.url?.host ?? "Web Browser")
             : trimmedTitle
-        if pageTitle != resolvedTitle {
-            pageTitle = resolvedTitle
-            captureService.pageTitle = resolvedTitle
+        if tab.title != resolvedTitle {
+            tab.title = resolvedTitle
+            captureService.updateTitle(resolvedTitle, for: tabID)
         }
     }
 
-    func handleNavigationFailure(_ error: Error) {
+    func handleNavigationFailure(_ error: Error, for tabID: UUID) {
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
             return
@@ -694,19 +927,20 @@ final class WebBrowserViewModel: ObservableObject {
         if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 {
             return
         }
-        navigationError = error.localizedDescription
+        tabs.first(where: { $0.id == tabID })?.navigationError = error.localizedDescription
     }
 
-    func handleTrackerMessage(_ body: Any) {
-        guard let dict = body as? [String: Any] else { return }
+    func handleTrackerMessage(_ body: Any, for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }),
+              let dict = body as? [String: Any] else { return }
         let found = (dict["found"] as? Bool) ?? false
         let corsBlocked = (dict["corsBlocked"] as? Bool) ?? false
 
         guard found else {
-            if detectedMedia != nil {
-                detectedMedia = nil
+            if tab.detectedMedia != nil {
+                tab.detectedMedia = nil
             }
-            captureService.updateExpectedSource(width: 0, height: 0, hasSource: false, corsBlocked: false)
+            captureService.updateExpectedSource(for: tabID, width: 0, height: 0, hasSource: false, corsBlocked: false)
             return
         }
 
@@ -727,10 +961,11 @@ final class WebBrowserViewModel: ObservableObject {
             isCORSBlocked: corsBlocked
         )
 
-        if detectedMedia != info {
-            detectedMedia = info
+        if tab.detectedMedia != info {
+            tab.detectedMedia = info
         }
         captureService.updateExpectedSource(
+            for: tabID,
             width: width,
             height: height,
             hasSource: width > 0 && height > 0,
@@ -738,14 +973,29 @@ final class WebBrowserViewModel: ObservableObject {
         )
     }
 
-    // MARK: - Deck Routing
+    // MARK: - Deck Routing (Per-Tab Persistent Binding)
 
+    /// Routes the currently selected tab to `deckNumber`.
+    /// - If `deckNumber` is already bound to the selected tab: disconnects `deckNumber`.
+    /// - If `deckNumber` is unbound OR bound to another tab: binds `deckNumber` to the selected tab.
     func toggleDeckRouting(_ deckNumber: Int) {
         guard let deck = PlaylistViewModel.shared.activeDecks[deckNumber] else { return }
-        if deck.browserInputActive {
+        let targetTab = selectedTab
+
+        if deck.browserInputActive && deck.browserInputTabID == targetTab.id {
             deck.disconnectBrowserInput()
         } else {
-            deck.connectBrowserInput()
+            captureService.registerTab(targetTab.id, title: targetTab.title)
+            if deck.connectBrowserInput(tabID: targetTab.id, title: targetTab.title) {
+                targetTab.requestMirrorRefresh()
+            }
+        }
+    }
+
+    func disconnectDecks(boundTo tabID: UUID) {
+        for deck in PlaylistViewModel.shared.activeDecks.values
+        where deck.browserInputActive && deck.browserInputTabID == tabID {
+            deck.disconnectBrowserInput()
         }
     }
 
@@ -755,13 +1005,13 @@ final class WebBrowserViewModel: ObservableObject {
         }
     }
 
-    private func observeSourceMode() {
-        captureService.$sourceMode
-            .dropFirst()
+    // MARK: - Observers
+
+    private func observeSelectedTab() {
+        selectedTabObserver = selectedTab.objectWillChange
             .sink { [weak self] _ in
-                self?.applySourceMode()
+                self?.objectWillChange.send()
             }
-            .store(in: &cancellables)
     }
 
     private func observeDecks() {
@@ -781,30 +1031,36 @@ final class WebBrowserViewModel: ObservableObject {
         }
 
         for (number, deck) in decks where deckBrowserObservers[number] == nil {
-            deckBrowserObservers[number] = deck.$browserInputActive
-                .sink { [weak self] isActive in
-                    guard let self else { return }
-                    var updated = self.routedDeckNumbers
-                    if isActive {
-                        updated.insert(number)
-                    } else {
-                        updated.remove(number)
-                    }
-                    if self.routedDeckNumbers != updated {
-                        self.routedDeckNumbers = updated
-                    }
+            deckBrowserObservers[number] = Publishers.CombineLatest(
+                deck.$browserInputActive,
+                deck.$browserInputTabID
+            )
+            .sink { [weak self] isActive, tabID in
+                guard let self else { return }
+                var updated = self.deckTabAssignments
+                if isActive, let tabID {
+                    updated[number] = tabID
+                } else {
+                    updated.removeValue(forKey: number)
                 }
+                if self.deckTabAssignments != updated {
+                    self.deckTabAssignments = updated
+                }
+            }
         }
-        refreshRoutedDecks(from: decks)
+        refreshDeckAssignments(from: decks)
     }
 
-    private func refreshRoutedDecks(from decks: [Int: PlayerViewModel]? = nil) {
+    private func refreshDeckAssignments(from decks: [Int: PlayerViewModel]? = nil) {
         let active = decks ?? PlaylistViewModel.shared.activeDecks
-        let routed = Set(active.compactMap { number, deck in
-            deck.browserInputActive ? number : nil
-        })
-        if routedDeckNumbers != routed {
-            routedDeckNumbers = routed
+        var assignments: [Int: UUID] = [:]
+        for (number, deck) in active where deck.browserInputActive {
+            if let tabID = deck.browserInputTabID {
+                assignments[number] = tabID
+            }
+        }
+        if deckTabAssignments != assignments {
+            deckTabAssignments = assignments
         }
     }
 }
