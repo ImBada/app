@@ -68,6 +68,7 @@ struct WebBrowserDetectedMedia: Equatable {
     let currentTime: Double
     let duration: Double
     let isLiveStream: Bool
+    let isAdPlaying: Bool
     let sourceCount: Int
     let activeIndex: Int
     let isCORSBlocked: Bool
@@ -94,6 +95,7 @@ struct WebBrowserDetectedMedia: Equatable {
             currentTime: newTime,
             duration: duration,
             isLiveStream: isLiveStream,
+            isAdPlaying: isAdPlaying,
             sourceCount: sourceCount,
             activeIndex: activeIndex,
             isCORSBlocked: isCORSBlocked
@@ -746,6 +748,46 @@ enum WebBrowserVideoTrackerScript {
         rafId = window.requestAnimationFrame(step);
       }
 
+      function isAdPlaying(v) {
+        try {
+          const doc = (v && v.ownerDocument) || document;
+          const overlaySelector =
+            '.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-skip-button-modern, .ytp-skip-ad-button';
+          if (v && v.closest) {
+            const ytPlayer = v.closest('.html5-video-player, #movie_player');
+            if (ytPlayer) {
+              if (ytPlayer.classList.contains('ad-showing') || ytPlayer.classList.contains('ad-interrupting')) {
+                return true;
+              }
+              const scopedOverlay = ytPlayer.querySelector(overlaySelector);
+              return !!(scopedOverlay && (scopedOverlay.offsetWidth > 0 || scopedOverlay.offsetHeight > 0));
+            }
+            if (v.closest('.ima-ad-container, .video-ads, [data-ad-playing="true"]')) {
+              return true;
+            }
+          }
+          if (doc.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting')) {
+            return true;
+          }
+          const adOverlay = doc.querySelector(overlaySelector);
+          if (adOverlay && (adOverlay.offsetWidth > 0 || adOverlay.offsetHeight > 0)) {
+            return true;
+          }
+        } catch (_) {}
+        return false;
+      }
+
+      function syncVideoLoop(v, knownAdPlaying) {
+        if (!v) return;
+        const adPlaying = (typeof knownAdPlaying === 'boolean') ? knownAdPlaying : isAdPlaying(v);
+        const shouldLoop = !!(loopOverride && !adPlaying);
+        if (shouldLoop && !v.loop) {
+          try { v.loop = true; } catch (_) {}
+        } else if (!shouldLoop && v.loop) {
+          try { v.loop = false; } catch (_) {}
+        }
+      }
+
       function report(force) {
         const picked = pickCandidate();
         let payload;
@@ -761,11 +803,8 @@ enum WebBrowserVideoTrackerScript {
             if (forceMuteState === true && !v.muted) {
               try { v.muted = true; } catch (_) {}
             }
-            if (loopOverride && !v.loop) {
-              try { v.loop = true; } catch (_) {}
-            } else if (!loopOverride && v.loop) {
-              try { v.loop = false; } catch (_) {}
-            }
+            const adPlaying = isAdPlaying(v);
+            syncVideoLoop(v, adPlaying);
             attachVideoCallback(v);
             if (!v.requestVideoFrameCallback) ensureCanvasLoop();
             const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
@@ -786,6 +825,7 @@ enum WebBrowserVideoTrackerScript {
               currentTime: cur,
               duration: isLive ? 0 : Math.round(dur * 10) / 10,
               isLive: isLive,
+              isAdPlaying: adPlaying,
               count: picked.count,
               activeIndex: picked.index,
               corsBlocked: lastCORSBlocked
@@ -808,6 +848,7 @@ enum WebBrowserVideoTrackerScript {
               currentTime: 0,
               duration: 0,
               isLive: true,
+              isAdPlaying: false,
               count: picked.count,
               activeIndex: picked.index,
               corsBlocked: lastCORSBlocked
@@ -884,10 +925,7 @@ enum WebBrowserVideoTrackerScript {
 
       window.__vjdeckSetLoop = function(enabled) {
         loopOverride = !!enabled;
-        const v = activeTargetVideo();
-        if (v) {
-          try { v.loop = loopOverride; } catch (_) {}
-        }
+        syncVideoLoop(activeTargetVideo());
         report(true);
       };
 
@@ -982,7 +1020,10 @@ enum WebBrowserVideoTrackerScript {
         document.addEventListener(evt, (e) => {
           if (sourceMode === 'video' && e.target && e.target.tagName === 'VIDEO') {
             const v = e.target;
-            if (evt === 'ended' && loopOverride && v === activeVideo) {
+            if (v === activeVideo) {
+              syncVideoLoop(v);
+            }
+            if (evt === 'ended' && loopOverride && v === activeVideo && !isAdPlaying(v)) {
               try {
                 v.currentTime = 0;
                 const p = v.play();
@@ -1365,6 +1406,7 @@ final class WebBrowserViewModel: ObservableObject {
         let rawCurrentTime = max(0, (dict["currentTime"] as? NSNumber)?.doubleValue ?? 0)
         let duration = max(0, (dict["duration"] as? NSNumber)?.doubleValue ?? 0)
         let isLive = (dict["isLive"] as? Bool) ?? (duration <= 0)
+        let isAdPlaying = (dict["isAdPlaying"] as? Bool) ?? false
         let nowNs = DispatchTime.now().uptimeNanoseconds
         let resolvedTime = mode == .video ? tab.resolvedTelemetryCurrentTime(rawCurrentTime, nowNs: nowNs) : 0
         let previousMedia = tab.detectedMedia
@@ -1381,6 +1423,7 @@ final class WebBrowserViewModel: ObservableObject {
             currentTime: resolvedTime,
             duration: duration,
             isLiveStream: isLive,
+            isAdPlaying: mode == .video && isAdPlaying,
             sourceCount: max(1, (dict["count"] as? NSNumber)?.intValue ?? 1),
             activeIndex: max(0, (dict["activeIndex"] as? NSNumber)?.intValue ?? 0),
             isCORSBlocked: corsBlocked

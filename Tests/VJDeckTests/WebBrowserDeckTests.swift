@@ -641,6 +641,60 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual(WebBrowserTab.normalizedFader(forRate: 1.50), 0.75, accuracy: 0.0001)
     }
 
+    @MainActor
+    func testAdPlayingTelemetryPreservesLoopPreference() {
+        let capture = WebBrowserCaptureService.shared
+        defer { capture.setStateForTesting(isAvailable: false, pixelBuffer: nil) }
+
+        let vm = WebBrowserViewModel(captureService: capture)
+        let tab = vm.selectedTab
+        XCTAssertTrue(tab.isLooping)
+
+        vm.handleTrackerMessage([
+            "found": true,
+            "mode": "video",
+            "sourceWidth": 1920,
+            "sourceHeight": 1080,
+            "isPlaying": true,
+            "isMuted": false,
+            "volume": 1.0,
+            "isLooping": true,
+            "playbackRate": 1.0,
+            "currentTime": 4.0,
+            "duration": 15.0,
+            "isLive": false,
+            "isAdPlaying": true,
+            "count": 1,
+            "activeIndex": 0,
+            "corsBlocked": false,
+        ], for: tab.id)
+
+        XCTAssertTrue(tab.isLooping)
+        XCTAssertEqual(tab.detectedMedia?.isAdPlaying, true)
+
+        vm.handleTrackerMessage([
+            "found": true,
+            "mode": "video",
+            "sourceWidth": 1920,
+            "sourceHeight": 1080,
+            "isPlaying": true,
+            "isMuted": false,
+            "volume": 1.0,
+            "isLooping": true,
+            "playbackRate": 1.0,
+            "currentTime": 1.0,
+            "duration": 240.0,
+            "isLive": false,
+            "isAdPlaying": false,
+            "count": 1,
+            "activeIndex": 0,
+            "corsBlocked": false,
+        ], for: tab.id)
+
+        XCTAssertTrue(tab.isLooping)
+        XCTAssertEqual(tab.detectedMedia?.isAdPlaying, false)
+    }
+
     // MARK: - Helpers
 
     private func makeTestIOSurface(

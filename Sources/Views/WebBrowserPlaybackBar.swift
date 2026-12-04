@@ -65,6 +65,7 @@ struct WebBrowserPlaybackBar: View {
     private var hasVideo: Bool { video != nil }
     private var isSeekable: Bool { video?.isSeekable == true }
     private var isPlaying: Bool { video?.isPlaying == true }
+    private var isLoopPausedForAd: Bool { tab.isLooping && video?.isAdPlaying == true }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -105,8 +106,11 @@ struct WebBrowserPlaybackBar: View {
             WebBrowserIconButton(
                 icon: "repeat",
                 isActive: tab.isLooping,
+                activeColor: isLoopPausedForAd ? .yellow : .cyan,
                 disabled: !isSeekable,
-                help: tab.isLooping ? "Loop ON (Click to disable)" : "Loop OFF (Click to enable)"
+                help: isLoopPausedForAd
+                    ? "Loop temporarily paused during ad — resumes automatically for main video (Click to disable)"
+                    : (tab.isLooping ? "Loop ON (Click to disable)" : "Loop OFF (Click to enable)")
             ) {
                 tab.toggleLoop()
             }
