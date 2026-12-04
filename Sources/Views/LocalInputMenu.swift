@@ -10,6 +10,7 @@ struct LocalInputMenu: View, Equatable {
 
     private let playerIdentity: ObjectIdentifier
     private let syphonInputActive: Bool
+    private let browserInputActive: Bool
     private let syphonInputServerUUID: String?
     private let syphonFullName: String
     let servers: [SyphonServerInfo]
@@ -17,12 +18,14 @@ struct LocalInputMenu: View, Equatable {
     private let openFile: () -> Void
     private let connectSyphonInput: (SyphonServerInfo) -> Void
     private let disconnectSyphonInput: () -> Void
+    private let toggleBrowserInput: () -> Void
 
     @State private var isHovering = false
 
     init(playerViewModel: PlayerViewModel, servers: [SyphonServerInfo]) {
         playerIdentity = ObjectIdentifier(playerViewModel)
         syphonInputActive = playerViewModel.syphonInputActive
+        browserInputActive = playerViewModel.browserInputActive
         syphonInputServerUUID = playerViewModel.syphonInputServerUUID
         syphonFullName = playerViewModel.syphonFullName
         self.servers = servers
@@ -38,14 +41,27 @@ struct LocalInputMenu: View, Equatable {
         disconnectSyphonInput = { [weak playerViewModel] in
             playerViewModel?.disconnectSyphonInput()
         }
+        toggleBrowserInput = { [weak playerViewModel] in
+            guard let playerViewModel else { return }
+            if playerViewModel.browserInputActive {
+                playerViewModel.disconnectBrowserInput()
+            } else if playerViewModel.connectBrowserInput() {
+                WebBrowserWindowController.shared.showWindow()
+            }
+        }
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.playerIdentity == rhs.playerIdentity
             && lhs.syphonInputActive == rhs.syphonInputActive
+            && lhs.browserInputActive == rhs.browserInputActive
             && lhs.syphonInputServerUUID == rhs.syphonInputServerUUID
             && lhs.syphonFullName == rhs.syphonFullName
             && lhs.serverIdentities == rhs.serverIdentities
+    }
+
+    private var hasLiveInput: Bool {
+        syphonInputActive || browserInputActive
     }
 
     /// Servers filtered to exclude this deck's own output and Master.
@@ -66,6 +82,16 @@ struct LocalInputMenu: View, Equatable {
                 Label("Open File…", systemImage: "doc")
             }
             .keyboardShortcut("o", modifiers: .command)
+
+            Button {
+                toggleBrowserInput()
+            } label: {
+                if browserInputActive {
+                    Label("Disconnect Web Browser", systemImage: "globe")
+                } else {
+                    Label("Web Browser", systemImage: "globe")
+                }
+            }
 
             Divider()
 
@@ -113,7 +139,7 @@ struct LocalInputMenu: View, Equatable {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 7, weight: .bold))
             }
-            .foregroundColor(syphonInputActive ? .cyan : .white.opacity(0.8))
+            .foregroundColor(hasLiveInput ? .cyan : .white.opacity(0.8))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -126,7 +152,7 @@ struct LocalInputMenu: View, Equatable {
         .overlay(
             RoundedRectangle(cornerRadius: 5)
                 .stroke(
-                    syphonInputActive
+                    hasLiveInput
                         ? Color.cyan.opacity(0.4)
                         : Color.white.opacity(0.08),
                     lineWidth: 1

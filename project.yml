@@ -256,6 +256,8 @@ targets:
       - path: Sources/Utilities/MetalShaders.metal
       - path: Sources/ViewModels/MediaLoadPreflight.swift
       - path: Sources/Services/WebVideoDownloadService.swift
+      - path: Sources/Services/WebBrowserCaptureService.swift
+      - path: Sources/ViewModels/WebBrowserViewModel.swift
       - path: Sources/Utilities/FileDropURLLoader.swift
       - path: Sources/ViewModels/MIDIViewModel.swift
       - path: Sources/Services/AppUpdater.swift

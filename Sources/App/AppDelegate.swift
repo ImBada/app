@@ -55,6 +55,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             restoreDecks()
             PlaylistWindowController.shared.restoreIfNeeded()
             MasterOutputWindowController.shared.restoreIfNeeded()
+            WebBrowserWindowController.shared.restoreIfNeeded()
         }
     }
 
@@ -86,6 +87,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         saveDecks()
         PlaylistWindowController.shared.saveState()
         MasterOutputWindowController.shared.saveState()
+        WebBrowserWindowController.shared.saveState()
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
@@ -221,6 +223,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             && window.title != MasterOutputWindowController.windowTitle
             && window.title != PlaylistWindowController.windowTitle
             && window.title != SettingsWindowController.windowTitle
+            && window.title != WebBrowserWindowController.windowTitle
     }
 
     private func isDeckWindow(_ window: NSWindow) -> Bool {
@@ -273,6 +276,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         masterItem.target = self
         openMenu.addItem(masterItem)
 
+        let browserItem = NSMenuItem(title: "Web Browser", action: #selector(openWebBrowser), keyEquivalent: "b")
+        browserItem.keyEquivalentModifierMask = .command
+        browserItem.target = self
+        openMenu.addItem(browserItem)
+
         let openMenuItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openMenuItem.submenu = openMenu
         mainMenu.addItem(openMenuItem)
@@ -297,6 +305,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor @objc private func openMasterOutput() {
         MasterOutputWindowController.shared.showWindow()
+    }
+
+    @MainActor @objc private func openWebBrowser() {
+        WebBrowserWindowController.shared.showWindow()
     }
 
     @MainActor @objc private func openNewDeck() {

@@ -181,6 +181,18 @@ final class PlayerViewModel: ObservableObject {
     nonisolated(unsafe) private var hasSyphonInput = false
     private var syphonRetireObserver: Any?
 
+    // Web Browser live input
+    @Published var browserInputActive = false
+    @Published var browserInputTitle: String = "Web Browser"
+    private let browserInputLock = NSLock()
+    nonisolated(unsafe) private var hasBrowserInput = false
+    private var browserAvailabilityObserver: AnyCancellable?
+    private var browserTitleObserver: AnyCancellable?
+
+    private var isLiveExternalInputActive: Bool {
+        syphonInputActive || browserInputActive
+    }
+
     var syphonFullName: String {
         "\(AppSettings.shared.syphonBaseName) \(syphonInstanceNumber)"
     }
@@ -293,6 +305,19 @@ final class PlayerViewModel: ObservableObject {
                 self.disconnectSyphonInput()
             }
         }
+
+        // Auto-disconnect Web Browser input if the browser window closes
+        browserAvailabilityObserver = WebBrowserCaptureService.shared.$isAvailable
+            .dropFirst()
+            .sink { [weak self] available in
+                guard let self, !available, self.browserInputActive else { return }
+                self.disconnectBrowserInput()
+            }
+        browserTitleObserver = WebBrowserCaptureService.shared.$pageTitle
+            .sink { [weak self] title in
+                guard let self else { return }
+                self.browserInputTitle = title
+            }
     }
 
     // MARK: - Public API
@@ -397,6 +422,17 @@ final class PlayerViewModel: ObservableObject {
     nonisolated func copyMediaFrameSnapshot(
         at time: CFTimeInterval = CACurrentMediaTime()
     ) -> MediaFrameSnapshot {
+        browserInputLock.lock()
+        let isBrowser = hasBrowserInput
+        browserInputLock.unlock()
+        if isBrowser {
+            return MediaFrameSnapshot(
+                pixelBuffer: WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer(),
+                renderState: .identity,
+                sourceID: nil
+            )
+        }
+
         renderStateLock.lock()
         defer { renderStateLock.unlock() }
         return MediaFrameSnapshot(
@@ -755,6 +791,7 @@ final class PlayerViewModel: ObservableObject {
         }
         let mediaKind = MediaFileSupport.kind(for: url)
         disconnectSyphonInput()
+        disconnectBrowserInput()
         pdfPageTask?.cancel()
         pdfPageTask = nil
         let previousTask = loadTask
@@ -1107,8 +1144,13 @@ final class PlayerViewModel: ObservableObject {
         appDefaultObserver?.cancel()
         appDefaultObserver = nil
 
-        // Syphon input cleanup
+        // Syphon & Web Browser input cleanup
         disconnectSyphonInput()
+        disconnectBrowserInput()
+        browserAvailabilityObserver?.cancel()
+        browserAvailabilityObserver = nil
+        browserTitleObserver?.cancel()
+        browserTitleObserver = nil
         if let observer = syphonRetireObserver {
             NotificationCenter.default.removeObserver(observer)
             syphonRetireObserver = nil
@@ -1185,7 +1227,7 @@ final class PlayerViewModel: ObservableObject {
         // selected fader value so it can be restored when sync ends.
         guard autoSyncPlaybackRate == nil else { return }
         currentRate = rate
-        guard isVideoLoaded, !syphonInputActive, !isStillImage else { return }
+        guard isVideoLoaded, !isLiveExternalInputActive, !isStillImage else { return }
         applySustainedPlaybackRate()
     }
 
@@ -1197,7 +1239,7 @@ final class PlayerViewModel: ObservableObject {
         guard !isNudging else { return }
         currentRate = 1.0
         guard isVideoLoaded,
-              !syphonInputActive,
+              !isLiveExternalInputActive,
               !isStillImage else { return }
         applySustainedPlaybackRate()
     }
@@ -1213,7 +1255,7 @@ final class PlayerViewModel: ObservableObject {
         guard !isNudging else { return }
         currentRate = rate
         guard isVideoLoaded,
-              !syphonInputActive,
+              !isLiveExternalInputActive,
               !isStillImage else { return }
         playerService.setSoftSyncRate(rate)
     }
@@ -1226,7 +1268,7 @@ final class PlayerViewModel: ObservableObject {
         guard !isNudging else { return }
         currentRate = basePlaybackRate
         guard isVideoLoaded,
-              !syphonInputActive,
+              !isLiveExternalInputActive,
               !isStillImage else { return }
         applySustainedPlaybackRate()
     }
@@ -1244,7 +1286,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func setTemporaryNudgeRate(_ rate: Float?) {
-        guard !syphonInputActive, !isStillImage else { return }
+        guard !isLiveExternalInputActive, !isStillImage else { return }
 
         if let rate, rate.isFinite, rate > 0 {
             activeNudgeRate = rate
@@ -1455,6 +1497,7 @@ final class PlayerViewModel: ObservableObject {
     func connectSyphonInput(_ serverInfo: SyphonServerInfo) {
         guard permitMediaChangeOrPresentNotice() else { return }
         disconnectSyphonInput()
+        disconnectBrowserInput()
         guard let device = renderer?.device else { return }
         let client = SyphonMetalClient(
             serverDescription: serverInfo.description,
@@ -1485,9 +1528,31 @@ final class PlayerViewModel: ObservableObject {
         syphonInputServerUUID = nil
     }
 
+    // MARK: - Web Browser Input
+
+    @discardableResult
+    func connectBrowserInput() -> Bool {
+        guard permitMediaChangeOrPresentNotice() else { return false }
+        disconnectSyphonInput()
+        unloadVideo()
+        browserInputLock.lock()
+        hasBrowserInput = true
+        browserInputLock.unlock()
+        browserInputTitle = WebBrowserCaptureService.shared.pageTitle
+        browserInputActive = true
+        return true
+    }
+
+    func disconnectBrowserInput() {
+        browserInputLock.lock()
+        hasBrowserInput = false
+        browserInputLock.unlock()
+        browserInputActive = false
+    }
+
     /// Toggle marker at normalized position. If one exists nearby, remove it; otherwise add.
     func toggleMarker(at position: Double, removeRadius: Double? = nil) {
-        guard !syphonInputActive, !isStillImage else { return }
+        guard !isLiveExternalInputActive, !isStillImage else { return }
         let threshold = removeRadius ?? (durationSeconds > 0 ? 2.0 / durationSeconds : 0.01)  // ~2 seconds
         if let idx = markers.firstIndex(where: { abs($0 - position) < threshold }) {
             markers.remove(at: idx)
@@ -1556,7 +1621,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private var hasSeekableTimeline: Bool {
-        isVideoLoaded && !isStillImage && !syphonInputActive
+        isVideoLoaded && !isStillImage && !isLiveExternalInputActive
             && durationSeconds.isFinite && durationSeconds > 0
     }
 
@@ -1703,14 +1768,32 @@ final class PlayerViewModel: ObservableObject {
     /// frame. Used by the display link to avoid repeated empty clear presents.
     nonisolated var hasPreviewContent: Bool {
         syphonInputLock.lock()
-        let hasInput = hasSyphonInput
+        let hasSyphon = hasSyphonInput
         syphonInputLock.unlock()
-        if hasInput { return true }
+        if hasSyphon { return true }
+
+        browserInputLock.lock()
+        let hasBrowser = hasBrowserInput
+        browserInputLock.unlock()
+        if hasBrowser { return true }
 
         renderStateLock.lock()
         let hasPixelBuffer = latestPixelBuffer != nil
         renderStateLock.unlock()
         return hasPixelBuffer
+    }
+
+    /// Live inputs (Syphon / Web Browser) have no file FPS metadata and should render at 60Hz.
+    nonisolated var isLiveExternalInputForDisplayLink: Bool {
+        syphonInputLock.lock()
+        let hasSyphon = hasSyphonInput
+        syphonInputLock.unlock()
+        if hasSyphon { return true }
+
+        browserInputLock.lock()
+        let hasBrowser = hasBrowserInput
+        browserInputLock.unlock()
+        return hasBrowser
     }
 
     nonisolated func renderToLayer(_ layer: CAMetalLayer) {

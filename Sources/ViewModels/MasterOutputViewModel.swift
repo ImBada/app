@@ -59,6 +59,8 @@ enum MasterBlendMode: Int32, CaseIterable, Identifiable {
 
 @MainActor
 final class MasterOutputViewModel: ObservableObject {
+    static let browserSourceID = -1
+
     struct RenderSnapshot {
         let crossfade: Float
         let transitionDirection: Float
@@ -67,6 +69,8 @@ final class MasterOutputViewModel: ObservableObject {
         let masterOpacity: Float
         let playerA: PlayerViewModel?
         let playerB: PlayerViewModel?
+        let usesBrowserA: Bool
+        let usesBrowserB: Bool
     }
 
     private struct RenderState {
@@ -77,6 +81,8 @@ final class MasterOutputViewModel: ObservableObject {
         var masterOpacity: Float = 1.0
         var playerA: PlayerViewModel?
         var playerB: PlayerViewModel?
+        var usesBrowserA: Bool = false
+        var usesBrowserB: Bool = false
     }
 
     private static let deckAKey = "masterOutputDeckA"
@@ -155,6 +161,7 @@ final class MasterOutputViewModel: ObservableObject {
     }
 
     @Published private(set) var availableDeckNumbers: [Int] = []
+    @Published private(set) var isBrowserSourceAvailable: Bool = false
 
     init() {
         // Read saved values — store as pending until decks actually register
@@ -211,6 +218,32 @@ final class MasterOutputViewModel: ObservableObject {
                 self.syncLivePlayers(from: decks)
             }
             .store(in: &cancellables)
+
+        WebBrowserCaptureService.shared.$isAvailable
+            .sink { [weak self] available in
+                guard let self else { return }
+                let wasAvailable = self.isBrowserSourceAvailable
+                self.isBrowserSourceAvailable = available
+                if !available && wasAvailable {
+                    if self.deckA == Self.browserSourceID {
+                        self.deckA = nil
+                    }
+                    if self.deckB == Self.browserSourceID {
+                        self.deckB = nil
+                    }
+                } else if available {
+                    if self.pendingDeckA == Self.browserSourceID {
+                        self.deckA = Self.browserSourceID
+                        self.pendingDeckA = nil
+                    }
+                    if self.pendingDeckB == Self.browserSourceID {
+                        self.deckB = Self.browserSourceID
+                        self.pendingDeckB = nil
+                    }
+                }
+                self.syncLivePlayers(browserAvailable: available)
+            }
+            .store(in: &cancellables)
     }
 
     func setDeckA(_ number: Int?) {
@@ -244,6 +277,8 @@ final class MasterOutputViewModel: ObservableObject {
         updateRenderState { state in
             state.playerA = nil
             state.playerB = nil
+            state.usesBrowserA = false
+            state.usesBrowserB = false
         }
     }
 
@@ -275,16 +310,24 @@ final class MasterOutputViewModel: ObservableObject {
             blendMode: state.blendMode,
             masterOpacity: state.masterOpacity,
             playerA: state.playerA,
-            playerB: state.playerB
+            playerB: state.playerB,
+            usesBrowserA: state.usesBrowserA,
+            usesBrowserB: state.usesBrowserB
         )
     }
 
     /// Sync live player refs. Pass `from:` inside $activeDecks sink (willSet timing).
-    private func syncLivePlayers(from decks: [Int: PlayerViewModel]? = nil) {
+    private func syncLivePlayers(
+        from decks: [Int: PlayerViewModel]? = nil,
+        browserAvailable: Bool? = nil
+    ) {
         let d = decks ?? PlaylistViewModel.shared.activeDecks
+        let browserOpen = browserAvailable ?? isBrowserSourceAvailable
         updateRenderState { state in
-            state.playerA = deckA.flatMap { d[$0] }
-            state.playerB = deckB.flatMap { d[$0] }
+            state.usesBrowserA = browserOpen && deckA == Self.browserSourceID
+            state.usesBrowserB = browserOpen && deckB == Self.browserSourceID
+            state.playerA = state.usesBrowserA ? nil : deckA.flatMap { d[$0] }
+            state.playerB = state.usesBrowserB ? nil : deckB.flatMap { d[$0] }
         }
     }
 

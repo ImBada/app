@@ -166,9 +166,10 @@ struct VideoPreviewView: NSViewRepresentable {
                     return
                 }
 
-                // Throttle to video fps: <=30 → 30Hz, >30 → 60Hz
+                // Throttle to video fps: live inputs or >30fps → 60Hz, <=30fps → 30Hz
+                let isLiveInput = playerViewModel.isLiveExternalInputForDisplayLink
                 let fps = playerViewModel.playerService.videoFPS
-                frameInterval = fps > 30 ? (1.0 / 60.0) : (1.0 / 30.0)
+                frameInterval = (isLiveInput || fps > 30) ? (1.0 / 60.0) : (1.0 / 30.0)
                 let now = CFAbsoluteTimeGetCurrent()
                 guard throttle.shouldRender(at: now, interval: frameInterval) else { return }
 

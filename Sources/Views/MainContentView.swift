@@ -45,7 +45,9 @@ struct MainContentView: View {
                     WindowDragArea {
                         Text(playerViewModel.syphonInputActive
                              ? "[Syphon] \(playerViewModel.syphonInputServerName ?? "")"
-                             : playerViewModel.videoTitle)
+                             : playerViewModel.browserInputActive
+                                ? "[Browser] \(playerViewModel.browserInputTitle)"
+                                : playerViewModel.videoTitle)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.white.opacity(0.7))
                             .lineLimit(1)
@@ -89,6 +91,12 @@ struct MainContentView: View {
                                 MasterOutputWindowController.shared.showWindow()
                             } label: {
                                 Label("Master Output", systemImage: "tv")
+                            }
+
+                            Button {
+                                WebBrowserWindowController.shared.showWindow()
+                            } label: {
+                                Label("Web Browser", systemImage: "globe")
                             }
                         }
                     }
