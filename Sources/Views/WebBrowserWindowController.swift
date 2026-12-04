@@ -65,7 +65,7 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         newWindow.backgroundColor = NSColor(red: 0.075, green: 0.075, blue: 0.09, alpha: 1)
         newWindow.contentView = NSHostingView(rootView: contentView)
         newWindow.isReleasedWhenClosed = false
-        newWindow.minSize = NSSize(width: 680, height: 440)
+        newWindow.minSize = NSSize(width: 780, height: 440)
         newWindow.tabbingMode = .disallowed
         newWindow.isRestorable = false
         newWindow.delegate = self

@@ -360,6 +360,287 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertTrue(deck.browserInputActive)
     }
 
+    @MainActor
+    func testPlaybackControlsTelemetryCueRateAndVolume() {
+        let capture = WebBrowserCaptureService.shared
+        defer { capture.setStateForTesting(isAvailable: false, pixelBuffer: nil) }
+
+        let vm = WebBrowserViewModel(captureService: capture)
+        let tab = vm.selectedTab
+
+        vm.handleTrackerMessage([
+            "found": true,
+            "mode": "video",
+            "sourceWidth": 1920,
+            "sourceHeight": 1080,
+            "isPlaying": false,
+            "isMuted": false,
+            "volume": 0.75,
+            "isLooping": true,
+            "playbackRate": 1.0,
+            "currentTime": 42.5,
+            "duration": 180.0,
+            "isLive": false,
+            "count": 1,
+            "activeIndex": 0,
+            "corsBlocked": false,
+        ], for: tab.id)
+
+        XCTAssertEqual(tab.detectedMedia?.currentTime, 42.5)
+        XCTAssertEqual(tab.detectedMedia?.duration, 180.0)
+        XCTAssertEqual(tab.detectedMedia?.isSeekable, true)
+        XCTAssertEqual(tab.volume, 0.75, accuracy: 0.001)
+
+        // CUE press while paused captures currentTime as cue point and enters held preview.
+        tab.cuePress()
+        XCTAssertTrue(tab.isCueHeld)
+        XCTAssertEqual(tab.cuePointSeconds, 42.5, accuracy: 0.001)
+        tab.cueRelease()
+        XCTAssertFalse(tab.isCueHeld)
+
+        // Playback rate clamps within [0.25, 2.0] and resets cleanly to 1.0.
+        tab.setPlaybackRate(5.0)
+        XCTAssertEqual(tab.playbackRate, WebBrowserTab.maxPlaybackRate)
+        tab.setPlaybackRate(0.05)
+        XCTAssertEqual(tab.playbackRate, WebBrowserTab.minPlaybackRate)
+        tab.resetPlaybackRate()
+        XCTAssertEqual(tab.playbackRate, 1.0)
+
+        // Dragging volume up from muted automatically clears mute.
+        tab.setMuted(true)
+        XCTAssertTrue(tab.isPageMuted)
+        tab.setVolume(0.6)
+        XCTAssertFalse(tab.isPageMuted)
+        XCTAssertEqual(tab.volume, 0.6, accuracy: 0.001)
+
+        // Loop defaults to ON and toggles cleanly.
+        XCTAssertTrue(tab.isLooping)
+        tab.toggleLoop()
+        XCTAssertFalse(tab.isLooping)
+        tab.toggleLoop()
+        XCTAssertTrue(tab.isLooping)
+
+        // Live stream telemetry marks isSeekable == false.
+        vm.handleTrackerMessage([
+            "found": true,
+            "mode": "video",
+            "sourceWidth": 1280,
+            "sourceHeight": 720,
+            "isPlaying": true,
+            "isMuted": false,
+            "volume": 0.6,
+            "isLooping": false,
+            "playbackRate": 1.0,
+            "currentTime": 10.0,
+            "duration": 0.0,
+            "isLive": true,
+            "count": 1,
+            "activeIndex": 0,
+            "corsBlocked": false,
+        ], for: tab.id)
+        XCTAssertEqual(tab.detectedMedia?.isLiveStream, true)
+        XCTAssertEqual(tab.detectedMedia?.isSeekable, false)
+    }
+
+    @MainActor
+    func testMomentarySpeedNudgePreservesBaseRateAndResetsOnTabSwitch() {
+        let capture = WebBrowserCaptureService.shared
+        defer { capture.setStateForTesting(isAvailable: false, pixelBuffer: nil) }
+
+        let vm = WebBrowserViewModel(captureService: capture)
+        let tab1 = vm.selectedTab
+
+        vm.handleTrackerMessage([
+            "found": true,
+            "mode": "video",
+            "sourceWidth": 1920,
+            "sourceHeight": 1080,
+            "isPlaying": true,
+            "isMuted": false,
+            "volume": 1.0,
+            "isLooping": false,
+            "playbackRate": 1.1,
+            "currentTime": 30.0,
+            "duration": 200.0,
+            "isLive": false,
+            "count": 1,
+            "activeIndex": 0,
+            "corsBlocked": false,
+        ], for: tab1.id)
+
+        XCTAssertEqual(tab1.playbackRate, 1.1, accuracy: 0.001)
+        XCTAssertEqual(tab1.effectivePlaybackRate, 1.1, accuracy: 0.001)
+
+        // Right-click CUE placement on timeline clamps to [0, duration].
+        tab1.setCuePoint(atNormalized: 0.25)
+        XCTAssertEqual(tab1.cuePointSeconds, 50.0, accuracy: 0.001)
+        tab1.setCuePoint(atNormalized: 1.5)
+        XCTAssertEqual(tab1.cuePointSeconds, 200.0, accuracy: 0.001)
+
+        // Holding Slow nudge overrides effective rate without mutating sustained base rate.
+        tab1.beginSpeedNudge(0.8)
+        XCTAssertTrue(tab1.isSpeedNudging)
+        XCTAssertEqual(tab1.activeNudgeRate ?? -1, 0.8, accuracy: 0.001)
+        XCTAssertEqual(tab1.effectivePlaybackRate, 0.8, accuracy: 0.001)
+        XCTAssertEqual(tab1.playbackRate, 1.1, accuracy: 0.001)
+
+        // Incoming video telemetry echoing 0.8x during hold MUST NOT overwrite base playbackRate.
+        vm.handleTrackerMessage([
+            "found": true,
+            "mode": "video",
+            "sourceWidth": 1920,
+            "sourceHeight": 1080,
+            "isPlaying": true,
+            "isMuted": false,
+            "volume": 1.0,
+            "isLooping": false,
+            "playbackRate": 0.8,
+            "currentTime": 31.0,
+            "duration": 200.0,
+            "isLive": false,
+            "count": 1,
+            "activeIndex": 0,
+            "corsBlocked": false,
+        ], for: tab1.id)
+        XCTAssertEqual(tab1.playbackRate, 1.1, accuracy: 0.001)
+        XCTAssertEqual(tab1.effectivePlaybackRate, 0.8, accuracy: 0.001)
+
+        // Releasing restores sustained base rate immediately.
+        tab1.endSpeedNudge()
+        XCTAssertFalse(tab1.isSpeedNudging)
+        XCTAssertNil(tab1.activeNudgeRate)
+        XCTAssertEqual(tab1.effectivePlaybackRate, 1.1, accuracy: 0.001)
+
+        // Switching tabs while holding Fast nudge automatically releases it on the outgoing tab.
+        tab1.beginSpeedNudge(1.2)
+        XCTAssertTrue(tab1.isSpeedNudging)
+        let tab2 = vm.openNewTab(url: URL(string: "https://www.vimeo.com"))
+        XCTAssertEqual(vm.selectedTabID, tab2.id)
+        XCTAssertFalse(tab1.isSpeedNudging)
+        XCTAssertNil(tab1.activeNudgeRate)
+
+        // Navigation start also clears any active nudge cleanly.
+        tab2.beginSpeedNudge(0.8)
+        XCTAssertTrue(tab2.isSpeedNudging)
+        vm.handleNavigationStart(for: tab2.id)
+        XCTAssertFalse(tab2.isSpeedNudging)
+    }
+
+    @MainActor
+    func testVolumeZeroUnmuteLoopPersistenceAndOptimisticSeek() {
+        let capture = WebBrowserCaptureService.shared
+        defer { capture.setStateForTesting(isAvailable: false, pixelBuffer: nil) }
+
+        let vm = WebBrowserViewModel(captureService: capture)
+        let tab = vm.selectedTab
+
+        vm.handleTrackerMessage([
+            "found": true,
+            "mode": "video",
+            "sourceWidth": 1920,
+            "sourceHeight": 1080,
+            "isPlaying": true,
+            "isMuted": false,
+            "volume": 0.7,
+            "isLooping": true,
+            "playbackRate": 1.0,
+            "currentTime": 20.0,
+            "duration": 120.0,
+            "isLive": false,
+            "count": 1,
+            "activeIndex": 0,
+            "corsBlocked": false,
+        ], for: tab.id)
+
+        // Dragging volume to 0 then clicking unmute restores lastNonZeroVolume (0.7).
+        tab.setVolume(0.0)
+        XCTAssertEqual(tab.volume, 0.0, accuracy: 0.001)
+        tab.toggleMute()
+        XCTAssertFalse(tab.isPageMuted)
+        XCTAssertEqual(tab.volume, 0.7, accuracy: 0.001)
+
+        // Turning Loop OFF is preserved even if a newly loaded page reports default isLooping: true.
+        tab.setLoop(false)
+        XCTAssertFalse(tab.isLooping)
+        vm.handleNavigationStart(for: tab.id)
+        vm.handleTrackerMessage([
+            "found": true,
+            "mode": "video",
+            "sourceWidth": 1920,
+            "sourceHeight": 1080,
+            "isPlaying": true,
+            "isMuted": false,
+            "volume": 0.7,
+            "isLooping": true,
+            "playbackRate": 1.0,
+            "currentTime": 5.0,
+            "duration": 100.0,
+            "isLive": false,
+            "count": 1,
+            "activeIndex": 0,
+            "corsBlocked": false,
+        ], for: tab.id)
+        XCTAssertFalse(tab.isLooping)
+
+        // Optimistic seek updates currentTime immediately and resists stale pre-seek telemetry.
+        tab.seek(to: 60.0)
+        XCTAssertEqual(tab.detectedMedia?.currentTime ?? -1, 60.0, accuracy: 0.001)
+
+        vm.handleTrackerMessage([
+            "found": true,
+            "mode": "video",
+            "sourceWidth": 1920,
+            "sourceHeight": 1080,
+            "isPlaying": true,
+            "isMuted": false,
+            "volume": 0.7,
+            "isLooping": false,
+            "playbackRate": 1.0,
+            "currentTime": 5.2, // stale pre-seek packet
+            "duration": 100.0,
+            "isLive": false,
+            "count": 1,
+            "activeIndex": 0,
+            "corsBlocked": false,
+        ], for: tab.id)
+        XCTAssertEqual(tab.detectedMedia?.currentTime ?? -1, 60.0, accuracy: 0.001)
+
+        // Once post-seek telemetry catches up near 60s, live tracking resumes immediately.
+        vm.handleTrackerMessage([
+            "found": true,
+            "mode": "video",
+            "sourceWidth": 1920,
+            "sourceHeight": 1080,
+            "isPlaying": true,
+            "isMuted": false,
+            "volume": 0.7,
+            "isLooping": false,
+            "playbackRate": 1.0,
+            "currentTime": 60.4,
+            "duration": 100.0,
+            "isLive": false,
+            "count": 1,
+            "activeIndex": 0,
+            "corsBlocked": false,
+        ], for: tab.id)
+        XCTAssertEqual(tab.detectedMedia?.currentTime ?? -1, 60.4, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testCenteredPiecewiseRateFaderMapping() {
+        XCTAssertEqual(WebBrowserTab.rate(forNormalizedFader: 0.0), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(WebBrowserTab.rate(forNormalizedFader: 0.5), 1.00, accuracy: 0.0001)
+        XCTAssertEqual(WebBrowserTab.rate(forNormalizedFader: 1.0), 2.00, accuracy: 0.0001)
+        XCTAssertEqual(WebBrowserTab.rate(forNormalizedFader: 0.25), 0.625, accuracy: 0.0001)
+        XCTAssertEqual(WebBrowserTab.rate(forNormalizedFader: 0.75), 1.50, accuracy: 0.0001)
+
+        XCTAssertEqual(WebBrowserTab.normalizedFader(forRate: 0.25), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(WebBrowserTab.normalizedFader(forRate: 1.00), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(WebBrowserTab.normalizedFader(forRate: 2.00), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(WebBrowserTab.normalizedFader(forRate: 0.625), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(WebBrowserTab.normalizedFader(forRate: 1.50), 0.75, accuracy: 0.0001)
+    }
+
     // MARK: - Helpers
 
     private func makeTestIOSurface(

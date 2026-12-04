@@ -11,16 +11,14 @@ struct WebBrowserView: View {
     var onCloseWindow: () -> Void = {}
     @FocusState private var isAddressBarFocused: Bool
 
-    private static let playbackRates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-
     var body: some View {
         VStack(spacing: 0) {
-            tabBar
-            Divider().overlay(Color.white.opacity(0.08))
             navigationBar
             Divider().overlay(Color.white.opacity(0.08))
-            captureRoutingBar
+            tabBar
             Divider().overlay(Color.white.opacity(0.08))
+            captureRoutingBar
+            Divider().overlay(Color.white.opacity(0.10))
 
             HStack(spacing: 0) {
                 ZStack(alignment: .top) {
@@ -46,6 +44,9 @@ struct WebBrowserView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
+
+            Divider().overlay(Color.white.opacity(0.12))
+            WebBrowserPlaybackBar(tab: viewModel.selectedTab)
         }
         .background(Color(red: 0.075, green: 0.075, blue: 0.09))
         .background(keyboardShortcutsLayer)
@@ -104,59 +105,7 @@ struct WebBrowserView: View {
         .allowsHitTesting(false)
     }
 
-    // MARK: - Row 0: Tab Strip
-
-    private var tabBar: some View {
-        HStack(spacing: 4) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(viewModel.tabs) { tab in
-                            WebBrowserTabItemView(
-                                tab: tab,
-                                isSelected: tab.id == viewModel.selectedTabID,
-                                routedDecks: viewModel.deckNumbers(for: tab.id),
-                                canClose: viewModel.tabs.count > 1,
-                                onSelect: { viewModel.selectTab(tab.id) },
-                                onClose: { _ = viewModel.closeTab(tab.id) },
-                                onDuplicate: { _ = viewModel.duplicateTab(tab.id) },
-                                onReload: { tab.reloadOrStop() },
-                                onCloseOthers: { viewModel.closeOtherTabs(keeping: tab.id) }
-                            )
-                            .id(tab.id)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .onChange(of: viewModel.selectedTabID) { _, newID in
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        proxy.scrollTo(newID, anchor: .center)
-                    }
-                }
-            }
-
-            Button {
-                viewModel.openNewTab(focusAddressBar: true)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.75))
-                    .frame(width: 24, height: 24)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5)
-                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .help("New Tab (⌘T)")
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 34)
-        .background(Color(red: 0.06, green: 0.06, blue: 0.075))
-    }
-
-    // MARK: - Row 1: Navigation & Media Controls
+    // MARK: - Row 1: Navigation Bar
 
     private var navigationBar: some View {
         HStack(spacing: 6) {
@@ -276,59 +225,6 @@ struct WebBrowserView: View {
             .fixedSize()
             .help("Quick Video Sites")
 
-            if let media = viewModel.detectedMedia, media.sourceMode == .video {
-                Divider()
-                    .frame(height: 16)
-                    .overlay(Color.white.opacity(0.12))
-
-                toolbarIconButton(
-                    icon: media.isPlaying ? "pause.fill" : "play.fill",
-                    isActive: media.isPlaying,
-                    help: media.isPlaying ? "Pause Video" : "Play Video"
-                ) {
-                    viewModel.togglePlayPause()
-                }
-
-                Menu {
-                    ForEach(Self.playbackRates, id: \.self) { rate in
-                        Button {
-                            viewModel.setPlaybackRate(rate)
-                        } label: {
-                            let label = String(format: "%.2g×", rate)
-                            if abs(media.playbackRate - rate) < 0.01 {
-                                Label(label, systemImage: "checkmark")
-                            } else {
-                                Text(label)
-                            }
-                        }
-                    }
-                } label: {
-                    Text(String(format: "%.2g×", media.playbackRate))
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundColor(abs(media.playbackRate - 1.0) > 0.01 ? .orange : .white.opacity(0.75))
-                        .padding(.horizontal, 6)
-                        .frame(height: 26)
-                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5)
-                                .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                        )
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Browser Video Playback Rate")
-            }
-
-            toolbarIconButton(
-                icon: viewModel.isPageMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                isActive: viewModel.isPageMuted,
-                activeColor: .orange,
-                help: viewModel.isPageMuted ? "Unmute Tab Audio" : "Mute Tab Audio"
-            ) {
-                viewModel.toggleMute()
-            }
-
             toolbarIconButton(
                 icon: "sidebar.right",
                 isActive: viewModel.showMiniPreview,
@@ -343,10 +239,74 @@ struct WebBrowserView: View {
         .background(Color(red: 0.09, green: 0.09, blue: 0.11))
     }
 
-    // MARK: - Row 2: GPU Source Mode, Deck Routing & Syphon
+    // MARK: - Row 2: Tab Strip
+
+    private var tabBar: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(viewModel.tabs) { tab in
+                        WebBrowserTabItemView(
+                            tab: tab,
+                            isSelected: tab.id == viewModel.selectedTabID,
+                            routedDecks: viewModel.deckNumbers(for: tab.id),
+                            canClose: viewModel.tabs.count > 1,
+                            onSelect: { viewModel.selectTab(tab.id) },
+                            onClose: { _ = viewModel.closeTab(tab.id) },
+                            onDuplicate: { _ = viewModel.duplicateTab(tab.id) },
+                            onReload: { tab.reloadOrStop() },
+                            onCloseOthers: { viewModel.closeOtherTabs(keeping: tab.id) }
+                        )
+                        .id(tab.id)
+                    }
+
+                    WebBrowserIconButton(
+                        icon: "plus",
+                        width: 24,
+                        height: 24,
+                        help: "New Tab (⌘T)"
+                    ) {
+                        viewModel.openNewTab(focusAddressBar: true)
+                    }
+                    .padding(.leading, 2)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+            }
+            .onChange(of: viewModel.selectedTabID) { _, newID in
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    proxy.scrollTo(newID, anchor: .center)
+                }
+            }
+        }
+        .frame(height: 34)
+        .background(Color(red: 0.056, green: 0.056, blue: 0.072))
+    }
+
+    // MARK: - Row 3: Deck Routing, GPU Source Mode & Syphon
 
     private var captureRoutingBar: some View {
         HStack(spacing: 8) {
+            // Per-tab pinned Deck Routing Pills (leading)
+            HStack(spacing: 4) {
+                Text("DECK")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.4))
+
+                if viewModel.availableDeckNumbers.isEmpty {
+                    Text("None")
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.35))
+                } else {
+                    ForEach(viewModel.availableDeckNumbers, id: \.self) { deckNum in
+                        deckRoutingButton(for: deckNum)
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            // Trailing: GPU status, Video/Canvas source mode, source switcher & Syphon
             captureStatusPill
 
             // Source mode toggle: Video (<video>) vs Canvas (<canvas> / WebGL) for the selected tab
@@ -408,26 +368,7 @@ struct WebBrowserView: View {
                 .frame(height: 16)
                 .overlay(Color.white.opacity(0.12))
 
-            // Per-tab pinned Deck Routing Pills
-            HStack(spacing: 4) {
-                Text("DECK")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.4))
-
-                if viewModel.availableDeckNumbers.isEmpty {
-                    Text("None")
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.35))
-                } else {
-                    ForEach(viewModel.availableDeckNumbers, id: \.self) { deckNum in
-                        deckRoutingButton(for: deckNum)
-                    }
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            // Syphon Output Pill (always pinned to outputTab)
+            // Syphon Output Pill
             Button {
                 captureService.isSyphonEnabled.toggle()
             } label: {
@@ -479,14 +420,6 @@ struct WebBrowserView: View {
         let assignedTabID = viewModel.deckTabAssignments[deckNum]
         let isBoundHere = assignedTabID == viewModel.selectedTabID
         let isBoundElsewhere = assignedTabID != nil && !isBoundHere
-        let dotColor: Color = isBoundHere ? .cyan : (isBoundElsewhere ? .orange : .white.opacity(0.25))
-        let textColor: Color = isBoundHere ? .cyan : (isBoundElsewhere ? .orange.opacity(0.9) : .white.opacity(0.72))
-        let fillColor: Color = isBoundHere
-            ? Color.cyan.opacity(0.18)
-            : (isBoundElsewhere ? Color.orange.opacity(0.10) : Color.white.opacity(0.06))
-        let strokeColor: Color = isBoundHere
-            ? Color.cyan.opacity(0.55)
-            : (isBoundElsewhere ? Color.orange.opacity(0.4) : Color.white.opacity(0.08))
         let helpText: String
         if isBoundHere {
             helpText = "Connected to Deck \(deckNum). Click to disconnect."
@@ -496,24 +429,14 @@ struct WebBrowserView: View {
             helpText = "Connect this tab to Deck \(deckNum)"
         }
 
-        return Button {
+        return WebBrowserDeckRoutingButton(
+            deckNum: deckNum,
+            isBoundHere: isBoundHere,
+            isBoundElsewhere: isBoundElsewhere,
+            helpText: helpText
+        ) {
             viewModel.toggleDeckRouting(deckNum)
-        } label: {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 5, height: 5)
-                Text("\(deckNum)")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-            }
-            .foregroundColor(textColor)
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 5).fill(fillColor))
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(strokeColor, lineWidth: 1))
         }
-        .buttonStyle(.plain)
-        .help(helpText)
     }
 
     @ViewBuilder
@@ -664,26 +587,70 @@ struct WebBrowserView: View {
         help: String,
         action: @escaping () -> Void
     ) -> some View {
+        WebBrowserIconButton(
+            icon: icon,
+            isActive: isActive,
+            activeColor: activeColor,
+            disabled: disabled,
+            width: 26,
+            height: 26,
+            help: help,
+            action: action
+        )
+    }
+}
+
+private struct WebBrowserDeckRoutingButton: View {
+    let deckNum: Int
+    let isBoundHere: Bool
+    let isBoundElsewhere: Bool
+    let helpText: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    private var dotColor: Color {
+        if isBoundHere { return .cyan }
+        if isBoundElsewhere { return .orange.opacity(0.9) }
+        return .white.opacity(isHovering ? 0.45 : 0.25)
+    }
+
+    private var textColor: Color {
+        if isBoundHere { return .cyan }
+        if isBoundElsewhere { return .white.opacity(isHovering ? 0.92 : 0.78) }
+        return .white.opacity(isHovering ? 0.92 : 0.72)
+    }
+
+    private var fillColor: Color {
+        if isBoundHere { return Color.cyan.opacity(isHovering ? 0.24 : 0.18) }
+        if isHovering { return Color.white.opacity(0.11) }
+        return Color.white.opacity(0.055)
+    }
+
+    private var strokeColor: Color {
+        if isBoundHere { return Color.cyan.opacity(isHovering ? 0.75 : 0.55) }
+        if isBoundElsewhere { return Color.orange.opacity(isHovering ? 0.55 : 0.30) }
+        return Color.white.opacity(isHovering ? 0.16 : 0.08)
+    }
+
+    var body: some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(
-                    disabled ? .white.opacity(0.25)
-                        : isActive ? activeColor : .white.opacity(0.8)
-                )
-                .frame(width: 26, height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(isActive ? activeColor.opacity(0.16) : Color.white.opacity(0.06))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5)
-                        .stroke(isActive ? activeColor.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 1)
-                )
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 5, height: 5)
+                Text("\(deckNum)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+            }
+            .foregroundColor(textColor)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 5).fill(fillColor))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(strokeColor, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .disabled(disabled)
-        .help(help)
+        .onHover { isHovering = $0 }
+        .help(helpText)
     }
 }
 
@@ -711,14 +678,15 @@ private struct WebBrowserTabItemView: View {
     }
 
     private var backgroundFillColor: Color {
-        if isSelected { return Color.white.opacity(0.12) }
-        if isHovering { return Color.white.opacity(0.07) }
-        return Color.white.opacity(0.035)
+        if isSelected { return Color.white.opacity(0.15) }
+        if isHovering { return Color.white.opacity(0.075) }
+        return Color.white.opacity(0.03)
     }
 
     private var borderStrokeColor: Color {
-        if isBoundToDeck { return Color.cyan.opacity(0.55) }
-        if isSelected { return Color.white.opacity(0.16) }
+        if isSelected && isBoundToDeck { return Color.cyan.opacity(0.65) }
+        if isSelected { return Color.white.opacity(0.24) }
+        if isBoundToDeck { return Color.cyan.opacity(0.26) }
         return Color.white.opacity(0.06)
     }
 
@@ -788,9 +756,9 @@ private struct WebBrowserTabItemView: View {
 
             deckBadges
 
-            if tab.isPageMuted {
+            if tab.isPageMuted || tab.volume <= 0.001 {
                 Button {
-                    tab.setMuted(false)
+                    tab.toggleMute()
                 } label: {
                     Image(systemName: "speaker.slash.fill")
                         .font(.system(size: 9, weight: .semibold))
@@ -816,6 +784,14 @@ private struct WebBrowserTabItemView: View {
         .padding(.horizontal, 8)
         .frame(minWidth: 120, idealWidth: 168, maxWidth: 224, minHeight: 26, maxHeight: 26)
         .background(RoundedRectangle(cornerRadius: 6).fill(backgroundFillColor))
+        .overlay(alignment: .bottom) {
+            if isSelected {
+                Capsule()
+                    .fill(isBoundToDeck ? Color.cyan : Color.white.opacity(0.65))
+                    .frame(height: 1.5)
+                    .padding(.horizontal, 10)
+            }
+        }
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(borderStrokeColor, lineWidth: 1))
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)

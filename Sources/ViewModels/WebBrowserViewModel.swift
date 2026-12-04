@@ -62,7 +62,12 @@ struct WebBrowserDetectedMedia: Equatable {
     let sourceHeight: Int
     let isPlaying: Bool
     let isMuted: Bool
+    let volume: Double
+    let isLooping: Bool
     let playbackRate: Double
+    let currentTime: Double
+    let duration: Double
+    let isLiveStream: Bool
     let sourceCount: Int
     let activeIndex: Int
     let isCORSBlocked: Bool
@@ -71,12 +76,60 @@ struct WebBrowserDetectedMedia: Equatable {
         guard sourceWidth > 0, sourceHeight > 0 else { return nil }
         return "\(sourceWidth)×\(sourceHeight)"
     }
+
+    var isSeekable: Bool {
+        sourceMode == .video && !isLiveStream && duration > 0
+    }
+
+    func withCurrentTime(_ newTime: Double) -> WebBrowserDetectedMedia {
+        WebBrowserDetectedMedia(
+            sourceMode: sourceMode,
+            sourceWidth: sourceWidth,
+            sourceHeight: sourceHeight,
+            isPlaying: isPlaying,
+            isMuted: isMuted,
+            volume: volume,
+            isLooping: isLooping,
+            playbackRate: playbackRate,
+            currentTime: newTime,
+            duration: duration,
+            isLiveStream: isLiveStream,
+            sourceCount: sourceCount,
+            activeIndex: activeIndex,
+            isCORSBlocked: isCORSBlocked
+        )
+    }
 }
 
 /// Represents a single browser tab with its own navigation history, media state,
-/// source mode (`Video` / `Canvas`), mute override, and live `WKWebView`.
+/// Deck-style playback controls, source mode (`Video` / `Canvas`), mute override,
+/// and live `WKWebView`.
 @MainActor
 final class WebBrowserTab: Identifiable, ObservableObject {
+    static let minPlaybackRate: Double = 0.25
+    static let maxPlaybackRate: Double = 2.0
+    static let defaultPlaybackRate: Double = 1.0
+
+    /// Piecewise-linear mapping that places `1.00×` dead-center (`0.5`) on the fader:
+    /// `[0.0, 0.5] -> [0.25×, 1.00×]`, `[0.5, 1.0] -> [1.00×, 2.00×]`.
+    static func rate(forNormalizedFader position: Double) -> Double {
+        let p = max(0, min(1, position))
+        if p <= 0.5 {
+            return minPlaybackRate + (p / 0.5) * (defaultPlaybackRate - minPlaybackRate)
+        } else {
+            return defaultPlaybackRate + ((p - 0.5) / 0.5) * (maxPlaybackRate - defaultPlaybackRate)
+        }
+    }
+
+    static func normalizedFader(forRate rate: Double) -> Double {
+        let r = max(minPlaybackRate, min(maxPlaybackRate, rate))
+        if r <= defaultPlaybackRate {
+            return 0.5 * (r - minPlaybackRate) / (defaultPlaybackRate - minPlaybackRate)
+        } else {
+            return 0.5 + 0.5 * (r - defaultPlaybackRate) / (maxPlaybackRate - defaultPlaybackRate)
+        }
+    }
+
     let id: UUID
     @Published var urlText: String
     @Published var currentURL: URL?
@@ -88,9 +141,38 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     @Published var navigationError: String?
     @Published var detectedMedia: WebBrowserDetectedMedia?
     @Published var isPageMuted = false
+    @Published var volume: Double = 1.0
+    @Published var isLooping = true
+    @Published var playbackRate: Double = 1.0
+    @Published private(set) var activeNudgeRate: Double?
+    @Published var cuePointSeconds: Double = 0
+    @Published var isCueHeld = false
     @Published var sourceMode: WebBrowserSourceMode = .video
 
+    private var isCuePreviewing = false
+    private var lastNonZeroVolume: Double = 1.0
+    private var lastSeekTargetTime: Double?
+    private var lastSeekUptimeNs: UInt64 = 0
+    private var lastRateEditUptimeNs: UInt64 = 0
+    private var lastVolumeEditUptimeNs: UInt64 = 0
+    private var lastCaptureGeometry: (width: Int, height: Int, hasSource: Bool, corsBlocked: Bool)?
+
+    private static let localEditGraceNs: UInt64 = 350_000_000
+
     weak var webView: WKWebView?
+
+    var hasVideo: Bool {
+        detectedMedia?.sourceMode == .video
+    }
+
+    /// The live rate currently applied to the video (temporary hold nudge if active, otherwise sustained fader rate).
+    var effectivePlaybackRate: Double {
+        activeNudgeRate ?? playbackRate
+    }
+
+    var isSpeedNudging: Bool {
+        activeNudgeRate != nil
+    }
 
     init(
         id: UUID = UUID(),
@@ -100,6 +182,23 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         self.id = id
         self.urlText = initialURLString
         self.title = title
+    }
+
+    func shouldNotifyCaptureService(width: Int, height: Int, hasSource: Bool, corsBlocked: Bool) -> Bool {
+        let next = (width: width, height: height, hasSource: hasSource, corsBlocked: corsBlocked)
+        if let prev = lastCaptureGeometry,
+           prev.width == next.width,
+           prev.height == next.height,
+           prev.hasSource == next.hasSource,
+           prev.corsBlocked == next.corsBlocked {
+            return false
+        }
+        lastCaptureGeometry = next
+        return true
+    }
+
+    func resetCaptureGeometryCache() {
+        lastCaptureGeometry = nil
     }
 
     func loadInitialPageIfNeeded() {
@@ -131,13 +230,84 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     func togglePlayPause() {
+        if isCueHeld {
+            // CUE + Play locks playback (standard DJ deck behavior)
+            isCuePreviewing = false
+            isCueHeld = false
+            return
+        }
         webView?.evaluateJavaScript("window.__vjdeckTogglePlayPause && window.__vjdeckTogglePlayPause();")
+    }
+
+    func seek(to seconds: Double) {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        let clamped = max(0, min(media.duration, seconds))
+        lastSeekTargetTime = clamped
+        lastSeekUptimeNs = DispatchTime.now().uptimeNanoseconds
+        detectedMedia = media.withCurrentTime(clamped)
+        webView?.evaluateJavaScript("window.__vjdeckSeek && window.__vjdeckSeek(\(clamped));")
+    }
+
+    func seek(toNormalized normalized: Double) {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        let clamped = max(0, min(1, normalized))
+        seek(to: clamped * media.duration)
+    }
+
+    func seekBy(_ deltaSeconds: Double) {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        let target = max(0, min(media.duration, media.currentTime + deltaSeconds))
+        seek(to: target)
+    }
+
+    func toggleLoop() {
+        setLoop(!isLooping)
+    }
+
+    func setLoop(_ enabled: Bool) {
+        isLooping = enabled
+        let jsBool = enabled ? "true" : "false"
+        webView?.evaluateJavaScript("window.__vjdeckSetLoop && window.__vjdeckSetLoop(\(jsBool));")
+    }
+
+    func applyLoopOverrideIfNeeded() {
+        let jsBool = isLooping ? "true" : "false"
+        webView?.evaluateJavaScript("window.__vjdeckSetLoop && window.__vjdeckSetLoop(\(jsBool));")
     }
 
     func setMuted(_ muted: Bool) {
         isPageMuted = muted
         let jsBool = muted ? "true" : "false"
         webView?.evaluateJavaScript("window.__vjdeckSetMuted && window.__vjdeckSetMuted(\(jsBool));")
+    }
+
+    /// Toggles mute intelligently: if unmuting from 0% volume, restores the last non-zero volume.
+    func toggleMute() {
+        if isPageMuted || volume <= 0.001 {
+            if volume <= 0.001 {
+                let restored = max(0.05, min(1.0, lastNonZeroVolume))
+                setVolume(restored)
+            } else {
+                setMuted(false)
+            }
+        } else {
+            setMuted(true)
+        }
+    }
+
+    func setVolume(_ value: Double) {
+        let clamped = max(0, min(1, value))
+        if clamped > 0.01 {
+            lastNonZeroVolume = clamped
+        }
+        let willUnmute = clamped > 0.001 && isPageMuted
+        guard abs(clamped - volume) >= 0.004 || willUnmute else { return }
+        volume = clamped
+        if willUnmute {
+            isPageMuted = false
+        }
+        lastVolumeEditUptimeNs = DispatchTime.now().uptimeNanoseconds
+        webView?.evaluateJavaScript("window.__vjdeckSetVolume && window.__vjdeckSetVolume(\(clamped));")
     }
 
     func applyMuteOverrideIfNeeded() {
@@ -151,7 +321,123 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     func setPlaybackRate(_ rate: Double) {
+        let clamped = max(Self.minPlaybackRate, min(Self.maxPlaybackRate, rate))
+        guard abs(clamped - playbackRate) >= 0.001 else { return }
+        playbackRate = clamped
+        lastRateEditUptimeNs = DispatchTime.now().uptimeNanoseconds
+        guard activeNudgeRate == nil else { return }
+        applyPlaybackRateToWebView(clamped)
+    }
+
+    func resetPlaybackRate() {
+        setPlaybackRate(Self.defaultPlaybackRate)
+    }
+
+    /// Temporarily overrides `<video>.playbackRate` while a fixed-speed Slow/Fast
+    /// button is held down, matching VJDeck's Deck nudge behavior.
+    func beginSpeedNudge(_ rate: Double) {
+        let clamped = max(Self.minPlaybackRate, min(Self.maxPlaybackRate, rate))
+        activeNudgeRate = clamped
+        applyPlaybackRateToWebView(clamped)
+    }
+
+    /// Releases the momentary speed nudge and immediately restores the sustained `playbackRate`.
+    func endSpeedNudge() {
+        guard activeNudgeRate != nil else { return }
+        activeNudgeRate = nil
+        lastRateEditUptimeNs = DispatchTime.now().uptimeNanoseconds
+        applyPlaybackRateToWebView(playbackRate)
+    }
+
+    func clearActiveSpeedNudge() {
+        activeNudgeRate = nil
+    }
+
+    func resetCueState() {
+        cuePointSeconds = 0
+        isCueHeld = false
+        isCuePreviewing = false
+        lastSeekTargetTime = nil
+        lastSeekUptimeNs = 0
+    }
+
+    func shouldAcceptTelemetryRate(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
+        guard !isSpeedNudging else { return false }
+        return nowNs < lastRateEditUptimeNs || (nowNs - lastRateEditUptimeNs) >= Self.localEditGraceNs
+    }
+
+    func shouldAcceptTelemetryVolume(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
+        nowNs < lastVolumeEditUptimeNs || (nowNs - lastVolumeEditUptimeNs) >= Self.localEditGraceNs
+    }
+
+    func resolvedTelemetryCurrentTime(_ reportedTime: Double, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Double {
+        guard let target = lastSeekTargetTime else { return reportedTime }
+        if nowNs >= lastSeekUptimeNs && (nowNs - lastSeekUptimeNs) < Self.localEditGraceNs {
+            if abs(reportedTime - target) <= 1.2 {
+                lastSeekTargetTime = nil
+                return reportedTime
+            }
+            return target
+        }
+        lastSeekTargetTime = nil
+        return reportedTime
+    }
+
+    func syncVolumeFromTelemetry(_ reportedVolume: Double) {
+        let clamped = max(0, min(1, reportedVolume))
+        if clamped > 0.01 {
+            lastNonZeroVolume = clamped
+        }
+        if abs(volume - clamped) > 0.01 {
+            volume = clamped
+        }
+    }
+
+    private func applyPlaybackRateToWebView(_ rate: Double) {
         webView?.evaluateJavaScript("window.__vjdeckSetPlaybackRate && window.__vjdeckSetPlaybackRate(\(rate));")
+    }
+
+    func setCuePointHere() {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        cuePointSeconds = max(0, min(media.duration, media.currentTime))
+    }
+
+    func setCuePoint(atNormalized normalized: Double) {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        let clamped = max(0, min(1, normalized))
+        cuePointSeconds = clamped * media.duration
+    }
+
+    /// DJ-style CUE press:
+    /// - While playing: jumps back to `cuePointSeconds` and pauses.
+    /// - While paused: updates cue point if moved away, then plays while held.
+    func cuePress() {
+        guard let media = detectedMedia, media.isSeekable else { return }
+        isCueHeld = true
+        let clampedCue = max(0, min(media.duration, cuePointSeconds))
+        if media.isPlaying {
+            isCuePreviewing = false
+            cuePointSeconds = clampedCue
+            webView?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(clampedCue));")
+        } else {
+            // If paused at a different position, save it as the new cue point (DJ CDJ behavior).
+            if abs(media.currentTime - clampedCue) > 0.15 {
+                cuePointSeconds = max(0, min(media.duration, media.currentTime))
+            }
+            isCuePreviewing = true
+            let cue = cuePointSeconds
+            webView?.evaluateJavaScript("window.__vjdeckCuePreview && window.__vjdeckCuePreview(\(cue));")
+        }
+    }
+
+    func cueRelease() {
+        guard isCueHeld else { return }
+        isCueHeld = false
+        if isCuePreviewing {
+            isCuePreviewing = false
+            let cue = cuePointSeconds
+            webView?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(cue));")
+        }
     }
 
     func cycleDetectedSource() {
@@ -159,6 +445,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     func pauseAllMedia() {
+        activeNudgeRate = nil
         webView?.evaluateJavaScript("window.__vjdeckPauseAll && window.__vjdeckPauseAll();")
     }
 
@@ -192,6 +479,7 @@ enum WebBrowserVideoTrackerScript {
       let activeVideoCallbackId = null;
       let rafId = null;
       let forceMuteState = null;
+      let loopOverride = true;
       let lastSignature = '';
       let lastCORSBlocked = false;
 
@@ -473,10 +761,18 @@ enum WebBrowserVideoTrackerScript {
             if (forceMuteState === true && !v.muted) {
               try { v.muted = true; } catch (_) {}
             }
+            if (loopOverride && !v.loop) {
+              try { v.loop = true; } catch (_) {}
+            } else if (!loopOverride && v.loop) {
+              try { v.loop = false; } catch (_) {}
+            }
             attachVideoCallback(v);
             if (!v.requestVideoFrameCallback) ensureCanvasLoop();
             const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
             const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
+            const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+            const isLive = !Number.isFinite(v.duration) || v.duration <= 0 || v.duration > 86400 * 7;
+            const cur = Number.isFinite(v.currentTime) && v.currentTime >= 0 ? Math.round(v.currentTime * 10) / 10 : 0;
             payload = {
               found: true,
               mode: 'video',
@@ -484,7 +780,12 @@ enum WebBrowserVideoTrackerScript {
               sourceHeight: reportedH,
               isPlaying: c.playing,
               isMuted: !!v.muted || v.volume === 0,
+              volume: typeof v.volume === 'number' ? Math.round(v.volume * 100) / 100 : 1.0,
+              isLooping: !!loopOverride,
               playbackRate: Number(v.playbackRate) || 1.0,
+              currentTime: cur,
+              duration: isLive ? 0 : Math.round(dur * 10) / 10,
+              isLive: isLive,
               count: picked.count,
               activeIndex: picked.index,
               corsBlocked: lastCORSBlocked
@@ -501,7 +802,12 @@ enum WebBrowserVideoTrackerScript {
               sourceHeight: reportedH,
               isPlaying: true,
               isMuted: false,
+              volume: 1.0,
+              isLooping: false,
               playbackRate: 1.0,
+              currentTime: 0,
+              duration: 0,
+              isLive: true,
               count: picked.count,
               activeIndex: picked.index,
               corsBlocked: lastCORSBlocked
@@ -546,10 +852,19 @@ enum WebBrowserVideoTrackerScript {
         report(true);
       };
 
-      window.__vjdeckTogglePlayPause = function() {
+      function activeTargetVideo() {
         const list = getVideoCandidates();
-        if (!list.length) return;
-        const v = (pinnedElement && pinnedElement.tagName === 'VIDEO') ? pinnedElement : list[0].el;
+        if (!list.length) return null;
+        if (pinnedElement && pinnedElement.tagName === 'VIDEO') {
+          const match = list.find(c => c.el === pinnedElement);
+          if (match) return match.el;
+        }
+        return list[0].el;
+      }
+
+      window.__vjdeckTogglePlayPause = function() {
+        const v = activeTargetVideo();
+        if (!v) return;
         if (v.paused) {
           const p = v.play();
           if (p && p.catch) p.catch(() => {});
@@ -557,6 +872,76 @@ enum WebBrowserVideoTrackerScript {
           v.pause();
         }
         setTimeout(() => report(true), 60);
+      };
+
+      window.__vjdeckSeek = function(seconds) {
+        const v = activeTargetVideo();
+        if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+        const target = Math.max(0, Math.min(v.duration, Number(seconds) || 0));
+        try { v.currentTime = target; } catch (_) {}
+        report(true);
+      };
+
+      window.__vjdeckSetLoop = function(enabled) {
+        loopOverride = !!enabled;
+        const v = activeTargetVideo();
+        if (v) {
+          try { v.loop = loopOverride; } catch (_) {}
+        }
+        report(true);
+      };
+
+      window.__vjdeckCuePreview = function(cueSeconds) {
+        const v = activeTargetVideo();
+        if (!v) return;
+        if (Number.isFinite(v.duration) && v.duration > 0) {
+          const target = Math.max(0, Math.min(v.duration, Number(cueSeconds) || 0));
+          if (Math.abs(v.currentTime - target) > 0.05) {
+            try { v.currentTime = target; } catch (_) {}
+          }
+        }
+        const p = v.play();
+        if (p && p.catch) p.catch(() => {});
+        setTimeout(() => report(true), 40);
+      };
+
+      window.__vjdeckCueStop = function(cueSeconds) {
+        const v = activeTargetVideo();
+        if (!v) return;
+        try { v.pause(); } catch (_) {}
+        if (Number.isFinite(v.duration) && v.duration > 0) {
+          const target = Math.max(0, Math.min(v.duration, Number(cueSeconds) || 0));
+          try { v.currentTime = target; } catch (_) {}
+        }
+        setTimeout(() => {
+          if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+            blitElement(v, v.videoWidth, v.videoHeight);
+          }
+          report(true);
+        }, 40);
+      };
+
+      window.__vjdeckSetVolume = function(vol) {
+        const clamped = Math.max(0, Math.min(1, Number(vol)));
+        if (!Number.isFinite(clamped)) return;
+        if (clamped > 0.001) {
+          forceMuteState = null;
+        }
+        const videos = [];
+        collectElements(document, 'VIDEO', videos);
+        for (const v of videos) {
+          try {
+            v.volume = clamped;
+            if (clamped > 0.001 && v.muted) v.muted = false;
+          } catch (_) {}
+        }
+        try {
+          document.querySelectorAll('audio').forEach(a => {
+            a.volume = clamped;
+            if (clamped > 0.001 && a.muted) a.muted = false;
+          });
+        } catch (_) {}
+        report(true);
       };
 
       window.__vjdeckSetMuted = function(muted) {
@@ -574,10 +959,9 @@ enum WebBrowserVideoTrackerScript {
       };
 
       window.__vjdeckSetPlaybackRate = function(rate) {
-        const list = getVideoCandidates();
-        if (!list.length) return;
-        const v = (pinnedElement && pinnedElement.tagName === 'VIDEO') ? pinnedElement : list[0].el;
-        const r = Math.max(0.25, Math.min(4.0, Number(rate) || 1.0));
+        const v = activeTargetVideo();
+        if (!v) return;
+        const r = Math.max(0.25, Math.min(2.0, Number(rate) || 1.0));
         try { v.playbackRate = r; } catch (_) {}
         report(true);
       };
@@ -598,6 +982,13 @@ enum WebBrowserVideoTrackerScript {
         document.addEventListener(evt, (e) => {
           if (sourceMode === 'video' && e.target && e.target.tagName === 'VIDEO') {
             const v = e.target;
+            if (evt === 'ended' && loopOverride && v === activeVideo) {
+              try {
+                v.currentTime = 0;
+                const p = v.play();
+                if (p && p.catch) p.catch(() => {});
+              } catch (_) {}
+            }
             if (v === activeVideo && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
               blitElement(v, v.videoWidth, v.videoHeight);
             }
@@ -606,7 +997,7 @@ enum WebBrowserVideoTrackerScript {
         }, true);
       });
 
-      setInterval(() => report(false), 300);
+      setInterval(() => report(false), 180);
       report(true);
     })();
     """#
@@ -727,6 +1118,9 @@ final class WebBrowserViewModel: ObservableObject {
     func selectTab(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         if selectedTabID != id {
+            let previousTab = selectedTab
+            previousTab.endSpeedNudge()
+            previousTab.cueRelease()
             isEditingAddressBar = false
             selectedTabID = id
             observeSelectedTab()
@@ -762,6 +1156,7 @@ final class WebBrowserViewModel: ObservableObject {
             title: source.title
         )
         copy.sourceMode = source.sourceMode
+        copy.isLooping = source.isLooping
         if let idx = tabs.firstIndex(where: { $0.id == id }) {
             tabs.insert(copy, at: idx + 1)
         } else {
@@ -824,8 +1219,18 @@ final class WebBrowserViewModel: ObservableObject {
     func goForward() { selectedTab.goForward() }
     func reloadOrStop() { selectedTab.reloadOrStop() }
     func togglePlayPause() { selectedTab.togglePlayPause() }
-    func toggleMute() { selectedTab.setMuted(!selectedTab.isPageMuted) }
+    func toggleMute() { selectedTab.toggleMute() }
+    func setVolume(_ value: Double) { selectedTab.setVolume(value) }
+    func toggleLoop() { selectedTab.toggleLoop() }
+    func seek(toNormalized normalized: Double) { selectedTab.seek(toNormalized: normalized) }
+    func seekBy(_ deltaSeconds: Double) { selectedTab.seekBy(deltaSeconds) }
+    func cuePress() { selectedTab.cuePress() }
+    func cueRelease() { selectedTab.cueRelease() }
+    func setCuePointHere() { selectedTab.setCuePointHere() }
     func setPlaybackRate(_ rate: Double) { selectedTab.setPlaybackRate(rate) }
+    func resetPlaybackRate() { selectedTab.resetPlaybackRate() }
+    func beginSpeedNudge(_ rate: Double) { selectedTab.beginSpeedNudge(rate) }
+    func endSpeedNudge() { selectedTab.endSpeedNudge() }
     func cycleDetectedSource() { selectedTab.cycleDetectedSource() }
 
     func setSelectedTabSourceMode(_ mode: WebBrowserSourceMode) {
@@ -880,6 +1285,9 @@ final class WebBrowserViewModel: ObservableObject {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
         tab.navigationError = nil
         tab.detectedMedia = nil
+        tab.resetCueState()
+        tab.clearActiveSpeedNudge()
+        tab.resetCaptureGeometryCache()
         captureService.updateExpectedSource(for: tabID, width: 0, height: 0, hasSource: false, corsBlocked: false)
     }
 
@@ -887,6 +1295,7 @@ final class WebBrowserViewModel: ObservableObject {
         syncNavigationState(from: webView, for: tabID)
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
         tab.applyMuteOverrideIfNeeded()
+        tab.applyLoopOverrideIfNeeded()
         tab.requestMirrorRefresh()
     }
 
@@ -940,7 +1349,9 @@ final class WebBrowserViewModel: ObservableObject {
             if tab.detectedMedia != nil {
                 tab.detectedMedia = nil
             }
-            captureService.updateExpectedSource(for: tabID, width: 0, height: 0, hasSource: false, corsBlocked: false)
+            if tab.shouldNotifyCaptureService(width: 0, height: 0, hasSource: false, corsBlocked: false) {
+                captureService.updateExpectedSource(for: tabID, width: 0, height: 0, hasSource: false, corsBlocked: false)
+            }
             return
         }
 
@@ -948,6 +1359,15 @@ final class WebBrowserViewModel: ObservableObject {
         let mode = WebBrowserSourceMode(rawValue: modeStr) ?? .video
         let width = (dict["sourceWidth"] as? NSNumber)?.intValue ?? 0
         let height = (dict["sourceHeight"] as? NSNumber)?.intValue ?? 0
+        let volume = (dict["volume"] as? NSNumber)?.doubleValue ?? 1.0
+        let playbackRate = (dict["playbackRate"] as? NSNumber)?.doubleValue ?? 1.0
+        let isLooping = (dict["isLooping"] as? Bool) ?? tab.isLooping
+        let rawCurrentTime = max(0, (dict["currentTime"] as? NSNumber)?.doubleValue ?? 0)
+        let duration = max(0, (dict["duration"] as? NSNumber)?.doubleValue ?? 0)
+        let isLive = (dict["isLive"] as? Bool) ?? (duration <= 0)
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let resolvedTime = mode == .video ? tab.resolvedTelemetryCurrentTime(rawCurrentTime, nowNs: nowNs) : 0
+        let previousMedia = tab.detectedMedia
 
         let info = WebBrowserDetectedMedia(
             sourceMode: mode,
@@ -955,7 +1375,12 @@ final class WebBrowserViewModel: ObservableObject {
             sourceHeight: height,
             isPlaying: (dict["isPlaying"] as? Bool) ?? false,
             isMuted: (dict["isMuted"] as? Bool) ?? false,
-            playbackRate: (dict["playbackRate"] as? NSNumber)?.doubleValue ?? 1.0,
+            volume: max(0, min(1, volume)),
+            isLooping: isLooping,
+            playbackRate: playbackRate,
+            currentTime: resolvedTime,
+            duration: duration,
+            isLiveStream: isLive,
             sourceCount: max(1, (dict["count"] as? NSNumber)?.intValue ?? 1),
             activeIndex: max(0, (dict["activeIndex"] as? NSNumber)?.intValue ?? 0),
             isCORSBlocked: corsBlocked
@@ -964,13 +1389,33 @@ final class WebBrowserViewModel: ObservableObject {
         if tab.detectedMedia != info {
             tab.detectedMedia = info
         }
-        captureService.updateExpectedSource(
-            for: tabID,
-            width: width,
-            height: height,
-            hasSource: width > 0 && height > 0,
-            corsBlocked: corsBlocked
-        )
+        if mode == .video {
+            if tab.shouldAcceptTelemetryVolume(nowNs: nowNs) {
+                tab.syncVolumeFromTelemetry(info.volume)
+            }
+            if tab.shouldAcceptTelemetryRate(nowNs: nowNs), abs(tab.playbackRate - info.playbackRate) > 0.01 {
+                tab.playbackRate = info.playbackRate
+            }
+            // Swift `tab.isLooping` is authoritative per tab; push it to newly detected videos
+            // or if the injected script booted with a different default after navigation.
+            if previousMedia?.sourceMode != .video || info.isLooping != tab.isLooping {
+                tab.applyLoopOverrideIfNeeded()
+            }
+            if info.duration > 0 && tab.cuePointSeconds > info.duration {
+                tab.cuePointSeconds = 0
+            }
+        }
+
+        let hasSource = width > 0 && height > 0
+        if tab.shouldNotifyCaptureService(width: width, height: height, hasSource: hasSource, corsBlocked: corsBlocked) {
+            captureService.updateExpectedSource(
+                for: tabID,
+                width: width,
+                height: height,
+                hasSource: hasSource,
+                corsBlocked: corsBlocked
+            )
+        }
     }
 
     // MARK: - Deck Routing (Per-Tab Persistent Binding)
