@@ -3,6 +3,7 @@ import CoreAudio
 import Foundation
 import QuartzCore
 import ShazamKit
+import os
 
 /// The microphone/matcher boundary used by the sync session controller.
 protocol AudioSyncOrchestrating: AnyObject {
@@ -25,6 +26,8 @@ protocol AudioSyncMicrophoneCapturing: AnyObject {
     func setCaptureFailureHandler(_ handler: MicCaptureService.CaptureFailureHandler?)
     func startContinuousCapture() async throws
     func stopCapture()
+    /// Any thread; read by the activity watchdog.
+    func captureActivity() -> MicCaptureService.CaptureActivity
 }
 
 extension MicCaptureService: AudioSyncMicrophoneCapturing {}
@@ -77,6 +80,8 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
     private static let localShazamVerificationInterval: TimeInterval = 1.0
     private static let maximumShazamQueryDuration: TimeInterval = 1.5
     private static let shazamQuerySampleCount = Int(2 * ShazamSignatureBuilder.sampleRate)
+    private static let logger = Logger(subsystem: "VJDeck", category: "AudioSync")
+
     private let micCapture: AudioSyncMicrophoneCapturing
     private let stateLock = NSLock()
     private let preparationLock = NSLock()
@@ -132,16 +137,16 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
         guard !Task.isCancelled else { return }
         guard let generation = beginPreparation(for: url) else { return }
 
-        print("[Sync] Preparing Auto Sync reference: \(url.lastPathComponent)")
+        Self.logger.notice("Preparing Auto Sync reference: \(url.lastPathComponent)")
         guard let samples = await AudioUtils.extractPCM(from: url) else {
             if !Task.isCancelled && isCurrentPreparation(generation) {
-                print("[Sync] Failed to extract reference audio")
+                Self.logger.error("Failed to extract reference audio")
             }
             return
         }
 
         guard !Task.isCancelled, isCurrentPreparation(generation) else {
-            print("[Sync] Discarded stale reference audio: \(url.lastPathComponent)")
+            Self.logger.notice("Discarded stale reference audio: \(url.lastPathComponent)")
             return
         }
 
@@ -164,7 +169,9 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
             }
         } catch {
             if !Task.isCancelled && isCurrentPreparation(generation) {
-                print("[Sync] Auto Sync preparation failed: \(error.localizedDescription)")
+                // The description can name the reference file.
+                let nsError = error as NSError
+                Self.logger.error("Auto Sync preparation failed (\(nsError.domain, privacy: .public) \(nsError.code, privacy: .public)): \(nsError.localizedDescription, privacy: .private)")
             }
             return
         }
@@ -177,13 +184,12 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
                 localRefiner: localRefiner,
                 tempoMatcher: tempoMatcher
               ) else {
-            print("[Sync] Discarded stale Auto Sync reference: \(url.lastPathComponent)")
+            Self.logger.notice("Discarded stale Auto Sync reference: \(url.lastPathComponent)")
             return
         }
 
-        print(
-            "[Sync] Auto Sync reference ready: \(samples.count) samples, " +
-            "\(signature.dataRepresentation.count) signature bytes"
+        Self.logger.notice(
+            "Auto Sync reference ready: \(samples.count, privacy: .public) samples, \(signature.dataRepresentation.count, privacy: .public) signature bytes"
         )
     }
 
@@ -297,7 +303,7 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
         do {
             try await micCapture.startContinuousCapture()
             resetActivityBaseline(for: session)
-            print("[Sync] Hybrid fixed-window matching started")
+            Self.logger.notice("Hybrid fixed-window matching started")
             return stream
         } catch {
             stopListening(matching: session)
@@ -680,11 +686,11 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
                 for: session
             )
         } else {
-            print(
-                "[Sync] Shazam query failed"
-                    + (hasFallbackLock ? "; fallback remains active" : " (\(errorCount))")
-                    + ": \(message)"
-            )
+            if hasFallbackLock {
+                Self.logger.info("Shazam query failed; fallback remains active: \(message, privacy: .public)")
+            } else {
+                Self.logger.error("Shazam query failed (\(errorCount, privacy: .public)): \(message, privacy: .public)")
+            }
         }
     }
 
@@ -757,11 +763,8 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
                 )
             )
         )
-        print(
-            "[Sync] Tempo-invariant anchor "
-                + "\(String(format: "%.3f", match.referenceStartPosition))s, "
-                + "rate \(String(format: "%.3f", match.playbackRate))x, "
-                + "confidence \(String(format: "%.2f", match.confidence))"
+        Self.logger.info(
+            "Tempo-invariant anchor \(match.referenceStartPosition, format: .fixed(precision: 3), privacy: .public)s, rate \(match.playbackRate, format: .fixed(precision: 3), privacy: .public)x, confidence \(match.confidence, format: .fixed(precision: 2), privacy: .public)"
         )
     }
 
@@ -844,10 +847,8 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
             playbackRateHint: local.rate,
             playbackModeHint: local.match.playbackMode
         )
-        print(
-            "[Sync] Local refine \(String(format: "%.3f", local.match.referenceStartPosition))s, " +
-            "confidence \(String(format: "%.2f", local.match.confidence)), " +
-            "residual \(String(format: "%+.0f", local.match.residual * 1000))ms"
+        Self.logger.info(
+            "Local refine \(local.match.referenceStartPosition, format: .fixed(precision: 3), privacy: .public)s, confidence \(local.match.confidence, format: .fixed(precision: 2), privacy: .public), residual \(String(format: "%+.0f", local.match.residual * 1000), privacy: .public)ms"
         )
         #if VJDECK_TESTING
         observe(.localMatch(offset: local.match.referenceStartPosition),
@@ -896,6 +897,8 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
     }
 
     func activitySnapshot() -> AudioSyncActivitySnapshot? {
+        // Read outside stateLock; the capture service has its own lock.
+        let capture = micCapture.captureActivity()
         stateLock.lock()
         defer { stateLock.unlock() }
         guard activeSession != nil else { return nil }
@@ -905,10 +908,14 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
             shazamCancellationRequested: activeShazamCancellationRequested,
             hasFallbackLock: localTrackingEstimate != nil
         )
+        // A capture that (re)started after the last buffer is a fresh
+        // baseline for audio and matcher activity, as at session start.
+        let captureStart = capture.captureStartedHostTime ?? -.infinity
         return AudioSyncActivitySnapshot(
-            lastAudioHostTime: lastAudioHostTime,
-            lastMatcherHostTime: lastMatcherHostTime,
-            activeQueryStartedHostTime: activeStart
+            lastAudioHostTime: max(lastAudioHostTime, captureStart),
+            lastMatcherHostTime: max(lastMatcherHostTime, captureStart),
+            activeQueryStartedHostTime: activeStart,
+            captureRestartInProgress: capture.isRestarting
         )
     }
 
@@ -1000,10 +1007,8 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
             playbackModeHint: .unknown
         )
 
-        print(
-            "[Sync] Shazam anchor \(String(format: "%.3f", rateAnchorPosition))s, " +
-            "confidence \(String(format: "%.2f", item.confidence)), " +
-            "frequency skew \(String(format: "%+.4f", result.frequencySkew))"
+        Self.logger.info(
+            "Shazam anchor \(rateAnchorPosition, format: .fixed(precision: 3), privacy: .public)s, confidence \(item.confidence, format: .fixed(precision: 2), privacy: .public), frequency skew \(String(format: "%+.4f", result.frequencySkew), privacy: .public)"
         )
         continuation?.yield(.match(result))
     }

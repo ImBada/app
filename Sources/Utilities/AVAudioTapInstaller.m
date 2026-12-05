@@ -28,3 +28,34 @@ BOOL VJDeckInstallAudioTap(
         return NO;
     }
 }
+
+BOOL VJDeckStartAudioEngine(
+    AVAudioEngine *_Nonnull engine,
+    NSError *_Nullable *_Nullable error
+) {
+    @try {
+        NSError *startError = nil;
+        if ([engine startAndReturnError:&startError]) {
+            return YES;
+        }
+        if (error != NULL) {
+            *error = startError ?: [NSError errorWithDomain:@"com.bada.VJDeck.AVAudioTapInstaller"
+                                                       code:2
+                                                   userInfo:@{NSLocalizedDescriptionKey: @"AVAudioEngine start failed"}];
+        }
+        return NO;
+    } @catch (NSException *exception) {
+        if (error != NULL) {
+            NSString *name = exception.name ?: @"NSException";
+            NSString *reason = exception.reason ?: @"AVAudioEngine start raised an exception";
+            *error = [NSError errorWithDomain:@"com.bada.VJDeck.AVAudioTapInstaller"
+                                         code:2
+                                     userInfo:@{
+                                         NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%@: %@", name, reason],
+                                         @"exceptionName": name,
+                                         @"exceptionReason": reason
+                                     }];
+        }
+        return NO;
+    }
+}

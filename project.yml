@@ -353,6 +353,8 @@ targets:
       - path: Sources/Services/VideoPlayerService.swift
       - path: Sources/Services/AppDisplayLinkDriver.swift
       - path: Sources/Services/MicCaptureService.swift
+      - path: Sources/Services/MicCaptureBackend.swift
+      - path: Sources/Utilities/AudioDeviceProperties.swift
       - path: Sources/Utilities/AVAudioTapInstaller.m
       - path: Sources/Services/AudioSyncOrchestrator.swift
       - path: Sources/ViewModels/SyncViewModel.swift

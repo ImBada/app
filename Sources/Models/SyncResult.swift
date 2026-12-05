@@ -107,6 +107,10 @@ struct AudioSyncActivitySnapshot: Sendable {
     let lastAudioHostTime: TimeInterval
     let lastMatcherHostTime: TimeInterval
     let activeQueryStartedHostTime: TimeInterval?
+    /// Microphone capture is restarting after a device or configuration
+    /// change. Audio and matcher results pause meanwhile; the restart is
+    /// bounded by its own start timeout and reports its own failure.
+    var captureRestartInProgress = false
 
     func liveness(
         at hostTime: TimeInterval,
@@ -115,13 +119,14 @@ struct AudioSyncActivitySnapshot: Sendable {
         matcherFailureTimeout: TimeInterval,
         queryTimeout: TimeInterval
     ) -> AudioSyncLiveness {
-        if hostTime - lastAudioHostTime > audioTimeout {
+        if !captureRestartInProgress, hostTime - lastAudioHostTime > audioTimeout {
             return .audioStalled
         }
         if let activeQueryStartedHostTime,
            hostTime - activeQueryStartedHostTime > queryTimeout {
             return .queryTimedOut
         }
+        guard !captureRestartInProgress else { return .healthy }
         let matcherAge = hostTime - lastMatcherHostTime
         if matcherAge > matcherFailureTimeout {
             return .matcherTimedOut
