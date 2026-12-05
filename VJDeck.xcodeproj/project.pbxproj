@@ -100,6 +100,7 @@
 		4DCC2A2F5D99472587F7A03C /* StillImageDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 246491D9431433059D090A0D /* StillImageDecoder.swift */; };
 		4DD12B4818E2526B77847084 /* libswscale.dylib in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 6CF7E3DD6449773A704F0165 /* libswscale.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		4EC8DF7CC971F3FBA47FB7E1 /* MIDIService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30DD8476E28E0B92BFA38AF /* MIDIService.swift */; };
+		51117BAE9FFCA532E2F4CBE1 /* SettingsMappingSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16C7DB67533AC0A28B019817 /* SettingsMappingSection.swift */; };
 		5154782AEFF7A39B0886A3B6 /* SyncPipelineIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A9A65F0894806AEBA82BBE1 /* SyncPipelineIntegrationTests.swift */; };
 		525058AA35C37E3643B63EB0 /* SyncButtonView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19683169238481DC2A10D1DC /* SyncButtonView.swift */; };
 		52CC64F1BB75348BFC9ACEC7 /* WebBrowserDetectedMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = C329BADA624ECEA72A79AB93 /* WebBrowserDetectedMedia.swift */; };
@@ -214,6 +215,7 @@
 		A3DCC25FD3B33218201EA19F /* FrameQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD16957DA83EF4079F1C7872 /* FrameQueue.swift */; };
 		A45CF8526AF86D69B7778F9C /* FileDropURLLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9797FEF7F52D8F422BA20C52 /* FileDropURLLoaderTests.swift */; };
 		A45EFFD93852CE483CADB91E /* FFmpegDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96E5FBB36858B1DF23A096E /* FFmpegDecoder.swift */; };
+		A4A04DB41125AE13A3CE1FEF /* SettingsBrowserSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9C6F697B9232FE7E3EA383D /* SettingsBrowserSection.swift */; };
 		A5AAEF7CC5DA6ADF8B39504F /* TimeFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55D9FC3F869001028671841D /* TimeFormatter.swift */; };
 		A5F373E6A8203A4B25BD2380 /* WaveformExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA99C7D0D84D627A4740682E /* WaveformExtractor.swift */; };
 		A91F5AFD6F1ED6617014AA63 /* Playlist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 670CC2C5D2584B13B491F233 /* Playlist.swift */; };
@@ -424,6 +426,7 @@
 		1364DB1AFEBE4F3E88FF01D9 /* AppDisplayLinkDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDisplayLinkDriver.swift; sourceTree = "<group>"; };
 		13F26F6B583117D5573F14E3 /* MetalRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalRenderer.swift; sourceTree = "<group>"; };
 		16529359C4DF6293E60A1735 /* libavcodec.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libavcodec.dylib; path = Frameworks/FFmpeg/lib/libavcodec.dylib; sourceTree = "<group>"; };
+		16C7DB67533AC0A28B019817 /* SettingsMappingSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsMappingSection.swift; sourceTree = "<group>"; };
 		17B667049EF7BD7B9830F924 /* TimelineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineView.swift; sourceTree = "<group>"; };
 		18929123769BAF546A6FCB4E /* PlaylistSearchRowData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchRowData.swift; sourceTree = "<group>"; };
 		19683169238481DC2A10D1DC /* SyncButtonView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncButtonView.swift; sourceTree = "<group>"; };
@@ -612,6 +615,7 @@
 		D50DC09F067442A53E93D38B /* VJDeckCEFBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VJDeckCEFBridge.h; sourceTree = "<group>"; };
 		D797BB87A270CB9E6299D94C /* WebBrowserWaveformService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserWaveformService.swift; sourceTree = "<group>"; };
 		D9614E628178EACE78014354 /* WebBrowserWaveformService+YTDLP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WebBrowserWaveformService+YTDLP.swift"; sourceTree = "<group>"; };
+		D9C6F697B9232FE7E3EA383D /* SettingsBrowserSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsBrowserSection.swift; sourceTree = "<group>"; };
 		DA99C7D0D84D627A4740682E /* WaveformExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaveformExtractor.swift; sourceTree = "<group>"; };
 		DAF46411CBC17493678FEF4E /* OSCMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OSCMessage.swift; sourceTree = "<group>"; };
 		DB1479F01BD70E4BE2357DFC /* M3UPlaylistParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = M3UPlaylistParserTests.swift; sourceTree = "<group>"; };
@@ -1079,6 +1083,15 @@
 			path = WebBrowser;
 			sourceTree = "<group>";
 		};
+		D3CF7C1FF218558CFDBC018F /* Settings */ = {
+			isa = PBXGroup;
+			children = (
+				D9C6F697B9232FE7E3EA383D /* SettingsBrowserSection.swift */,
+				16C7DB67533AC0A28B019817 /* SettingsMappingSection.swift */,
+			);
+			path = Settings;
+			sourceTree = "<group>";
+		};
 		DC5D7D86DF758773CEE5F75E /* App */ = {
 			isa = PBXGroup;
 			children = (
@@ -1120,6 +1133,7 @@
 				553248B88EB530609C146732 /* WebVideoImportView.swift */,
 				BDDB8577272794ADD4D7915E /* WindowControlButtons.swift */,
 				C2B06B03A3F6E1DA6BA4F28D /* WindowDragArea.swift */,
+				D3CF7C1FF218558CFDBC018F /* Settings */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -1477,6 +1491,8 @@
 				1B9334E0B9290F67948BB0FB /* PlaylistViewModel.swift in Sources */,
 				8C163F1D1ADF0D9C9DE0C515 /* PlaylistViewportTracker.swift in Sources */,
 				A245B8BA31A06A0451E8B04B /* PlaylistWindowController.swift in Sources */,
+				A4A04DB41125AE13A3CE1FEF /* SettingsBrowserSection.swift in Sources */,
+				51117BAE9FFCA532E2F4CBE1 /* SettingsMappingSection.swift in Sources */,
 				03550BA2494D5EB04B1FD430 /* SettingsPopover.swift in Sources */,
 				0F9BD2748E557A464B4B888A /* ShazamSignatureBuilder.swift in Sources */,
 				018FA9C50DE7AB5DF74E6F0C /* SignalsmithStretchBridge.mm in Sources */,

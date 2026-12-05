@@ -1,0 +1,411 @@
+import SwiftUI
+
+struct SettingsMappingSectionView: View {
+    @ObservedObject var settings: AppSettings
+    @Binding var selectedDeck: Int
+
+    private var deckStore: MIDIMappingStore {
+        switch selectedDeck {
+        case MIDIMappingStore.masterDeck: return .master
+        case MIDIMappingStore.browserDeck: return .browser
+        case 0: return .playlist
+        default: return .forDeck(selectedDeck)
+        }
+    }
+
+    private var category: MIDIAction.Category {
+        switch selectedDeck {
+        case MIDIMappingStore.masterDeck: return .master
+        case MIDIMappingStore.browserDeck: return .browser
+        case 0: return .playlist
+        default: return .transport
+        }
+    }
+
+    var body: some View {
+        Form {
+            OSCInputSettingsSection(settings: settings)
+
+            Section("Target") {
+                Picker(selection: $selectedDeck) {
+                    ForEach(1...4, id: \.self) { Text("Deck \($0)").tag($0) }
+                    Divider()
+                    Text("Playlist").tag(0)
+                    Text("Master").tag(MIDIMappingStore.masterDeck)
+                    Text("Browser").tag(MIDIMappingStore.browserDeck)
+                } label: {
+                    Text("Mapping Target")
+                    Text("Deck or surface the assignments below control")
+                }
+
+                MIDIMappingTargetDevicePicker(deckStore: deckStore)
+            }
+
+            MIDIMappingAssignmentsSection(
+                deckStore: deckStore,
+                category: category
+            )
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct MIDIMappingTargetDevicePicker: View {
+    @ObservedObject var deckStore: MIDIMappingStore
+    @ObservedObject private var midiService = MIDIService.shared
+
+    private var availableDevices: [MIDIDeviceOption] {
+        midiDeviceOptions(from: midiService.availableSources)
+    }
+
+    var body: some View {
+        Picker(selection: mappingTargetBinding) {
+            Text(MIDIMap.allDevicesName).tag(MIDIMap.allDevicesID)
+            ForEach(availableDevices) { device in
+                Text(device.name).tag(device.id)
+            }
+            if deckStore.mappingTargetDeviceID != MIDIMap.allDevicesID,
+               !availableDevices.contains(where: { $0.id == deckStore.mappingTargetDeviceID }) {
+                Text("\(deckStore.mappingTargetDeviceName) (Disconnected)")
+                    .tag(deckStore.mappingTargetDeviceID)
+            }
+        } label: {
+            Text("MIDI Device")
+            Text("Applied when learning a new assignment")
+        }
+    }
+
+    private var mappingTargetBinding: Binding<Int32> {
+        Binding(
+            get: { deckStore.mappingTargetDeviceID },
+            set: { deviceID in
+                let deviceName = availableDevices.first { $0.id == deviceID }?.name
+                    ?? deckStore.mappingTargetDeviceName
+                deckStore.setMappingTargetDevice(
+                    deviceID: deviceID,
+                    deviceName: deviceName
+                )
+            }
+        )
+    }
+}
+
+private struct MIDIMappingAssignmentsSection: View {
+    @ObservedObject var deckStore: MIDIMappingStore
+    @ObservedObject private var midiService = MIDIService.shared
+    let category: MIDIAction.Category
+
+    private var availableDevices: [MIDIDeviceOption] {
+        midiDeviceOptions(from: midiService.availableSources)
+    }
+
+    var body: some View {
+        Section {
+            ForEach(category.actions) { action in
+                MIDIMappingRow(
+                    action: action,
+                    deckStore: deckStore,
+                    availableDevices: availableDevices
+                )
+            }
+        } header: {
+            Text("Assignments")
+        } footer: {
+            Text("New MIDI assignments use the selected target device; existing assignments can be changed individually.")
+        }
+    }
+}
+
+private struct MIDIDeviceOption: Identifiable {
+    let id: Int32
+    let name: String
+}
+
+private func midiDeviceOptions(from sources: [MIDIDeviceInfo]) -> [MIDIDeviceOption] {
+    let sourcesByID = Dictionary(
+        grouping: sources.filter { $0.uniqueID != MIDIMap.allDevicesID },
+        by: \.uniqueID
+    )
+    return sourcesByID.compactMap { id, matchingSources in
+        matchingSources.first.map { MIDIDeviceOption(id: id, name: $0.name) }
+    }
+    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+}
+
+private struct MIDIMappingRow: View {
+    let action: MIDIAction
+    @ObservedObject var deckStore: MIDIMappingStore
+    let availableDevices: [MIDIDeviceOption]
+
+    var body: some View {
+        let maps = deckStore.mappings(for: action)
+
+        HStack(alignment: .center, spacing: 10) {
+            Text(action.rawValue)
+                .foregroundStyle(maps.isEmpty ? .secondary : .primary)
+                .lineLimit(1)
+                .frame(width: 108, alignment: .leading)
+
+            if maps.isEmpty {
+                Spacer(minLength: 0)
+                Text("—")
+                    .foregroundStyle(.tertiary)
+            } else {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(maps) { map in
+                        HStack(spacing: 6) {
+                            Text(map.kind.badge)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(badgeColor(for: map.kind))
+                                .frame(width: 30, alignment: .leading)
+
+                            Text(map.inputDisplayString)
+                                .font(.system(.callout, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .help(map.inputDisplayString)
+
+                            if map.isMIDI {
+                                Picker("Device", selection: deviceBinding(for: map)) {
+                                    Text(MIDIMap.allDevicesName)
+                                        .tag(MIDIMap.allDevicesID)
+                                    ForEach(availableDevices) { device in
+                                        Text(device.name).tag(device.id)
+                                    }
+                                    if map.deviceID != MIDIMap.allDevicesID,
+                                       !availableDevices.contains(where: { $0.id == map.deviceID }) {
+                                        Text("\(map.deviceName) (Disconnected)")
+                                            .tag(map.deviceID)
+                                    }
+                                }
+                                .labelsHidden()
+                                .controlSize(.small)
+                                .frame(width: 136)
+                                .help("Limit this assignment to a MIDI device")
+                            }
+
+                            Button(role: .destructive) {
+                                deckStore.removeMapping(for: action, kind: map.kind)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 22, height: 22)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove assignment")
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func badgeColor(for kind: MappingInputKind) -> Color {
+        switch kind {
+        case .midi: return .secondary
+        case .osc: return .mint
+        case .keyboard: return .orange
+        }
+    }
+
+    private func deviceBinding(for map: MIDIMap) -> Binding<Int32> {
+        Binding(
+            get: {
+                deckStore.midiMapping(for: action)?.deviceID ?? map.deviceID
+            },
+            set: { deviceID in
+                let deviceName = availableDevices.first { $0.id == deviceID }?.name
+                    ?? map.deviceName
+                deckStore.setDevice(
+                    for: action,
+                    deviceID: deviceID,
+                    deviceName: deviceName
+                )
+            }
+        )
+    }
+}
+
+/// Global OSC receiver settings. Kept separate so frequent message updates
+/// only redraw this section.
+private struct OSCInputSettingsSection: View {
+    @ObservedObject var settings: AppSettings
+    @ObservedObject private var service = OSCService.shared
+    @State private var portText: String
+    @State private var allowedSendersText: String
+    @State private var invalidSenders: [String] = []
+    @State private var localAddresses: [String]
+    @FocusState private var isPortFocused: Bool
+    @FocusState private var isAllowedSendersFocused: Bool
+
+    init(settings: AppSettings) {
+        self.settings = settings
+        _portText = State(initialValue: String(settings.oscPort))
+        _allowedSendersText = State(initialValue: settings.oscAllowedSenders)
+        _localAddresses = State(initialValue: OSCService.localIPv4Addresses())
+    }
+
+    private var failureReason: String? {
+        if case .failed(_, let reason) = service.status { return reason }
+        return nil
+    }
+
+    var body: some View {
+        Section {
+            Toggle(isOn: $settings.oscEnabled) {
+                Text("Receive OSC")
+                Text("Map buttons and faders from TouchOSC and other OSC apps")
+            }
+
+            LabeledContent {
+                HStack(spacing: 10) {
+                    statusView
+                    TextField("", text: $portText)
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.leading)
+                        .monospacedDigit()
+                        .frame(width: 72)
+                        .focused($isPortFocused)
+                        .onSubmit(applyPort)
+                        .help("\(OSCService.allowedPorts.lowerBound)–\(OSCService.allowedPorts.upperBound)")
+                }
+            } label: {
+                Text("UDP Port")
+                if let failureReason {
+                    Text(failureReason)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            LabeledContent {
+                TextField("", text: $allowedSendersText, prompt: Text("Any device"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: 220)
+                    .focused($isAllowedSendersFocused)
+                    .onSubmit(applyAllowedSenders)
+            } label: {
+                Text("Allow From")
+                if !invalidSenders.isEmpty {
+                    Text("Not an IP address: " + invalidSenders.joined(separator: ", "))
+                        .foregroundStyle(.red)
+                } else {
+                    Text("Comma-separated IP addresses")
+                }
+            }
+
+            if case .listening(let port) = service.status, !localAddresses.isEmpty {
+                LabeledContent("Send To") {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        ForEach(localAddresses, id: \.self) { address in
+                            Text(verbatim: "\(address):\(port)")
+                                .font(.system(.callout, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+
+            if settings.oscEnabled, let lastMessage = service.lastMessageDescription {
+                LabeledContent("Last Message") {
+                    Text(lastMessage)
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+            }
+        } header: {
+            Text("OSC Input")
+        } footer: {
+            Text(
+                "Buttons press above 0 and release at 0; a message without a value taps once. "
+                    + "Faders expect 0.0–1.0. Jog wheels require MIDI."
+            )
+        }
+        .onAppear {
+            localAddresses = OSCService.localIPv4Addresses()
+        }
+        .onChange(of: settings.oscPort) { _, port in
+            if !isPortFocused { portText = String(port) }
+        }
+        .onChange(of: settings.oscAllowedSenders) { _, senders in
+            if !isAllowedSendersFocused && invalidSenders.isEmpty {
+                allowedSendersText = senders
+            }
+        }
+        .onChange(of: isPortFocused) { _, isFocused in
+            if !isFocused { applyPort() }
+        }
+        .onChange(of: isAllowedSendersFocused) { _, isFocused in
+            if !isFocused { applyAllowedSenders() }
+        }
+        .onDisappear {
+            // Closing Settings while editing does not always end focus first.
+            if portText != String(settings.oscPort) {
+                applyPort()
+            }
+            if allowedSendersText != settings.oscAllowedSenders {
+                applyAllowedSenders()
+            }
+        }
+        .onChange(of: service.status) { _, _ in
+            localAddresses = OSCService.localIPv4Addresses()
+        }
+    }
+
+    @ViewBuilder
+    private var statusView: some View {
+        switch service.status {
+        case .stopped:
+            statusLabel("Off", color: .secondary)
+        case .listening(let port):
+            statusLabel("Listening on \(port)", color: .green)
+        case .failed:
+            Button("Retry") { service.retry() }
+                .controlSize(.small)
+        }
+    }
+
+    private func statusLabel(_ text: String, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(color == .secondary ? .secondary : .primary)
+        }
+    }
+
+    private func applyPort() {
+        let trimmed = portText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let port = Int(trimmed), OSCService.allowedPorts.contains(port) else {
+            portText = String(settings.oscPort)
+            return
+        }
+        if settings.oscPort != port {
+            settings.oscPort = port
+        }
+        portText = String(port)
+    }
+
+    /// Invalid entries stay in the field with an error and are not saved.
+    private func applyAllowedSenders() {
+        let parsed = OSCService.parseAllowedSenders(allowedSendersText)
+        invalidSenders = parsed.invalid
+        guard parsed.invalid.isEmpty else { return }
+        let normalized = parsed.hosts.joined(separator: ", ")
+        if settings.oscAllowedSenders != normalized {
+            settings.oscAllowedSenders = normalized
+        }
+        allowedSendersText = normalized
+    }
+}
