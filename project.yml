@@ -129,14 +129,14 @@ targets:
           VJDeck — Open Source Component Notices
           =======================================
 
-          FFmpeg 9.0.2              (LGPL-2.1+)   — FFmpeg-LGPL-2.1.txt
-            Source: https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+          FFmpeg 9.0.3              (LGPL-2.1+)   — FFmpeg-LGPL-2.1.txt
+            Source: https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz
             Shipped unmodified from upstream. Configure line: run
             Contents/Resources/ffmpeg -version
             The dylibs in VJDeck.app/Contents/Frameworks/ can be
             replaced with your own builds.
 
-          dav1d 1.5.1               (BSD-2-Clause) — dav1d-BSD-2-Clause.txt
+          dav1d 1.5.5               (BSD-2-Clause) — dav1d-BSD-2-Clause.txt
             Source: https://code.videolan.org/videolan/dav1d
 
           Signalsmith Stretch       (MIT)         — Signalsmith-Stretch.txt

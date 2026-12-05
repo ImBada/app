@@ -6,10 +6,10 @@ set -euo pipefail
 # Install names use @rpath for embedding in VJDeck.app/Contents/Frameworks/
 # Dynamic linking satisfies LGPL-2.1 §6(b) (users can replace dylibs).
 
-FFMPEG_VERSION="9.0.2"
-FFMPEG_SHA256="8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
-DAV1D_VERSION="1.5.1"
-DAV1D_SHA256="401813f1f89fa8fd4295805aa5284d9aed9bc7fc1fdbe554af4292f64cbabe21"
+FFMPEG_VERSION="9.0.3"
+FFMPEG_SHA256="ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da"
+DAV1D_VERSION="1.5.5"
+DAV1D_SHA256="ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 BUILD_DIR="${FFMPEG_BUILD_DIR:-$PROJECT_DIR/.ffmpeg-build}"
