@@ -219,9 +219,8 @@ struct WebVideoImportView: View {
 }
 
 /// Brings the Web Browser forward: to this deck's routed tab when it has one,
-/// otherwise to a fresh tab. It never routes a tab or moves the Master Output
-/// `Browser` source, so a stray click can't change what is on screen; routing
-/// happens in the browser.
+/// otherwise to a fresh tab. It never routes a tab, so a stray click can't
+/// change what is on screen; routing happens in the browser.
 struct DeckWebBrowserButton: View {
     @ObservedObject var playerViewModel: PlayerViewModel
 

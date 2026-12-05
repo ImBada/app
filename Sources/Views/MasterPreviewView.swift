@@ -165,22 +165,17 @@ struct MasterPreviewView: NSViewRepresentable {
 
                 let snapshot = viewModel.renderSnapshot()
                 let transformTime = CACurrentMediaTime()
-                let browserBuffer = (snapshot.usesBrowserA || snapshot.usesBrowserB)
-                    ? WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer()
-                    : nil
-                let mediaFrameA = snapshot.usesBrowserA ? nil : snapshot.playerA?.copyMediaFrameSnapshot(at: transformTime)
-                let mediaFrameB = snapshot.usesBrowserB ? nil : snapshot.playerB?.copyMediaFrameSnapshot(at: transformTime)
-                let syphonTexA = snapshot.usesBrowserA ? nil : snapshot.playerA?.copySyphonInputTexture()
-                let syphonTexB = snapshot.usesBrowserB ? nil : snapshot.playerB?.copySyphonInputTexture()
-                let pixelBufferA = snapshot.usesBrowserA ? browserBuffer : mediaFrameA?.pixelBuffer
-                let pixelBufferB = snapshot.usesBrowserB ? browserBuffer : mediaFrameB?.pixelBuffer
-                let renderStateA = (snapshot.usesBrowserA || syphonTexA != nil) ? .identity : (mediaFrameA?.renderState ?? .identity)
-                let renderStateB = (snapshot.usesBrowserB || syphonTexB != nil) ? .identity : (mediaFrameB?.renderState ?? .identity)
+                let mediaFrameA = snapshot.playerA?.copyMediaFrameSnapshot(at: transformTime)
+                let mediaFrameB = snapshot.playerB?.copyMediaFrameSnapshot(at: transformTime)
+                let syphonTexA = snapshot.playerA?.copySyphonInputTexture()
+                let syphonTexB = snapshot.playerB?.copySyphonInputTexture()
+                let renderStateA = syphonTexA == nil ? mediaFrameA?.renderState ?? .identity : .identity
+                let renderStateB = syphonTexB == nil ? mediaFrameB?.renderState ?? .identity : .identity
 
                 if let (commandBuffer, texture) = renderer.renderBlended(
                     renderSessionID: renderSessionID,
-                    pixelBufferA: pixelBufferA,
-                    pixelBufferB: pixelBufferB,
+                    pixelBufferA: mediaFrameA?.pixelBuffer,
+                    pixelBufferB: mediaFrameB?.pixelBuffer,
                     syphonTextureA: syphonTexA,
                     syphonTextureB: syphonTexB,
                     transformA: renderStateA.transform,

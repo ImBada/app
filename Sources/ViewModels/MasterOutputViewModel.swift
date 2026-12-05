@@ -59,8 +59,6 @@ enum MasterBlendMode: Int32, CaseIterable, Identifiable {
 
 @MainActor
 final class MasterOutputViewModel: ObservableObject {
-    static let browserSourceID = -1
-
     struct RenderSnapshot {
         let crossfade: Float
         let transitionDirection: Float
@@ -69,8 +67,6 @@ final class MasterOutputViewModel: ObservableObject {
         let masterOpacity: Float
         let playerA: PlayerViewModel?
         let playerB: PlayerViewModel?
-        let usesBrowserA: Bool
-        let usesBrowserB: Bool
     }
 
     private struct RenderState {
@@ -81,8 +77,6 @@ final class MasterOutputViewModel: ObservableObject {
         var masterOpacity: Float = 1.0
         var playerA: PlayerViewModel?
         var playerB: PlayerViewModel?
-        var usesBrowserA: Bool = false
-        var usesBrowserB: Bool = false
     }
 
     private static let deckAKey = "masterOutputDeckA"
@@ -97,13 +91,13 @@ final class MasterOutputViewModel: ObservableObject {
     @Published var deckA: Int? {
         didSet {
             if deckA != nil { pendingDeckA = nil }
-            UserDefaults.standard.set(deckA ?? pendingDeckA ?? 0, forKey: Self.deckAKey)
+            UserDefaults.standard.set(deckA ?? 0, forKey: Self.deckAKey)
         }
     }
     @Published var deckB: Int? {
         didSet {
             if deckB != nil { pendingDeckB = nil }
-            UserDefaults.standard.set(deckB ?? pendingDeckB ?? 0, forKey: Self.deckBKey)
+            UserDefaults.standard.set(deckB ?? 0, forKey: Self.deckBKey)
         }
     }
     @Published var crossfade: Float = 0.5 {
@@ -161,14 +155,14 @@ final class MasterOutputViewModel: ObservableObject {
     }
 
     @Published private(set) var availableDeckNumbers: [Int] = []
-    @Published private(set) var isBrowserSourceAvailable: Bool = false
 
     init() {
         // Read saved values — store as pending until decks actually register
         let savedA = UserDefaults.standard.integer(forKey: Self.deckAKey)
         let savedB = UserDefaults.standard.integer(forKey: Self.deckBKey)
-        pendingDeckA = savedA != 0 ? savedA : 1
-        pendingDeckB = savedB != 0 ? savedB : 2
+        // Deck numbers start at 1. A pre-release build saved its removed Browser source as -1.
+        pendingDeckA = savedA > 0 ? savedA : 1
+        pendingDeckB = savedB > 0 ? savedB : 2
 
         let savedCrossfade = UserDefaults.standard.object(forKey: Self.crossfadeKey) != nil
             ? UserDefaults.standard.float(forKey: Self.crossfadeKey)
@@ -218,37 +212,6 @@ final class MasterOutputViewModel: ObservableObject {
                 self.syncLivePlayers(from: decks)
             }
             .store(in: &cancellables)
-
-        WebBrowserCaptureService.shared.$isAvailable
-            .sink { [weak self] available in
-                guard let self else { return }
-                let wasAvailable = self.isBrowserSourceAvailable
-                self.isBrowserSourceAvailable = available
-                if !available && wasAvailable {
-                    // Keep the Browser choice pending (and persisted) so it comes back with the
-                    // browser window, including on the next launch: termination closes the
-                    // browser after Master state was saved.
-                    if self.deckA == Self.browserSourceID {
-                        self.pendingDeckA = Self.browserSourceID
-                        self.deckA = nil
-                    }
-                    if self.deckB == Self.browserSourceID {
-                        self.pendingDeckB = Self.browserSourceID
-                        self.deckB = nil
-                    }
-                } else if available {
-                    if self.pendingDeckA == Self.browserSourceID {
-                        self.deckA = Self.browserSourceID
-                        self.pendingDeckA = nil
-                    }
-                    if self.pendingDeckB == Self.browserSourceID {
-                        self.deckB = Self.browserSourceID
-                        self.pendingDeckB = nil
-                    }
-                }
-                self.syncLivePlayers(browserAvailable: available)
-            }
-            .store(in: &cancellables)
     }
 
     func setDeckA(_ number: Int?) {
@@ -282,16 +245,14 @@ final class MasterOutputViewModel: ObservableObject {
         updateRenderState { state in
             state.playerA = nil
             state.playerB = nil
-            state.usesBrowserA = false
-            state.usesBrowserB = false
         }
     }
 
     func savePersistentState() {
         crossfadeSaveWork?.cancel()
         crossfadeSaveWork = nil
-        UserDefaults.standard.set(deckA ?? pendingDeckA ?? 0, forKey: Self.deckAKey)
-        UserDefaults.standard.set(deckB ?? pendingDeckB ?? 0, forKey: Self.deckBKey)
+        UserDefaults.standard.set(deckA ?? 0, forKey: Self.deckAKey)
+        UserDefaults.standard.set(deckB ?? 0, forKey: Self.deckBKey)
         UserDefaults.standard.set(crossfade, forKey: Self.crossfadeKey)
         UserDefaults.standard.set(blendMode.rawValue, forKey: Self.blendModeKey)
     }
@@ -315,28 +276,16 @@ final class MasterOutputViewModel: ObservableObject {
             blendMode: state.blendMode,
             masterOpacity: state.masterOpacity,
             playerA: state.playerA,
-            playerB: state.playerB,
-            usesBrowserA: state.usesBrowserA,
-            usesBrowserB: state.usesBrowserB
+            playerB: state.playerB
         )
     }
 
     /// Sync live player refs. Pass `from:` inside $activeDecks sink (willSet timing).
-    private func syncLivePlayers(
-        from decks: [Int: PlayerViewModel]? = nil,
-        browserAvailable: Bool? = nil
-    ) {
+    private func syncLivePlayers(from decks: [Int: PlayerViewModel]? = nil) {
         let d = decks ?? PlaylistViewModel.shared.activeDecks
-        let browserOpen = browserAvailable ?? isBrowserSourceAvailable
         updateRenderState { state in
-            state.usesBrowserA = browserOpen && deckA == Self.browserSourceID
-            state.usesBrowserB = browserOpen && deckB == Self.browserSourceID
-            state.playerA = state.usesBrowserA ? nil : deckA.flatMap { d[$0] }
-            state.playerB = state.usesBrowserB ? nil : deckB.flatMap { d[$0] }
-        }
-        // The open Master Output window shows browser frames: load a page restored unloaded at launch.
-        if isActive && browserOpen && (deckA == Self.browserSourceID || deckB == Self.browserSourceID) {
-            WebBrowserCaptureService.shared.pageLoadRequests.send()
+            state.playerA = deckA.flatMap { d[$0] }
+            state.playerB = deckB.flatMap { d[$0] }
         }
     }
 

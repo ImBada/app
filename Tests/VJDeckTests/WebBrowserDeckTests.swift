@@ -51,7 +51,7 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual([base[0], base[1], base[2], base[3]], [12, 180, 240, 255])
     }
 
-    // MARK: - Deck & Master Output Integration
+    // MARK: - Deck Integration
 
     @MainActor
     func testPlayerViewModelBrowserInputLifecycle() throws {
@@ -91,57 +91,6 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertFalse(deck.browserInputActive)
         XCTAssertNil(deck.copyMediaFrameSnapshot().pixelBuffer)
         XCTAssertTrue(browserVM.routedDeckNumbers.isEmpty)
-    }
-
-    @MainActor
-    func testMasterOutputViewModelBrowserSourceSelectionAndCleanup() {
-        let capture = WebBrowserCaptureService.shared
-        let defaults = UserDefaults.standard
-        let savedA = defaults.object(forKey: "masterOutputDeckA")
-        let savedB = defaults.object(forKey: "masterOutputDeckB")
-        let previousDecks = PlaylistViewModel.shared.activeDecks
-        defer {
-            PlaylistViewModel.shared.activeDecks = previousDecks
-            capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
-            for (key, value) in [("masterOutputDeckA", savedA), ("masterOutputDeckB", savedB)] {
-                if let value { defaults.set(value, forKey: key) }
-                else { defaults.removeObject(forKey: key) }
-            }
-        }
-
-        PlaylistViewModel.shared.activeDecks = [:]
-        capture.setStateForTesting(isAvailable: true, pixelBuffer: nil)
-
-        let output = MasterOutputViewModel()
-        output.activate()
-        XCTAssertTrue(output.isBrowserSourceAvailable)
-
-        output.setDeckA(MasterOutputViewModel.browserSourceID)
-        let activeSnap = output.renderSnapshot()
-        XCTAssertTrue(activeSnap.usesBrowserA)
-        XCTAssertFalse(activeSnap.usesBrowserB)
-        XCTAssertNil(activeSnap.playerA)
-
-        // Closing browser clears Browser selection in Master Output.
-        capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
-        XCTAssertFalse(output.isBrowserSourceAvailable)
-        XCTAssertNil(output.deckA)
-        XCTAssertFalse(output.renderSnapshot().usesBrowserA)
-
-        // ...but keeps it pending and persisted, so it returns with the browser window. Termination
-        // closes the browser after Master state was saved, which must not reset it to Deck 1.
-        XCTAssertEqual(defaults.integer(forKey: "masterOutputDeckA"), MasterOutputViewModel.browserSourceID)
-        capture.setStateForTesting(isAvailable: true, pixelBuffer: nil)
-        XCTAssertEqual(output.deckA, MasterOutputViewModel.browserSourceID)
-        output.savePersistentState()
-        capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
-        XCTAssertEqual(defaults.integer(forKey: "masterOutputDeckA"), MasterOutputViewModel.browserSourceID)
-        output.deactivate()
-
-        let relaunched = MasterOutputViewModel()
-        capture.setStateForTesting(isAvailable: true, pixelBuffer: nil)
-        XCTAssertEqual(relaunched.deckA, MasterOutputViewModel.browserSourceID)
-        relaunched.deactivate()
     }
 
     @MainActor
@@ -352,15 +301,6 @@ final class WebBrowserDeckTests: XCTestCase {
     }
 
     @MainActor
-    func testMasterOutputBrowserSourceLoadsADeferredPage() {
-        let capture = WebBrowserCaptureService.shared
-        let vm = WebBrowserViewModel(captureService: capture)
-        vm.deferPageLoad()
-        capture.pageLoadRequests.send()
-        XCTAssertFalse(vm.isPageLoadDeferred)
-    }
-
-    @MainActor
     func testDeferredPageLoadStartsOnceAndResetsWithSession() {
         let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService.shared)
         XCTAssertFalse(vm.isPageLoadDeferred)
@@ -384,11 +324,11 @@ final class WebBrowserDeckTests: XCTestCase {
         deck.toggleMediaLoadLock()
         XCTAssertTrue(deck.isMediaChangeBlocked)
 
-        XCTAssertFalse(deck.connectBrowserInput())
+        XCTAssertFalse(deck.connectBrowserInput(tabID: UUID()))
         XCTAssertFalse(deck.browserInputActive)
 
         deck.toggleMediaLoadLock()
-        XCTAssertTrue(deck.connectBrowserInput())
+        XCTAssertTrue(deck.connectBrowserInput(tabID: UUID()))
         XCTAssertTrue(deck.browserInputActive)
     }
 
@@ -622,7 +562,7 @@ final class WebBrowserDeckTests: XCTestCase {
     }
 
     @MainActor
-    func testDeckSelectionKeepsMasterSourceAndDeckHolds() throws {
+    func testDeckSelectionKeepsDeckHolds() throws {
         let capture = WebBrowserCaptureService.shared
         let previousDecks = PlaylistViewModel.shared.activeDecks
         defer {
@@ -647,26 +587,21 @@ final class WebBrowserDeckTests: XCTestCase {
             "playbackRate": 1.0, "currentTime": 30.0, "duration": 200.0, "isLive": false,
             "count": 1, "activeIndex": 0, "corsBlocked": false,
         ], for: routed.id)
-        XCTAssertEqual(capture.primaryOutputTabID, routed.id)
 
-        // A Deck's globe button opening a tab leaves the Master `Browser`
-        // source and the routed tab's Deck-held nudge alone.
+        // A Deck's globe button opening a tab leaves the routed tab's Deck-held nudge alone.
         routed.beginSpeedNudge(1.2)
         let fresh = vm.openNewTab(focusAddressBar: true, fromDeck: true)
         XCTAssertEqual(vm.selectedTabID, fresh.id)
-        XCTAssertEqual(capture.primaryOutputTabID, routed.id)
         XCTAssertTrue(routed.isSpeedNudging)
         XCTAssertTrue(vm.takeAddressBarFocusRequest())
         XCTAssertFalse(vm.takeAddressBarFocusRequest(), "a focus request is applied once")
 
-        // Going back to the routed tab from the Deck keeps the output too.
+        // Going back to the routed tab from the Deck keeps the hold too.
         vm.selectTab(routed.id, fromDeck: true)
-        XCTAssertEqual(capture.primaryOutputTabID, routed.id)
         XCTAssertTrue(routed.isSpeedNudging)
 
-        // A switch made in the browser still moves the output and ends holds.
+        // A switch made in the browser ends holds.
         vm.selectTab(fresh.id)
-        XCTAssertEqual(capture.primaryOutputTabID, fresh.id)
         XCTAssertFalse(routed.isSpeedNudging)
 
         // An unrouted tab's hold ends even when a Deck switches away from it.

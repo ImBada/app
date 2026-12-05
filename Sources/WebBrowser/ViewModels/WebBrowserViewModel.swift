@@ -166,14 +166,10 @@ final class WebBrowserViewModel: ObservableObject {
         for tab in tabs {
             self.captureService.registerTab(tab.id, title: tab.title)
         }
-        self.captureService.setPrimaryOutputTab(selectedTabID)
 
         observeSelectedTab()
         observeDecks()
         observeWaveformCacheClear()
-        self.captureService.pageLoadRequests
-            .sink { [weak self] in self?.startDeferredPageLoad() }
-            .store(in: &cancellables)
     }
 
     // MARK: - Tab Management
@@ -211,8 +207,7 @@ final class WebBrowserViewModel: ObservableObject {
     }
 
     /// `fromDeck` marks a selection made by a Deck control (its globe button)
-    /// rather than in the browser. It then leaves the Master Output `Browser`
-    /// source on its current tab and keeps a CUE or speed nudge held on a
+    /// rather than in the browser. It then keeps a CUE or speed nudge held on a
     /// Deck-routed tab running, since that hold belongs to the Deck.
     func selectTab(_ id: UUID, fromDeck: Bool = false) {
         guard tabs.contains(where: { $0.id == id }) else { return }
@@ -226,9 +221,6 @@ final class WebBrowserViewModel: ObservableObject {
             dormantTabIDs.remove(id)
             selectedTabID = id
             observeSelectedTab()
-            if !fromDeck {
-                captureService.setPrimaryOutputTab(id)
-            }
             selectedTab.requestMirrorRefresh()
             // Switching tabs never changes any Deck's bound tab.
         }
@@ -302,7 +294,6 @@ final class WebBrowserViewModel: ObservableObject {
             selectedTabID = tabs[nextIdx].id
             observeSelectedTab()
         }
-        captureService.setPrimaryOutputTab(selectedTabID)
         return true
     }
 
@@ -320,7 +311,6 @@ final class WebBrowserViewModel: ObservableObject {
             selectedTabID = id
             observeSelectedTab()
         }
-        captureService.setPrimaryOutputTab(id)
     }
 
     // MARK: - Selected Tab Navigation & Media Actions
@@ -452,7 +442,6 @@ final class WebBrowserViewModel: ObservableObject {
         for tab in tabs {
             captureService.registerTab(tab.id, title: tab.title)
         }
-        captureService.setPrimaryOutputTab(selectedTabID)
     }
 
     // MARK: - Per-Tab Browser Engine Event Sync

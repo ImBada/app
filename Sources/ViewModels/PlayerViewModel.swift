@@ -195,7 +195,6 @@ final class PlayerViewModel: ObservableObject {
     nonisolated(unsafe) private var activeBrowserTabID: UUID?
     private var browserAvailabilityObserver: AnyCancellable?
     private var browserActiveTabsObserver: AnyCancellable?
-    private var browserTitleObserver: AnyCancellable?
     private var browserTabTitlesObserver: AnyCancellable?
     /// While a tab is routed here, the Deck's transport controls its video (see WebBrowserDeckLink).
     private var browserLink: WebBrowserDeckLink?
@@ -363,11 +362,6 @@ final class PlayerViewModel: ObservableObject {
                       !activeIDs.contains(boundTabID) else { return }
                 self.disconnectBrowserInput()
             }
-        browserTitleObserver = WebBrowserCaptureService.shared.$pageTitle
-            .sink { [weak self] title in
-                guard let self, self.browserInputTabID == nil else { return }
-                self.browserInputTitle = title
-            }
         browserTabTitlesObserver = WebBrowserCaptureService.shared.$tabTitles
             .sink { [weak self] titles in
                 guard let self,
@@ -485,7 +479,7 @@ final class PlayerViewModel: ObservableObject {
         browserInputLock.unlock()
         if isBrowser {
             return MediaFrameSnapshot(
-                pixelBuffer: WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer(for: tabID),
+                pixelBuffer: tabID.flatMap { WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer(for: $0) },
                 renderState: .identity,
                 sourceID: nil
             )
@@ -1243,8 +1237,6 @@ final class PlayerViewModel: ObservableObject {
         browserAvailabilityObserver = nil
         browserActiveTabsObserver?.cancel()
         browserActiveTabsObserver = nil
-        browserTitleObserver?.cancel()
-        browserTitleObserver = nil
         browserTabTitlesObserver?.cancel()
         browserTabTitlesObserver = nil
         if let observer = syphonRetireObserver {
@@ -1693,11 +1685,11 @@ final class PlayerViewModel: ObservableObject {
     }
 
     @discardableResult
-    func connectBrowserInput(tabID: UUID? = nil, title: String? = nil) -> Bool {
+    func connectBrowserInput(tabID: UUID, title: String? = nil) -> Bool {
         connectBrowserInput(tabID: tabID, title: title, linking: nil)
     }
 
-    private func connectBrowserInput(tabID: UUID?, title: String?, linking tab: WebBrowserTab?) -> Bool {
+    private func connectBrowserInput(tabID: UUID, title: String?, linking tab: WebBrowserTab?) -> Bool {
         guard permitMediaChangeOrPresentNotice() else { return false }
         let wasBrowserInput = browserInputActive
         if !wasBrowserInput {

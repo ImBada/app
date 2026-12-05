@@ -22,23 +22,14 @@ enum WebBrowserSourceMode: String, CaseIterable, Identifiable {
 }
 
 /// Lock-protected, actor-independent store for the latest zero-copy browser frames
-/// (`IOSurface`-backed `CVPixelBuffer`) keyed per tab ID, plus a pinned primary tab
-/// for Master Output. Display-link render threads read directly without
-/// crossing `@MainActor`.
+/// (`IOSurface`-backed `CVPixelBuffer`) keyed per tab ID. Display-link render threads
+/// read directly without crossing `@MainActor`.
 final class WebBrowserSharedFrameStore: @unchecked Sendable {
     static let shared = WebBrowserSharedFrameStore()
 
     private let lock = NSLock()
     private var framesByTabID: [UUID: CVPixelBuffer] = [:]
     private var previewAtlasByTabID: [UUID: CVPixelBuffer] = [:]
-    private var primaryTabID: UUID?
-    private var fallbackBuffer: CVPixelBuffer?
-
-    func setPrimaryTabID(_ tabID: UUID?) {
-        lock.lock()
-        primaryTabID = tabID
-        lock.unlock()
-    }
 
     func store(_ buffer: CVPixelBuffer?, for tabID: UUID) {
         lock.lock()
@@ -47,12 +38,6 @@ final class WebBrowserSharedFrameStore: @unchecked Sendable {
         } else {
             framesByTabID.removeValue(forKey: tabID)
         }
-        lock.unlock()
-    }
-
-    func storeFallback(_ buffer: CVPixelBuffer?) {
-        lock.lock()
-        fallbackBuffer = buffer
         lock.unlock()
     }
 
@@ -76,9 +61,6 @@ final class WebBrowserSharedFrameStore: @unchecked Sendable {
         lock.lock()
         framesByTabID.removeValue(forKey: tabID)
         previewAtlasByTabID.removeValue(forKey: tabID)
-        if primaryTabID == tabID {
-            primaryTabID = nil
-        }
         lock.unlock()
     }
 
@@ -86,28 +68,15 @@ final class WebBrowserSharedFrameStore: @unchecked Sendable {
         lock.lock()
         framesByTabID.removeAll()
         previewAtlasByTabID.removeAll()
-        primaryTabID = nil
-        fallbackBuffer = nil
         lock.unlock()
     }
 
-    /// Returns the latest zero-copy frame for a specific browser tab (used by Deck 1~4
-    /// and the per-tab GPU preview sidebar). If `tabID` is `nil`, returns the pinned
-    /// primary tab's frame (used by Master Output).
-    func copyLatestPixelBuffer(for tabID: UUID? = nil) -> CVPixelBuffer? {
+    /// Returns the latest zero-copy frame for a browser tab (used by the Decks and the
+    /// per-tab GPU previews).
+    func copyLatestPixelBuffer(for tabID: UUID) -> CVPixelBuffer? {
         lock.lock()
         defer { lock.unlock() }
-        if let tabID {
-            return framesByTabID[tabID] ?? fallbackBuffer
-        }
-        if let primaryTabID, let buffer = framesByTabID[primaryTabID] {
-            return buffer
-        }
-        return fallbackBuffer
-    }
-
-    func hasLatestFrame(for tabID: UUID? = nil) -> Bool {
-        copyLatestPixelBuffer(for: tabID) != nil
+        return framesByTabID[tabID]
     }
 }
 
@@ -215,19 +184,12 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
     static let shared = WebBrowserCaptureService()
 
     @Published private(set) var isAvailable = false
-    /// Sent when an output starts using browser frames (Master Output's `Browser` source), so a
-    /// browser window restored at launch with its page unloaded starts loading.
-    let pageLoadRequests = PassthroughSubject<Void, Never>()
     /// Per-tab capture states for the browser toolbar.
     @Published private(set) var tabStates: [UUID: CaptureState] = [:]
     /// Per-tab titles for Decks displaying `[Browser] <tab title>`.
     @Published private(set) var tabTitles: [UUID: String] = [:]
     /// Tab IDs currently alive in the browser window.
     @Published private(set) var activeTabIDs: Set<UUID> = []
-    /// Active tab ID for the Master Output `Browser` source.
-    @Published private(set) var primaryOutputTabID: UUID?
-
-    @Published var pageTitle: String = "Web Browser"
 
     private var sessions: [UUID: TabCaptureSession] = [:]
     nonisolated private let frameStore = WebBrowserSharedFrameStore.shared
@@ -236,21 +198,11 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         tabStates[tabID] ?? (isAvailable ? .waitingForSource : .idle)
     }
 
-    func title(for tabID: UUID?) -> String {
-        if let tabID, let t = tabTitles[tabID], !t.isEmpty {
+    func title(for tabID: UUID) -> String {
+        if let t = tabTitles[tabID], !t.isEmpty {
             return t
         }
-        return pageTitle
-    }
-
-    // MARK: - Frame Access (Display-link threads)
-
-    nonisolated func copyLatestPixelBuffer(for tabID: UUID? = nil) -> CVPixelBuffer? {
-        frameStore.copyLatestPixelBuffer(for: tabID)
-    }
-
-    nonisolated var hasLatestFrame: Bool {
-        frameStore.hasLatestFrame(for: nil)
+        return "Web Browser"
     }
 
     #if VJDECK_TESTING
@@ -260,16 +212,11 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         pageTitle: String = "Test Browser",
         tabID: UUID? = nil
     ) {
-        self.pageTitle = pageTitle
         if let tabID {
             if isAvailable {
                 activeTabIDs.insert(tabID)
                 tabTitles[tabID] = pageTitle
                 frameStore.store(pixelBuffer, for: tabID)
-                if primaryOutputTabID == nil {
-                    primaryOutputTabID = tabID
-                    frameStore.setPrimaryTabID(tabID)
-                }
                 if let pixelBuffer {
                     tabStates[tabID] = .live(
                         width: CVPixelBufferGetWidth(pixelBuffer),
@@ -284,16 +231,11 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
                 tabStates.removeValue(forKey: tabID)
                 frameStore.removeTab(tabID)
             }
-        } else {
-            if isAvailable {
-                frameStore.storeFallback(pixelBuffer)
-            } else {
-                activeTabIDs.removeAll()
-                tabTitles.removeAll()
-                tabStates.removeAll()
-                primaryOutputTabID = nil
-                frameStore.clearAll()
-            }
+        } else if !isAvailable {
+            activeTabIDs.removeAll()
+            tabTitles.removeAll()
+            tabStates.removeAll()
+            frameStore.clearAll()
         }
         self.isAvailable = isAvailable
     }
@@ -314,7 +256,6 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         tabStates.removeAll()
         tabTitles.removeAll()
         activeTabIDs.removeAll()
-        primaryOutputTabID = nil
         frameStore.clearAll()
         isAvailable = false
     }
@@ -334,26 +275,10 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
             session.state = next
             tabStates[tabID] = next
         }
-        if primaryOutputTabID == nil {
-            setPrimaryOutputTab(tabID)
-        }
     }
 
     func updateTitle(_ title: String, for tabID: UUID) {
         tabTitles[tabID] = title
-        if primaryOutputTabID == tabID {
-            pageTitle = title
-        }
-    }
-
-    func setPrimaryOutputTab(_ tabID: UUID?) {
-        primaryOutputTabID = tabID
-        frameStore.setPrimaryTabID(tabID)
-        if let tabID, let title = tabTitles[tabID] {
-            pageTitle = title
-        } else {
-            pageTitle = "Web Browser"
-        }
     }
 
     func removeTab(_ tabID: UUID) {
@@ -362,10 +287,6 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
         tabStates.removeValue(forKey: tabID)
         tabTitles.removeValue(forKey: tabID)
         frameStore.removeTab(tabID)
-        if primaryOutputTabID == tabID {
-            primaryOutputTabID = nil
-            frameStore.setPrimaryTabID(nil)
-        }
     }
 
     func updateExpectedSource(

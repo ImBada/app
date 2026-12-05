@@ -136,12 +136,8 @@ struct MasterOutputView: View {
                         ForEach(viewModel.availableDeckNumbers, id: \.self) { n in
                             Text("Deck \(n)").tag(n)
                         }
-                        if viewModel.isBrowserSourceAvailable {
-                            Divider()
-                            Text("Browser").tag(MasterOutputViewModel.browserSourceID)
-                        }
                     }
-                    .frame(width: 90)
+                    .frame(width: 80)
                     .labelsHidden()
                 }
 
@@ -177,12 +173,8 @@ struct MasterOutputView: View {
                         ForEach(viewModel.availableDeckNumbers, id: \.self) { n in
                             Text("Deck \(n)").tag(n)
                         }
-                        if viewModel.isBrowserSourceAvailable {
-                            Divider()
-                            Text("Browser").tag(MasterOutputViewModel.browserSourceID)
-                        }
                     }
-                    .frame(width: 90)
+                    .frame(width: 80)
                     .labelsHidden()
                     Text("B")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
