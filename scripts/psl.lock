@@ -1,0 +1,6 @@
+# Chromium's copy of the Public Suffix List, bundled as Resources/PublicSuffix/effective_tld_names.dat.
+# It must come from the Chromium version of the CEF that scripts/fetch-cef.sh installs, so cookie
+# site decisions match the browser. scripts/bootstrap.sh checks this; after changing CEF, run
+# scripts/update-psl.sh instead of editing these lines by hand.
+chromium_version=150.0.7871.287
+sha256=4155611645690529d1bbea0cfe653b0c45f63b028e0ba039de29a97edc3204ca

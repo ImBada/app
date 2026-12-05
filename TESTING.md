@@ -8,6 +8,7 @@ Start in a clean checkout on Apple Silicon with the requirements in
 ./scripts/bootstrap.sh --verify-only
 Tests/Scripts/build-ffmpeg-source-tests.sh
 python3 Tests/Scripts/release-tests.py
+Tests/Scripts/update-psl-tests.sh
 xcodegen generate
 xcodebuild -project VJDeck.xcodeproj -scheme VJDeck -configuration Debug \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath "$PWD/.build/DerivedData" \
