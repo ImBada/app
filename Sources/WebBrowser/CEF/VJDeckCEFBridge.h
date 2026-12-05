@@ -37,6 +37,11 @@ didObserveMediaManifest:(NSData *)body
            url:(NSString *)urlString
       mimeType:(NSString *)mimeType
        headers:(NSDictionary<NSString *, NSString *> *)headers;
+/// Delivered on the main thread when CEF observes a completed Bilibili play-info JSON response
+/// (HTTP 200 from `https://api.bilibili.com/.../playurl`) in this tab, under the manifests' size
+/// cap. A navigation drops it like a manifest, but counted from the response rather than the
+/// request (Bilibili requests it right as its SPA address changes).
+- (void)cefTab:(NSUUID *)tabID didObserveBilibiliPlayInfo:(NSData *)body url:(NSString *)urlString;
 @end
 
 typedef NS_OPTIONS(NSUInteger, VJDeckCEFBrowsingData) {

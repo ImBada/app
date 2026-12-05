@@ -381,4 +381,66 @@ extension WebBrowserWaveformService {
         }
         return decodeAndBuildWaveform(from: response.data, browserDuration: browserDuration)
     }
+
+    // MARK: - Strategy B-3: Bilibili Play-Info (DASH Stream List in JSON)
+
+    /// Asks for the whole file within the audio cap. Bilibili's CDN rejects a request without `Range`
+    /// (HTTP 567/403), and its Akamai mirrors also reject the open-ended `bytes=0-` and very large
+    /// bounds (403) while serving this one as a 206 of the complete file.
+    static let bilibiliAudioRangeHeader = "bytes=0-\(maxAudioPayloadBytes - 1)"
+
+    /// Bilibili plays through MSE and gets its DASH streams from JSON (`window.__playinfo__` or the
+    /// `playurl` API), never an MPD. Each audio track is one complete fMP4 that the CDN serves only to
+    /// ranged requests with a Bilibili `Referer`, so the lowest-bitrate track is fetched whole in one
+    /// ranged request, trying its mirrors in order. Play-info seen on this page goes first, then the
+    /// player's earlier fetches for this video, newest first within each; play-info for another video
+    /// is filtered out by its URLs and, failing that, rejected by duration.
+    func tryBilibiliPlayInfo(
+        _ playInfos: [WebBrowserObservedPlayInfo],
+        pageURL: URL,
+        browserDuration: Double,
+        fetcher: WebBrowserInMemoryFetcher
+    ) async -> WaveformData? {
+        guard BilibiliPlayInfoParser.isBilibiliHost(pageURL.host) else { return nil }
+        let candidates = playInfos
+            .compactMap { info in info.match(for: pageURL).map { (info: info, match: $0) } }
+            .sorted { lhs, rhs in
+                lhs.match != rhs.match ? lhs.match < rhs.match : lhs.info.observedAt > rhs.info.observedAt
+            }
+            .map(\.info)
+        let headers = [
+            "Range": Self.bilibiliAudioRangeHeader,
+            "Referer": Self.stripFragment(from: pageURL).absoluteString
+        ]
+        var attemptedURLs: Set<String> = []
+
+        for playInfo in candidates {
+            guard !Task.isCancelled else { return nil }
+            guard let plan = BilibiliPlayInfoParser.parse(data: playInfo.body),
+                  Self.isManifestDurationCompatible(declared: plan.declaredDuration, browser: browserDuration) else {
+                continue
+            }
+            if let bps = plan.bandwidthBps,
+               Double(bps) * browserDuration / 8.0 > Double(Self.maxAudioPayloadBytes) * 1.15 {
+                continue
+            }
+
+            for url in plan.candidateURLs {
+                guard !Task.isCancelled else { return nil }
+                guard attemptedURLs.insert(url.absoluteString).inserted else { continue }
+                guard let response = await fetcher(url, headers, Self.maxAudioPayloadBytes),
+                      !response.data.isEmpty,
+                      Self.isCompleteResourceResponse(response),
+                      !Task.isCancelled else {
+                    continue
+                }
+                if let waveform = decodeAndBuildWaveform(from: response.data, browserDuration: browserDuration) {
+                    return waveform
+                }
+                // The mirrors serve the same file: one that does not decode to this video rules out the track.
+                break
+            }
+        }
+        return nil
+    }
 }

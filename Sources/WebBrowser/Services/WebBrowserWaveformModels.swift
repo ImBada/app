@@ -102,11 +102,29 @@ struct WebBrowserObservedManifest: Equatable, Sendable {
     }
 }
 
+/// A Bilibili play-info JSON document seen in a tab. Bilibili plays through MSE and lists its DASH
+/// streams in JSON rather than an MPD: the page's server-rendered `window.__playinfo__` (posted by
+/// the tracker script; `sourceURL` is then the page URL) or a captured
+/// `https://api.bilibili.com/.../playurl` response (`sourceURL` is that API request).
+struct WebBrowserObservedPlayInfo: Equatable, Sendable {
+    let sourceURL: URL
+    /// The tab's address when it was seen. The player fetches the next video's play-info ahead of
+    /// time and reuses it after the SPA navigation, so this can differ from the page it serves.
+    let pageURL: URL
+    let body: Data
+    let observedAt: Date
+
+    func match(for page: URL) -> BilibiliPlayInfoParser.Match? {
+        BilibiliPlayInfoParser.match(sourceURL: sourceURL, observedOn: pageURL, for: page)
+    }
+}
+
 struct WebBrowserWaveformRequest: Sendable {
     let pageURL: URL
     let mediaSrc: String?
     let browserDuration: Double
     let observedManifests: [WebBrowserObservedManifest]
+    let observedPlayInfos: [WebBrowserObservedPlayInfo]
     let fetcher: WebBrowserInMemoryFetcher?
     let activeSourceID: Int
 
@@ -115,6 +133,7 @@ struct WebBrowserWaveformRequest: Sendable {
         mediaSrc: String?,
         browserDuration: Double,
         observedManifests: [WebBrowserObservedManifest],
+        observedPlayInfos: [WebBrowserObservedPlayInfo] = [],
         fetcher: WebBrowserInMemoryFetcher?,
         activeSourceID: Int = 0
     ) {
@@ -122,6 +141,7 @@ struct WebBrowserWaveformRequest: Sendable {
         self.mediaSrc = mediaSrc
         self.browserDuration = browserDuration
         self.observedManifests = observedManifests
+        self.observedPlayInfos = observedPlayInfos
         self.fetcher = fetcher
         self.activeSourceID = activeSourceID
     }
@@ -133,6 +153,7 @@ struct WebBrowserWaveformAnalysisResult: Sendable {
         case browserManifestDASH
         case browserManifestHLS
         case browserDirectMedia
+        case browserBilibili
         case ytDLPFallback
 
         var debugLabel: String {
@@ -141,6 +162,7 @@ struct WebBrowserWaveformAnalysisResult: Sendable {
             case .browserManifestDASH: return "DASH"
             case .browserManifestHLS: return "HLS"
             case .browserDirectMedia: return "Direct"
+            case .browserBilibili: return "Bilibili"
             case .ytDLPFallback: return "yt-dlp"
             }
         }

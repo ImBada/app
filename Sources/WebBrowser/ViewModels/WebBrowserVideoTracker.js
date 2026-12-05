@@ -1573,6 +1573,58 @@
   window.addEventListener('focus', reportFocusChange);
   window.addEventListener('blur', reportFocusChange);
 
-  setInterval(() => report(false), 180);
+  // Bilibili renders window.__playinfo__ (the DASH stream list) into the page for the video the
+  // document loaded with; the native waveform reads its lowest-bitrate audio from it. SPA navigation
+  // to another video leaves it describing the old video, so it is posted only while the address is
+  // still the document's load URL, once per visit to that URL.
+  const isBilibiliPage = (() => {
+    try { return /(^|\.)bilibili\.com$/i.test(location.hostname); } catch (_) { return false; }
+  })();
+  const MAX_PLAYINFO_CHARS = 2 * 1024 * 1024;
+  let playInfoLoadURL = null;
+  let postedPlayInfo = null;
+
+  function withoutHash(url) {
+    const i = url.indexOf('#');
+    return i < 0 ? url : url.slice(0, i);
+  }
+
+  function reportBilibiliPlayInfo() {
+    if (!isBilibiliPage) return;
+    try {
+      if (playInfoLoadURL === null) {
+        const nav = performance.getEntriesByType('navigation')[0];
+        playInfoLoadURL = nav && typeof nav.name === 'string' ? withoutHash(nav.name) : '';
+      }
+      if (!playInfoLoadURL || withoutHash(location.href) !== playInfoLoadURL) {
+        postedPlayInfo = null;
+        return;
+      }
+      const info = window.__playinfo__;
+      if (!info || typeof info !== 'object' || info === postedPlayInfo) return;
+      postedPlayInfo = info;
+      const json = JSON.stringify(info);
+      if (typeof json !== 'string' || json.length > MAX_PLAYINFO_CHARS) return;
+      console.debug('__VJDECK_MSG__:' + JSON.stringify({
+        type: 'bilibiliPlayInfo',
+        pageURL: location.href,
+        json
+      }));
+    } catch (_) {}
+  }
+
+  // A page restored from the back/forward cache starts over on the native side.
+  window.addEventListener('pageshow', (e) => {
+    if (e && e.persisted) {
+      postedPlayInfo = null;
+      reportBilibiliPlayInfo();
+    }
+  });
+
+  setInterval(() => {
+    reportBilibiliPlayInfo();
+    report(false);
+  }, 180);
+  reportBilibiliPlayInfo();
   report(true);
 })();

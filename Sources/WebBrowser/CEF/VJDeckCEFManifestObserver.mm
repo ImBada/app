@@ -4,7 +4,7 @@
 
 using namespace vjdeck::cef;
 
-// MARK: - Passive Media Manifest Observer (HLS .m3u8 / DASH .mpd)
+// MARK: - Passive Media Manifest Observer (HLS .m3u8 / DASH .mpd / Bilibili play-info JSON)
 
 namespace {
 
@@ -45,6 +45,23 @@ static bool IsManifestResponse(const std::string &rawURL, const std::string &raw
     }
     return false;
 }
+
+/// Bilibili's player lists its DASH streams in JSON from `https://api.bilibili.com/.../playurl`
+/// (`x/player/wbi/playurl`, `pgc/player/web/playurl`, ...) instead of an MPD.
+static bool IsBilibiliPlayInfoResponse(const std::string &rawURL, const std::string &rawMime) {
+    static const std::string kPrefix = "https://api.bilibili.com/";
+    const std::string url = ToLowerASCII(rawURL);
+    if (url.compare(0, kPrefix.size(), kPrefix) != 0) return false;
+    std::string path = url.substr(kPrefix.size() - 1);
+    const size_t q = path.find_first_of("?#");
+    if (q != std::string::npos) path.resize(q);
+    if (path.find("/playurl") == std::string::npos) return false;
+
+    const std::string mime = ToLowerASCII(rawMime);
+    return mime.empty() || mime.find("json") != std::string::npos || mime == "text/plain";
+}
+
+enum class CaptureKind { kManifest, kBilibiliPlayInfo };
 
 static NSDictionary<NSString *, NSString *> *ExtractSafeReplayHeaders(CefRefPtr<CefRequest> request) {
     NSDictionary<NSString *, NSString *> *result = nil;
@@ -135,16 +152,32 @@ public:
                                                            CefRefPtr<CefRequest> request,
                                                            CefRefPtr<CefResponse> response) override {
         @autoreleasepool {
-            if (!request || !response) return nullptr;
-            if (!nav_generation_ || nav_generation_->load(std::memory_order_acquire) != captured_gen_) {
-                return nullptr;
-            }
+            if (!request || !response || !nav_generation_) return nullptr;
             const int status = response->GetStatus();
             if (status != 200) return nullptr;
 
             const std::string url = StripURLFragment(request->GetURL().ToString());
             const std::string mime = response->GetMimeType().ToString();
-            if (!IsManifestResponse(url, mime)) return nullptr;
+            CaptureKind kind;
+            if (IsManifestResponse(url, mime)) {
+                kind = CaptureKind::kManifest;
+            } else if (IsBilibiliPlayInfoResponse(url, mime)) {
+                kind = CaptureKind::kBilibiliPlayInfo;
+            } else {
+                return nullptr;
+            }
+
+            const uint64_t currentGen = nav_generation_->load(std::memory_order_acquire);
+            if (kind == CaptureKind::kBilibiliPlayInfo) {
+                // Bilibili requests the next video's playurl within milliseconds of its SPA
+                // pushState, so the request can reach this IO thread before OnAddressChange bumps
+                // the generation on the UI thread. Play-info therefore belongs to the navigation
+                // current when its response starts (a later navigation still drops it); the Swift
+                // side matches the request's bvid / ep_id against the page and checks durations.
+                captured_gen_ = currentGen;
+            } else if (currentGen != captured_gen_) {
+                return nullptr;
+            }
 
             CefString contentLengthStr = response->GetHeaderByName("Content-Length");
             if (!contentLengthStr.empty()) {
@@ -156,7 +189,8 @@ public:
 
             url_ = url;
             mime_type_ = mime;
-            headers_ = ExtractSafeReplayHeaders(request);
+            capture_kind_ = kind;
+            headers_ = kind == CaptureKind::kManifest ? ExtractSafeReplayHeaders(request) : nil;
             filter_ = new VJDeckManifestCaptureFilter();
             return filter_;
         }
@@ -188,9 +222,14 @@ public:
             NSUUID *tid = tab_id_;
             std::shared_ptr<std::atomic<uint64_t>> navGen = nav_generation_;
             const uint64_t capturedGen = captured_gen_;
+            const CaptureKind kind = capture_kind_;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!navGen || navGen->load(std::memory_order_acquire) != capturedGen) return;
-                [weakDel cefTab:tid didObserveMediaManifest:body url:nsURL mimeType:nsMime headers:headers];
+                if (kind == CaptureKind::kBilibiliPlayInfo) {
+                    [weakDel cefTab:tid didObserveBilibiliPlayInfo:body url:nsURL];
+                } else {
+                    [weakDel cefTab:tid didObserveMediaManifest:body url:nsURL mimeType:nsMime headers:headers];
+                }
             });
         }
     }
@@ -203,6 +242,7 @@ private:
     CefRefPtr<VJDeckManifestCaptureFilter> filter_;
     std::string url_;
     std::string mime_type_;
+    CaptureKind capture_kind_ = CaptureKind::kManifest;
     NSDictionary<NSString *, NSString *> *headers_ = nil;
 
     IMPLEMENT_REFCOUNTING(VJDeckMediaObserverRequestHandler);

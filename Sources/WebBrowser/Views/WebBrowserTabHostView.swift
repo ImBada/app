@@ -397,5 +397,11 @@ struct WebBrowserTabHostView: NSViewRepresentable {
                 )
             }
         }
+
+        func cefTab(_ tabID: UUID, didObserveBilibiliPlayInfo body: Data, url urlString: String) {
+            Task { @MainActor [weak viewModel] in
+                viewModel?.handleObservedBilibiliPlayInfo(body: body, urlString: urlString, for: tabID)
+            }
+        }
     }
 }

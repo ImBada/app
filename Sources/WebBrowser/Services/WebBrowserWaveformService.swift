@@ -3,8 +3,9 @@ import Foundation
 /// Analyzes waveforms for <=10-minute web browser videos purely in RAM (zero disk files).
 ///
 /// Strategy order:
-/// 1. Browser-first (CEF observed HLS/DASH manifests + direct `<video src>`), using the tab's
-///    in-memory zero-cache fetcher so logged-in / `yt-dlp`-unsupported sites work quickly.
+/// 1. Browser-first (CEF observed HLS/DASH manifests, direct `<video src>`, Bilibili play-info
+///    JSON), using the tab's in-memory zero-cache fetcher so logged-in / `yt-dlp`-unsupported
+///    sites work quickly.
 /// 2. Bundled `yt-dlp` + `deno` low-bitrate audio-only stdout pipe fallback for proprietary
 ///    streaming platforms (e.g. YouTube SABR) or oversized direct MP4s.
 final class WebBrowserWaveformService: @unchecked Sendable {
@@ -175,6 +176,23 @@ final class WebBrowserWaveformService: @unchecked Sendable {
                     elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
                 )
             }
+        }
+        guard !Task.isCancelled else { return nil }
+
+        // Strategy B-3: Bilibili play-info JSON (`window.__playinfo__` / captured `playurl` API).
+        if let fetcher = request.fetcher, !request.observedPlayInfos.isEmpty,
+           let waveform = await tryBilibiliPlayInfo(
+               request.observedPlayInfos,
+               pageURL: request.pageURL,
+               browserDuration: request.browserDuration,
+               fetcher: fetcher
+           ) {
+            storeCache(waveform, for: key, generation: generation)
+            return WebBrowserWaveformAnalysisResult(
+                waveform: waveform,
+                source: .browserBilibili,
+                elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
+            )
         }
         guard !Task.isCancelled else { return nil }
 

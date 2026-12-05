@@ -115,6 +115,11 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private var lastVolumeEditUptimeNs: UInt64 = 0
     private var lastCaptureGeometry: (width: Int, height: Int, hasSource: Bool, corsBlocked: Bool)?
     private(set) var observedManifests: [WebBrowserObservedManifest] = []
+    /// Bilibili play-info JSON seen since the current document loaded. Unlike manifests it survives
+    /// SPA navigations: the player fetches the next video's play-info ahead of time and reuses it
+    /// once the address changes, so each entry is matched to the page when an analysis starts.
+    private(set) var observedPlayInfos: [WebBrowserObservedPlayInfo] = []
+    /// Bumped by each recorded manifest or play-info for the current page; 0 while there are none.
     private var manifestVersion: Int = 0
     private var activeRequestManifestVersion: Int = 0
     private var waveformTask: Task<Void, Never>?
@@ -125,6 +130,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private var lastAttemptedWaveformDuration: Double = 0
 
     private static let maxObservedManifests = 16
+    private static let maxObservedPlayInfos = 12
     private static let waveformDurationMatchTolerance: Double = 2.0
 
     private static let localEditGraceNs: UInt64 = 350_000_000
@@ -587,6 +593,26 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         if observedManifests.count > Self.maxObservedManifests {
             observedManifests.removeFirst(observedManifests.count - Self.maxObservedManifests)
         }
+        noteNewBrowserObservation()
+    }
+
+    func recordObservedPlayInfo(_ playInfo: WebBrowserObservedPlayInfo) {
+        observedPlayInfos.removeAll {
+            $0.sourceURL == playInfo.sourceURL && $0.pageURL == playInfo.pageURL && $0.body == playInfo.body
+        }
+        observedPlayInfos.append(playInfo)
+        if observedPlayInfos.count > Self.maxObservedPlayInfos {
+            observedPlayInfos.removeFirst(observedPlayInfos.count - Self.maxObservedPlayInfos)
+        }
+        // A preload of another video only counts once the tab gets there.
+        if let currentURL, playInfo.match(for: currentURL) != nil {
+            noteNewBrowserObservation()
+        }
+    }
+
+    /// A new manifest or play-info lets a failed analysis run again, and restarts one that is
+    /// running without any (the slow yt-dlp fallback) so it can use the browser path.
+    private func noteNewBrowserObservation() {
         manifestVersion &+= 1
         if waveformData == nil && !isLoadingWaveform {
             lastAttemptedWaveformBaseKey = nil
@@ -599,6 +625,16 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     func clearObservedManifests() {
         observedManifests.removeAll()
         manifestVersion = 0
+    }
+
+    /// For a new document; SPA navigations keep the play-info (see `observedPlayInfos`).
+    func clearObservedPlayInfos() {
+        observedPlayInfos.removeAll()
+    }
+
+    /// The play-info that can describe the video at `pageURL` (the service ranks them).
+    func applicablePlayInfos(for pageURL: URL) -> [WebBrowserObservedPlayInfo] {
+        observedPlayInfos.filter { $0.match(for: pageURL) != nil }
     }
 
     func resetWaveformState() {
@@ -702,7 +738,10 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         waveformGeneration &+= 1
         let generation = waveformGeneration
         let launchDuration = media.duration
-        let launchManifestVersion = observedManifests.isEmpty ? 0 : manifestVersion
+        let playInfos = applicablePlayInfos(for: pageURL)
+        // Play-info fetched for this video on an earlier page has not bumped the version yet.
+        if manifestVersion == 0 && !playInfos.isEmpty { manifestVersion = 1 }
+        let launchManifestVersion = observedManifests.isEmpty && playInfos.isEmpty ? 0 : manifestVersion
         waveformTask?.cancel()
         waveformTask = nil
         if waveformData != nil { waveformData = nil }
@@ -734,6 +773,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             mediaSrc: media.mediaSrc.isEmpty ? nil : media.mediaSrc,
             browserDuration: media.duration,
             observedManifests: observedManifests,
+            observedPlayInfos: playInfos,
             fetcher: fetcher,
             activeSourceID: media.activeSourceID
         )

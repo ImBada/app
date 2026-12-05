@@ -9,6 +9,28 @@ extension WebBrowserWaveformService {
     /// break the zero-disk guarantee, so fragmented formats are never selected here.
     static let ytDLPStreamingProtocolFilter = "[protocol^=http][protocol!*=dash]"
 
+    /// Rewrites page URLs that yt-dlp's site extractors do not recognize into their canonical form.
+    /// Bilibili's English UI serves videos under `/en/video/BV...`, but the BiliBili extractor only
+    /// matches `/video/BV...`; the locale path otherwise drops to the generic extractor and fails.
+    /// The query is kept (`?p=` selects the part of a multi-part video).
+    static func canonicalYTDLPPageURL(_ pageURL: URL) -> URL {
+        guard let host = pageURL.host?.lowercased(),
+              host == "bilibili.com" || host == "www.bilibili.com",
+              var components = URLComponents(url: pageURL, resolvingAgainstBaseURL: false) else {
+            return pageURL
+        }
+        let segments = components.path.split(separator: "/", omittingEmptySubsequences: false)
+        // "/en/video/BV..." splits into ["", "en", "video", "BV...", ...].
+        guard segments.count >= 4,
+              segments[0].isEmpty,
+              segments[1].lowercased() == "en",
+              segments[2] == "video" else {
+            return pageURL
+        }
+        components.path = "/" + segments.dropFirst(2).joined(separator: "/")
+        return components.url ?? pageURL
+    }
+
     static func makeYTDLPArguments(pageURL: URL, tools: WebVideoToolPaths, maxBytes: Int) -> [String] {
         let maxMB = max(1, maxBytes / (1024 * 1024))
         let streamable = ytDLPStreamingProtocolFilter
@@ -36,12 +58,15 @@ extension WebBrowserWaveformService {
             "--quiet",
             "--no-warnings",
             "--socket-timeout", "15",
+            // Download through ranged requests. Some CDNs (Bilibili's upos mirrors) reject a plain
+            // GET with HTTP 567/403 but serve `Range: bytes=...`, and yt-dlp sends no Range by default.
+            "--http-chunk-size", "10M",
             "--break-match-filters", "!is_live & live_status!=?is_upcoming & duration<=?600",
             "--max-filesize", "\(maxMB)M",
             "--js-runtimes", "deno:\(tools.deno.path)",
             "--format", audioFormat,
             "--output", "-",
-            pageURL.absoluteString
+            canonicalYTDLPPageURL(pageURL).absoluteString
         ]
     }
 

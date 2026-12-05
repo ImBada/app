@@ -429,6 +429,7 @@ final class WebBrowserViewModel: ObservableObject {
         tab.isEditingText = false
         tab.resetCueState()
         tab.clearObservedManifests()
+        tab.clearObservedPlayInfos()
         tab.resetWaveformState()
         tab.clearActiveSpeedNudge()
         tab.resetCaptureGeometryCache()
@@ -451,6 +452,10 @@ final class WebBrowserViewModel: ObservableObject {
               let dict = body as? [String: Any] else { return }
         if (dict["type"] as? String) == "sourceSnapshots" {
             handleSourceSnapshotsMessage(dict, for: tab)
+            return
+        }
+        if (dict["type"] as? String) == "bilibiliPlayInfo" {
+            handleBilibiliPlayInfoMessage(dict, for: tab)
             return
         }
         let found = (dict["found"] as? Bool) ?? false
@@ -767,6 +772,46 @@ final class WebBrowserViewModel: ObservableObject {
         )
         guard manifest.kind != nil else { return }
         tab.recordObservedManifest(manifest)
+        refreshWaveformAnalysis(for: tab)
+    }
+
+    /// A Bilibili `playurl` API response CEF captured in this tab (SPA navigation, bangumi, and the
+    /// player's preload of the next video, which is kept for when the tab gets there).
+    func handleObservedBilibiliPlayInfo(body: Data, urlString: String, for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }),
+              let url = URL(string: urlString),
+              BilibiliPlayInfoParser.isPlayURLAPI(url) else {
+            return
+        }
+        recordBilibiliPlayInfo(body: body, sourceURL: url, for: tab)
+    }
+
+    /// The tracker posts the page's server-rendered `window.__playinfo__` while the address is still
+    /// the URL the document loaded with (SPA navigation leaves it describing the previous video).
+    private func handleBilibiliPlayInfoMessage(_ dict: [String: Any], for tab: WebBrowserTab) {
+        guard let pageURLString = dict["pageURL"] as? String,
+              let pageURL = URL(string: pageURLString),
+              let json = dict["json"] as? String else {
+            return
+        }
+        recordBilibiliPlayInfo(body: Data(json.utf8), sourceURL: pageURL, for: tab)
+    }
+
+    private func recordBilibiliPlayInfo(body: Data, sourceURL: URL, for tab: WebBrowserTab) {
+        guard let pageURL = tab.currentURL,
+              BilibiliPlayInfoParser.isBilibiliHost(pageURL.host) else {
+            return
+        }
+        let playInfo = WebBrowserObservedPlayInfo(
+            sourceURL: sourceURL,
+            pageURL: pageURL,
+            body: body,
+            observedAt: Date()
+        )
+        // Page state describes only the page it was read on; an API response may be a preload.
+        if !BilibiliPlayInfoParser.isPlayURLAPI(sourceURL), playInfo.match(for: pageURL) == nil { return }
+        guard BilibiliPlayInfoParser.parse(data: body) != nil else { return }
+        tab.recordObservedPlayInfo(playInfo)
         refreshWaveformAnalysis(for: tab)
     }
 
