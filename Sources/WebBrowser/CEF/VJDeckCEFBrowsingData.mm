@@ -185,6 +185,7 @@ public:
 
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         g_liveBrowserCount.fetch_add(1);
+        WakeMessagePumpHeartbeat();
         CefRefPtr<CefBrowserHost> host = browser->GetHost();
         if (finished_ || !host) {
             if (host) host->CloseBrowser(true);

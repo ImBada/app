@@ -49,6 +49,9 @@ inline std::atomic<int> g_liveBrowserCount{0};
 
 /// Runs `block` once CEF's request context is ready (main thread only). VJDeckCEFRuntime.mm.
 void PerformWhenContextReady(dispatch_block_t block);
+/// Brings the message pump's heartbeat back to 30 Hz (it slows to 2 Hz while Chromium has no browser). Call it
+/// when a browser is created or other browser-less work starts. VJDeckCEFRuntime.mm.
+void WakeMessagePumpHeartbeat();
 
 // MARK: - CEF IO thread tasks
 

@@ -56,6 +56,7 @@ bool VJDeckMirrorClient::OnBeforePopup(CefRefPtr<CefBrowser> browser,
 
 void VJDeckMirrorClient::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
     g_liveBrowserCount.fetch_add(1);
+    WakeMessagePumpHeartbeat();
     if (closed_.load()) {
         if (browser->GetHost()) browser->GetHost()->CloseBrowser(true);
         return;

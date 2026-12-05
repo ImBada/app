@@ -99,6 +99,20 @@ static CFRunLoopSourceRef g_workSource = nullptr;     // immediate work (thread-
 static CFRunLoopTimerRef g_delayedWorkTimer = nullptr; // delayed work, re-armed per request
 static CFRunLoopTimerRef g_heartbeatTimer = nullptr;   // ~30 Hz safety net
 
+// The heartbeat backs up CEF's own scheduling (OnScheduleMessagePumpWork). It cannot stop: delayed
+// work is pumped after at most 50 ms (ScheduleCEFMessageLoopWork), and CEF does not ask again for work
+// that was not due yet, so only the heartbeat reaches it later. Once Chromium has had no browser for a
+// few seconds (every Web Browser tab closed) it slows to 2 Hz instead of 30 Hz; a new browser
+// (OnAfterCreated) or a browsing-data clear speeds it up again. Main thread only.
+static constexpr double kHeartbeatInterval = 1.0 / 30.0;
+static constexpr double kIdleHeartbeatInterval = 0.5;
+static constexpr int kHeartbeatIdleTicksBeforeSlowing = 90; // ~3 s
+static int g_heartbeatIdleTicks = 0;
+static bool g_heartbeatSlowed = false;
+// Browsing-data clears in progress. Cookie deletion runs without a browser, so it would otherwise
+// count as idle and finish at the slow rate.
+static int g_pendingBrowsingDataClears = 0;
+
 static void SignalImmediateWork() {
     CFRunLoopSourceRef source = g_workSource;
     if (!source) return;
@@ -145,6 +159,25 @@ static void ScheduleCEFMessageLoopWork(int64_t delay_ms) {
     CFRunLoopWakeUp(mainLoop);
 }
 
+static void HeartbeatTick() {
+    PerformCEFMessageLoopWork();
+    const bool idle = g_contextReady && g_pendingContextBlocks.count == 0 &&
+                      g_pendingBrowsingDataClears == 0 && g_liveBrowserCount.load() == 0 &&
+                      !HasDevToolsRunners();
+    if (!idle) {
+        g_heartbeatIdleTicks = 0;
+        if (g_heartbeatSlowed) {
+            g_heartbeatSlowed = false;
+            CFRunLoopTimerSetNextFireDate(g_heartbeatTimer, CFAbsoluteTimeGetCurrent() + kHeartbeatInterval);
+        }
+        return;
+    }
+    if (!g_heartbeatSlowed && ++g_heartbeatIdleTicks < kHeartbeatIdleTicksBeforeSlowing) return;
+    // The timer repeats every kHeartbeatInterval; each slow tick pushes its next fire date out.
+    g_heartbeatSlowed = true;
+    CFRunLoopTimerSetNextFireDate(g_heartbeatTimer, CFAbsoluteTimeGetCurrent() + kIdleHeartbeatInterval);
+}
+
 static void InstallMessagePumpRunLoopSources() {
     if (g_workSource) return;
     CFRunLoopRef mainLoop = CFRunLoopGetMain();
@@ -163,8 +196,8 @@ static void InstallMessagePumpRunLoopSources() {
     CFRunLoopAddTimer(mainLoop, g_delayedWorkTimer, kCFRunLoopCommonModes);
 
     g_heartbeatTimer = CFRunLoopTimerCreateWithHandler(
-        kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 0.016, 1.0 / 30.0, 0, 0, ^(CFRunLoopTimerRef) {
-            PerformCEFMessageLoopWork();
+        kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 0.016, kHeartbeatInterval, 0, 0, ^(CFRunLoopTimerRef) {
+            HeartbeatTick();
         });
     CFRunLoopTimerSetTolerance(g_heartbeatTimer, 0.005);
     CFRunLoopAddTimer(mainLoop, g_heartbeatTimer, kCFRunLoopCommonModes);
@@ -213,6 +246,23 @@ public:
     IMPLEMENT_REFCOUNTING(VJDeckCEFApp);
 };
 } // namespace
+
+namespace vjdeck::cef {
+
+void WakeMessagePumpHeartbeat() {
+    if (!pthread_main_np()) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WakeMessagePumpHeartbeat();
+        });
+        return;
+    }
+    g_heartbeatIdleTicks = 0;
+    if (!g_heartbeatSlowed || !g_heartbeatTimer || !CFRunLoopTimerIsValid(g_heartbeatTimer)) return;
+    g_heartbeatSlowed = false;
+    CFRunLoopTimerSetNextFireDate(g_heartbeatTimer, CFAbsoluteTimeGetCurrent() + kHeartbeatInterval);
+}
+
+} // namespace vjdeck::cef
 
 // MARK: - VJDeckCEFRuntime
 
@@ -368,12 +418,19 @@ public:
         finish(YES);
         return;
     }
+    // Keeps the heartbeat at full rate until the clear completes.
+    g_pendingBrowsingDataClears++;
+    WakeMessagePumpHeartbeat();
     void (^partDone)(BOOL) = ^(BOOL success) {
         allSucceeded = allSucceeded && success;
-        if (--remaining == 0) finish(allSucceeded);
+        if (--remaining == 0) {
+            g_pendingBrowsingDataClears--;
+            finish(allSucceeded);
+        }
     };
     PerformWhenContextReady(^{
         if (g_cefShuttingDown.load()) {
+            g_pendingBrowsingDataClears--;
             finish(NO);
             return;
         }

@@ -105,6 +105,7 @@ public:
     // CefLifeSpanHandler
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         g_liveBrowserCount.fetch_add(1);
+        WakeMessagePumpHeartbeat();
         NSView *parentView = creation_parent_;
         creation_parent_ = nil;
         if (is_closing_.load()) {
@@ -687,6 +688,7 @@ static NSView *VJDeckFindWebContentView(NSView *root) {
 - (void)createBrowserIfPending {
     if (!_browserCreationPending || !_tabClient || g_cefShuttingDown.load()) return;
     _browserCreationPending = NO;
+    WakeMessagePumpHeartbeat();
 
     CefWindowInfo windowInfo;
     NSRect bounds = _containerView.bounds;
