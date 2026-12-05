@@ -6,7 +6,8 @@ import SwiftUI
 /// Chrome-style tab: the selected tab is a filled rounded pill with a close button, the others are
 /// plain until hovered. A speaker after the icon shows while the page plays sound (or the tab is
 /// muted) and toggles mute. As the strip fills up, a tab drops its extras, then its title, and
-/// finally shows one centered control: its icon, or the close button when selected.
+/// finally shows one control: its icon centered, or, when selected, the close button. The close
+/// button keeps its place at the trailing edge however narrow the tab gets.
 struct WebBrowserTabItemView: View {
     @ObservedObject var tab: WebBrowserTab
     let isSelected: Bool
@@ -25,20 +26,28 @@ struct WebBrowserTabItemView: View {
 
     private static let leadingPadding: CGFloat = 10
     private static let trailingPadding: CGFloat = 5
-    /// Below this width a tab shows one centered control instead of its icon and title.
+    /// Below this width a tab shows one control instead of its icon and title.
     private static let iconOnlyWidth: CGFloat = 40
     /// Room for the icon, a sliver of the title and the close button.
     private static let closeButtonWidth: CGFloat = 64
     private static let audioButtonWidth: CGFloat = 96
+    /// Matches `TabInlineButtonBody`'s frame.
+    private static let closeButtonSize: CGFloat = 18
     private static let deckBadgesWidth: CGFloat = 150
 
-    /// The selected tab keeps its close button over its icon, like Chrome's.
-    private var showsCenteredClose: Bool {
+    /// The selected tab keeps its close button in place of its icon and title, like Chrome's.
+    private var showsCloseOnly: Bool {
         isSelected && canClose && width < Self.closeButtonWidth
     }
 
     private var isCompact: Bool {
-        width < Self.iconOnlyWidth || showsCenteredClose
+        width < Self.iconOnlyWidth || showsCloseOnly
+    }
+
+    /// The close button's usual distance from the trailing edge, less only when the tab is too
+    /// narrow to fit the button there (it then centers).
+    private var closeOnlyTrailingPadding: CGFloat {
+        min(Self.trailingPadding, max(0, (width - Self.closeButtonSize) / 2))
     }
 
     private var showsCloseButton: Bool {
@@ -182,8 +191,10 @@ struct WebBrowserTabItemView: View {
     @ViewBuilder
     private var content: some View {
         if isCompact {
-            if showsCenteredClose {
+            if showsCloseOnly {
                 closeButton
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, closeOnlyTrailingPadding)
             } else {
                 leadingIcon
                     .overlay(alignment: .bottomTrailing) { mediaDot }
@@ -212,15 +223,37 @@ struct WebBrowserTabItemView: View {
     }
 
     var body: some View {
-        content
-            .frame(width: width, height: height)
-            .clipped()
+        TabContentLayout(minContentWidth: min(width, Self.closeButtonWidth), idealWidth: width) {
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(height: height)
+        .clipped()
             .background(WebBrowserChromePalette.shape.fill(backgroundFillColor))
             .contentShape(Rectangle())
             .onTapGesture(perform: onSelect)
             .onHover(perform: onHover)
             .contextMenu { tabContextMenuItems }
             .help(tab.currentURL?.absoluteString ?? tab.title)
+    }
+}
+
+/// Fills whatever width the strip gives the tab, which differs from `width` while tabs open and
+/// close. Below `minContentWidth` the content keeps that width and is cut off at the trailing edge,
+/// so a nearly closed tab shows its icon rather than a squeezed row.
+private struct TabContentLayout: Layout {
+    let minContentWidth: CGFloat
+    let idealWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? idealWidth, height: proposal.height ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: max(bounds.width, minContentWidth), height: bounds.height)
+        )
     }
 }
 
