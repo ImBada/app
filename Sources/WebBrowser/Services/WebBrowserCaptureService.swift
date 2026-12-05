@@ -215,6 +215,9 @@ final class WebBrowserCaptureService: NSObject, ObservableObject {
     static let shared = WebBrowserCaptureService()
 
     @Published private(set) var isAvailable = false
+    /// Sent when an output starts using browser frames (Master Output's `Browser` source), so a
+    /// browser window restored at launch with its page unloaded starts loading.
+    let pageLoadRequests = PassthroughSubject<Void, Never>()
     /// Per-tab capture states for the browser toolbar.
     @Published private(set) var tabStates: [UUID: CaptureState] = [:]
     /// Per-tab titles for Decks displaying `[Browser] <tab title>`.

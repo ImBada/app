@@ -42,6 +42,17 @@ extension WebBrowserPageController {
 @MainActor
 final class WebBrowserViewModel: ObservableObject {
     private static let lastURLKey = "webBrowserLastURL"
+    /// The open tabs, saved when VJDeck quits with the browser window open.
+    private static let sessionKey = "webBrowserSession"
+
+    struct SavedSession: Codable, Equatable {
+        struct Tab: Codable, Equatable {
+            var url: String
+            var title: String
+        }
+        var tabs: [Tab]
+        var selectedIndex: Int
+    }
     private static let showBookmarksKey = "webBrowserShowBookmarks"
 
     @Published private(set) var tabs: [WebBrowserTab]
@@ -62,6 +73,14 @@ final class WebBrowserViewModel: ObservableObject {
     @Published private(set) var availableDeckNumbers: [Int] = []
     /// Maps each routed Deck number (1...4) to the specific Browser tab ID it is bound to.
     @Published private(set) var deckTabAssignments: [Int: UUID] = [:]
+    /// True while a window restored at launch has not been used yet: the page area shows a
+    /// placeholder and no tab creates its Chromium browser, so launching VJDeck never starts
+    /// Chromium (about 1 GB and its helper processes) on its own.
+    @Published private(set) var isPageLoadDeferred = false
+    /// Tabs restored from the previous session that have not loaded yet. Such a tab creates no
+    /// Chromium browser until it is selected, routed to a Deck or reloaded from its menu
+    /// (WebBrowserTabHostView), like a restored background tab in Chrome.
+    @Published private(set) var dormantTabIDs: Set<UUID> = []
 
     var isEditingAddressBar = false
     let captureService: WebBrowserCaptureService
@@ -123,22 +142,38 @@ final class WebBrowserViewModel: ObservableObject {
 
     init(
         captureService: WebBrowserCaptureService? = nil,
-        waveformService: WebBrowserWaveformService = .shared
+        waveformService: WebBrowserWaveformService = .shared,
+        restoresSession: Bool = false
     ) {
         self.captureService = captureService ?? .shared
         self.waveformService = waveformService
-        let saved = UserDefaults.standard.string(forKey: Self.lastURLKey)
-        let initialURL = (saved?.isEmpty == false) ? saved! : WebBrowserURLResolver.homeURL.absoluteString
-        let initialTab = WebBrowserTab(initialURLString: initialURL, title: "Web Browser")
-        self.tabs = [initialTab]
-        self.selectedTabID = initialTab.id
+        if restoresSession, let session = Self.loadSavedSession() {
+            let restored = session.tabs.map {
+                WebBrowserTab(initialURLString: Self.restorableAddress($0.url), title: $0.title)
+            }
+            let selectedIndex = restored.indices.contains(session.selectedIndex) ? session.selectedIndex : 0
+            self.tabs = restored
+            self.dormantTabIDs = Set(restored.enumerated().filter { $0.offset != selectedIndex }.map(\.element.id))
+            self.selectedTabID = restored[selectedIndex].id
+        } else {
+            let saved = UserDefaults.standard.string(forKey: Self.lastURLKey)
+            let initialURL = (saved?.isEmpty == false) ? saved! : WebBrowserURLResolver.homeURL.absoluteString
+            let initialTab = WebBrowserTab(initialURLString: initialURL, title: "Web Browser")
+            self.tabs = [initialTab]
+            self.selectedTabID = initialTab.id
+        }
 
-        self.captureService.registerTab(initialTab.id, title: initialTab.title)
-        self.captureService.setPrimaryOutputTab(initialTab.id)
+        for tab in tabs {
+            self.captureService.registerTab(tab.id, title: tab.title)
+        }
+        self.captureService.setPrimaryOutputTab(selectedTabID)
 
         observeSelectedTab()
         observeDecks()
         observeWaveformCacheClear()
+        self.captureService.pageLoadRequests
+            .sink { [weak self] in self?.startDeferredPageLoad() }
+            .store(in: &cancellables)
     }
 
     // MARK: - Tab Management
@@ -188,6 +223,7 @@ final class WebBrowserViewModel: ObservableObject {
                 previousTab.cueRelease()
             }
             isEditingAddressBar = false
+            dormantTabIDs.remove(id)
             selectedTabID = id
             observeSelectedTab()
             if !fromDeck {
@@ -257,10 +293,12 @@ final class WebBrowserViewModel: ObservableObject {
         closing.pauseAllMedia()
         disconnectDecks(boundTo: id)
         captureService.removeTab(id)
+        dormantTabIDs.remove(id)
         tabs.remove(at: idx)
 
         if selectedTabID == id {
             let nextIdx = min(idx, tabs.count - 1)
+            dormantTabIDs.remove(tabs[nextIdx].id)
             selectedTabID = tabs[nextIdx].id
             observeSelectedTab()
         }
@@ -277,6 +315,7 @@ final class WebBrowserViewModel: ObservableObject {
             captureService.removeTab(tab.id)
         }
         tabs.removeAll { $0.id != id }
+        dormantTabIDs = []
         if selectedTabID != id {
             selectedTabID = id
             observeSelectedTab()
@@ -294,6 +333,17 @@ final class WebBrowserViewModel: ObservableObject {
     func load(url: URL) {
         UserDefaults.standard.set(url.absoluteString, forKey: Self.lastURLKey)
         selectedTab.load(url: url)
+    }
+
+    /// The tab menu's Reload. A restored tab that has not loaded yet loads now, in the background.
+    func reloadTab(_ id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        startDeferredPageLoad()
+        if dormantTabIDs.contains(id), tab.pageController == nil {
+            dormantTabIDs.remove(id)
+        } else {
+            tab.reloadOrStop()
+        }
     }
 
     func goBack() { selectedTab.goBack() }
@@ -333,7 +383,58 @@ final class WebBrowserViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Session Restore
+
+    /// The tabs in order, each at the address it last committed: a submitted address that is still
+    /// loading, or the saved one of a tab that never loaded.
+    var savedSession: SavedSession {
+        SavedSession(
+            tabs: tabs.map { tab in
+                let address = tab.committedAddress.isEmpty
+                    ? (tab.currentURL?.absoluteString ?? "")
+                    : tab.committedAddress
+                return SavedSession.Tab(url: Self.restorableAddress(address), title: tab.title)
+            },
+            selectedIndex: tabs.firstIndex(where: { $0.id == selectedTabID }) ?? 0
+        )
+    }
+
+    /// A web address as it is, anything else (about:blank, blob:, a stray search term) as the home
+    /// page: a restored tab loads its address through the address bar's resolver, which would turn
+    /// those into a web search.
+    nonisolated static func restorableAddress(_ address: String) -> String {
+        (WebBrowserURLResolver.resolveWebAddress(address) ?? WebBrowserURLResolver.homeURL).absoluteString
+    }
+
+    func saveSession() {
+        guard let data = try? JSONEncoder().encode(savedSession) else { return }
+        UserDefaults.standard.set(data, forKey: Self.sessionKey)
+    }
+
+    static func clearSavedSession() {
+        UserDefaults.standard.removeObject(forKey: sessionKey)
+    }
+
+    private static func loadSavedSession() -> SavedSession? {
+        guard let data = UserDefaults.standard.data(forKey: sessionKey),
+              let session = try? JSONDecoder().decode(SavedSession.self, from: data),
+              !session.tabs.isEmpty else { return nil }
+        return session
+    }
+
+    func deferPageLoad() {
+        isPageLoadDeferred = true
+    }
+
+    /// Lets the tabs create their browsers; the first use of a restored window calls this.
+    func startDeferredPageLoad() {
+        guard isPageLoadDeferred else { return }
+        isPageLoadDeferred = false
+    }
+
     func resetSessionState() {
+        isPageLoadDeferred = false
+        dormantTabIDs = []
         for tab in tabs {
             tab.resetWaveformState()
         }

@@ -311,6 +311,71 @@ final class WebBrowserDeckTests: XCTestCase {
     }
 
     @MainActor
+    func testSavedSessionKeepsTabOrderAndSelection() throws {
+        let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService.shared)
+        let a = vm.selectedTab
+        let b = vm.openNewTab(url: URL(string: "https://example.com/b"), select: false)
+        defer { vm.closeOtherTabs(keeping: a.id) }
+        vm.selectTab(b.id)
+
+        let session = vm.savedSession
+        XCTAssertEqual(session.tabs.count, 2)
+        XCTAssertEqual(session.tabs[1], .init(url: "https://example.com/b", title: "example.com"))
+        XCTAssertEqual(session.selectedIndex, 1)
+
+        let decoded = try JSONDecoder().decode(
+            WebBrowserViewModel.SavedSession.self,
+            from: JSONEncoder().encode(session)
+        )
+        XCTAssertEqual(decoded, session)
+    }
+
+    @MainActor
+    func testSavedSessionKeepsSubmittedAddressAndOnlyWebAddresses() {
+        let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService.shared)
+        let tab = vm.selectedTab
+        let home = WebBrowserURLResolver.homeURL.absoluteString
+
+        // A submitted address still loading is saved, not the page shown before it.
+        tab.currentURL = URL(string: "https://example.com/old")
+        tab.load(url: URL(string: "https://example.com/new")!)
+        XCTAssertEqual(vm.savedSession.tabs[0].url, "https://example.com/new")
+
+        XCTAssertEqual(WebBrowserViewModel.restorableAddress("about:blank"), home)
+        XCTAssertEqual(WebBrowserViewModel.restorableAddress("blob:https://example.com/123"), home)
+        XCTAssertEqual(WebBrowserViewModel.restorableAddress("not an address"), home)
+        XCTAssertEqual(WebBrowserViewModel.restorableAddress(""), home)
+        XCTAssertEqual(
+            WebBrowserViewModel.restorableAddress("https://www.nicovideo.jp/watch/sm9"),
+            "https://www.nicovideo.jp/watch/sm9"
+        )
+    }
+
+    @MainActor
+    func testMasterOutputBrowserSourceLoadsADeferredPage() {
+        let capture = WebBrowserCaptureService.shared
+        let vm = WebBrowserViewModel(captureService: capture)
+        vm.deferPageLoad()
+        capture.pageLoadRequests.send()
+        XCTAssertFalse(vm.isPageLoadDeferred)
+    }
+
+    @MainActor
+    func testDeferredPageLoadStartsOnceAndResetsWithSession() {
+        let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService.shared)
+        XCTAssertFalse(vm.isPageLoadDeferred)
+        vm.deferPageLoad()
+        XCTAssertTrue(vm.isPageLoadDeferred)
+        vm.startDeferredPageLoad()
+        XCTAssertFalse(vm.isPageLoadDeferred)
+
+        // Closing the window resets the session; the next open loads right away.
+        vm.deferPageLoad()
+        vm.resetSessionState()
+        XCTAssertFalse(vm.isPageLoadDeferred)
+    }
+
+    @MainActor
     func testConnectBrowserInputRespectsMediaLoadLock() {
         let deck = PlayerViewModel()
         defer { deck.cleanup() }

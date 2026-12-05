@@ -334,6 +334,10 @@ final class MasterOutputViewModel: ObservableObject {
             state.playerA = state.usesBrowserA ? nil : deckA.flatMap { d[$0] }
             state.playerB = state.usesBrowserB ? nil : deckB.flatMap { d[$0] }
         }
+        // The open Master Output window shows browser frames: load a page restored unloaded at launch.
+        if isActive && browserOpen && (deckA == Self.browserSourceID || deckB == Self.browserSourceID) {
+            WebBrowserCaptureService.shared.pageLoadRequests.send()
+        }
     }
 
     private func debounceCrossfadeSave() {

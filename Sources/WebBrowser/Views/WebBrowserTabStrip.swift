@@ -153,7 +153,7 @@ struct WebBrowserTabStrip: View {
             onSelect: { viewModel.selectTab(tab.id) },
             onClose: { _ = viewModel.closeTab(tab.id) },
             onDuplicate: { _ = viewModel.duplicateTab(tab.id) },
-            onReload: { tab.reloadOrStop() },
+            onReload: { viewModel.reloadTab(tab.id) },
             onCloseOthers: { viewModel.closeOtherTabs(keeping: tab.id) }
         )
     }

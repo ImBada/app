@@ -100,6 +100,7 @@ struct WebBrowserTabHostView: NSViewRepresentable {
     let tabs: [WebBrowserTab]
     let selectedTabID: UUID
     let liveTabIDs: Set<UUID>
+    let dormantTabIDs: Set<UUID>
 
     func makeNSView(context: Context) -> NSView {
         let container = TabContainerView(frame: .zero)
@@ -110,7 +111,8 @@ struct WebBrowserTabHostView: NSViewRepresentable {
             in: container,
             tabs: tabs,
             selectedTabID: selectedTabID,
-            liveTabIDs: liveTabIDs
+            liveTabIDs: liveTabIDs,
+            dormantTabIDs: dormantTabIDs
         )
         return container
     }
@@ -120,7 +122,8 @@ struct WebBrowserTabHostView: NSViewRepresentable {
             in: nsView,
             tabs: tabs,
             selectedTabID: selectedTabID,
-            liveTabIDs: liveTabIDs
+            liveTabIDs: liveTabIDs,
+            dormantTabIDs: dormantTabIDs
         )
     }
 
@@ -160,7 +163,8 @@ struct WebBrowserTabHostView: NSViewRepresentable {
             in container: NSView,
             tabs: [WebBrowserTab],
             selectedTabID: UUID,
-            liveTabIDs: Set<UUID>
+            liveTabIDs: Set<UUID>,
+            dormantTabIDs: Set<UUID>
         ) {
             let validIDs = Set(tabs.map(\.id))
             // Checked before tabs are hidden or closed, which moves AppKit focus elsewhere.
@@ -173,8 +177,11 @@ struct WebBrowserTabHostView: NSViewRepresentable {
                 }
             }
 
-            // 2. Create runtimes for new tabs
+            // 2. Create runtimes for new tabs. A dormant (restored, not yet loaded) tab waits until
+            //    it is selected or routed to a Deck; once created, its runtime stays.
             for tab in tabs where runtimes[tab.id] == nil {
+                guard !dormantTabIDs.contains(tab.id) || tab.id == selectedTabID || liveTabIDs.contains(tab.id)
+                else { continue }
                 let runtime = createRuntime(for: tab, in: container)
                 runtimes[tab.id] = runtime
             }

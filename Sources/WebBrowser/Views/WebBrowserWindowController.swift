@@ -17,7 +17,7 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     private let captureService = WebBrowserCaptureService.shared
 
     override init() {
-        let viewModel = WebBrowserViewModel()
+        let viewModel = WebBrowserViewModel(restoresSession: true)
         self.viewModel = viewModel
         midiController = WebBrowserMIDIController(
             viewModel: viewModel,
@@ -32,6 +32,51 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
             return self.viewModel.selectedTab.isEditingText
         }
         installMouseNavigationMonitor()
+        installDeferredPageLoadMonitor()
+    }
+
+    /// Where a left click that may load a deferred page went down (window coordinates).
+    private var deferredLoadClickStart: NSPoint?
+
+    /// A window restored at launch loads its page on the first use: a left click (released without
+    /// dragging, so moving the window does not count), a right or middle click, or a key press. The
+    /// close, minimize and zoom buttons do not count, so dismissing the window never starts Chromium.
+    /// Events still reach their targets.
+    private func installDeferredPageLoadMonitor() {
+        NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown, .keyDown]
+        ) { [weak self] event in
+            guard let self, self.viewModel.isPageLoadDeferred,
+                  let window = self.window, event.window === window else { return event }
+            switch event.type {
+            case .leftMouseDown:
+                self.deferredLoadClickStart = Self.hitsWindowButton(event, in: window) ? nil : event.locationInWindow
+            case .leftMouseUp:
+                guard let start = self.deferredLoadClickStart else { break }
+                self.deferredLoadClickStart = nil
+                let end = event.locationInWindow
+                if hypot(end.x - start.x, end.y - start.y) <= 4 {
+                    self.viewModel.startDeferredPageLoad()
+                }
+            default:
+                if !Self.hitsWindowButton(event, in: window) {
+                    self.viewModel.startDeferredPageLoad()
+                }
+            }
+            return event
+        }
+    }
+
+    private static func hitsWindowButton(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard event.type != .keyDown else { return false }
+        for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let button = window.standardWindowButton(type), !button.isHidden,
+                  let superview = button.superview else { continue }
+            if button.frame.contains(superview.convert(event.locationInWindow, from: nil)) {
+                return true
+            }
+        }
+        return false
     }
 
     /// Mouse side buttons and back/forward swipe events (sent by some mice and their drivers) go
@@ -52,6 +97,8 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
             case .consume:
                 return nil
             case .navigate(let command):
+                // This monitor consumes the event, so the deferred-load monitor never sees it.
+                self.viewModel.startDeferredPageLoad()
                 self.viewModel.commands.send(command)
                 return nil
             }
@@ -65,7 +112,7 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     func restoreIfNeeded() {
         guard let saved = UserDefaults.standard.array(forKey: Self.stateKey) as? [Double],
               saved.count == 4 else { return }
-        showWindow()
+        showWindow(deferringPageLoad: true)
         // A frame saved before the minimum size grew must not come back narrower than it.
         let minimum = WebBrowserView.minimumSize
         let rect = NSRect(
@@ -78,10 +125,13 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     }
 
     func saveState() {
+        // Tabs come back only with the window: closing it resets the browser to one tab.
         guard let w = window, w.isVisible || w.isMiniaturized else {
             UserDefaults.standard.removeObject(forKey: Self.stateKey)
+            WebBrowserViewModel.clearSavedSession()
             return
         }
+        viewModel.saveSession()
         let f = w.frame
         UserDefaults.standard.set([f.origin.x, f.origin.y, f.size.width, f.size.height], forKey: Self.stateKey)
     }
@@ -101,10 +151,14 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
 
     var isWindowOpen: Bool { window != nil }
 
-    func showWindow() {
+    /// `deferringPageLoad` (launch restore only) opens the window behind the key window with its page
+    /// unloaded until the window is first used. Every other call is a request to use the browser and
+    /// loads the page.
+    func showWindow(deferringPageLoad: Bool = false) {
         // Any live window is reused (a minimized one reports !isVisible); building a second one would
         // create a second Chromium browser for every tab.
         if let window {
+            viewModel.startDeferredPageLoad()
             if window.isMiniaturized {
                 window.deminiaturize(nil)
             }
@@ -112,6 +166,9 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
             return
         }
 
+        if deferringPageLoad {
+            viewModel.deferPageLoad()
+        }
         captureService.activate()
         viewModel.registerAllTabsWithCaptureService()
 
@@ -151,7 +208,12 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         newWindow.isRestorable = false
         newWindow.delegate = self
         newWindow.center()
-        newWindow.makeKeyAndOrderFront(nil)
+        if deferringPageLoad {
+            // Keys keep going to the Deck window that launch made key.
+            newWindow.orderFront(nil)
+        } else {
+            newWindow.makeKeyAndOrderFront(nil)
+        }
 
         self.window = newWindow
     }
@@ -173,6 +235,9 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         viewModel.pauseAllMedia()
         viewModel.disconnectAllDecks()
         viewModel.resetSessionState()
+        // Closed now, so a crash before the next clean quit must not bring these tabs back.
+        UserDefaults.standard.removeObject(forKey: Self.stateKey)
+        WebBrowserViewModel.clearSavedSession()
         captureService.deactivate()
         closingWindow.contentView = nil
         window = nil

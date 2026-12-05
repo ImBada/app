@@ -78,12 +78,17 @@ struct WebBrowserView: View {
 
             HStack(spacing: 0) {
                 ZStack(alignment: .top) {
-                    WebBrowserTabHostView(
-                        viewModel: viewModel,
-                        tabs: viewModel.tabs,
-                        selectedTabID: viewModel.selectedTabID,
-                        liveTabIDs: viewModel.liveCompositingTabIDs
-                    )
+                    if viewModel.isPageLoadDeferred {
+                        deferredPagePlaceholder
+                    } else {
+                        WebBrowserTabHostView(
+                            viewModel: viewModel,
+                            tabs: viewModel.tabs,
+                            selectedTabID: viewModel.selectedTabID,
+                            liveTabIDs: viewModel.liveCompositingTabIDs,
+                            dormantTabIDs: viewModel.dormantTabIDs
+                        )
+                    }
 
                     if let error = viewModel.navigationError {
                         navigationErrorBanner(error)
@@ -496,6 +501,33 @@ struct WebBrowserView: View {
         .padding(.horizontal, 4)
         .frame(height: 24)
         .contentShape(Rectangle())
+    }
+
+    /// Stands in for the page of a window restored at launch until the window is first used. Any
+    /// click or key press in the window starts loading (WebBrowserWindowController); the button
+    /// covers accessibility clients.
+    private var deferredPagePlaceholder: some View {
+        Button {
+            viewModel.startDeferredPageLoad()
+        } label: {
+            VStack(spacing: 8) {
+                Image(systemName: "globe")
+                    .font(.system(size: 28, weight: .light))
+                Text(URL(string: viewModel.urlText)?.host ?? viewModel.urlText)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("Click to load the page")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.4))
+            }
+            .foregroundColor(.white.opacity(0.6))
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Load Page")
     }
 
     private func navigationErrorBanner(_ error: String) -> some View {

@@ -118,6 +118,22 @@ final class WebBrowserMIDIControllerTests: XCTestCase {
         XCTAssertEqual(tab.volume, 0.4, accuracy: 0.001)
     }
 
+    func testMappedInputLoadsADeferredPage() {
+        viewModel.deferPageLoad()
+        controller.handlePress(.playPause)
+        XCTAssertFalse(viewModel.isPageLoadDeferred)
+
+        viewModel.deferPageLoad()
+        controller.handleValue(.volume, value: 0.5)
+        XCTAssertFalse(viewModel.isPageLoadDeferred)
+
+        // Input the browser does not take while its window is closed loads nothing.
+        viewModel.deferPageLoad()
+        controller.isEnabled = { false }
+        controller.handlePress(.playPause)
+        XCTAssertTrue(viewModel.isPageLoadDeferred)
+    }
+
     func testFadersFollowTheBarsScale() {
         let tab = viewModel.selectedTab
         tab.detectedMedia = video()

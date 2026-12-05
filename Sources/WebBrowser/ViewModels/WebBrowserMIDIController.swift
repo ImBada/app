@@ -54,6 +54,9 @@ final class WebBrowserMIDIController {
 
     func handlePress(_ action: MIDIAction) {
         guard isEnabled() else { return }
+        // A window restored at launch has no page yet: a mapped input loads it (the press itself
+        // finds no video to act on).
+        viewModel.startDeferredPageLoad()
         let tab = viewModel.selectedTab
         let hasVideo = tab.detectedMedia?.sourceMode == .video
 
@@ -106,6 +109,7 @@ final class WebBrowserMIDIController {
 
     func handleValue(_ action: MIDIAction, value: Double) {
         guard isEnabled() else { return }
+        viewModel.startDeferredPageLoad()
         let tab = viewModel.selectedTab
         switch action {
         case .playbackRate:
