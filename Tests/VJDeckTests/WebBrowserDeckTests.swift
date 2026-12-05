@@ -281,6 +281,36 @@ final class WebBrowserDeckTests: XCTestCase {
     }
 
     @MainActor
+    func testMoveTabReordersAndKeepsSelection() {
+        let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService.shared)
+        let a = vm.selectedTab
+        let b = vm.openNewTab(select: false)
+        let c = vm.openNewTab(select: false)
+        defer { vm.closeOtherTabs(keeping: a.id) }
+        vm.selectTab(b.id)
+
+        vm.moveTab(a.id, to: 2)
+        XCTAssertEqual(vm.tabs.map(\.id), [b.id, c.id, a.id])
+        XCTAssertEqual(vm.selectedTabID, b.id)
+
+        vm.moveTab(a.id, to: 0)
+        XCTAssertEqual(vm.tabs.map(\.id), [a.id, b.id, c.id])
+
+        // Out-of-range places clamp to the ends; unknown tabs change nothing.
+        vm.moveTab(a.id, to: 99)
+        XCTAssertEqual(vm.tabs.map(\.id), [b.id, c.id, a.id])
+        vm.moveTab(a.id, to: -5)
+        XCTAssertEqual(vm.tabs.map(\.id), [a.id, b.id, c.id])
+        vm.moveTab(UUID(), to: 0)
+        XCTAssertEqual(vm.tabs.map(\.id), [a.id, b.id, c.id])
+
+        // ⌘1–9 follow the new order.
+        vm.moveTab(c.id, to: 0)
+        vm.selectTab(at: 0)
+        XCTAssertEqual(vm.selectedTabID, c.id)
+    }
+
+    @MainActor
     func testConnectBrowserInputRespectsMediaLoadLock() {
         let deck = PlayerViewModel()
         defer { deck.cleanup() }

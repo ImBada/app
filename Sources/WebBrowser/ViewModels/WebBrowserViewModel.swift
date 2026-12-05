@@ -235,6 +235,17 @@ final class WebBrowserViewModel: ObservableObject {
         return copy
     }
 
+    /// Moves a tab to `index` in the tab order, as dragging it along the tab strip does.
+    func moveTab(_ id: UUID, to index: Int) {
+        guard let from = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let target = min(max(0, index), tabs.count - 1)
+        guard target != from else { return }
+        // One assignment, so subscribers never see the tab missing.
+        var reordered = tabs
+        reordered.insert(reordered.remove(at: from), at: target)
+        tabs = reordered
+    }
+
     /// Closes the specified tab. Returns `false` if it was the last tab (caller may close the window).
     @discardableResult
     func closeTab(_ id: UUID) -> Bool {
