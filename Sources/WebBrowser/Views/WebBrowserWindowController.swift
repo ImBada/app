@@ -31,6 +31,31 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
             guard let self, let window = self.window, event.window === window else { return false }
             return self.viewModel.selectedTab.isEditingText
         }
+        installMouseNavigationMonitor()
+    }
+
+    /// Mouse side buttons and back/forward swipe events (sent by some mice and their drivers) go
+    /// back/forward anywhere in the browser window, page included. They are consumed so the page
+    /// never sees them; a button navigates on release.
+    private func installMouseNavigationMonitor() {
+        NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .otherMouseUp, .swipe]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else { return event }
+            // `buttonNumber` is only valid for mouse events, and `deltaX` only matters for swipes.
+            let isButton = event.type != .swipe
+            switch WebBrowserShortcut.mouseNavigationAction(
+                type: event.type,
+                buttonNumber: isButton ? event.buttonNumber : 0,
+                deltaX: isButton ? 0 : event.deltaX
+            ) {
+            case .pass:
+                return event
+            case .consume:
+                return nil
+            case .navigate(let command):
+                self.viewModel.commands.send(command)
+                return nil
+            }
+        }
     }
 
     var isWindowVisible: Bool {

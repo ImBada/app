@@ -54,6 +54,49 @@ struct WebBrowserShortcut {
     /// ⇧ turns the bracket keys into braces on US-style layouts.
     private static let shiftedKeys: [Character: Character] = ["{": "[", "}": "]"]
 
+    /// Built-in, not remappable: a mouse's side buttons (3 = back, 4 = forward) navigate the selected
+    /// tab, as in other browsers.
+    static func command(forMouseButton buttonNumber: Int) -> WebBrowserCommand? {
+        switch buttonNumber {
+        case 3: .back
+        case 4: .forward
+        default: nil
+        }
+    }
+
+    /// Built-in, not remappable: a swipe event (a mouse's back/forward gesture, or a trackpad
+    /// swipe) navigates like Chrome does: positive deltaX (swipe left) goes back.
+    static func command(forSwipeDeltaX deltaX: CGFloat) -> WebBrowserCommand? {
+        if deltaX > 0.5 { return .back }
+        if deltaX < -0.5 { return .forward }
+        return nil
+    }
+
+    enum MouseNavigationAction: Equatable {
+        /// Not a navigation event: the page or control gets it as usual.
+        case pass
+        /// Consumed without navigating (a side button's press; it navigates on release).
+        case consume
+        /// Consumed, and the command runs.
+        case navigate(WebBrowserCommand)
+    }
+
+    /// What the browser window's mouse monitor does with a side-button or swipe event, so one click
+    /// or gesture moves exactly one history entry and the page never sees it.
+    static func mouseNavigationAction(
+        type: NSEvent.EventType,
+        buttonNumber: Int,
+        deltaX: CGFloat
+    ) -> MouseNavigationAction {
+        let command: WebBrowserCommand? = switch type {
+        case .swipe: command(forSwipeDeltaX: deltaX)
+        case .otherMouseDown, .otherMouseUp: command(forMouseButton: buttonNumber)
+        default: nil
+        }
+        guard let command else { return .pass }
+        return type == .otherMouseDown ? .consume : .navigate(command)
+    }
+
     static func command(for event: NSEvent) -> WebBrowserCommand? {
         guard event.type == .keyDown else { return nil }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])

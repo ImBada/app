@@ -84,4 +84,55 @@ final class WebBrowserCommandTests: XCTestCase {
             XCTAssertEqual(WebBrowserShortcut.command(for: event), shortcut.command, "\(shortcut.key) \(flags)")
         }
     }
+
+    func testMouseSideButtonsNavigateBackAndForward() {
+        XCTAssertEqual(WebBrowserShortcut.command(forMouseButton: 3), .back)
+        XCTAssertEqual(WebBrowserShortcut.command(forMouseButton: 4), .forward)
+        // Left, right and middle buttons keep their normal behavior.
+        for button in 0...2 {
+            XCTAssertNil(WebBrowserShortcut.command(forMouseButton: button))
+        }
+    }
+
+    func testSwipeGesturesNavigateBackAndForward() {
+        // Swipe left (positive deltaX) goes back, as in Chrome.
+        XCTAssertEqual(WebBrowserShortcut.command(forSwipeDeltaX: 1), .back)
+        XCTAssertEqual(WebBrowserShortcut.command(forSwipeDeltaX: -1), .forward)
+        XCTAssertNil(WebBrowserShortcut.command(forSwipeDeltaX: 0))
+    }
+
+    func testSideButtonClickNavigatesOnceOnReleaseAndHidesBothEventsFromThePage() {
+        // Press is swallowed without navigating; release navigates. One click = one history step.
+        XCTAssertEqual(
+            WebBrowserShortcut.mouseNavigationAction(type: .otherMouseDown, buttonNumber: 3, deltaX: 0),
+            .consume
+        )
+        XCTAssertEqual(
+            WebBrowserShortcut.mouseNavigationAction(type: .otherMouseUp, buttonNumber: 3, deltaX: 0),
+            .navigate(.back)
+        )
+        XCTAssertEqual(
+            WebBrowserShortcut.mouseNavigationAction(type: .otherMouseUp, buttonNumber: 4, deltaX: 0),
+            .navigate(.forward)
+        )
+        // The middle button still reaches the page (e.g. open link in new tab, autoscroll).
+        XCTAssertEqual(
+            WebBrowserShortcut.mouseNavigationAction(type: .otherMouseDown, buttonNumber: 2, deltaX: 0),
+            .pass
+        )
+        XCTAssertEqual(
+            WebBrowserShortcut.mouseNavigationAction(type: .otherMouseUp, buttonNumber: 2, deltaX: 0),
+            .pass
+        )
+    }
+
+    func testSwipeNavigatesOncePerEvent() {
+        XCTAssertEqual(WebBrowserShortcut.mouseNavigationAction(type: .swipe, buttonNumber: 0, deltaX: 1), .navigate(.back))
+        XCTAssertEqual(
+            WebBrowserShortcut.mouseNavigationAction(type: .swipe, buttonNumber: 0, deltaX: -1),
+            .navigate(.forward)
+        )
+        // A vertical swipe (deltaX 0) passes through.
+        XCTAssertEqual(WebBrowserShortcut.mouseNavigationAction(type: .swipe, buttonNumber: 0, deltaX: 0), .pass)
+    }
 }
