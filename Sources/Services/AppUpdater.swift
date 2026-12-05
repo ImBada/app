@@ -7,7 +7,7 @@ import Foundation
 @MainActor
 final class AppUpdater: ObservableObject {
     static let shared = AppUpdater()
-    /// Releases are published here and mirrored to `vjdeck/site`, which copies up to 1.8.0 still check.
+    /// Releases are published here. Copies up to 1.8.0 check `vjdeck/site`, whose last release (v1.9.0) moves them here.
     nonisolated static let repository = "vjdeck/app"
     /// Release asset name prefix and bundle name inside the zip (`VJDeck-<version>.zip` → `VJDeck.app`).
     nonisolated static let appName = "VJDeck"
