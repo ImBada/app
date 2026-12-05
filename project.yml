@@ -18,7 +18,7 @@ settings:
     HEADER_SEARCH_PATHS:
       - "$(PROJECT_DIR)/Frameworks/FFmpeg/include"
       - "$(PROJECT_DIR)/Sources/ThirdParty/signalsmith"
-      - "$(PROJECT_DIR)/Sources/Services/CEF"
+      - "$(PROJECT_DIR)/Sources/WebBrowser/CEF"
       - "$(PROJECT_DIR)/.cef"
       - "$(PROJECT_DIR)/.cef/include"
     LIBRARY_SEARCH_PATHS:
@@ -324,12 +324,12 @@ targets:
       - path: Sources/Services/FFmpegDecoder.swift
       - path: Sources/Services/WaveformExtractor.swift
       - path: Sources/Services/InMemoryAudioDecoder.swift
-      - path: Sources/Services/WebBrowserManifestParser.swift
-      - path: Sources/Services/WebBrowserWaveformService.swift
-      - path: Sources/Services/WebBrowserWaveformService+ObservedManifests.swift
-      - path: Sources/Services/WebBrowserWaveformService+SegmentFetch.swift
-      - path: Sources/Services/WebBrowserWaveformService+YTDLP.swift
-      - path: Sources/Services/WebBrowserWaveformModels.swift
+      - path: Sources/WebBrowser/Services/WebBrowserManifestParser.swift
+      - path: Sources/WebBrowser/Services/WebBrowserWaveformService.swift
+      - path: Sources/WebBrowser/Services/WebBrowserWaveformService+ObservedManifests.swift
+      - path: Sources/WebBrowser/Services/WebBrowserWaveformService+SegmentFetch.swift
+      - path: Sources/WebBrowser/Services/WebBrowserWaveformService+YTDLP.swift
+      - path: Sources/WebBrowser/Services/WebBrowserWaveformModels.swift
       - path: Sources/Utilities/AudioUtils.swift
       - path: Sources/Services/FFmpegInProcessPlayer.swift
       - path: Sources/Services/VideoPlayerService.swift
@@ -347,22 +347,22 @@ targets:
       - path: Sources/Utilities/MetalShaders.metal
       - path: Sources/ViewModels/MediaLoadPreflight.swift
       - path: Sources/Services/WebVideoDownloadService.swift
-      - path: Sources/Services/WebBrowserCaptureService.swift
-      - path: Sources/ViewModels/WebBrowserViewModel.swift
-      - path: Sources/ViewModels/WebBrowserViewModel+Bookmarks.swift
-      - path: Sources/ViewModels/WebBrowserTab.swift
-      - path: Sources/Models/WebBrowserDetectedMedia.swift
-      - path: Sources/ViewModels/WebBrowserDeckLink.swift
-      - path: Sources/ViewModels/WebBrowserURLResolver.swift
-      - path: Sources/ViewModels/WebBrowserVideoTrackerScript.swift
-      - path: Sources/ViewModels/WebBrowserVideoTracker.js
+      - path: Sources/WebBrowser/Services/WebBrowserCaptureService.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserViewModel.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserViewModel+Bookmarks.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserTab.swift
+      - path: Sources/WebBrowser/Models/WebBrowserDetectedMedia.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserDeckLink.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserURLResolver.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserVideoTrackerScript.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserVideoTracker.js
         buildPhase: resources
-      - path: Sources/ViewModels/WebBrowserCommand.swift
-      - path: Sources/Models/WebBrowserBookmark.swift
-      - path: Sources/Services/WebBrowserFaviconStore.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserCommand.swift
+      - path: Sources/WebBrowser/Models/WebBrowserBookmark.swift
+      - path: Sources/WebBrowser/Services/WebBrowserFaviconStore.swift
       - path: Sources/Utilities/FileDropURLLoader.swift
       - path: Sources/ViewModels/MIDIViewModel.swift
-      - path: Sources/ViewModels/WebBrowserMIDIController.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserMIDIController.swift
       - path: Sources/Services/AppUpdater.swift
     dependencies:
       - target: VJDeckUpdateSwap
