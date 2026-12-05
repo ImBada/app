@@ -1,4 +1,5 @@
 #import "VJDeckCEFInternal.h"
+#import "VJDeckCookieScope.h"
 #import <objc/runtime.h>
 
 using namespace vjdeck::cef;
@@ -280,6 +281,8 @@ void WakeMessagePumpHeartbeat() {
     if (g_cefInitialized.load()) return YES;
     if (g_cefShuttingDown.load() || g_cefInitFailed.load()) return NO;
 
+    // Waveform fetches decide cookie replay on the IO thread; parse the suffix list before then.
+    [VJDeckCookieScope preloadInBackground];
     InstallCefAppProtocolOnNSApp();
 
     if (!g_libraryLoader) {

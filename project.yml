@@ -160,8 +160,9 @@ targets:
             Source: https://github.com/Syphon/Syphon-Framework
 
           Public Suffix List        (MPL-2.0)      — PublicSuffixList-MPL-2.0.txt
-            Source: https://github.com/publicsuffix/list/blob/6337af6d6145cc2cc6fb0c4b85bd51c56ce552fd/public_suffix_list.dat
-            Shipped unmodified as Contents/Resources/public_suffix_list.dat
+            Source: https://github.com/chromium/chromium/blob/150.0.7871.287/net/base/registry_controlled_domains/effective_tld_names.dat
+            Chromium's copy, matching the bundled CEF; shipped unmodified as
+            Contents/Resources/effective_tld_names.dat
 
           Chromium Embedded Framework 150.25.31 / Chromium 150.0.7871.287
                                     (BSD-3-Clause) — CEF-BSD-3-Clause.txt
@@ -335,7 +336,8 @@ targets:
       - path: Sources/Services/InMemoryAudioDecoder.swift
       - path: Sources/WebBrowser/Services/WebBrowserManifestParser.swift
       - path: Sources/WebBrowser/CEF/VJDeckCookieScope.m
-      - path: Resources/PublicSuffix/public_suffix_list.dat
+      - path: Sources/WebBrowser/CEF/VJDeckMediaPageIdentity.m
+      - path: Resources/PublicSuffix/effective_tld_names.dat
         buildPhase: resources
       - path: Sources/WebBrowser/Services/WebBrowserWaveformService.swift
       - path: Sources/WebBrowser/Services/WebBrowserWaveformService+ObservedManifests.swift

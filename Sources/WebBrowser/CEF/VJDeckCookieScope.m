@@ -2,7 +2,8 @@
 
 #import <arpa/inet.h>
 
-/// Rules parsed from the bundled `public_suffix_list.dat`, IDNA-encoded like the hosts we look up.
+/// Rules parsed from the bundled `effective_tld_names.dat` (Chromium's copy of the Public Suffix
+/// List at the bundled CEF's version), IDNA-encoded like the hosts we look up.
 @interface VJDeckPublicSuffixRules : NSObject
 @property (nonatomic, readonly) NSSet<NSString *> *rules;      // "co.jp", "s3.amazonaws.com"
 @property (nonatomic, readonly) NSSet<NSString *> *wildcards;  // "*.ck" stored as "ck"
@@ -53,27 +54,30 @@
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSBundle *bundle = [NSBundle bundleForClass:VJDeckPublicSuffixRules.class];
-        NSURL *url = [bundle URLForResource:@"public_suffix_list" withExtension:@"dat"];
+        NSURL *url = [bundle URLForResource:@"effective_tld_names" withExtension:@"dat"];
         NSString *text = url ? [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil] : nil;
         if (text.length > 0) shared = [[VJDeckPublicSuffixRules alloc] initWithText:text];
     });
     return shared;
 }
 
-/// Number of trailing labels of `labels` that form the public suffix (PSL algorithm: an exception
-/// rule wins, otherwise the longest matching rule, otherwise the implicit "*" rule).
-- (NSUInteger)publicSuffixLabelCountForLabels:(NSArray<NSString *> *)labels {
+/// Number of trailing labels of `labels` that form the registry, matching Chromium's
+/// `registry_controlled_domains` with private registries included: an exception rule wins,
+/// otherwise the longest matching rule. Like Chromium, a wildcard rule's own domain is a registry
+/// too ("compute.amazonaws.com" for `*.compute.amazonaws.com`), and a host no rule covers (an
+/// unknown TLD such as ".local") has no registry: 0 is returned and the host is its own site.
+- (NSUInteger)registryLabelCountForLabels:(NSArray<NSString *> *)labels {
     const NSUInteger count = labels.count;
     for (NSUInteger start = 0; start < count; start++) {
         NSString *candidate = [[labels subarrayWithRange:NSMakeRange(start, count - start)] componentsJoinedByString:@"."];
         if ([_exceptions containsObject:candidate]) return count - start - 1;
-        if ([_rules containsObject:candidate]) return count - start;
+        if ([_rules containsObject:candidate] || [_wildcards containsObject:candidate]) return count - start;
         if (start + 1 < count) {
             NSString *parent = [[labels subarrayWithRange:NSMakeRange(start + 1, count - start - 1)] componentsJoinedByString:@"."];
             if ([_wildcards containsObject:parent]) return count - start;
         }
     }
-    return 1;
+    return 0;
 }
 
 @end
@@ -87,6 +91,12 @@ static BOOL VJDeckIsIPAddress(NSString *host) {
 }
 
 @implementation VJDeckCookieScope
+
++ (void)preloadInBackground {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        (void)[VJDeckPublicSuffixRules shared];
+    });
+}
 
 + (NSString *)siteForHost:(NSString *)host {
     NSString *encoded = [VJDeckPublicSuffixRules encodedDomain:host];
@@ -104,8 +114,9 @@ static BOOL VJDeckIsIPAddress(NSString *host) {
 
     VJDeckPublicSuffixRules *psl = [VJDeckPublicSuffixRules shared];
     if (!psl) return encoded; // No list: every host is its own site, so only exact hosts match.
-    const NSUInteger suffixCount = [psl publicSuffixLabelCountForLabels:labels];
-    if (suffixCount >= labels.count) return encoded; // The host itself is a public suffix.
+    const NSUInteger suffixCount = [psl registryLabelCountForLabels:labels];
+    // Unknown TLD, or the host itself is a registry: it has no registrable domain.
+    if (suffixCount == 0 || suffixCount >= labels.count) return encoded;
     NSRange registrable = NSMakeRange(labels.count - suffixCount - 1, suffixCount + 1);
     return [[[labels subarrayWithRange:registrable] componentsJoinedByString:@"."]
         stringByAppendingString:trailingDot];

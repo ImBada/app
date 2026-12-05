@@ -1,5 +1,6 @@
 #import "VJDeckCEFInMemoryFetch.h"
 #import "VJDeckCEFMirrorClient.h"
+#import "VJDeckMediaPageIdentity.h"
 
 using namespace vjdeck::cef;
 
@@ -321,7 +322,11 @@ public:
         if (!frame->IsMain()) return;
         std::string u = url.ToString();
         const std::string nonFragment = StripURLFragment(u);
-        if (!last_non_fragment_url_.empty() && nonFragment != last_non_fragment_url_) {
+        // Tracking-parameter cleanup (Niconico's replaceState after its player fetched the new
+        // video's manifests) keeps the generation, so a manifest response in flight survives it.
+        if (!last_non_fragment_url_.empty() && nonFragment != last_non_fragment_url_ &&
+            ![VJDeckMediaPageIdentity isSameMediaPage:[NSString stringWithUTF8String:last_non_fragment_url_.c_str()] ?: @""
+                                                newURL:[NSString stringWithUTF8String:nonFragment.c_str()] ?: @""]) {
             nav_generation_->fetch_add(1, std::memory_order_acq_rel);
         }
         last_non_fragment_url_ = nonFragment;

@@ -2,7 +2,8 @@ import XCTest
 
 /// Niconico's related-video links first push `/watch/<id>?rf=…&ra=…`, the player fetches the new
 /// HLS manifests, and only then `history.replaceState` strips the query. That cleanup must not
-/// count as another video, or the manifests are dropped and the waveform fails.
+/// count as another video, or the manifests are dropped and the waveform fails. Only tracking
+/// parameters qualify: dropping any other item can select another video.
 final class WebBrowserSPANavigationTests: XCTestCase {
 
     private func url(_ string: String) -> URL { URL(string: string)! }
@@ -13,8 +14,12 @@ final class WebBrowserSPANavigationTests: XCTestCase {
             url("https://www.nicovideo.jp/watch/sm47119286")
         ))
         XCTAssertTrue(WebBrowserViewModel.isSameMediaPage(
-            url("https://www.youtube.com/watch?v=abc&list=PL1&index=2"),
+            url("https://www.youtube.com/watch?v=abc&si=xyz&utm_source=share"),
             url("https://www.youtube.com/watch?v=abc")
+        ))
+        XCTAssertTrue(WebBrowserViewModel.isSameMediaPage(
+            url("https://www.bilibili.com/video/BV1xx?p=2&spm_id_from=333.1&vd_source=f"),
+            url("https://www.bilibili.com/video/BV1xx?p=2")
         ))
         XCTAssertTrue(WebBrowserViewModel.isSameMediaPage(
             url("https://example.com/v?id=1#t=10"),
@@ -37,6 +42,15 @@ final class WebBrowserSPANavigationTests: XCTestCase {
         XCTAssertFalse(WebBrowserViewModel.isSameMediaPage(
             url("https://www.bilibili.com/video/BV1xx"),
             url("https://www.bilibili.com/video/BV1xx?p=2")
+        ))
+        // Codex review: so can a removed one (part 2 back to the default part).
+        XCTAssertFalse(WebBrowserViewModel.isSameMediaPage(
+            url("https://www.bilibili.com/video/BV1xx?p=2"),
+            url("https://www.bilibili.com/video/BV1xx")
+        ))
+        XCTAssertFalse(WebBrowserViewModel.isSameMediaPage(
+            url("https://www.youtube.com/watch?v=abc&list=PL1&index=2"),
+            url("https://www.youtube.com/watch?v=abc")
         ))
         // Another host.
         XCTAssertFalse(WebBrowserViewModel.isSameMediaPage(

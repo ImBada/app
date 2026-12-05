@@ -42,6 +42,24 @@ final class WebBrowserCookieScopeTests: XCTestCase {
         XCTAssertFalse(replays("https://api.amazonaws.com/k", "https://tenant.s3.amazonaws.com/"))
         XCTAssertFalse(replays("https://bob.github.io/k", "https://alice.github.io/"))
         XCTAssertTrue(replays("https://cdn.alice.github.io/k", "https://alice.github.io/"))
+        // Chromium 150's list still has `adaptable.app` (newer upstream snapshots dropped it).
+        XCTAssertFalse(replays("https://b.adaptable.app/k", "https://a.adaptable.app/"))
+    }
+
+    /// Codex review: Chromium makes a wildcard rule's own domain a registry (`*.compute.amazonaws.com`).
+    func testWildcardRuleDomainIsItsOwnSite() {
+        XCTAssertFalse(replays("https://ec2.amazonaws.com/k", "https://compute.amazonaws.com/"))
+        XCTAssertFalse(replays("https://b.compute.amazonaws.com/k", "https://a.compute.amazonaws.com/"))
+        // "a.compute.amazonaws.com" is a registry itself, so its subdomains are separate sites…
+        XCTAssertFalse(replays("https://x.a.compute.amazonaws.com/k", "https://a.compute.amazonaws.com/"))
+        // …and one level deeper they share the site "x.a.compute.amazonaws.com".
+        XCTAssertTrue(replays("https://cdn.x.a.compute.amazonaws.com/k", "https://www.x.a.compute.amazonaws.com/"))
+    }
+
+    /// Chromium excludes unknown registries: a host under a TLD no rule covers is its own site.
+    func testUnknownTLDHostsAreTheirOwnSite() {
+        XCTAssertFalse(replays("https://b.box.local/k", "https://a.box.local/"))
+        XCTAssertTrue(replays("https://a.box.local:8443/k", "https://a.box.local/"))
     }
 
     /// Codex review: Chromium keeps a trailing dot as part of the host, so "x." and "x" differ.
@@ -65,6 +83,8 @@ final class WebBrowserCookieScopeTests: XCTestCase {
         // A public suffix or a single label is its own site.
         XCTAssertEqual(VJDeckCookieScope.site(forHost: "co.jp"), "co.jp")
         XCTAssertEqual(VJDeckCookieScope.site(forHost: "localhost"), "localhost")
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "a.b.internal"), "a.b.internal")
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "compute.amazonaws.com"), "compute.amazonaws.com")
         // Wildcard and exception rules (`*.ck`, `!www.ck`).
         XCTAssertEqual(VJDeckCookieScope.site(forHost: "a.b.foo.ck"), "b.foo.ck")
         XCTAssertEqual(VJDeckCookieScope.site(forHost: "a.www.ck"), "www.ck")

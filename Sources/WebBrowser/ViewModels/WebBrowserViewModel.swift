@@ -478,7 +478,7 @@ final class WebBrowserViewModel: ObservableObject {
               let url = URL(string: urlString) else { return }
         // SPA navigations (e.g. YouTube video → video) change the address without a
         // main-frame load start, so drop the previous video's CUE point here too. A page that only
-        // strips query parameters from its address (Niconico drops `?rf=…&ra=…` after its player
+        // strips tracking parameters from its address (Niconico drops `?rf=…&ra=…` after its player
         // already fetched the new video's manifests) is still the same video: keep its manifests.
         if let previous = tab.currentURL, !Self.isSameMediaPage(previous, url) {
             tab.resetCueState()
@@ -508,28 +508,10 @@ final class WebBrowserViewModel: ObservableObject {
         return stripped(lhs) == stripped(rhs)
     }
 
-    /// `true` when `rhs` is `lhs` at most without its fragment or with some query items removed
-    /// (same scheme, host and path, and every remaining query item was already there). Pages
-    /// clean tracking parameters this way via `history.replaceState`; a different video changes
-    /// the path or a query value instead.
+    /// Same video despite the address change; shared with CEF's navigation generation so a
+    /// manifest response in flight across the change is kept too (`VJDeckMediaPageIdentity`).
     nonisolated static func isSameMediaPage(_ lhs: URL, _ rhs: URL) -> Bool {
-        if isSameDocument(lhs, rhs) { return true }
-        guard let old = URLComponents(url: lhs, resolvingAgainstBaseURL: false),
-              let new = URLComponents(url: rhs, resolvingAgainstBaseURL: false),
-              old.scheme?.lowercased() == new.scheme?.lowercased(),
-              old.host?.lowercased() == new.host?.lowercased(),
-              old.port == new.port,
-              old.percentEncodedPath == new.percentEncodedPath else {
-            return false
-        }
-        var remainingOld = old.queryItems ?? []
-        let newItems = new.queryItems ?? []
-        guard newItems.count < remainingOld.count else { return false }
-        for item in newItems {
-            guard let index = remainingOld.firstIndex(of: item) else { return false }
-            remainingOld.remove(at: index)
-        }
-        return true
+        VJDeckMediaPageIdentity.isSameMediaPage(lhs.absoluteString, newURL: rhs.absoluteString)
     }
 
     func handleTitleChange(_ title: String, for tabID: UUID) {

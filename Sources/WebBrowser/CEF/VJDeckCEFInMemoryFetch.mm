@@ -1,5 +1,6 @@
 #import "VJDeckCEFInMemoryFetch.h"
 #import "VJDeckCookieScope.h"
+#include "include/cef_parser.h"
 
 using namespace vjdeck::cef;
 
@@ -34,6 +35,16 @@ static bool HasSameOrigin(NSString *lhs, NSString *rhs) {
     return [lhsScheme isEqualToString:rhsScheme] &&
            [lhsHost isEqualToString:rhsHost] &&
            lhsPort == rhsPort;
+}
+
+/// Chromium's canonical form of a URL (lowercased and IDNA-encoded host, IPv4 shorthand such as
+/// "192.168.1" expanded), so the site decision sees the hosts the network stack will use.
+static NSString *CanonicalURLSpec(NSString *url) {
+    if (url.length == 0) return @"";
+    CefURLParts parts;
+    if (!CefParseURL([url UTF8String], parts)) return @"";
+    std::string spec = CefString(&parts.spec).ToString();
+    return [NSString stringWithUTF8String:spec.c_str()] ?: @"";
 }
 
 static bool IsRedirectStatusCode(int statusCode) {
@@ -302,7 +313,8 @@ void VJDeckInMemoryFetchClient::BeginHopOnIO() {
         // Same site as the page (schemeful, per the Public Suffix List): the cookies Chromium would
         // send with the page's own request, e.g. `.nicovideo.jp` `domand_bid` for a Niconico HLS
         // key on `delivery.domand.nicovideo.jp`. Cross-site URLs get none and are never looked up.
-        if ([VJDeckCookieScope shouldReplayCookiesForTargetURL:current_url_ pageOriginURL:page_origin_url_]) {
+        if ([VJDeckCookieScope shouldReplayCookiesForTargetURL:CanonicalURLSpec(current_url_)
+                                                 pageOriginURL:CanonicalURLSpec(page_origin_url_)]) {
             // Read from the tab's own cookie jar (falls back to the global one).
             CefRefPtr<CefCookieManager> cookieManager =
                 request_context_ ? request_context_->GetCookieManager(nullptr) : nullptr;
