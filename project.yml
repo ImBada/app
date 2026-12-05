@@ -180,10 +180,14 @@ targets:
           - $(SRCROOT)/.web-tools/licenses/yt-dlp-Unlicense.txt
           - $(SRCROOT)/.web-tools/licenses/yt-dlp-Third-Party.txt
           - $(SRCROOT)/.web-tools/licenses/Deno-MIT.txt
+          - $(SRCROOT)/scripts/psl.lock
+          - $(SRCROOT)/Resources/PublicSuffix/effective_tld_names.dat
         script: |
           set -euo pipefail
           "$SRCROOT/scripts/fetch-web-tools.sh" --verify-only
           "$SRCROOT/scripts/fetch-cef.sh" --verify-only
+          # The bundled Public Suffix List must come from the installed CEF's Chromium version.
+          "$SRCROOT/scripts/update-psl.sh" --check
     postBuildScripts:
       - name: Embed Chromium Embedded Framework and CEF Helpers
         basedOnDependencyAnalysis: false

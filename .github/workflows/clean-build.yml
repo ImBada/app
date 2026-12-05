@@ -33,6 +33,8 @@ jobs:
         run: Tests/Scripts/build-ffmpeg-source-tests.sh
       - name: Release script tests
         run: python3 Tests/Scripts/release-tests.py
+      - name: Public Suffix List pin tests
+        run: Tests/Scripts/update-psl-tests.sh
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Debug tests

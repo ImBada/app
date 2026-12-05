@@ -42,8 +42,6 @@ final class WebBrowserCookieScopeTests: XCTestCase {
         XCTAssertFalse(replays("https://api.amazonaws.com/k", "https://tenant.s3.amazonaws.com/"))
         XCTAssertFalse(replays("https://bob.github.io/k", "https://alice.github.io/"))
         XCTAssertTrue(replays("https://cdn.alice.github.io/k", "https://alice.github.io/"))
-        // Chromium 150's list still has `adaptable.app` (newer upstream snapshots dropped it).
-        XCTAssertFalse(replays("https://b.adaptable.app/k", "https://a.adaptable.app/"))
     }
 
     /// Codex review: Chromium makes a wildcard rule's own domain a registry (`*.compute.amazonaws.com`).

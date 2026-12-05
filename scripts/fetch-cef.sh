@@ -34,7 +34,8 @@ is_installed() {
         && [ "$(cat "$MARKER_FILE")" = "${CEF_VERSION}_v${CEF_REVISION}" ] \
         && [ -d "$CEF_DIR/Release/Chromium Embedded Framework.framework" ] \
         && [ -f "$CEF_DIR/build/libcef_dll_wrapper/Release/libcef_dll_wrapper.a" ] \
-        && [ -f "$CEF_DIR/include/cef_app.h" ]
+        && [ -f "$CEF_DIR/include/cef_app.h" ] \
+        && [ -f "$CEF_DIR/include/cef_version.h" ]
 }
 
 if is_installed; then

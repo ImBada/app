@@ -217,6 +217,7 @@
 		A5AAEF7CC5DA6ADF8B39504F /* TimeFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55D9FC3F869001028671841D /* TimeFormatter.swift */; };
 		A5F373E6A8203A4B25BD2380 /* WaveformExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA99C7D0D84D627A4740682E /* WaveformExtractor.swift */; };
 		A91F5AFD6F1ED6617014AA63 /* Playlist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 670CC2C5D2584B13B491F233 /* Playlist.swift */; };
+		A9AE74115652249F3D9B5E42 /* update-psl-tests.sh in Resources */ = {isa = PBXBuildFile; fileRef = 97F59846D2B1EC63A13DC4AB /* update-psl-tests.sh */; };
 		AB6BDB2F007336154D7BD72B /* PlaylistSessionState.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD241832E8F63498D95CC450 /* PlaylistSessionState.swift */; };
 		AB8ACF7C39E59C725A33D11D /* MasterOutputWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE187A6985659A006FB29D6 /* MasterOutputWindowController.swift */; };
 		ABA270B7AF8C9F36E2F07BEB /* WebVideoDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA04D5A2A43639A12D613CAD /* WebVideoDownload.swift */; };
@@ -552,6 +553,7 @@
 		960E8144074A913EED23A671 /* PCMAudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMAudioEngine.swift; sourceTree = "<group>"; };
 		97045200E6EABFBBE124C0E8 /* WebVideoURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebVideoURLTests.swift; sourceTree = "<group>"; };
 		9797FEF7F52D8F422BA20C52 /* FileDropURLLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileDropURLLoaderTests.swift; sourceTree = "<group>"; };
+		97F59846D2B1EC63A13DC4AB /* update-psl-tests.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "update-psl-tests.sh"; sourceTree = "<group>"; };
 		97F823E81E84AE0DC68F7D74 /* SyphonOutputService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyphonOutputService.swift; sourceTree = "<group>"; };
 		9839FC59D7E0AC0331A85656 /* WebBrowserCookieScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserCookieScopeTests.swift; sourceTree = "<group>"; };
 		9A4FEB6C5A77CD90D853976B /* WebBrowserViewModel+Bookmarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WebBrowserViewModel+Bookmarks.swift"; sourceTree = "<group>"; };
@@ -1127,6 +1129,7 @@
 			children = (
 				F8CE048BDCEAD57E7B1E5C42 /* build-ffmpeg-source-tests.sh */,
 				A1AC21BE77C1A6FFF70A3337 /* release-tests.py */,
+				97F59846D2B1EC63A13DC4AB /* update-psl-tests.sh */,
 			);
 			path = Scripts;
 			sourceTree = "<group>";
@@ -1308,6 +1311,7 @@
 				799B5D16A5201B734046586A /* release-tests.py in Resources */,
 				F4DB3D89865297CF2403FEA1 /* thirty-minutes.mp4 in Resources */,
 				EB71CD7C55DA5F22D66B4328 /* thirty-one-minutes.mkv in Resources */,
+				A9AE74115652249F3D9B5E42 /* update-psl-tests.sh in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1390,6 +1394,8 @@
 				"$(SRCROOT)/.web-tools/licenses/yt-dlp-Unlicense.txt",
 				"$(SRCROOT)/.web-tools/licenses/yt-dlp-Third-Party.txt",
 				"$(SRCROOT)/.web-tools/licenses/Deno-MIT.txt",
+				"$(SRCROOT)/scripts/psl.lock",
+				"$(SRCROOT)/Resources/PublicSuffix/effective_tld_names.dat",
 			);
 			name = "Validate bundled web video tools";
 			outputFileListPaths = (
@@ -1398,7 +1404,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -euo pipefail\n\"$SRCROOT/scripts/fetch-web-tools.sh\" --verify-only\n\"$SRCROOT/scripts/fetch-cef.sh\" --verify-only\n";
+			shellScript = "set -euo pipefail\n\"$SRCROOT/scripts/fetch-web-tools.sh\" --verify-only\n\"$SRCROOT/scripts/fetch-cef.sh\" --verify-only\n# The bundled Public Suffix List must come from the installed CEF's Chromium version.\n\"$SRCROOT/scripts/update-psl.sh\" --check\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
