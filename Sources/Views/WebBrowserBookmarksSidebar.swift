@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - Palette
 
 private enum BookmarkPalette {
-    static let background = Color(red: 0.065, green: 0.065, blue: 0.085)
+    static let background = WebBrowserChromePalette.background
     static let card = Color.white.opacity(0.05)
     static let field = Color.white.opacity(0.07)
     static let stroke = Color.white.opacity(0.09)

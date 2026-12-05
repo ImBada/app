@@ -146,7 +146,7 @@ struct WebBrowserPlaybackBar: View {
         }
         // The same 8 pt inset as the browser's top area.
         .padding(8)
-        .background(Color(red: 0.068, green: 0.068, blue: 0.086))
+        .background(WebBrowserChromePalette.background)
     }
 
     private var transportCluster: some View {

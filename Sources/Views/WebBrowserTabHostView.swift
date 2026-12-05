@@ -29,7 +29,7 @@ struct WebBrowserTabHostView: NSViewRepresentable {
         let container = TabContainerView(frame: .zero)
         container.clipsToBounds = true
         container.wantsLayer = true
-        container.layer?.backgroundColor = NSColor(red: 0.075, green: 0.075, blue: 0.09, alpha: 1).cgColor
+        container.layer?.backgroundColor = WebBrowserChromePalette.backgroundNSColor.cgColor
         context.coordinator.syncTabs(
             in: container,
             tabs: tabs,
@@ -155,7 +155,7 @@ struct WebBrowserTabHostView: NSViewRepresentable {
             wrapper.clipsToBounds = true
             wrapper.autoresizingMask = [.width, .height]
             wrapper.wantsLayer = true
-            wrapper.layer?.backgroundColor = NSColor(red: 0.075, green: 0.075, blue: 0.09, alpha: 1).cgColor
+            wrapper.layer?.backgroundColor = WebBrowserChromePalette.backgroundNSColor.cgColor
             wrapper.addSubview(controller.containerView)
             pin(controller.containerView, to: wrapper)
 

@@ -58,7 +58,7 @@ struct WebBrowserView: View {
     private func browserLayout(titlebarHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
             browserChrome(titlebarHeight: titlebarHeight)
-            Divider().overlay(Color.white.opacity(0.10))
+            Divider().overlay(WebBrowserChromePalette.separator)
 
             HStack(spacing: 0) {
                 ZStack(alignment: .top) {
@@ -77,7 +77,7 @@ struct WebBrowserView: View {
                 .background(Color.black)
 
                 if viewModel.showBookmarksSidebar {
-                    Divider().overlay(Color.white.opacity(0.1))
+                    Divider().overlay(WebBrowserChromePalette.separator)
                     WebBrowserBookmarksSidebar(
                         store: bookmarkStore,
                         favicons: favicons,
@@ -93,7 +93,7 @@ struct WebBrowserView: View {
 
                 #if DEBUG
                 if viewModel.showMiniPreview {
-                    Divider().overlay(Color.white.opacity(0.1))
+                    Divider().overlay(WebBrowserChromePalette.separator)
                     miniPreviewSidebar
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -102,10 +102,10 @@ struct WebBrowserView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
 
-            Divider().overlay(Color.white.opacity(0.12))
+            Divider().overlay(WebBrowserChromePalette.separator)
             WebBrowserPlaybackBar(tab: viewModel.selectedTab, midi: midi)
         }
-        .background(Color(red: 0.075, green: 0.075, blue: 0.09))
+        .background(WebBrowserChromePalette.background)
     }
 
     // MARK: - Rows 1–3: Toolbar, Tab Strip and Routing Row
@@ -582,7 +582,7 @@ struct WebBrowserView: View {
         }
         .padding(10)
         .frame(width: 252)
-        .background(Color(red: 0.065, green: 0.065, blue: 0.085))
+        .background(WebBrowserChromePalette.background)
     }
 
     private func previewInfoRow(label: String, value: String) -> some View {

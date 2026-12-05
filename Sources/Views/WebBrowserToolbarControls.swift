@@ -3,19 +3,20 @@ import SwiftUI
 
 // MARK: - Palette
 
-/// Colors for the browser's top area (toolbar, tab strip and Deck routing row), which shares one
-/// background.
+/// Shared palette for the Web Browser chrome (top bar, playback bar and sidebars), matching
+/// the Deck window's dark background.
 enum WebBrowserChromePalette {
-    static let background = Color(red: 0.125, green: 0.125, blue: 0.145)
-    static let backgroundNSColor = NSColor(red: 0.125, green: 0.125, blue: 0.145, alpha: 1)
+    static let background = Color(red: 0.07, green: 0.07, blue: 0.09)
+    static let backgroundNSColor = NSColor(red: 0.07, green: 0.07, blue: 0.09, alpha: 1)
+    static let separator = Color.white.opacity(0.10)
     /// Address bar and selected tab.
     static let field = Color.white.opacity(0.10)
     static let fieldHover = Color.white.opacity(0.135)
-    static let fieldFocused = Color.black.opacity(0.22)
+    static let fieldFocused = Color.black.opacity(0.35)
     static let tabHover = Color.white.opacity(0.05)
     /// The routing row's Deck buttons, status and source switch: quieter than the address bar.
     static let control = Color.white.opacity(0.06)
-    static let controlHover = Color.white.opacity(0.11)
+    static let controlHover = Color.white.opacity(0.12)
 
     /// One corner radius for the address bar, tabs and button highlights.
     static let cornerRadius: CGFloat = 8
