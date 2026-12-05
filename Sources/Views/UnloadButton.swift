@@ -5,7 +5,7 @@ struct UnloadButton: View {
     @State private var isHovering = false
 
     private var isEnabled: Bool {
-        (playerViewModel.isVideoLoaded || playerViewModel.syphonInputActive)
+        (playerViewModel.isVideoLoaded || playerViewModel.syphonInputActive || playerViewModel.browserInputActive)
             && !playerViewModel.isMediaChangeBlocked
     }
 
@@ -13,6 +13,9 @@ struct UnloadButton: View {
         Button {
             if playerViewModel.syphonInputActive {
                 playerViewModel.disconnectSyphonInput()
+            }
+            if playerViewModel.browserInputActive {
+                playerViewModel.disconnectBrowserInput()
             }
             playerViewModel.unloadVideo()
         } label: {

@@ -18,6 +18,13 @@ jobs:
           test "$(xcodebuild -version | head -n 1)" = 'Xcode 16.3' || { echo '::error::Xcode 16.3 required'; exit 1; }
       - name: Install XcodeGen
         run: brew install xcodegen
+      # fetch-cef.sh pins the CEF version and SHA-256, so its hash keys the cache.
+      # A restored .cef/ passes fetch-cef.sh's install check and skips the ~100MB download.
+      - name: Cache CEF
+        uses: actions/cache@v4
+        with:
+          path: .cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-cef.sh') }}
       - name: Bootstrap dependencies
         run: |
           ./scripts/bootstrap.sh

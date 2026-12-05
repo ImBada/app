@@ -1410,12 +1410,16 @@ enum WebVideoToolLocator {
         guard let resourcesDirectory = bundle.resourceURL else {
             throw WebVideoDownloadError.toolMissing("FFmpeg")
         }
+        // yt-dlp's onedir build: the yt-dlp_macos launcher runs the Python runtime in _internal/
+        // beside it. It sits in Resources because codesign rejects the runtime's data files in Helpers.
+        let ytDLPDirectory = resourcesDirectory.appendingPathComponent("yt-dlp", isDirectory: true)
         let tools = WebVideoToolPaths(
-            ytDLP: helpersDirectory.appendingPathComponent("yt-dlp"),
+            ytDLP: ytDLPDirectory.appendingPathComponent("yt-dlp_macos"),
             deno: helpersDirectory.appendingPathComponent("deno"),
             ffmpeg: resourcesDirectory.appendingPathComponent("ffmpeg")
         )
         try validateExecutable(tools.ytDLP, named: "yt-dlp")
+        try validateDirectory(ytDLPDirectory.appendingPathComponent("_internal", isDirectory: true), named: "yt-dlp")
         try validateExecutable(tools.deno, named: "Deno")
         try validateExecutable(tools.ffmpeg, named: "FFmpeg")
         return tools
@@ -1424,6 +1428,14 @@ enum WebVideoToolLocator {
     private static func validateExecutable(_ url: URL, named name: String) throws {
         guard FileManager.default.fileExists(atPath: url.path),
               FileManager.default.isExecutableFile(atPath: url.path) else {
+            throw WebVideoDownloadError.toolMissing(name)
+        }
+    }
+
+    private static func validateDirectory(_ url: URL, named name: String) throws {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
             throw WebVideoDownloadError.toolMissing(name)
         }
     }

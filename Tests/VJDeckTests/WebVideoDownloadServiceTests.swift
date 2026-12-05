@@ -202,6 +202,49 @@ final class WebVideoDownloadServiceTests: XCTestCase {
             // Expected.
         }
     }
+
+    func testBundledToolsResolveOnedirYTDLPInResources() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vjdeck-tool-locator-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let contents = root.appendingPathComponent("Fixture.app/Contents", isDirectory: true)
+        let runtime = contents.appendingPathComponent("Resources/yt-dlp/_internal", isDirectory: true)
+        let ytDLP = contents.appendingPathComponent("Resources/yt-dlp/yt-dlp_macos")
+        let deno = contents.appendingPathComponent("Helpers/deno")
+        let ffmpeg = contents.appendingPathComponent("Resources/ffmpeg")
+        try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: deno.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let infoPlist: [String: Any] = [
+            "CFBundleIdentifier": "com.bada.VJDeckTests.locator-fixture",
+            "CFBundlePackageType": "APPL"
+        ]
+        try PropertyListSerialization.data(fromPropertyList: infoPlist, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+        for tool in [ytDLP, deno, ffmpeg] {
+            try Data("#!/bin/sh\n".utf8).write(to: tool)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: Int16(0o755))],
+                ofItemAtPath: tool.path
+            )
+        }
+        let bundle = try XCTUnwrap(Bundle(url: root.appendingPathComponent("Fixture.app", isDirectory: true)))
+
+        let tools = try WebVideoToolLocator.bundledTools(in: bundle)
+
+        func canonicalPath(_ url: URL) -> String { url.resolvingSymlinksInPath().path }
+        XCTAssertEqual(canonicalPath(tools.ytDLP), canonicalPath(ytDLP))
+        XCTAssertEqual(canonicalPath(tools.deno), canonicalPath(deno))
+        XCTAssertEqual(canonicalPath(tools.ffmpeg), canonicalPath(ffmpeg))
+
+        // The launcher cannot start without its _internal/ Python runtime.
+        try FileManager.default.removeItem(at: runtime)
+        XCTAssertThrowsError(try WebVideoToolLocator.bundledTools(in: bundle)) { error in
+            XCTAssertEqual(error as? WebVideoDownloadError, .toolMissing("yt-dlp"))
+        }
+    }
 }
 
 private final class ServiceFixture {

@@ -46,8 +46,9 @@ verify_notice() {
 }
 
 verify_notice Notices/FFmpeg-LGPL-2.1.txt 246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30
-verify_notice Notices/dav1d-BSD-2-Clause.txt b327887de263238deaa80c34cdd2ff3e0ba1d35db585ce14a37ce3e74ee389e9
+verify_notice Notices/dav1d-BSD-2-Clause.txt dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5
 verify_notice Notices/Syphon-BSD.txt 2d488394b367687709bc453601f423271d82d4b4d00354ade6b1d9e489aefaee
 
 "$SCRIPT_DIR/fetch-web-tools.sh" "$@"
+"$SCRIPT_DIR/fetch-cef.sh" "$@"
 echo "=== VJDeck bootstrap verified; run xcodegen generate ==="

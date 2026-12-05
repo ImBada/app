@@ -162,6 +162,17 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    // MARK: - Web Browser
+
+    /// The page a new Web Browser tab opens.
+    @Published var webBrowserHomePage: String = {
+        WebBrowserURLResolver.homeURL.absoluteString
+    }() {
+        didSet {
+            UserDefaults.standard.set(webBrowserHomePage, forKey: WebBrowserURLResolver.homePageDefaultsKey)
+        }
+    }
+
     // MARK: - Master Output
 
     /// Master output height: 1080, 720, or 480

@@ -48,4 +48,36 @@ final class MasterOutputViewModelLifecycleTests: XCTestCase {
         output.deactivate()
         XCTAssertNil(output.renderSnapshot().playerB)
     }
+
+    /// A pre-release build saved its removed `Browser` source as -1; it must fall back to the
+    /// default decks instead of waiting forever for a deck that cannot exist.
+    @MainActor
+    func testSavedRemovedBrowserSourceFallsBackToDefaultDecks() {
+        let defaults = UserDefaults.standard
+        let savedA = defaults.object(forKey: "masterOutputDeckA")
+        let savedB = defaults.object(forKey: "masterOutputDeckB")
+        let previousDecks = PlaylistViewModel.shared.activeDecks
+        defer {
+            PlaylistViewModel.shared.activeDecks = previousDecks
+            for (key, value) in [("masterOutputDeckA", savedA), ("masterOutputDeckB", savedB)] {
+                if let value { defaults.set(value, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+        }
+
+        defaults.set(-1, forKey: "masterOutputDeckA")
+        defaults.set(-1, forKey: "masterOutputDeckB")
+        PlaylistViewModel.shared.activeDecks = [:]
+        let deck1 = PlayerViewModel()
+        let deck2 = PlayerViewModel()
+        defer {
+            deck1.cleanup()
+            deck2.cleanup()
+        }
+        let output = MasterOutputViewModel()
+        PlaylistViewModel.shared.activeDecks = [1: deck1, 2: deck2]
+        XCTAssertEqual(output.deckA, 1)
+        XCTAssertEqual(output.deckB, 2)
+        output.deactivate()
+    }
 }

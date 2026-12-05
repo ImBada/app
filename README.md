@@ -2,7 +2,7 @@
 
 **macOS용 라이브 비디오 퍼포먼스 덱**
 
-영상·이미지·PDF 또는 Syphon 입력을 덱에 올리고, 여러 덱의 화면을 Master Output에서 섞어 출력할 수 있습니다. 음악에 맞춰 직접 재생 속도를 조절하거나, 영상에 포함된 오디오와 마이크로 듣는 같은 음악의 재생 위치를 자동 동기화할 수도 있습니다.
+영상·이미지·PDF, Syphon 입력, 웹에서 재생 중인 영상을 덱에 올리고, 여러 덱의 화면을 Master Output에서 섞어 출력할 수 있습니다. 음악에 맞춰 직접 재생 속도를 조절하거나, 영상에 포함된 오디오와 마이크로 듣는 같은 음악의 재생 위치를 자동 동기화할 수도 있습니다.
 
 ![VJDeck 덱 화면](image/main.png)
 
@@ -17,12 +17,42 @@
 
 ### 웹 영상과 Syphon 입력
 
-- 덱의 **지구본 버튼** 또는 `⌘L`을 눌러 yt-dlp가 추출할 수 있는 HTTPS 단일 영상 URL(YouTube 개별 영상 등)을 입력하고 **Load**를 누르세요. 다운로드 진행·취소·재시도를 덱에서 확인할 수 있습니다. 다운로드한 영상은 덱 사이에 재사용되는 캐시에 저장됩니다. 기본 캐시 한도는 5 GB이고 설정의 **Cache → Web Video Cache**에서 바꿀 수 있습니다. 재생목록·채널·라이브 영상과 로그인이 필요한 영상은 지원하지 않으며, 사이트나 영상 형식에 따라 다운로드가 실패할 수 있습니다.
+- 덱의 **폴더 버튼 → Open URL…**을 눌러 yt-dlp가 추출할 수 있는 HTTPS 단일 영상 URL(YouTube 개별 영상 등)을 입력하고 **Load**를 누르세요. 다운로드 진행·취소·재시도를 덱에서 확인할 수 있고, 진행률은 패널을 닫아도 폴더 버튼 아래에 표시됩니다. 다운로드한 영상은 덱 사이에 재사용되는 캐시에 저장됩니다. 기본 캐시 한도는 5 GB이고 설정의 **Cache → Web Video Cache**에서 바꿀 수 있습니다. 재생목록·채널·라이브 영상과 로그인이 필요한 영상은 지원하지 않으며, 사이트나 영상 형식에 따라 다운로드가 실패할 수 있습니다.
+- 영상을 내려받지 않고 웹 페이지에서 바로 덱에 올리려면 [Web Browser](#web-browser)를 사용하세요.
 - 덱의 **폴더 버튼 → Syphon**에서 실행 중인 서버를 선택하면 그 화면이 덱의 입력이 됩니다. 같은 메뉴에서 연결을 해제할 수 있습니다. 덱별 Syphon 출력과 Master Output의 `Master` 서버는 다른 앱으로 화면을 보낼 때 사용합니다.
 
 ### 이미지와 PDF
 
 정지 이미지와 PDF 페이지는 덱에서 회전·반전·확대할 수 있습니다. PDF는 페이지를 한 장씩 표시하며 재생 컨트롤 자리의 이전/다음 버튼으로 넘깁니다. 비디오의 파형·싱크·핫큐는 정지 이미지와 PDF에 적용되지 않습니다. 애니메이션 이미지 파일은 첫 프레임을 정지 이미지로 표시합니다.
+
+## Web Browser
+
+`⌘B`나 덱의 **지구본 버튼**으로 Chromium 기반 **Web Browser** 창을 엽니다. 탭에서 재생 중인 영상을 내려받지 않고 바로 덱에 올릴 수 있습니다. 지구본 버튼은 해당 덱에 연결된 탭이 있으면 그 탭을, 없으면 새 탭을 보여 주며 덱 입력은 바꾸지 않습니다.
+
+1. 브라우저에서 영상 페이지를 열고 재생합니다.
+2. 툴바의 **Deck** 옆 번호 버튼을 누르면 보고 있는 탭이 그 덱에 연결됩니다. 번호 버튼은 열려 있는 덱만큼 나타나며, 이 탭에 연결된 덱은 하늘색, 다른 탭에 연결된 덱은 주황색으로 표시됩니다. 덱마다 다른 탭을 연결할 수 있고, 브라우저에서 다른 탭으로 옮겨도 연결은 유지됩니다.
+3. 연결을 끊으려면 번호 버튼을 다시 누르거나 덱의 **폴더 버튼 → Disconnect Web Browser**를 선택하세요.
+
+덱에는 탭의 `<video>`가 원본 해상도 그대로 들어옵니다. 화면 캡처가 아니라 Chromium이 그린 GPU 텍스처를 IOSurface로 복사 없이 넘겨받습니다. WebGL이나 2D `<canvas>` 비주얼라이저는 툴바에서 **Canvas** 모드로 바꾼 뒤 연결하세요. 한 페이지에 영상이 여러 개면 툴바의 `1/3` 같은 표시에서 보낼 영상을 고릅니다. Master Output에서는 브라우저를 직접 고를 수 없으므로 탭을 덱에 연결한 뒤 그 덱을 A/B로 선택하세요.
+
+- 연결된 탭의 영상은 덱의 재생·CUE·루프·탐색·RATE·넛지·조그·음량·핫큐·마커·재생 범위로 조작할 수 있습니다. 사이트에서 오디오를 받아 올 수 있으면 덱에 파형도 표시됩니다.
+- 브라우저 아래 재생 바에서도 재생, CUE, 0.25–2.00배 속도, 음량을 조절합니다. CUE 위치는 탐색 바를 우클릭해 지정하며, 설정의 **Mapping → Browser**에서 MIDI·OSC·키보드에 매핑할 수 있습니다.
+- `⌘D`로 현재 페이지를 북마크하고 `⌥⌘B`로 북마크 사이드바를 엽니다. YouTube, Twitch, Vimeo, Shadertoy, Bilibili, 니코니코동화가 기본으로 들어 있습니다.
+- 브라우저 창을 연 채 종료하면 다음 실행 때 탭을 복원합니다. 복원한 페이지는 창을 처음 사용할 때 불러오며, 창을 닫고 종료하면 탭은 저장하지 않습니다.
+- 설정의 **Browser**에서 새 탭 홈 페이지를 바꾸거나 쿠키와 캐시를 지울 수 있습니다.
+- 다른 도메인에서 CORS 헤더 없이 제공하는 영상은 프레임을 가져올 수 없어 툴바에 `CORS`가 표시됩니다.
+- Chromium은 페이지를 처음 불러올 때 시작됩니다. 한 번 시작되면 창을 닫아도 앱을 종료할 때까지 Helper 프로세스가 남으며 메모리를 약 340 MB 차지합니다. 브라우저를 열지 않은 세션에서는 시작되지 않습니다.
+
+| 브라우저 단축키 | 동작 |
+|---|---|
+| `⌘T` / `⌘W` | 새 탭 / 탭 닫기 |
+| `⌘L` | 주소창 |
+| `⌘R` | 새로고침 |
+| `⌘[` / `⌘]` | 뒤로 / 앞으로 (마우스 측면 버튼·스와이프도 가능) |
+| `⇧⌘[` / `⇧⌘]` | 이전 / 다음 탭 |
+| `⌘1`–`⌘8` / `⌘9` | 해당 탭 / 마지막 탭 |
+| `⌘D` | 북마크 저장 |
+| `⌥⌘B` | 북마크 사이드바 |
 
 ## 플레이리스트 / 히스토리
 
@@ -78,10 +108,11 @@ OSC를 사용하려면 설정의 **Mapping → OSC Input**에서 **Receive OSC**
 | 기본 단축키 | 동작 |
 |---|---|
 | `⌘O` | 로컬 파일 열기 |
-| `⌘L` | 웹 영상 입력 열기 |
+| `⌘L` | 루프 켜기/끄기 |
 | `⌘N` | 새 덱 |
 | `⌘P` | Playlist 열기 |
 | `⌘M` | Master Output 열기 |
+| `⌘B` | Web Browser 열기 |
 | `⌘,` | 설정 열기 |
 
 설정은 덱 사이에 공유됩니다. Syphon 기본 이름은 `VJDeck`, 재생 프레임 캐시는 **500 MB**, 오디오 피크 노멀라이즈와 Master Tempo는 기본적으로 켜져 있습니다. Master Output 기본값은 **1080p / 60 fps**이며 720p·480p와 30·24 fps도 선택할 수 있습니다.
@@ -106,7 +137,7 @@ xcodebuild -project VJDeck.xcodeproj -scheme VJDeck -configuration Debug \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-`bootstrap.sh`는 저장소에 포함된 FFmpeg·Syphon 파일과 라이선스 고지문을 확인하고, 고정 버전의 yt-dlp·Deno 및 고지문을 `.web-tools/`에 내려받아 검증합니다. 준비 상태만 다시 확인하려면 `./scripts/bootstrap.sh --verify-only`를 실행하세요. `xcodegen generate`는 bootstrap 다음에 실행해야 합니다. 일반 빌드에 Homebrew FFmpeg나 `.ffmpeg-build/`는 필요하지 않습니다.
+`bootstrap.sh`는 저장소에 포함된 FFmpeg·Syphon 파일과 라이선스 고지문을 확인하고, 고정 버전의 yt-dlp·Deno 및 고지문을 `.web-tools/`에 내려받아 검증합니다. Web Browser용 CEF도 이때 `.cef/`에 내려받아 검증하며 용량은 약 400 MB입니다. 준비 상태만 다시 확인하려면 `./scripts/bootstrap.sh --verify-only`를 실행하세요. `xcodegen generate`는 bootstrap 다음에 실행해야 합니다. 일반 빌드에 Homebrew FFmpeg나 `.ffmpeg-build/`는 필요하지 않습니다.
 
 테스트와 기여 절차는 [TESTING.md](TESTING.md)와 [CONTRIBUTING.md](CONTRIBUTING.md), URL 호출 방식은 [URL_SCHEME.md](URL_SCHEME.md), FFmpeg 재빌드는 [docs/ffmpeg-rebuild.md](docs/ffmpeg-rebuild.md)를 참고하세요.
 
@@ -114,10 +145,10 @@ xcodebuild -project VJDeck.xcodeproj -scheme VJDeck -configuration Debug \
 
 ## 구현 개요
 
-UI는 SwiftUI, 비디오 재생은 인프로세스 FFmpeg와 가능한 경우 VideoToolbox 가속을 사용합니다. 정지 이미지와 PDF 페이지는 ImageIO/Core Graphics로 준비해 Metal 경로로 표시합니다. 덱과 Master Output의 화면 갱신은 `CADisplayLink`로 구동됩니다.
+UI는 SwiftUI, 비디오 재생은 인프로세스 FFmpeg와 가능한 경우 VideoToolbox 가속을 사용합니다. Web Browser는 Chromium 기반 CEF로 페이지를 렌더링하고, 탭의 영상 프레임은 IOSurface를 통해 복사 없이 덱으로 넘깁니다. 정지 이미지와 PDF 페이지는 ImageIO/Core Graphics로 준비해 Metal 경로로 표시합니다. 덱과 Master Output의 화면 갱신은 `CADisplayLink`로 구동됩니다.
 
 오디오는 `PCMAudioEngine`의 `AVAudioSourceNode`에서 PCM을 재생하고, Master Tempo에는 Signalsmith Stretch를 사용합니다. 오디오 위치 매칭은 ShazamKit custom catalog가 맡고, 덱별 영상과 A/B 믹스는 Metal 및 Syphon으로 출력합니다.
 
 ## 라이선스
 
-[LGPL-2.1](LICENSE). 함께 제공되는 라이브러리와 도구의 고지문은 [Notices/README.md](Notices/README.md)에 정리되어 있습니다.
+[LGPL-2.1](LICENSE). 함께 제공되는 라이브러리와 도구의 고지문은 [Notices/README.md](Notices/README.md)에 정리되어 있습니다. CEF(BSD-3-Clause)와 Chromium 고지문은 빌드할 때 `.cef/`에서 앱의 Licenses 폴더와 Credits에 포함됩니다.

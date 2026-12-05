@@ -6,6 +6,25 @@ final class DeckWindowGeometryTests: XCTestCase {
     private let minimumHeight: CGFloat = 132
     private let baseline = NSRect(x: 80, y: 320, width: 578, height: 200)
 
+    func testDeckWindowCandidateSkipsBorderlessHelpersPanelsAndExcludedTitles() {
+        let excluded: Set<String> = ["Web Browser"]
+        let rect = NSRect(x: 0, y: 0, width: 200, height: 100)
+
+        let deck = NSWindow(contentRect: rect, styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        XCTAssertTrue(DeckWindowGeometry.isDeckWindowCandidate(deck, excludingTitles: excluded))
+
+        // AppKit's NSAlert glass helper is borderless; styling it as a deck traps.
+        let borderless = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: true)
+        XCTAssertFalse(DeckWindowGeometry.isDeckWindowCandidate(borderless, excludingTitles: excluded))
+
+        let panel = NSPanel(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: true)
+        XCTAssertFalse(DeckWindowGeometry.isDeckWindowCandidate(panel, excludingTitles: excluded))
+
+        let browser = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: true)
+        browser.title = "Web Browser"
+        XCTAssertFalse(DeckWindowGeometry.isDeckWindowCandidate(browser, excludingTitles: excluded))
+    }
+
     func testRepeatedExpandSaveRestoreKeepsOriginalFrame() {
         var restoredFrame = baseline
         for cycle in 1...5 {

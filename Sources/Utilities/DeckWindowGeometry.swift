@@ -15,6 +15,17 @@ enum DeckWindowGeometry {
         valueOptions: .strongMemory
     )
 
+    /// Negative filter: could this window be a deck? Used for initial tagging before an identifier is set.
+    /// Requires a titled window: AppKit's private borderless helpers (e.g. the glass window behind an
+    /// NSAlert such as the "reopen windows?" crash-recovery prompt) trap when given
+    /// `.fullSizeContentView`, and must never be ordered out by the late-window safety net either.
+    static func isDeckWindowCandidate(_ window: NSWindow, excludingTitles excludedTitles: Set<String>) -> Bool {
+        window.styleMask.contains(.titled)
+            && !(window is NSPanel)
+            && !window.className.contains("NSStatusBar")
+            && !excludedTitles.contains(window.title)
+    }
+
     static func register(_ expansion: HotCueExpansion, for window: NSWindow) {
         expansions.setObject(expansion, forKey: window)
     }

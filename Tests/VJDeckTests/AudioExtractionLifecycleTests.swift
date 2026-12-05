@@ -20,7 +20,7 @@ enum BundledFFmpegForTests {
         let version = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
-        XCTAssertTrue(version?.hasPrefix("ffmpeg version 9.0.2 ") == true)
+        XCTAssertTrue(version?.hasPrefix("ffmpeg version 9.0.3 ") == true)
         return path
     }
 }

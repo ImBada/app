@@ -24,12 +24,12 @@ fi
 
 "$BUILDER" --prepare-sources
 
-FFMPEG_ARCHIVE="$FFMPEG_BUILD_DIR/ffmpeg-9.0.2.tar.xz"
-DAV1D_ARCHIVE="$FFMPEG_BUILD_DIR/dav1d-1.5.1.tar.xz"
+FFMPEG_ARCHIVE="$FFMPEG_BUILD_DIR/ffmpeg-9.0.3.tar.xz"
+DAV1D_ARCHIVE="$FFMPEG_BUILD_DIR/dav1d-1.5.5.tar.xz"
 test -f "$FFMPEG_ARCHIVE"
 test -f "$DAV1D_ARCHIVE"
-test -f "$FFMPEG_BUILD_DIR/ffmpeg-9.0.2/configure"
-test -f "$FFMPEG_BUILD_DIR/dav1d-1.5.1/meson.build"
+test -f "$FFMPEG_BUILD_DIR/ffmpeg-9.0.3/configure"
+test -f "$FFMPEG_BUILD_DIR/dav1d-1.5.5/meson.build"
 
 mv "$FFMPEG_ARCHIVE" "$TEST_DIR/ffmpeg-good.tar.xz"
 printf 'corrupt archive\n' > "$FFMPEG_ARCHIVE"

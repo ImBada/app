@@ -5,8 +5,8 @@ FFmpeg source build under `.ffmpeg-build/`.
 
 | File | Upstream version and source | SHA-256 |
 | --- | --- | --- |
-| `FFmpeg-LGPL-2.1.txt` | `COPYING.LGPLv2.1` from [FFmpeg 9.0.2](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz) | `246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30` |
-| `dav1d-BSD-2-Clause.txt` | `COPYING` from [dav1d 1.5.1](https://code.videolan.org/videolan/dav1d/-/raw/1.5.1/COPYING) | `b327887de263238deaa80c34cdd2ff3e0ba1d35db585ce14a37ce3e74ee389e9` |
+| `FFmpeg-LGPL-2.1.txt` | `COPYING.LGPLv2.1` from [FFmpeg 9.0.3](https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz) | `246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30` |
+| `dav1d-BSD-2-Clause.txt` | `COPYING` from [dav1d 1.5.5](https://code.videolan.org/videolan/dav1d/-/raw/1.5.5/COPYING) | `dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5` |
 | `Syphon-BSD.txt` | License headers from the checked-in `Frameworks/Syphon.framework/Headers/SyphonServer.h` and `SyphonMetalServer.h` (blank-line whitespace removed) | `2d488394b367687709bc453601f423271d82d4b4d00354ade6b1d9e489aefaee` |
 
 The FFmpeg and dav1d hashes were measured from downloaded upstream files and

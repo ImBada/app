@@ -27,6 +27,8 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
     case volume = "Volume"
     case playbackRate = "Rate Fader"
     case playbackRateReset = "Rate Reset"
+    case seekBackward = "Back 5s"
+    case seekForward = "Forward 5s"
     case playlistNext = "Next"
     case playlistPrev = "Prev"
     case playlistLoadDeck1 = "→ Deck 1"
@@ -93,6 +95,7 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
         case transport = "Transport"
         case playlist = "Playlist"
         case master = "Master"
+        case browser = "Browser"
 
         var actions: [MIDIAction] {
             switch self {
@@ -104,6 +107,13 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
                 ] + MIDIAction.hotCueActions + [.hotCueShift]
             case .playlist: return [.playlistPrev, .playlistNext, .playlistLoadDeck1, .playlistLoadDeck2, .playlistLoadDeck3, .playlistLoadDeck4]
             case .master: return [.masterCrossfade, .masterCrossfadeA, .masterCrossfadeB, .masterOpacity, .masterToggle]
+            // The Web Browser playback bar, left to right.
+            case .browser:
+                return [
+                    .playPause, .cue, .loopToggle, .seekBackward, .seekForward,
+                    .nudgeSlow, .playbackRateReset, .nudgeFast, .playbackRate,
+                    .muteToggle, .volume,
+                ]
             }
         }
     }
@@ -547,17 +557,22 @@ struct MIDIMap: Codable, Identifiable {
 
 /// Persistent store for input mappings, keyed by deck number (0 = playlist).
 final class MIDIMappingStore: ObservableObject {
-    /// Per-deck stores (deck 0=playlist, 1-4=decks)
+    static let masterDeck = 5
+    static let browserDeck = 6
+
+    /// Per-deck stores (deck 0=playlist, 1-4=decks, 5=master output, 6=web browser)
     static let shared: [Int: MIDIMappingStore] = {
         var stores: [Int: MIDIMappingStore] = [:]
         stores[0] = MIDIMappingStore(deck: 0) // Playlist
         for i in 1...4 { stores[i] = MIDIMappingStore(deck: i) }
-        stores[5] = MIDIMappingStore(deck: 5) // Master output
+        stores[masterDeck] = MIDIMappingStore(deck: masterDeck)
+        stores[browserDeck] = MIDIMappingStore(deck: browserDeck)
         deduplicateMappings(in: stores)
         return stores
     }()
 
-    static var master: MIDIMappingStore { shared[5]! }
+    static var master: MIDIMappingStore { shared[masterDeck]! }
+    static var browser: MIDIMappingStore { shared[browserDeck]! }
 
     static func forDeck(_ deck: Int) -> MIDIMappingStore {
         guard let store = shared[deck] ?? shared[1] else {

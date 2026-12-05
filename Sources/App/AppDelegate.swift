@@ -55,10 +55,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             restoreDecks()
             PlaylistWindowController.shared.restoreIfNeeded()
             MasterOutputWindowController.shared.restoreIfNeeded()
+            WebBrowserWindowController.shared.restoreIfNeeded()
         }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        #if !VJDECK_TESTING
+        // Cmd+Q typed into a focused web page reaches the menu from inside a CEF task (Chromium
+        // forwards unhandled key events while CefDoMessageLoopWork() runs). Shutting CEF down there
+        // would tear it down under its own stack, so ask again once that work has returned.
+        if VJDeckCEFRuntime.isRunningMessageLoopWork() {
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            return .terminateCancel
+        }
+        #endif
         let updater = AppUpdater.shared
         let restarting = updater.isRestartingToUpdate
         let alert = NSAlert()
@@ -86,12 +96,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         saveDecks()
         PlaylistWindowController.shared.saveState()
         MasterOutputWindowController.shared.saveState()
+        WebBrowserWindowController.shared.saveState()
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
         PlaylistStore.flushPendingWrites()
         FFmpegDecoder.cleanupTempFiles()
         OSCService.shared.stop()
+        #if !VJDECK_TESTING
+        WebBrowserWindowController.shared.closeForTermination()
+        VJDeckCEFRuntime.shutdown()
+        #endif
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -215,12 +230,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Helpers
 
-    /// Negative filter: could this window be a deck? Used for initial tagging before identifier is set.
+    private static let nonDeckWindowTitles: Set<String> = [
+        MasterOutputWindowController.windowTitle,
+        PlaylistWindowController.windowTitle,
+        SettingsWindowController.windowTitle,
+        WebBrowserWindowController.windowTitle,
+    ]
+
+    /// Window notifications and the launch-time passes that call this all run on the main thread.
     private func isDeckWindowCandidate(_ window: NSWindow) -> Bool {
-        !(window is NSPanel) && !window.className.contains("NSStatusBar")
-            && window.title != MasterOutputWindowController.windowTitle
-            && window.title != PlaylistWindowController.windowTitle
-            && window.title != SettingsWindowController.windowTitle
+        MainActor.assumeIsolated {
+            DeckWindowGeometry.isDeckWindowCandidate(window, excludingTitles: Self.nonDeckWindowTitles)
+        }
     }
 
     private func isDeckWindow(_ window: NSWindow) -> Bool {
@@ -273,6 +294,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         masterItem.target = self
         openMenu.addItem(masterItem)
 
+        let browserItem = NSMenuItem(title: "Web Browser", action: #selector(openWebBrowser), keyEquivalent: "b")
+        browserItem.keyEquivalentModifierMask = .command
+        browserItem.target = self
+        openMenu.addItem(browserItem)
+
         let openMenuItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openMenuItem.submenu = openMenu
         mainMenu.addItem(openMenuItem)
@@ -297,6 +323,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor @objc private func openMasterOutput() {
         MasterOutputWindowController.shared.showWindow()
+    }
+
+    @MainActor @objc private func openWebBrowser() {
+        WebBrowserWindowController.shared.showWindow()
     }
 
     @MainActor @objc private func openNewDeck() {

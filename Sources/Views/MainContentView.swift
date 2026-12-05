@@ -45,7 +45,9 @@ struct MainContentView: View {
                     WindowDragArea {
                         Text(playerViewModel.syphonInputActive
                              ? "[Syphon] \(playerViewModel.syphonInputServerName ?? "")"
-                             : playerViewModel.videoTitle)
+                             : playerViewModel.browserInputActive
+                                ? "[Browser] \(playerViewModel.browserInputTitle)"
+                                : playerViewModel.videoTitle)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.white.opacity(0.7))
                             .lineLimit(1)
@@ -58,18 +60,16 @@ struct MainContentView: View {
 
                     LocalInputMenu(
                         playerViewModel: playerViewModel,
-                        servers: syphonBrowser.servers
-                    )
-                    .equatable()
-
-                    WebVideoToolbarButton(
-                        playerViewModel: playerViewModel,
-                        isExpanded: isWebVideoImportPresented
+                        servers: syphonBrowser.servers,
+                        isURLImportPresented: isWebVideoImportPresented
                     ) {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             isWebVideoImportPresented.toggle()
                         }
                     }
+                    .equatable()
+
+                    DeckWebBrowserButton(playerViewModel: playerViewModel)
 
                     if !settings.hideToolbarButtons {
                         ToolbarMenu {
@@ -89,6 +89,12 @@ struct MainContentView: View {
                                 MasterOutputWindowController.shared.showWindow()
                             } label: {
                                 Label("Master Output", systemImage: "tv")
+                            }
+
+                            Button {
+                                WebBrowserWindowController.shared.showWindow()
+                            } label: {
+                                Label("Web Browser", systemImage: "globe")
                             }
                         }
                     }
@@ -129,7 +135,9 @@ struct MainContentView: View {
                                 // The web importer replaces this exact scene so
                                 // opening it never pushes the deck controls down.
                                 ScrollingWaveformView(
-                                    waveformData: waveformViewModel.waveformData,
+                                    waveformData: playerViewModel.browserInputActive
+                                        ? playerViewModel.browserWaveformData
+                                        : waveformViewModel.waveformData,
                                     renderer: playerViewModel.renderer,
                                     playerViewModel: playerViewModel,
                                     onRateChange: { rate in
@@ -163,7 +171,9 @@ struct MainContentView: View {
                         if !playerViewModel.isStillImage {
                             // Track overview bar
                             TrackOverviewBar(
-                                waveformData: waveformViewModel.waveformData,
+                                waveformData: playerViewModel.browserInputActive
+                                    ? playerViewModel.browserWaveformData
+                                    : waveformViewModel.waveformData,
                                 clock: playerViewModel.playbackClock,
                                 onSeek: { position in
                                     playerViewModel.seek(toNormalized: position)
@@ -199,6 +209,29 @@ struct MainContentView: View {
                                             }
                                         }
                                     Spacer()
+                                } else if playerViewModel.browserInputActive && playerViewModel.isBrowserWaveformLoading {
+                                    HStack(spacing: 4) {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .scaleEffect(0.6)
+                                            .frame(width: 10, height: 10)
+                                        Text("Analyzing waveform...")
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                    .foregroundColor(.white.opacity(0.5))
+                                    Spacer()
+                                } else {
+                                    #if DEBUG
+                                    if playerViewModel.browserInputActive,
+                                       let debugSource = playerViewModel.browserWaveformDebugSource {
+                                        Text(debugSource)
+                                            .foregroundColor(.cyan.opacity(0.65))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer()
+                                    }
+                                    #endif
                                 }
                                 Text(playerViewModel.durationFormatted)
                             }
@@ -294,7 +327,8 @@ struct MainContentView: View {
                                     ? "Auto Sync: the audio is outside the playback range, which keeps looping until the audio returns"
                                     : "Auto Sync"
                             )
-                            .disabled(playerViewModel.isStillImage)
+                            // Auto Sync matches against the loaded file's audio; a web page has none.
+                            .disabled(playerViewModel.isStillImage || playerViewModel.browserInputActive)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -387,7 +421,7 @@ struct MainContentView: View {
                     if !pvm.isStillImage { pvm.isMuted.toggle() }
                 case .openFile: pvm.openFile()
                 case .autoSync:
-                    guard !pvm.isStillImage else { return }
+                    guard !pvm.isStillImage, !pvm.browserInputActive else { return }
                     if svm.isActive { svm.stopSync() }
                     else {
                         svm.startSync(
@@ -411,7 +445,8 @@ struct MainContentView: View {
                      .playlistLoadDeck1, .playlistLoadDeck2,
                      .playlistLoadDeck3, .playlistLoadDeck4,
                      .masterCrossfade, .masterCrossfadeA, .masterCrossfadeB,
-                     .masterOpacity, .masterToggle:
+                     .masterOpacity, .masterToggle,
+                     .seekBackward, .seekForward:
                     break // Handled by respective controllers
                 }
             }
@@ -690,8 +725,7 @@ private final class DeckMIDIHoldState: ObservableObject {
         mode: MIDIRelativeMode,
         on player: PlayerViewModel
     ) {
-        guard action.isRelative, delta != 0,
-              player.isVideoLoaded, !player.isStillImage else { return }
+        guard action.isRelative, delta != 0, player.hasPlayableTimeline else { return }
         let now = DispatchTime.now().uptimeNanoseconds
         if mode == .centeredVelocity {
             if action == .jogWheel {

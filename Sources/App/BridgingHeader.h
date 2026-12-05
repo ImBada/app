@@ -11,6 +11,7 @@
 // Signalsmith Stretch bridge
 #import "SignalsmithStretchBridge.h"
 #import "AVAudioTapInstaller.h"
+#import "VJDeckCEFBridge.h"
 
 // FFmpeg (libav) C API
 #include <libavcodec/avcodec.h>

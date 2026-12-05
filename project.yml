@@ -11,19 +11,22 @@ settings:
     SWIFT_VERSION: "5.9"
     MACOSX_DEPLOYMENT_TARGET: "15.4"
     SWIFT_OBJC_BRIDGING_HEADER: Sources/App/BridgingHeader.h
-    CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+    CLANG_CXX_LANGUAGE_STANDARD: "c++20"
     CLANG_CXX_LIBRARY: "libc++"
     FRAMEWORK_SEARCH_PATHS:
       - "$(PROJECT_DIR)/Frameworks"
     HEADER_SEARCH_PATHS:
       - "$(PROJECT_DIR)/Frameworks/FFmpeg/include"
       - "$(PROJECT_DIR)/Sources/ThirdParty/signalsmith"
+      - "$(PROJECT_DIR)/Sources/WebBrowser/CEF"
+      - "$(PROJECT_DIR)/.cef"
+      - "$(PROJECT_DIR)/.cef/include"
     LIBRARY_SEARCH_PATHS:
       - "$(PROJECT_DIR)/Frameworks/FFmpeg/lib"
     ARCHS:
       - arm64
     ONLY_ACTIVE_ARCH: YES
-    ENABLE_USER_SCRIPT_SANDBOXING: true
+    ENABLE_USER_SCRIPT_SANDBOXING: false
 
 targets:
   VJDeck:
@@ -34,13 +37,13 @@ targets:
       - path: Resources
       - path: Frameworks/FFmpeg/bin
         buildPhase: resources
-      - path: .web-tools/bin/yt-dlp
-        buildPhase:
-          copyFiles:
-            destination: wrapper
-            subpath: Contents/Helpers
-        attributes:
-          - CodeSignOnCopy
+      # yt-dlp's onedir build (yt-dlp_macos launcher + _internal/ runtime) is copied as one folder to
+      # Contents/Resources/yt-dlp. Not Contents/Helpers: codesign treats every file there as nested
+      # code and rejects the runtime's data files. The Mach-O files keep yt-dlp's ad-hoc signatures
+      # and the app signature seals them as resources.
+      - path: .web-tools/yt-dlp
+        type: folder
+        buildPhase: resources
       - path: .web-tools/bin/deno
         buildPhase:
           copyFiles:
@@ -57,8 +60,12 @@ targets:
         LD_RUNPATH_SEARCH_PATHS:
           - "@executable_path/../Frameworks"
         ENABLE_HARDENED_RUNTIME: false
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/.cef/build/libcef_dll_wrapper/Release"
         OTHER_LDFLAGS:
           - "-Wl,-w"
+          - "-lcef_dll_wrapper"
           - "-lavcodec"
           - "-lavformat"
           - "-lavutil"
@@ -80,6 +87,8 @@ targets:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/yt-dlp-Unlicense.txt
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/yt-dlp-Third-Party.txt
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/Deno-MIT.txt
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/CEF-BSD-3-Clause.txt
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/Chromium-Credits.html
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/README.txt
         inputFiles:
           - $(SRCROOT)/Notices/FFmpeg-LGPL-2.1.txt
@@ -90,12 +99,18 @@ targets:
           - $(SRCROOT)/.web-tools/licenses/yt-dlp-Unlicense.txt
           - $(SRCROOT)/.web-tools/licenses/yt-dlp-Third-Party.txt
           - $(SRCROOT)/.web-tools/licenses/Deno-MIT.txt
+          - $(SRCROOT)/.cef/LICENSE.txt
+          - $(SRCROOT)/.cef/CREDITS.html
         script: |
           set -e
           if [ ! -f "$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt" ] \
              || [ ! -f "$SRCROOT/.web-tools/licenses/yt-dlp-Third-Party.txt" ] \
              || [ ! -f "$SRCROOT/.web-tools/licenses/Deno-MIT.txt" ]; then
             echo "error: Missing web tool licenses. Run scripts/fetch-web-tools.sh before building VJDeck." >&2
+            exit 1
+          fi
+          if [ ! -f "$SRCROOT/.cef/LICENSE.txt" ] || [ ! -f "$SRCROOT/.cef/CREDITS.html" ]; then
+            echo "error: Missing CEF license notices. Run scripts/fetch-cef.sh before building VJDeck." >&2
             exit 1
           fi
           LIC_DST="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses"
@@ -108,18 +123,20 @@ targets:
           cp "$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt"                     "$LIC_DST/yt-dlp-Unlicense.txt"
           cp "$SRCROOT/.web-tools/licenses/yt-dlp-Third-Party.txt"                   "$LIC_DST/yt-dlp-Third-Party.txt"
           cp "$SRCROOT/.web-tools/licenses/Deno-MIT.txt"                             "$LIC_DST/Deno-MIT.txt"
+          cp "$SRCROOT/.cef/LICENSE.txt"                                             "$LIC_DST/CEF-BSD-3-Clause.txt"
+          cp "$SRCROOT/.cef/CREDITS.html"                                            "$LIC_DST/Chromium-Credits.html"
           cat > "$LIC_DST/README.txt" <<'EOF'
           VJDeck — Open Source Component Notices
           =======================================
 
-          FFmpeg 9.0.2              (LGPL-2.1+)   — FFmpeg-LGPL-2.1.txt
-            Source: https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+          FFmpeg 9.0.3              (LGPL-2.1+)   — FFmpeg-LGPL-2.1.txt
+            Source: https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz
             Shipped unmodified from upstream. Configure line: run
             Contents/Resources/ffmpeg -version
             The dylibs in VJDeck.app/Contents/Frameworks/ can be
             replaced with your own builds.
 
-          dav1d 1.5.1               (BSD-2-Clause) — dav1d-BSD-2-Clause.txt
+          dav1d 1.5.5               (BSD-2-Clause) — dav1d-BSD-2-Clause.txt
             Source: https://code.videolan.org/videolan/dav1d
 
           Signalsmith Stretch       (MIT)         — Signalsmith-Stretch.txt
@@ -127,8 +144,10 @@ targets:
             Source: https://github.com/Signalsmith-Audio/signalsmith-stretch
                     https://github.com/Signalsmith-Audio/linear
 
-          yt-dlp macOS 2026.08.19   (GPL-3.0+ combined executable)
-            Source: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.08.19
+          yt-dlp macOS 2026.11.23   (GPL-3.0+ combined work)
+            Source: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23
+            Official onedir build (yt-dlp_macos.zip), shipped unmodified
+            in Contents/Resources/yt-dlp/
             Notices: yt-dlp-Unlicense.txt, yt-dlp-Third-Party.txt
 
           Deno 2.9.6                (MIT)          — Deno-MIT.txt
@@ -136,13 +155,19 @@ targets:
 
           Syphon                    (Simplified BSD) — Syphon-BSD.txt
             Source: https://github.com/Syphon/Syphon-Framework
+
+          Chromium Embedded Framework 150.25.31 / Chromium 150.0.7871.287
+                                    (BSD-3-Clause) — CEF-BSD-3-Clause.txt
+            Chromium third-party notices          — Chromium-Credits.html
+            Prebuilt by the OBS Project:
+            https://cdn-fastly.obsproject.com/downloads/cef_binary_7871_macos_arm64_v2.tar.xz
           EOF
       - name: Validate bundled web video tools
         basedOnDependencyAnalysis: false
         inputFiles:
           - $(SRCROOT)/scripts/fetch-web-tools.sh
           - $(SRCROOT)/Resources/Credits.rtf
-          - $(SRCROOT)/.web-tools/bin/yt-dlp
+          - $(SRCROOT)/.web-tools/yt-dlp/yt-dlp_macos
           - $(SRCROOT)/.web-tools/bin/deno
           - $(SRCROOT)/.web-tools/licenses/yt-dlp-Unlicense.txt
           - $(SRCROOT)/.web-tools/licenses/yt-dlp-Third-Party.txt
@@ -150,7 +175,52 @@ targets:
         script: |
           set -euo pipefail
           "$SRCROOT/scripts/fetch-web-tools.sh" --verify-only
+          "$SRCROOT/scripts/fetch-cef.sh" --verify-only
+    postBuildScripts:
+      - name: Embed Chromium Embedded Framework and CEF Helpers
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          CEF_SRC="$SRCROOT/.cef/Release/Chromium Embedded Framework.framework"
+          FW_DST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          CEF_DST="$FW_DST/Chromium Embedded Framework.framework"
+          HELPER_BIN="$BUILT_PRODUCTS_DIR/VJDeckCEFHelper"
+          mkdir -p "$FW_DST"
+
+          # Incremental sync so Debug rebuilds stay fast
+          if [ ! -f "$CEF_DST/Chromium Embedded Framework" ] || [ "$CEF_SRC/Chromium Embedded Framework" -nt "$CEF_DST/Chromium Embedded Framework" ]; then
+            rsync -a --delete "$CEF_SRC/" "$CEF_DST/"
+          fi
+
+          # Create the 5 macOS CEF subprocess Helper app bundles
+          for SUFFIX in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
+            HNAME="VJDeck Helper${SUFFIX}"
+            HAPP="$FW_DST/${HNAME}.app"
+            mkdir -p "$HAPP/Contents/MacOS"
+            cp -f "$HELPER_BIN" "$HAPP/Contents/MacOS/${HNAME}"
+            cat > "$HAPP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>${HNAME}</string>
+            <key>CFBundleIdentifier</key><string>com.bada.VJDeck.helper</string>
+            <key>CFBundleName</key><string>${HNAME}</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSUIElement</key><true/>
+          </dict></plist>
+          PLIST
+            if [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+              /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$HAPP"
+            fi
+          done
+
+          if [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+            /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$CEF_DST"
+          fi
     dependencies:
+      - target: VJDeckCEFHelper
+        embed: false
+        link: false
       - target: VJDeckUpdateSwap
         embed: true
         link: false
@@ -179,6 +249,21 @@ targets:
         embed: true
     entitlements:
       path: Resources/VJDeck.entitlements
+  VJDeckCEFHelper:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Tools/CEFHelper
+    settings:
+      base:
+        PRODUCT_NAME: VJDeckCEFHelper
+        SKIP_INSTALL: YES
+        LIBRARY_SEARCH_PATHS:
+          - "$(PROJECT_DIR)/.cef/build/libcef_dll_wrapper/Release"
+        OTHER_LDFLAGS:
+          - "-Wl,-w"
+          - "-lcef_dll_wrapper"
+          - "-framework Foundation"
   VJDeckUpdateSwap:
     type: tool
     platform: macOS
@@ -239,6 +324,14 @@ targets:
       - path: Sources/Services/StillImageDecoder.swift
       - path: Sources/Services/MediaDurationProbe.swift
       - path: Sources/Services/FFmpegDecoder.swift
+      - path: Sources/Services/WaveformExtractor.swift
+      - path: Sources/Services/InMemoryAudioDecoder.swift
+      - path: Sources/WebBrowser/Services/WebBrowserManifestParser.swift
+      - path: Sources/WebBrowser/Services/WebBrowserWaveformService.swift
+      - path: Sources/WebBrowser/Services/WebBrowserWaveformService+ObservedManifests.swift
+      - path: Sources/WebBrowser/Services/WebBrowserWaveformService+SegmentFetch.swift
+      - path: Sources/WebBrowser/Services/WebBrowserWaveformService+YTDLP.swift
+      - path: Sources/WebBrowser/Services/WebBrowserWaveformModels.swift
       - path: Sources/Utilities/AudioUtils.swift
       - path: Sources/Services/FFmpegInProcessPlayer.swift
       - path: Sources/Services/VideoPlayerService.swift
@@ -256,8 +349,22 @@ targets:
       - path: Sources/Utilities/MetalShaders.metal
       - path: Sources/ViewModels/MediaLoadPreflight.swift
       - path: Sources/Services/WebVideoDownloadService.swift
+      - path: Sources/WebBrowser/Services/WebBrowserCaptureService.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserViewModel.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserViewModel+Bookmarks.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserTab.swift
+      - path: Sources/WebBrowser/Models/WebBrowserDetectedMedia.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserDeckLink.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserURLResolver.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserVideoTrackerScript.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserVideoTracker.js
+        buildPhase: resources
+      - path: Sources/WebBrowser/ViewModels/WebBrowserCommand.swift
+      - path: Sources/WebBrowser/Models/WebBrowserBookmark.swift
+      - path: Sources/WebBrowser/Services/WebBrowserFaviconStore.swift
       - path: Sources/Utilities/FileDropURLLoader.swift
       - path: Sources/ViewModels/MIDIViewModel.swift
+      - path: Sources/WebBrowser/ViewModels/WebBrowserMIDIController.swift
       - path: Sources/Services/AppUpdater.swift
     dependencies:
       - target: VJDeckUpdateSwap
@@ -277,6 +384,7 @@ targets:
           - "-lavcodec"
           - "-lavutil"
           - "-lswscale"
+          - "-lswresample"
           - "-framework Syphon"
         LD_RUNPATH_SEARCH_PATHS:
           - "$(PROJECT_DIR)/Frameworks/FFmpeg/lib"

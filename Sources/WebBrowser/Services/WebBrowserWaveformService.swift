@@ -1,0 +1,317 @@
+import Foundation
+
+/// Analyzes waveforms for <=10-minute web browser videos purely in RAM (zero disk files).
+///
+/// Strategy order:
+/// 1. Browser-first (CEF observed HLS/DASH manifests, direct `<video src>`, Bilibili play-info
+///    JSON), using the tab's in-memory zero-cache fetcher so logged-in / `yt-dlp`-unsupported
+///    sites work quickly.
+/// 2. Bundled `yt-dlp` + `deno` low-bitrate audio-only stdout pipe fallback for proprietary
+///    streaming platforms (e.g. YouTube SABR) or oversized direct MP4s.
+final class WebBrowserWaveformService: @unchecked Sendable {
+    static let shared = WebBrowserWaveformService()
+
+    static let maxDurationSeconds: Double = 600.0
+    static let maxAudioPayloadBytes: Int = 50 * 1024 * 1024
+    static let maxDirectMediaPayloadBytes: Int = 128 * 1024 * 1024
+    static let maxManifestBytes: Int = 2 * 1024 * 1024
+    static let maxConcurrentSegmentFetches: Int = 3
+    static let targetSampleCount: Int = 5_000
+    static let maxSessionCacheEntries: Int = 32
+
+    /// Posted (on the clearing thread, object = the service) after `clearSessionCache()` so open
+    /// tabs and Decks drop waveforms that were derived from the cleared session.
+    static let cacheDidClearNotification = Notification.Name("WebBrowserWaveformService.cacheDidClear")
+
+    /// Wall-clock budget for one in-memory fetch: a base allowance plus ~2 MiB/s for the payload cap,
+    /// so a stalled request cannot pin an analysis forever while large direct files still finish.
+    static func inMemoryFetchTimeoutSeconds(forMaxBytes maxBytes: Int) -> Double {
+        let payloadSeconds = Double(max(0, maxBytes)) / Double(2 * 1024 * 1024)
+        return min(120.0, 15.0 + payloadSeconds)
+    }
+
+    typealias YTDLPAudioFetcher = @Sendable (_ pageURL: URL, _ maxBytes: Int) async -> Data?
+
+    private struct CacheKey: Hashable {
+        let pageURL: String
+        let mediaSrc: String
+        let activeSourceID: Int
+        let roundedDuration: Int
+    }
+
+    private let cacheLock = NSLock()
+    private var cache: [CacheKey: WaveformData] = [:]
+    private var cacheOrder: [CacheKey] = []
+    /// Bumped by `clearSessionCache()`; analyses that started before a clear never store results.
+    private var cacheGeneration: UInt64 = 0
+
+    private let ytDLPFetcher: YTDLPAudioFetcher
+    let targetSampleCount: Int
+
+    init(
+        ytDLPFetcher: YTDLPAudioFetcher? = nil,
+        targetSampleCount: Int = WebBrowserWaveformService.targetSampleCount
+    ) {
+        self.ytDLPFetcher = ytDLPFetcher ?? { pageURL, maxBytes in
+            await Self.defaultYTDLPFetcher(pageURL: pageURL, maxBytes: maxBytes)
+        }
+        self.targetSampleCount = targetSampleCount
+    }
+
+    static func isEligible(duration: Double, isLive: Bool, isAdPlaying: Bool, isVideo: Bool) -> Bool {
+        isVideo && !isLive && !isAdPlaying && duration.isFinite && duration > 0 && duration <= maxDurationSeconds
+    }
+
+    static func isDurationCompatible(decoded: Double, browser: Double) -> Bool {
+        guard decoded.isFinite, browser.isFinite, decoded > 0, browser > 0 else { return false }
+        let tolerance = max(2.5, browser * 0.06)
+        return abs(decoded - browser) <= tolerance
+    }
+
+    static func cacheKey(
+        pageURL: URL,
+        mediaSrc: String?,
+        duration: Double,
+        activeSourceID: Int = 0
+    ) -> String {
+        let normalizedPage = stripFragment(from: pageURL).absoluteString
+        let isHTTPMedia = directHTTPMediaURL(from: mediaSrc) != nil
+        let normalizedSrc = isHTTPMedia ? stripFragment(from: mediaSrc ?? "") : ""
+        let scopedSourceID = isHTTPMedia ? 0 : activeSourceID
+        let roundedDuration = safeRoundedDuration(duration)
+        if scopedSourceID != 0 {
+            return "\(normalizedPage)|\(normalizedSrc)|src:\(scopedSourceID)|\(roundedDuration)"
+        }
+        return "\(normalizedPage)|\(normalizedSrc)|\(roundedDuration)"
+    }
+
+    func cachedWaveform(
+        pageURL: URL,
+        mediaSrc: String?,
+        duration: Double,
+        activeSourceID: Int = 0
+    ) -> WaveformData? {
+        guard duration.isFinite, duration > 0 else { return nil }
+        let key = makeCacheKey(
+            pageURL: pageURL,
+            mediaSrc: mediaSrc,
+            duration: duration,
+            activeSourceID: activeSourceID
+        )
+        return lookupCache(key)
+    }
+
+    func clearSessionCache() {
+        cacheLock.lock()
+        cache.removeAll()
+        cacheOrder.removeAll()
+        cacheGeneration &+= 1
+        cacheLock.unlock()
+        NotificationCenter.default.post(name: Self.cacheDidClearNotification, object: self)
+    }
+
+    func analyze(_ request: WebBrowserWaveformRequest) async -> WebBrowserWaveformAnalysisResult? {
+        guard !Task.isCancelled,
+              request.browserDuration.isFinite,
+              request.browserDuration > 0,
+              request.browserDuration <= Self.maxDurationSeconds else {
+            return nil
+        }
+
+        let startTime = CFAbsoluteTimeGetCurrent()
+        let generation = currentCacheGeneration()
+        let key = makeCacheKey(
+            pageURL: request.pageURL,
+            mediaSrc: request.mediaSrc,
+            duration: request.browserDuration,
+            activeSourceID: request.activeSourceID
+        )
+        if let cached = lookupCache(key) {
+            return WebBrowserWaveformAnalysisResult(
+                waveform: cached,
+                source: .cache,
+                elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
+            )
+        }
+
+        var sawDRMManifest = false
+
+        // Strategy B-1: Observed standard HLS / DASH manifests from CEF.
+        if let fetcher = request.fetcher, !request.observedManifests.isEmpty {
+            let outcome = await tryObservedManifests(
+                request.observedManifests,
+                browserDuration: request.browserDuration,
+                fetcher: fetcher
+            )
+            switch outcome {
+            case .success(let result):
+                storeCache(result.waveform, for: key, generation: generation)
+                return WebBrowserWaveformAnalysisResult(
+                    waveform: result.waveform,
+                    source: result.source,
+                    elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
+                )
+            case .drmProtected:
+                sawDRMManifest = true
+            case .unavailable:
+                break
+            }
+        }
+        guard !Task.isCancelled else { return nil }
+
+        // Strategy B-2: Direct HTTP(S) <video src="https://..."> within payload cap.
+        // Still try direct media even if an observed manifest reported DRM (e.g., unrelated ad/preview).
+        if let fetcher = request.fetcher,
+           let directURL = Self.directHTTPMediaURL(from: request.mediaSrc) {
+            if let waveform = await tryDirectMedia(
+                url: directURL,
+                referer: request.pageURL,
+                browserDuration: request.browserDuration,
+                fetcher: fetcher
+            ) {
+                storeCache(waveform, for: key, generation: generation)
+                return WebBrowserWaveformAnalysisResult(
+                    waveform: waveform,
+                    source: .browserDirectMedia,
+                    elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
+                )
+            }
+        }
+        guard !Task.isCancelled else { return nil }
+
+        // Strategy B-3: Bilibili play-info JSON (`window.__playinfo__` / captured `playurl` API).
+        if let fetcher = request.fetcher, !request.observedPlayInfos.isEmpty,
+           let waveform = await tryBilibiliPlayInfo(
+               request.observedPlayInfos,
+               pageURL: request.pageURL,
+               browserDuration: request.browserDuration,
+               fetcher: fetcher
+           ) {
+            storeCache(waveform, for: key, generation: generation)
+            return WebBrowserWaveformAnalysisResult(
+                waveform: waveform,
+                source: .browserBilibili,
+                elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
+            )
+        }
+        guard !Task.isCancelled else { return nil }
+
+        // Confirmed DRM on a duration-compatible manifest: skip yt-dlp fallback.
+        if sawDRMManifest {
+            return nil
+        }
+
+        // Strategy A: Bundled yt-dlp + deno low-bitrate audio-only stdout pipe fallback.
+        if let scheme = request.pageURL.scheme?.lowercased(),
+           scheme == "https" || scheme == "http",
+           let audioData = await ytDLPFetcher(request.pageURL, Self.maxAudioPayloadBytes),
+           !Task.isCancelled {
+            if let waveform = decodeAndBuildWaveform(
+                from: audioData,
+                browserDuration: request.browserDuration
+            ) {
+                storeCache(waveform, for: key, generation: generation)
+                return WebBrowserWaveformAnalysisResult(
+                    waveform: waveform,
+                    source: .ytDLPFallback,
+                    elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
+                )
+            }
+        }
+
+        return nil
+    }
+
+    // MARK: - Decoding & Waveform Extraction
+
+    func decodeAndBuildWaveform(from data: Data, browserDuration: Double) -> WaveformData? {
+        guard !Task.isCancelled,
+              let decoded = try? InMemoryAudioDecoder.decodeMonoPCM(from: data),
+              !Task.isCancelled,
+              Self.isDurationCompatible(decoded: decoded.duration, browser: browserDuration) else {
+            return nil
+        }
+        return WaveformExtractor().generateWaveform(
+            from: decoded.samples,
+            duration: decoded.duration,
+            targetSampleCount: targetSampleCount
+        )
+    }
+
+    // MARK: - In-Memory Session Cache (Zero Disk Persistence)
+
+    static func stripFragment(from url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+            return url
+        }
+        components.fragment = nil
+        return components.url ?? url
+    }
+
+    static func stripFragment(from urlString: String) -> String {
+        if let url = URL(string: urlString) {
+            return stripFragment(from: url).absoluteString
+        }
+        if let hashIndex = urlString.firstIndex(of: "#") {
+            return String(urlString[..<hashIndex])
+        }
+        return urlString
+    }
+
+    private static func safeRoundedDuration(_ duration: Double) -> Int {
+        guard duration.isFinite else { return -1 }
+        let clamped = max(Double(Int.min / 2), min(Double(Int.max / 2), duration.rounded()))
+        return Int(clamped)
+    }
+
+    private func makeCacheKey(
+        pageURL: URL,
+        mediaSrc: String?,
+        duration: Double,
+        activeSourceID: Int = 0
+    ) -> CacheKey {
+        let normalizedPage = Self.stripFragment(from: pageURL).absoluteString
+        let isHTTPMedia = Self.directHTTPMediaURL(from: mediaSrc) != nil
+        let normalizedSrc = isHTTPMedia ? Self.stripFragment(from: mediaSrc ?? "") : ""
+        let scopedSourceID = isHTTPMedia ? 0 : activeSourceID
+        return CacheKey(
+            pageURL: normalizedPage,
+            mediaSrc: normalizedSrc,
+            activeSourceID: scopedSourceID,
+            roundedDuration: Self.safeRoundedDuration(duration)
+        )
+    }
+
+    private func lookupCache(_ key: CacheKey) -> WaveformData? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard let value = cache[key] else { return nil }
+        if let idx = cacheOrder.firstIndex(of: key) {
+            cacheOrder.remove(at: idx)
+            cacheOrder.append(key)
+        }
+        return value
+    }
+
+    private func currentCacheGeneration() -> UInt64 {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return cacheGeneration
+    }
+
+    private func storeCache(_ waveform: WaveformData, for key: CacheKey, generation: UInt64) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        // A clear happened while this analysis ran: its result belongs to the cleared session.
+        guard generation == cacheGeneration else { return }
+        cache[key] = waveform
+        if let idx = cacheOrder.firstIndex(of: key) {
+            cacheOrder.remove(at: idx)
+        }
+        cacheOrder.append(key)
+        while cacheOrder.count > Self.maxSessionCacheEntries {
+            let evicted = cacheOrder.removeFirst()
+            cache.removeValue(forKey: evicted)
+        }
+    }
+}

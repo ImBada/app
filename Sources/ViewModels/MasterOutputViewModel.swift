@@ -160,8 +160,9 @@ final class MasterOutputViewModel: ObservableObject {
         // Read saved values — store as pending until decks actually register
         let savedA = UserDefaults.standard.integer(forKey: Self.deckAKey)
         let savedB = UserDefaults.standard.integer(forKey: Self.deckBKey)
-        pendingDeckA = savedA != 0 ? savedA : 1
-        pendingDeckB = savedB != 0 ? savedB : 2
+        // Deck numbers start at 1. A pre-release build saved its removed Browser source as -1.
+        pendingDeckA = savedA > 0 ? savedA : 1
+        pendingDeckB = savedB > 0 ? savedB : 2
 
         let savedCrossfade = UserDefaults.standard.object(forKey: Self.crossfadeKey) != nil
             ? UserDefaults.standard.float(forKey: Self.crossfadeKey)

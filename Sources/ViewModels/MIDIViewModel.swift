@@ -100,6 +100,12 @@ final class MIDIViewModel: ObservableObject {
     var onRelativeCCValue: ((MIDIAction, Int, MIDIRelativeMode) -> Void)?
     /// Requests that the owner resend current state-backed LED values.
     var onFeedbackSyncRequested: (() -> Void)?
+    /// Whether the owner can act on input now. While false, mapped keys go on to the rest of the
+    /// app instead of being consumed (e.g. the Web Browser's mappings while its window is closed).
+    var isInputActive: () -> Bool = { true }
+    /// True for a key typed into a text field of a web page in the Web Browser, which keyboard
+    /// mappings leave alone like keys typed into the app's own text fields.
+    static var isTextEntryInWebPage: (NSEvent) -> Bool = { _ in false }
 
     private var storeCancellables = Set<AnyCancellable>()
     private var midiSourcesCancellable: AnyCancellable?
@@ -454,7 +460,8 @@ final class MIDIViewModel: ObservableObject {
             return .ignored
         }
 
-        guard !shouldIgnoreKeyboardEvent(event),
+        guard isInputActive(),
+              !shouldIgnoreKeyboardEvent(event),
               let action = store.action(forKeyboardInput: input) else { return .ignored }
 
         if event.isARepeat || activeKeyboardActions[input.keyCode] != nil {
@@ -471,6 +478,7 @@ final class MIDIViewModel: ObservableObject {
     }
 
     private func shouldIgnoreKeyboardEvent(_ event: NSEvent) -> Bool {
+        if Self.isTextEntryInWebPage(event) { return true }
         guard let responder = event.window?.firstResponder else { return false }
         return responder is NSTextView || responder is NSTextField
     }

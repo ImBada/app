@@ -90,7 +90,7 @@ private struct HotCuePad: View {
     private var isPending: Bool { midi.pendingAction == action }
     private var hasMapping: Bool { midi.store.hasMapping(for: action) }
     private var canUse: Bool {
-        player.isVideoLoaded && !player.isStillImage && !player.syphonInputActive && player.durationSeconds > 0
+        player.hasSeekableTimeline
     }
 
     var body: some View {

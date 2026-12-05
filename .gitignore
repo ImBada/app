@@ -21,5 +21,6 @@ Carthage/
 # Frameworks/Syphon.framework/
 .ffmpeg-build/
 .web-tools/
+.cef/
 VJDeck.dmg
 /.build

@@ -1,0 +1,215 @@
+import XCTest
+
+/// A Deck routed to a Web Browser tab controls the tab's video with its own transport, and mirrors
+/// the tab's playback state.
+@MainActor
+final class WebBrowserDeckLinkTests: XCTestCase {
+    private let capture = WebBrowserCaptureService.shared
+    private var browser: WebBrowserViewModel!
+    private var tab: WebBrowserTab!
+    private var page: LinkRecordingPageController!
+    private var deck: PlayerViewModel!
+
+    override func setUp() async throws {
+        browser = WebBrowserViewModel(captureService: capture)
+        tab = browser.selectedTab
+        page = LinkRecordingPageController()
+        tab.pageController = page
+        deck = PlayerViewModel()
+    }
+
+    override func tearDown() async throws {
+        deck.cleanup()
+        capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
+        deck = nil
+        page = nil
+        tab = nil
+        browser = nil
+    }
+
+    private func report(playing: Bool, time: Double, duration: Double = 180, rate: Double = 1.0) {
+        browser.handleTrackerMessage([
+            "found": true, "mode": "video", "sourceWidth": 1920, "sourceHeight": 1080,
+            "isPlaying": playing, "isMuted": false, "volume": tab.volume, "isLooping": tab.isLooping,
+            "playbackRate": rate, "currentTime": time, "duration": duration, "isLive": false,
+            "count": 1, "activeIndex": 0, "corsBlocked": false,
+        ], for: tab.id)
+        settle()
+    }
+
+    /// The link reads the tab on the main queue's next turn.
+    private func settle() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+
+    private func scripts(containing name: String) -> [String] {
+        page.scripts.filter { $0.contains(name) }
+    }
+
+    func testDeckMirrorsTabPlaybackState() {
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        XCTAssertTrue(deck.browserInputActive)
+        XCTAssertEqual(deck.linkedBrowserTab?.id, tab.id)
+        XCTAssertFalse(deck.browserVideoLinked)
+        XCTAssertEqual(deck.playbackState, .idle)
+
+        report(playing: true, time: 30)
+        XCTAssertTrue(deck.browserVideoLinked)
+        XCTAssertTrue(deck.hasSeekableTimeline)
+        XCTAssertEqual(deck.playbackState, .playing)
+        XCTAssertEqual(deck.durationSeconds, 180, accuracy: 0.001)
+        XCTAssertEqual(deck.currentTimeSeconds, 30, accuracy: 0.5)
+
+        report(playing: false, time: 31)
+        XCTAssertEqual(deck.playbackState, .paused)
+
+        tab.setLoop(false)
+        tab.setVolume(0.4)
+        tab.cuePointSeconds = 12
+        settle()
+        XCTAssertFalse(deck.isLooping)
+        XCTAssertEqual(deck.volume, 0.4, accuracy: 0.01)
+        XCTAssertEqual(deck.cuePoint ?? -1, 12, accuracy: 0.001)
+    }
+
+    func testDeckTransportDrivesTabVideo() {
+        deck.connectBrowserInput(tab: tab)
+        report(playing: false, time: 30)
+        page.scripts.removeAll()
+
+        deck.togglePlayPause()
+        XCTAssertEqual(scripts(containing: "__vjdeckTogglePlayPause").count, 1)
+
+        XCTAssertTrue(deck.seek(toNormalized: 0.5))
+        XCTAssertEqual(tab.detectedMedia?.currentTime ?? -1, 90, accuracy: 0.001)
+        XCTAssertTrue(scripts(containing: "__vjdeckSeek(90").count == 1)
+        XCTAssertEqual(deck.currentTimeSeconds, 90, accuracy: 0.001)
+
+        deck.isLooping = false
+        XCTAssertFalse(tab.isLooping)
+        XCTAssertEqual(scripts(containing: "__vjdeckSetLoop(false)").count, 1)
+
+        deck.volume = 0.5
+        XCTAssertEqual(tab.volume, 0.5, accuracy: 0.001)
+        deck.isMuted = true
+        XCTAssertTrue(tab.isPageMuted)
+
+        deck.setBasePlaybackRate(1.05)
+        XCTAssertEqual(tab.playbackRate, 1.05, accuracy: 0.001)
+        XCTAssertEqual(scripts(containing: "__vjdeckSetPlaybackRate(1.05").count, 1)
+
+        // CUE is the tab's CUE: paused away from the cue point, it moves the cue there and previews.
+        deck.cuePress()
+        XCTAssertTrue(tab.isCueHeld)
+        XCTAssertEqual(tab.cuePointSeconds, 90, accuracy: 0.001)
+        deck.cueRelease()
+        XCTAssertFalse(tab.isCueHeld)
+        XCTAssertEqual(scripts(containing: "__vjdeckCueStop(90").count, 1)
+    }
+
+    func testNudgeWhilePlayingBendsTabRate() {
+        deck.connectBrowserInput(tab: tab)
+        report(playing: true, time: 30)
+
+        deck.setRate(1.2)
+        XCTAssertEqual(tab.activeNudgeRate ?? -1, 1.2, accuracy: 0.001)
+        XCTAssertEqual(deck.currentRate, 1.2, accuracy: 0.001)
+
+        deck.setRate(1.0)
+        XCTAssertNil(tab.activeNudgeRate)
+        XCTAssertEqual(deck.currentRate, 1.0, accuracy: 0.001)
+    }
+
+    func testHotCuesMarkersAndRangeLiveOnTheTab() {
+        deck.connectBrowserInput(tab: tab)
+        report(playing: false, time: 45)
+        page.scripts.removeAll()
+
+        deck.triggerHotCue(at: 0)
+        XCTAssertEqual(tab.hotCues[0] ?? -1, 0.25, accuracy: 0.01)
+        XCTAssertEqual(deck.hotCues[0] ?? -1, 0.25, accuracy: 0.01)
+
+        deck.seek(toNormalized: 0.8)
+        page.scripts.removeAll()
+        deck.triggerHotCue(at: 0)
+        XCTAssertEqual(scripts(containing: "__vjdeckSeek(45").count, 1)
+        XCTAssertEqual(scripts(containing: "__vjdeckSetPlaying(true)").count, 1)
+
+        deck.toggleMarker(at: 0.6)
+        XCTAssertEqual(tab.markers, [0.6])
+
+        deck.setPlaybackRangeEdge(.start, to: 0.1)
+        XCTAssertEqual(tab.playbackRange, PlaybackRange(start: 0.1, end: 1))
+        XCTAssertEqual(scripts(containing: "__vjdeckSetPlaybackRange(0.1, 1.0)").count, 1)
+
+        // A second Deck routed to the same tab sees them too.
+        let other = PlayerViewModel()
+        defer { other.cleanup() }
+        other.connectBrowserInput(tab: tab)
+        XCTAssertEqual(other.hotCues[0] ?? -1, 0.25, accuracy: 0.01)
+        XCTAssertEqual(other.markers, [0.6])
+        XCTAssertEqual(other.playbackRange, PlaybackRange(start: 0.1, end: 1))
+
+        // Another video in the tab drops them.
+        browser.handleAddressChange("https://example.com/a", for: tab.id)
+        browser.handleAddressChange("https://example.com/b", for: tab.id)
+        settle()
+        XCTAssertNil(tab.playbackRange)
+        XCTAssertEqual(deck.hotCues, HotCueSlots.empty)
+        XCTAssertTrue(deck.markers.isEmpty)
+        XCTAssertNil(deck.playbackRange)
+    }
+
+    func testDisconnectRestoresDeckSettings() {
+        deck.isLooping = false
+        deck.volume = 0.8
+        deck.setBasePlaybackRate(0.95)
+
+        deck.connectBrowserInput(tab: tab)
+        report(playing: true, time: 10)
+        XCTAssertTrue(deck.isLooping)
+        XCTAssertEqual(deck.volume, 1.0, accuracy: 0.001)
+        XCTAssertEqual(deck.basePlaybackRate, 1.0, accuracy: 0.001)
+
+        deck.disconnectBrowserInput()
+        XCTAssertNil(deck.linkedBrowserTab)
+        XCTAssertFalse(deck.browserVideoLinked)
+        XCTAssertEqual(deck.playbackState, .idle)
+        XCTAssertEqual(deck.durationSeconds, 0)
+        XCTAssertFalse(deck.isLooping)
+        XCTAssertEqual(deck.volume, 0.8, accuracy: 0.001)
+        XCTAssertEqual(deck.basePlaybackRate, 0.95, accuracy: 0.001)
+        // The tab keeps its own state.
+        XCTAssertTrue(tab.isLooping)
+
+        // Detached decks no longer touch the tab.
+        page.scripts.removeAll()
+        deck.togglePlayPause()
+        deck.isLooping = true
+        XCTAssertTrue(page.scripts.isEmpty)
+    }
+
+    func testControlsDoNothingWithoutVideo() {
+        deck.connectBrowserInput(tab: tab)
+        page.scripts.removeAll()
+        deck.togglePlayPause()
+        XCTAssertFalse(deck.seek(toNormalized: 0.5))
+        deck.triggerHotCue(at: 0)
+        XCTAssertTrue(page.scripts.isEmpty)
+        XCTAssertEqual(tab.hotCues, HotCueSlots.empty)
+    }
+}
+
+private final class LinkRecordingPageController: WebBrowserPageController {
+    var scripts: [String] = []
+
+    func loadURLString(_ urlString: String) {}
+    func goBack() {}
+    func goForward() {}
+    func reload() {}
+    func stopLoading() {}
+    func evaluateJavaScript(_ script: String) { scripts.append(script) }
+    func setAudioMuted(_ muted: Bool) {}
+    func updateMirrorSize(width: Int, height: Int) {}
+    func close() {}
+}
