@@ -37,13 +37,13 @@ targets:
       - path: Resources
       - path: Frameworks/FFmpeg/bin
         buildPhase: resources
-      - path: .web-tools/bin/yt-dlp
-        buildPhase:
-          copyFiles:
-            destination: wrapper
-            subpath: Contents/Helpers
-        attributes:
-          - CodeSignOnCopy
+      # yt-dlp's onedir build (yt-dlp_macos launcher + _internal/ runtime) is copied as one folder to
+      # Contents/Resources/yt-dlp. Not Contents/Helpers: codesign treats every file there as nested
+      # code and rejects the runtime's data files. The Mach-O files keep yt-dlp's ad-hoc signatures
+      # and the app signature seals them as resources.
+      - path: .web-tools/yt-dlp
+        type: folder
+        buildPhase: resources
       - path: .web-tools/bin/deno
         buildPhase:
           copyFiles:
@@ -144,8 +144,10 @@ targets:
             Source: https://github.com/Signalsmith-Audio/signalsmith-stretch
                     https://github.com/Signalsmith-Audio/linear
 
-          yt-dlp macOS 2026.08.19   (GPL-3.0+ combined executable)
-            Source: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.08.19
+          yt-dlp macOS 2026.11.23   (GPL-3.0+ combined work)
+            Source: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23
+            Official onedir build (yt-dlp_macos.zip), shipped unmodified
+            in Contents/Resources/yt-dlp/
             Notices: yt-dlp-Unlicense.txt, yt-dlp-Third-Party.txt
 
           Deno 2.9.6                (MIT)          — Deno-MIT.txt
@@ -165,7 +167,7 @@ targets:
         inputFiles:
           - $(SRCROOT)/scripts/fetch-web-tools.sh
           - $(SRCROOT)/Resources/Credits.rtf
-          - $(SRCROOT)/.web-tools/bin/yt-dlp
+          - $(SRCROOT)/.web-tools/yt-dlp/yt-dlp_macos
           - $(SRCROOT)/.web-tools/bin/deno
           - $(SRCROOT)/.web-tools/licenses/yt-dlp-Unlicense.txt
           - $(SRCROOT)/.web-tools/licenses/yt-dlp-Third-Party.txt

@@ -38,13 +38,39 @@ if [ ! -d "$APP_PATH" ]; then
   exit 1
 fi
 
+TEMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TEMP_DIR"' EXIT
+
 echo "Re-signing bundle (ad-hoc)..."
 codesign --force --deep --sign - "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH"
 
+# The app seal only hashes yt-dlp's onedir runtime in Contents/Resources; --deep neither signs nor
+# checks its Mach-O files, so check each one's own (upstream ad-hoc) signature. Each is checked
+# from a copy because codesign judges files inside the runtime's Python.framework folder as part
+# of a bundle, and the release zip flattens that framework's symlinks into plain copies.
+YT_DLP_RUNTIME="$APP_PATH/Contents/Resources/yt-dlp"
+if [ -d "$YT_DLP_RUNTIME" ]; then
+  mkdir "$TEMP_DIR/signature-check"
+  checked=0
+  while IFS= read -r macho; do
+    cp "$macho" "$TEMP_DIR/signature-check/macho"
+    if ! codesign --verify --strict "$TEMP_DIR/signature-check/macho"; then
+      echo "Error: invalid code signature: ${macho#"$APP_PATH"/}" >&2
+      exit 1
+    fi
+    checked=$((checked + 1))
+  done < <(find "$YT_DLP_RUNTIME" -type f -print0 | xargs -0 file --no-pad \
+    | grep -v '(for architecture' | grep ': Mach-O' | sed 's/: Mach-O.*//')
+  rm -rf "$TEMP_DIR/signature-check"
+  if [ "$checked" -eq 0 ]; then
+    echo "Error: no Mach-O files found in $YT_DLP_RUNTIME" >&2
+    exit 1
+  fi
+  echo "Verified $checked yt-dlp Mach-O signatures"
+fi
+
 echo "Packaging DMG..."
-TEMP_DIR=$(mktemp -d)
-trap 'rm -rf "$TEMP_DIR"' EXIT
 mkdir -p "$(dirname "$DMG_OUT")"
 ditto "$APP_PATH" "$TEMP_DIR/$SCHEME.app"
 ln -s /Applications "$TEMP_DIR/Applications"
