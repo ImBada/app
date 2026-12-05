@@ -242,26 +242,27 @@ private struct WebBrowserCueButton: View {
 
     private var highlight: Bool { (isPressed || isActive) && isEnabled }
 
+    private var textColor: Color {
+        if !isEnabled { return .white.opacity(0.22) }
+        return highlight ? .orange : .white.opacity(0.85)
+    }
+
+    private var fillColor: Color {
+        if highlight { return Color.orange.opacity(0.18) }
+        return isHovering && isEnabled ? Color.white.opacity(0.12) : Color.white.opacity(0.06)
+    }
+
+    private var strokeColor: Color {
+        highlight ? Color.orange.opacity(0.6) : Color.white.opacity(0.08)
+    }
+
     var body: some View {
         Text("CUE")
             .font(.system(size: 10, weight: .bold, design: .monospaced))
-            .foregroundColor(
-                !isEnabled ? .white.opacity(0.22)
-                    : highlight ? .orange : .white.opacity(0.85)
-            )
+            .foregroundColor(textColor)
             .frame(width: 34, height: 24)
-            .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(
-                        highlight
-                            ? Color.orange.opacity(0.18)
-                            : (isHovering && isEnabled ? Color.white.opacity(0.12) : Color.white.opacity(0.06))
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(highlight ? Color.orange.opacity(0.6) : Color.white.opacity(0.08), lineWidth: 1)
-            )
+            .background(RoundedRectangle(cornerRadius: 5).fill(fillColor))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(strokeColor, lineWidth: 1))
             .contentShape(Rectangle())
             .onHover { isHovering = $0 }
             .gesture(
@@ -511,32 +512,7 @@ private struct WebBrowserSeekBar: View {
 
                 // Inline hover / scrub timestamp badge positioned cleanly inside the track
                 if isSeekable, let preview = activePreviewFraction, width >= 110 {
-                    let previewText = TimeFormatter.format(seconds: preview * duration)
-                    let badgeWidth: CGFloat = max(40, CGFloat(previewText.count) * 6.2 + 10)
-                    let previewX = width * CGFloat(preview)
-                    let placeOnLeft = previewX > width - badgeWidth - 10
-                    let rawOffset = placeOnLeft ? (previewX - badgeWidth - 6) : (previewX + 6)
-                    let clampedOffset = max(3, min(width - badgeWidth - 3, rawOffset))
-
-                    Text(previewText)
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .foregroundColor(dragFraction != nil ? .white : .white.opacity(0.9))
-                        .frame(width: badgeWidth, height: 15)
-                        .background(
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(Color.black.opacity(0.84))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 3)
-                                .stroke(
-                                    dragFraction != nil ? Color.red.opacity(0.65) : Color.white.opacity(0.22),
-                                    lineWidth: 0.75
-                                )
-                        )
-                        .offset(x: clampedOffset)
-                        .allowsHitTesting(false)
+                    previewBadge(fraction: preview, trackWidth: width)
                 }
 
                 // Right-click anywhere on the timeline to set the CUE point there
@@ -550,11 +526,7 @@ private struct WebBrowserSeekBar: View {
             .clipShape(RoundedRectangle(cornerRadius: 4))
             .overlay(
                 RoundedRectangle(cornerRadius: 4)
-                    .stroke(
-                        dragFraction != nil ? Color.cyan.opacity(0.45)
-                            : (hoverFraction != nil && isSeekable ? Color.white.opacity(0.2) : Color.white.opacity(0.09)),
-                        lineWidth: 1
-                    )
+                    .stroke(trackStrokeColor, lineWidth: 1)
             )
             .contentShape(Rectangle())
             .onContinuousHover { phase in
@@ -590,6 +562,35 @@ private struct WebBrowserSeekBar: View {
         .frame(height: 24)
         .frame(minWidth: 90, maxWidth: .infinity)
         .help("Click or drag to seek · Right-click to set CUE point")
+    }
+
+    private var trackStrokeColor: Color {
+        if dragFraction != nil { return Color.cyan.opacity(0.45) }
+        return hoverFraction != nil && isSeekable ? Color.white.opacity(0.2) : Color.white.opacity(0.09)
+    }
+
+    /// The hover / scrub timestamp, kept inside the track and flipped left near its right edge.
+    private func previewBadge(fraction: Double, trackWidth width: CGFloat) -> some View {
+        let isDragging = dragFraction != nil
+        let previewText = TimeFormatter.format(seconds: fraction * duration)
+        let badgeWidth: CGFloat = max(40, CGFloat(previewText.count) * 6.2 + 10)
+        let previewX = width * CGFloat(fraction)
+        let placeOnLeft = previewX > width - badgeWidth - 10
+        let rawOffset: CGFloat = placeOnLeft ? (previewX - badgeWidth - 6) : (previewX + 6)
+        let clampedOffset: CGFloat = max(3, min(width - badgeWidth - 3, rawOffset))
+        let textColor: Color = isDragging ? .white : .white.opacity(0.9)
+        let strokeColor: Color = isDragging ? Color.red.opacity(0.65) : Color.white.opacity(0.22)
+
+        return Text(previewText)
+            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+            .monospacedDigit()
+            .lineLimit(1)
+            .foregroundColor(textColor)
+            .frame(width: badgeWidth, height: 15)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Color.black.opacity(0.84)))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(strokeColor, lineWidth: 0.75))
+            .offset(x: clampedOffset)
+            .allowsHitTesting(false)
     }
 
     private func drawTimeline(context: inout GraphicsContext, size: CGSize) {
@@ -874,6 +875,15 @@ private struct WebBrowserHoldSpeedButton: View {
         !isEnabled ? .white.opacity(0.22) : highlight ? accentColor : .white.opacity(0.8)
     }
 
+    private var fillColor: Color {
+        if highlight { return accentColor.opacity(0.22) }
+        return isHovering && isEnabled ? Color.white.opacity(0.11) : Color.white.opacity(0.055)
+    }
+
+    private var strokeColor: Color {
+        highlight ? accentColor.opacity(0.75) : Color.white.opacity(0.08)
+    }
+
     private var labelText: some View {
         Text(label)
             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
@@ -887,21 +897,8 @@ private struct WebBrowserHoldSpeedButton: View {
         labelText
             .padding(.horizontal, isCompact ? 0 : 6)
             .frame(width: isCompact ? 24 : nil, height: 24)
-            .background(
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(
-                        highlight
-                            ? accentColor.opacity(0.22)
-                            : (isHovering && isEnabled ? Color.white.opacity(0.11) : Color.white.opacity(0.055))
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 4)
-                    .stroke(
-                        highlight ? accentColor.opacity(0.75) : Color.white.opacity(0.08),
-                        lineWidth: 1
-                    )
-            )
+            .background(RoundedRectangle(cornerRadius: 4).fill(fillColor))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(strokeColor, lineWidth: 1))
             .contentShape(Rectangle())
             .onHover { isHovering = $0 }
             .gesture(
