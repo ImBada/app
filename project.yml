@@ -327,6 +327,7 @@ targets:
       - path: Sources/Services/WaveformExtractor.swift
       - path: Sources/Services/InMemoryAudioDecoder.swift
       - path: Sources/WebBrowser/Services/WebBrowserManifestParser.swift
+      - path: Sources/WebBrowser/CEF/VJDeckCookieScope.m
       - path: Sources/WebBrowser/Services/WebBrowserWaveformService.swift
       - path: Sources/WebBrowser/Services/WebBrowserWaveformService+ObservedManifests.swift
       - path: Sources/WebBrowser/Services/WebBrowserWaveformService+SegmentFetch.swift
