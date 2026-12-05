@@ -194,6 +194,7 @@ private struct MIDIMappingRow: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(map.kind.badge) assignment for \(action.rawValue)")
                             .help("Remove assignment")
                         }
                     }
@@ -238,6 +239,8 @@ private struct OSCInputSettingsSection: View {
     @State private var allowedSendersText: String
     @State private var invalidSenders: [String] = []
     @State private var localAddresses: [String]
+    @State private var portCommitterID = UUID()
+    @State private var sendersCommitterID = UUID()
     @FocusState private var isPortFocused: Bool
     @FocusState private var isAllowedSendersFocused: Bool
 
@@ -271,6 +274,19 @@ private struct OSCInputSettingsSection: View {
                         .frame(width: 72)
                         .focused($isPortFocused)
                         .onSubmit(applyPort)
+                        .onAppear {
+                            SettingsNavigation.shared.registerPendingEditCommitter(id: portCommitterID) {
+                                if portText != String(settings.oscPort) {
+                                    applyPort()
+                                }
+                            }
+                        }
+                        .onDisappear {
+                            SettingsNavigation.shared.unregisterPendingEditCommitter(id: portCommitterID)
+                            if portText != String(settings.oscPort) {
+                                applyPort()
+                            }
+                        }
                         .help("\(OSCService.allowedPorts.lowerBound)–\(OSCService.allowedPorts.upperBound)")
                 }
             } label: {
@@ -289,13 +305,26 @@ private struct OSCInputSettingsSection: View {
                     .frame(width: 220)
                     .focused($isAllowedSendersFocused)
                     .onSubmit(applyAllowedSenders)
+                    .onAppear {
+                        SettingsNavigation.shared.registerPendingEditCommitter(id: sendersCommitterID) {
+                            if allowedSendersText != settings.oscAllowedSenders {
+                                applyAllowedSenders()
+                            }
+                        }
+                    }
+                    .onDisappear {
+                        SettingsNavigation.shared.unregisterPendingEditCommitter(id: sendersCommitterID)
+                        if allowedSendersText != settings.oscAllowedSenders {
+                            applyAllowedSenders()
+                        }
+                    }
             } label: {
                 Text("Allow From")
                 if !invalidSenders.isEmpty {
                     Text("Not an IP address: " + invalidSenders.joined(separator: ", "))
                         .foregroundStyle(.red)
                 } else {
-                    Text("Comma-separated IP addresses")
+                    Text("Comma-separated IPs; leave empty for any device")
                 }
             }
 
@@ -346,15 +375,6 @@ private struct OSCInputSettingsSection: View {
         }
         .onChange(of: isAllowedSendersFocused) { _, isFocused in
             if !isFocused { applyAllowedSenders() }
-        }
-        .onDisappear {
-            // Closing Settings while editing does not always end focus first.
-            if portText != String(settings.oscPort) {
-                applyPort()
-            }
-            if allowedSendersText != settings.oscAllowedSenders {
-                applyAllowedSenders()
-            }
         }
         .onChange(of: service.status) { _, _ in
             localAddresses = OSCService.localIPv4Addresses()

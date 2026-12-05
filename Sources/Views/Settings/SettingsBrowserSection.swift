@@ -99,6 +99,7 @@ private struct WebBrowserHomePageSection: View {
     @ObservedObject var settings: AppSettings
     @State private var text: String
     @State private var isInvalid = false
+    @State private var committerID = UUID()
     @FocusState private var isFocused: Bool
 
     init(settings: AppSettings) {
@@ -119,6 +120,15 @@ private struct WebBrowserHomePageSection: View {
                         .frame(width: 260)
                         .focused($isFocused)
                         .onSubmit(apply)
+                        .onAppear {
+                            SettingsNavigation.shared.registerPendingEditCommitter(id: committerID) {
+                                apply()
+                            }
+                        }
+                        .onDisappear {
+                            SettingsNavigation.shared.unregisterPendingEditCommitter(id: committerID)
+                            apply()
+                        }
 
                     Button("Reset") {
                         isInvalid = false
@@ -144,8 +154,6 @@ private struct WebBrowserHomePageSection: View {
         .onChange(of: isFocused) { _, focused in
             if !focused { apply() }
         }
-        // Switching sections or closing Settings can remove the field before its focus changes.
-        .onDisappear(perform: apply)
     }
 
     private func apply() {

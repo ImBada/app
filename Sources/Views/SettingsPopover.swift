@@ -57,6 +57,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let closingWindow = notification.object as? NSWindow {
+            // End any active AppKit field editor so SwiftUI receives the latest text before committing.
+            closingWindow.makeFirstResponder(nil)
+        }
+        SettingsNavigation.shared.commitPendingEdits()
         window = nil
     }
 }
@@ -108,6 +113,22 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 final class SettingsNavigation: ObservableObject {
     static let shared = SettingsNavigation()
     @Published var section: SettingsSection = .general
+
+    private var pendingEditCommitters: [UUID: () -> Void] = [:]
+
+    func registerPendingEditCommitter(id: UUID, commit: @escaping () -> Void) {
+        pendingEditCommitters[id] = commit
+    }
+
+    func unregisterPendingEditCommitter(id: UUID) {
+        pendingEditCommitters.removeValue(forKey: id)
+    }
+
+    func commitPendingEdits() {
+        for commit in pendingEditCommitters.values {
+            commit()
+        }
+    }
 }
 
 struct SettingsView: View {
@@ -294,10 +315,11 @@ struct SettingsView: View {
                                     updater.restartToUpdate()
                                 }
                                 .buttonStyle(.borderedProminent)
-                            } else if updater.isDownloading {
-                                ProgressView()
-                                    .controlSize(.small)
                             } else {
+                                if updater.isDownloading {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
                                 Button("Download") {
                                     updater.openDownloadPage()
                                 }
@@ -324,8 +346,7 @@ struct SettingsView: View {
             Section("Speed Control") {
                 LabeledContent("Slow") {
                     HStack(spacing: 10) {
-                        Slider(value: slowRateBinding, in: 0.5...0.95)
-                            .labelsHidden()
+                        SteppedSlider(value: slowRateBinding, in: 0.5...0.95, step: 0.05)
                             .frame(width: 200)
                         Text(String(format: "%.2fx", settings.slowRate))
                             .font(.body.monospacedDigit())
@@ -336,8 +357,7 @@ struct SettingsView: View {
 
                 LabeledContent("Fast") {
                     HStack(spacing: 10) {
-                        Slider(value: fastRateBinding, in: 1.05...2.0)
-                            .labelsHidden()
+                        SteppedSlider(value: fastRateBinding, in: 1.05...2.0, step: 0.05)
                             .frame(width: 200)
                         Text(String(format: "%.2fx", settings.fastRate))
                             .font(.body.monospacedDigit())
@@ -366,7 +386,7 @@ struct SettingsView: View {
         Form {
             Section("Syphon Output") {
                 LabeledContent("Name") {
-                    TextField("", text: $settings.syphonBaseName, prompt: Text("VJDeck"))
+                    TextField("", text: $settings.syphonBaseName, prompt: Text("Server name"))
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.leading)
@@ -413,8 +433,7 @@ struct SettingsView: View {
             Section {
                 LabeledContent("Playback") {
                     HStack(spacing: 10) {
-                        Slider(value: frameCacheBinding, in: 50...1000)
-                            .labelsHidden()
+                        SteppedSlider(value: frameCacheBinding, in: 50...1000, step: 50)
                             .frame(width: 200)
                         Text(verbatim: "\(settings.frameCacheMB) MB")
                             .font(.body.monospacedDigit())
@@ -425,8 +444,7 @@ struct SettingsView: View {
 
                 LabeledContent("Preview") {
                     HStack(spacing: 10) {
-                        Slider(value: previewCacheBinding, in: 500...4000)
-                            .labelsHidden()
+                        SteppedSlider(value: previewCacheBinding, in: 500...4000, step: 100)
                             .frame(width: 200)
                         Text(verbatim: "\(settings.timelinePreviewCacheMB) MB")
                             .font(.body.monospacedDigit())
@@ -480,8 +498,7 @@ struct SettingsView: View {
             Section {
                 LabeledContent("Latency") {
                     HStack(spacing: 10) {
-                        Slider(value: latencyMsBinding, in: -400...400)
-                            .labelsHidden()
+                        SteppedSlider(value: latencyMsBinding, in: -400...400, step: 10)
                             .frame(width: 200)
                         Text(latencyDisplayText)
                             .font(.body.monospacedDigit())
@@ -715,5 +732,28 @@ private struct VisualEffectBackground: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
         nsView.material = material
         nsView.blendingMode = blendingMode
+    }
+}
+
+/// Renders a smooth, tick-free macOS slider visually while preserving exact
+/// stepped increments for VoiceOver and accessibility adjustments.
+private struct SteppedSlider<V: BinaryFloatingPoint>: View where V.Stride: BinaryFloatingPoint {
+    @Binding var value: V
+    let bounds: ClosedRange<V>
+    let step: V.Stride
+
+    init(value: Binding<V>, in bounds: ClosedRange<V>, step: V.Stride) {
+        _value = value
+        self.bounds = bounds
+        self.step = step
+    }
+
+    var body: some View {
+        Slider(value: $value, in: bounds)
+            .labelsHidden()
+            .accessibilityRepresentation {
+                Slider(value: $value, in: bounds, step: step)
+                    .labelsHidden()
+            }
     }
 }
