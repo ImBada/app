@@ -1,57 +1,130 @@
 #import "VJDeckCookieScope.h"
 
-static NSInteger VJDeckEffectivePort(NSURL *url) {
-    if (url.port != nil) return url.port.integerValue;
-    NSString *scheme = url.scheme.lowercaseString;
-    if ([scheme isEqualToString:@"http"]) return 80;
-    if ([scheme isEqualToString:@"https"]) return 443;
-    return -1;
+#import <arpa/inet.h>
+
+/// Rules parsed from the bundled `public_suffix_list.dat`, IDNA-encoded like the hosts we look up.
+@interface VJDeckPublicSuffixRules : NSObject
+@property (nonatomic, readonly) NSSet<NSString *> *rules;      // "co.jp", "s3.amazonaws.com"
+@property (nonatomic, readonly) NSSet<NSString *> *wildcards;  // "*.ck" stored as "ck"
+@property (nonatomic, readonly) NSSet<NSString *> *exceptions; // "!www.ck" stored as "www.ck"
+@end
+
+@implementation VJDeckPublicSuffixRules
+
+- (instancetype)initWithText:(NSString *)text {
+    if ((self = [super init])) {
+        NSMutableSet *rules = [NSMutableSet set];
+        NSMutableSet *wildcards = [NSMutableSet set];
+        NSMutableSet *exceptions = [NSMutableSet set];
+        [text enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
+            // A rule is the first whitespace-delimited token; comments start with "//".
+            NSString *trimmed = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            if (trimmed.length == 0 || [trimmed hasPrefix:@"//"]) return;
+            NSString *rule = [trimmed componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet].firstObject;
+            NSMutableSet *target = rules;
+            if ([rule hasPrefix:@"!"]) {
+                target = exceptions;
+                rule = [rule substringFromIndex:1];
+            } else if ([rule hasPrefix:@"*."]) {
+                target = wildcards;
+                rule = [rule substringFromIndex:2];
+            }
+            NSString *encoded = [VJDeckPublicSuffixRules encodedDomain:rule];
+            if (encoded.length > 0) [target addObject:encoded];
+        }];
+        _rules = [rules copy];
+        _wildcards = [wildcards copy];
+        _exceptions = [exceptions copy];
+    }
+    return self;
 }
 
-static NSString *VJDeckCanonicalHost(NSString *host) {
-    NSString *lower = host.lowercaseString;
-    // A fully qualified name ("www.example.com.") reaches the same host.
-    while ([lower hasSuffix:@"."]) {
-        lower = [lower substringToIndex:lower.length - 1];
+/// Lowercase ASCII as-is; anything else through Foundation's IDNA encoder ("公司.cn" → "xn--55qx5d.cn").
++ (nullable NSString *)encodedDomain:(NSString *)domain {
+    if (domain.length == 0) return nil;
+    if ([domain canBeConvertedToEncoding:NSASCIIStringEncoding]) return domain.lowercaseString;
+    NSURLComponents *components = [NSURLComponents new];
+    components.host = domain;
+    return components.encodedHost.lowercaseString;
+}
+
++ (nullable instancetype)shared {
+    static VJDeckPublicSuffixRules *shared;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSBundle *bundle = [NSBundle bundleForClass:VJDeckPublicSuffixRules.class];
+        NSURL *url = [bundle URLForResource:@"public_suffix_list" withExtension:@"dat"];
+        NSString *text = url ? [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil] : nil;
+        if (text.length > 0) shared = [[VJDeckPublicSuffixRules alloc] initWithText:text];
+    });
+    return shared;
+}
+
+/// Number of trailing labels of `labels` that form the public suffix (PSL algorithm: an exception
+/// rule wins, otherwise the longest matching rule, otherwise the implicit "*" rule).
+- (NSUInteger)publicSuffixLabelCountForLabels:(NSArray<NSString *> *)labels {
+    const NSUInteger count = labels.count;
+    for (NSUInteger start = 0; start < count; start++) {
+        NSString *candidate = [[labels subarrayWithRange:NSMakeRange(start, count - start)] componentsJoinedByString:@"."];
+        if ([_exceptions containsObject:candidate]) return count - start - 1;
+        if ([_rules containsObject:candidate]) return count - start;
+        if (start + 1 < count) {
+            NSString *parent = [[labels subarrayWithRange:NSMakeRange(start + 1, count - start - 1)] componentsJoinedByString:@"."];
+            if ([_wildcards containsObject:parent]) return count - start;
+        }
     }
-    return lower;
+    return 1;
+}
+
+@end
+
+static BOOL VJDeckIsIPAddress(NSString *host) {
+    const char *raw = host.UTF8String;
+    if (!raw) return NO;
+    struct in_addr v4;
+    struct in6_addr v6;
+    return inet_pton(AF_INET, raw, &v4) == 1 || inet_pton(AF_INET6, raw, &v6) == 1;
 }
 
 @implementation VJDeckCookieScope
 
-+ (VJDeckCookieScopeMode)modeForTargetURL:(NSString *)targetURL
-                            pageOriginURL:(NSString *)pageOriginURL {
-    if (targetURL.length == 0 || pageOriginURL.length == 0) return VJDeckCookieScopeModeNone;
-    NSURL *target = [NSURL URLWithString:targetURL];
-    NSURL *page = [NSURL URLWithString:pageOriginURL];
-    if (!target || !page) return VJDeckCookieScopeModeNone;
++ (NSString *)siteForHost:(NSString *)host {
+    NSString *encoded = [VJDeckPublicSuffixRules encodedDomain:host];
+    if (encoded.length == 0) return nil;
+    if (VJDeckIsIPAddress(encoded)) return encoded;
 
-    NSString *targetScheme = target.scheme.lowercaseString;
-    NSString *pageScheme = page.scheme.lowercaseString;
-    if (!([targetScheme isEqualToString:@"http"] || [targetScheme isEqualToString:@"https"]) ||
-        ![targetScheme isEqualToString:pageScheme]) {
-        return VJDeckCookieScopeModeNone;
+    NSString *body = encoded;
+    NSString *trailingDot = @"";
+    if ([body hasSuffix:@"."]) {
+        body = [body substringToIndex:body.length - 1];
+        trailingDot = @".";
     }
-    NSString *targetHost = VJDeckCanonicalHost(target.host ?: @"");
-    NSString *pageHost = VJDeckCanonicalHost(page.host ?: @"");
-    if (targetHost.length == 0 || pageHost.length == 0) return VJDeckCookieScopeModeNone;
+    NSArray<NSString *> *labels = [body componentsSeparatedByString:@"."];
+    if (body.length == 0 || [labels containsObject:@""]) return encoded;
 
-    if ([targetHost isEqualToString:pageHost] &&
-        VJDeckEffectivePort(target) == VJDeckEffectivePort(page) &&
-        VJDeckEffectivePort(target) >= 0) {
-        return VJDeckCookieScopeModeAll;
-    }
-    return VJDeckCookieScopeModePageDomainCookies;
+    VJDeckPublicSuffixRules *psl = [VJDeckPublicSuffixRules shared];
+    if (!psl) return encoded; // No list: every host is its own site, so only exact hosts match.
+    const NSUInteger suffixCount = [psl publicSuffixLabelCountForLabels:labels];
+    if (suffixCount >= labels.count) return encoded; // The host itself is a public suffix.
+    NSRange registrable = NSMakeRange(labels.count - suffixCount - 1, suffixCount + 1);
+    return [[[labels subarrayWithRange:registrable] componentsJoinedByString:@"."]
+        stringByAppendingString:trailingDot];
 }
 
-+ (BOOL)cookieDomain:(NSString *)cookieDomain coversPageHost:(NSString *)pageHost {
-    if (![cookieDomain hasPrefix:@"."]) return NO;
-    NSString *domain = VJDeckCanonicalHost([cookieDomain substringFromIndex:1]);
-    NSString *host = VJDeckCanonicalHost(pageHost);
-    // A bare label ("localhost", "com") is never a shared registrable domain.
-    if (domain.length == 0 || host.length == 0 || ![domain containsString:@"."]) return NO;
-    if ([host isEqualToString:domain]) return YES;
-    return [host hasSuffix:[@"." stringByAppendingString:domain]];
++ (BOOL)shouldReplayCookiesForTargetURL:(NSString *)targetURL pageOriginURL:(NSString *)pageOriginURL {
+    if (targetURL.length == 0 || pageOriginURL.length == 0) return NO;
+    NSURL *target = [NSURL URLWithString:targetURL];
+    NSURL *page = [NSURL URLWithString:pageOriginURL];
+    if (!target || !page) return NO;
+
+    NSString *scheme = target.scheme.lowercaseString;
+    if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) ||
+        ![scheme isEqualToString:page.scheme.lowercaseString]) {
+        return NO;
+    }
+    NSString *targetSite = [self siteForHost:target.host ?: @""];
+    NSString *pageSite = [self siteForHost:page.host ?: @""];
+    return targetSite.length > 0 && [targetSite isEqualToString:pageSite];
 }
 
 @end

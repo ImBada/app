@@ -4,28 +4,22 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Which of a target URL's live cookies an in-memory fetch may replay, relative to the page that
-/// asked for it. Pure Foundation so the rule is unit-testable without CEF.
-typedef NS_ENUM(NSInteger, VJDeckCookieScopeMode) {
-    /// Different site (or scheme): send no cookies.
-    VJDeckCookieScopeModeNone = 0,
-    /// Exact same origin as the page: every cookie Chromium would send to the URL.
-    VJDeckCookieScopeModeAll = 1,
-    /// Same scheme, different host: only domain cookies whose Domain also covers the page host.
-    VJDeckCookieScopeModePageDomainCookies = 2,
-};
-
+/// Decides whether an in-memory fetch may replay the live cookies Chromium holds for its URL,
+/// relative to the page that asked for it. Mirrors Chromium's schemeful same-site rule using the
+/// bundled Public Suffix List (ICANN and private sections, as Chromium's `SchemefulSite` uses).
+/// Pure Foundation so the rule is unit-testable without CEF.
 @interface VJDeckCookieScope : NSObject
 
-+ (VJDeckCookieScopeMode)modeForTargetURL:(NSString *)targetURL
-                            pageOriginURL:(nullable NSString *)pageOriginURL;
+/// YES when both URLs are http(s) with the same scheme and the same site, e.g. a Niconico HLS key
+/// on `delivery.domand.nicovideo.jp` for a page on `www.nicovideo.jp`. Cross-site requests get no
+/// cookies, and their cookies are never even looked up.
++ (BOOL)shouldReplayCookiesForTargetURL:(NSString *)targetURL
+                          pageOriginURL:(nullable NSString *)pageOriginURL;
 
-/// YES when `cookieDomain` is a domain cookie (Chromium's canonical leading dot, e.g.
-/// ".nicovideo.jp") whose domain also domain-matches `pageHost` (e.g. "www.nicovideo.jp").
-/// Chromium never stores a domain cookie on a public suffix, so a match proves the page host and
-/// the request host (which `VisitUrlCookies` already matched) share a registrable domain; no
-/// public-suffix list is needed. Host-only cookies (no leading dot) never qualify.
-+ (BOOL)cookieDomain:(NSString *)cookieDomain coversPageHost:(NSString *)pageHost;
+/// The host's registrable domain (eTLD+1), or the host itself when it has none (an IP address, a
+/// public suffix, a single label). Lowercased, IDNA-encoded; a trailing dot is kept, as Chromium
+/// treats "example.com." as a different site from "example.com". nil for an empty or malformed host.
++ (nullable NSString *)siteForHost:(NSString *)host;
 
 @end
 

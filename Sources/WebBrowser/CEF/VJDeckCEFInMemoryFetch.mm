@@ -41,18 +41,14 @@ static bool IsRedirectStatusCode(int statusCode) {
            statusCode == 307 || statusCode == 308;
 }
 
-/// Read-only cookie collector for same-site in-memory fetches. When `pageHost` is non-empty, only
-/// domain cookies that also cover the page host are kept (see `VJDeckCookieScope`), so a request to
-/// a sibling host (e.g. a CDN key server) gets the site's shared session cookies but never cookies
-/// scoped to that host alone. CEF runs Visit() on the UI thread
+/// Read-only cookie collector for same-site in-memory fetches. CEF runs Visit() on the UI thread
 /// and may skip Visit() altogether when 0 cookies match; the destructor always runs once visiting
 /// ends, guaranteeing exactly one delivery back onto TID_IO (or an abort signal if CEF is shutting down).
 class VJDeckCookieCollector : public CefCookieVisitor {
 public:
     VJDeckCookieCollector(bool isHTTPS,
-                          NSString *pageHost,
                           std::function<void(const std::string &, bool)> onComplete)
-        : is_https_(isHTTPS), page_host_([pageHost copy]), on_complete_(std::move(onComplete)) {}
+        : is_https_(isHTTPS), on_complete_(std::move(onComplete)) {}
 
     ~VJDeckCookieCollector() override {
         DeliverOnce();
@@ -65,7 +61,7 @@ public:
         deleteCookie = false;
         const bool skipSecure = cookie.secure && !is_https_;
         const bool expired = cookie.has_expires && cookie.expires.val <= CefBaseTime::Now().val;
-        if (!skipSecure && !expired && IsInPageScope(cookie)) {
+        if (!skipSecure && !expired) {
             std::string name = CefString(&cookie.name).ToString();
             std::string value = CefString(&cookie.value).ToString();
             auto hasControl = [](const std::string &s) {
@@ -85,15 +81,6 @@ public:
     }
 
 private:
-    bool IsInPageScope(const CefCookie &cookie) const {
-        if (page_host_.length == 0) return true;
-        @autoreleasepool {
-            std::string domain = CefString(&cookie.domain).ToString();
-            NSString *domainNS = [NSString stringWithUTF8String:domain.c_str()];
-            return domainNS && [VJDeckCookieScope cookieDomain:domainNS coversPageHost:page_host_];
-        }
-    }
-
     void DeliverOnce() {
         if (delivered_.exchange(true)) return;
         auto cb = std::make_shared<std::function<void(const std::string &, bool)>>(std::move(on_complete_));
@@ -108,7 +95,6 @@ private:
     }
 
     bool is_https_ = false;
-    NSString *page_host_ = nil;
     std::string cookie_header_;
     std::atomic<bool> delivered_{false};
     std::function<void(const std::string &, bool)> on_complete_;
@@ -313,16 +299,10 @@ void VJDeckInMemoryFetchClient::BeginHopOnIO() {
             return;
         }
 
-        const VJDeckCookieScopeMode scope =
-            [VJDeckCookieScope modeForTargetURL:current_url_ pageOriginURL:page_origin_url_];
-        NSString *pageHost = scope == VJDeckCookieScopeModePageDomainCookies
-            ? [NSURL URLWithString:page_origin_url_].host
-            : nil;
-        if (scope == VJDeckCookieScopeModeAll ||
-            (scope == VJDeckCookieScopeModePageDomainCookies && pageHost.length > 0)) {
-            // Same origin: every cookie for the URL. Same scheme, other host: only the site's
-            // domain cookies that also cover the page host (e.g. `.nicovideo.jp` for a key on
-            // `delivery.domand.nicovideo.jp`), never cookies scoped to the other host alone.
+        // Same site as the page (schemeful, per the Public Suffix List): the cookies Chromium would
+        // send with the page's own request, e.g. `.nicovideo.jp` `domand_bid` for a Niconico HLS
+        // key on `delivery.domand.nicovideo.jp`. Cross-site URLs get none and are never looked up.
+        if ([VJDeckCookieScope shouldReplayCookiesForTargetURL:current_url_ pageOriginURL:page_origin_url_]) {
             // Read from the tab's own cookie jar (falls back to the global one).
             CefRefPtr<CefCookieManager> cookieManager =
                 request_context_ ? request_context_->GetCookieManager(nullptr) : nullptr;
@@ -335,7 +315,6 @@ void VJDeckInMemoryFetchClient::BeginHopOnIO() {
                 CefRefPtr<VJDeckInMemoryFetchClient> self(this);
                 CefRefPtr<VJDeckCookieCollector> visitor = new VJDeckCookieCollector(
                     isHTTPS,
-                    pageHost,
                     [self](const std::string &cookieHeader, bool onIOThread) {
                         if (!onIOThread) {
                             self->cancelled_.store(true);

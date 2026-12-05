@@ -1,76 +1,78 @@
 import XCTest
 
-/// Which cookies the in-memory waveform fetcher replays. Niconico's HLS keys live on
-/// `delivery.domand.nicovideo.jp` and need the `.nicovideo.jp` `domand_bid` cookie set by the
-/// `www.nicovideo.jp` page, so same-site domain cookies must reach sibling hosts.
+/// Which requests the in-memory waveform fetcher replays cookies to. Niconico's HLS keys live on
+/// `delivery.domand.nicovideo.jp` and need the `.nicovideo.jp` `domand_bid` cookie set while on
+/// `www.nicovideo.jp`, so same-site requests must get cookies; cross-site ones must not, with sites
+/// split exactly where Chromium splits them (Public Suffix List, private section included).
 final class WebBrowserCookieScopeTests: XCTestCase {
 
     private let nicoPage = "https://www.nicovideo.jp/watch/sm47117220"
 
-    // MARK: - Scope Mode
-
-    func testSameOriginSendsAllCookies() {
-        XCTAssertEqual(
-            VJDeckCookieScope.mode(forTargetURL: "https://www.nicovideo.jp/api/x", pageOriginURL: nicoPage),
-            .all
-        )
-        XCTAssertEqual(
-            VJDeckCookieScope.mode(forTargetURL: "https://WWW.nicovideo.jp:443/a", pageOriginURL: nicoPage),
-            .all
-        )
+    private func replays(_ target: String, _ page: String?) -> Bool {
+        VJDeckCookieScope.shouldReplayCookies(forTargetURL: target, pageOriginURL: page)
     }
 
-    func testOtherHostSameSchemeSendsOnlyPageDomainCookies() {
-        XCTAssertEqual(
-            VJDeckCookieScope.mode(
-                forTargetURL: "https://delivery.domand.nicovideo.jp/hlsbid/x/keys/a.key",
-                pageOriginURL: nicoPage
-            ),
-            .pageDomainCookies
-        )
-        XCTAssertEqual(
-            VJDeckCookieScope.mode(forTargetURL: "https://www.nicovideo.jp:8443/a", pageOriginURL: nicoPage),
-            .pageDomainCookies
-        )
+    // MARK: - Same-Site Decision
+
+    func testSameOriginAndSameSiteHostsReplayCookies() {
+        XCTAssertTrue(replays("https://www.nicovideo.jp/api/x", nicoPage))
+        XCTAssertTrue(replays("https://WWW.nicovideo.jp:443/a", nicoPage))
+        XCTAssertTrue(replays("https://delivery.domand.nicovideo.jp/hlsbid/x/keys/a.key", nicoPage))
+        XCTAssertTrue(replays("https://nicovideo.jp/", nicoPage))
+        // Ports do not split a site.
+        XCTAssertTrue(replays("https://www.nicovideo.jp:8443/a", nicoPage))
     }
 
-    func testSchemeMismatchOrMissingPageSendsNothing() {
-        XCTAssertEqual(
-            VJDeckCookieScope.mode(forTargetURL: "http://delivery.domand.nicovideo.jp/k", pageOriginURL: nicoPage),
-            .none
-        )
-        XCTAssertEqual(
-            VJDeckCookieScope.mode(forTargetURL: "https://delivery.domand.nicovideo.jp/k", pageOriginURL: nil),
-            .none
-        )
-        XCTAssertEqual(
-            VJDeckCookieScope.mode(forTargetURL: "ftp://www.nicovideo.jp/k", pageOriginURL: "ftp://www.nicovideo.jp/"),
-            .none
-        )
+    func testCrossSiteOrSchemeMismatchReplaysNothing() {
+        XCTAssertFalse(replays("https://cdn.example.com/a.key", nicoPage))
+        XCTAssertFalse(replays("http://delivery.domand.nicovideo.jp/k", nicoPage))
+        XCTAssertFalse(replays("https://delivery.domand.nicovideo.jp/k", nil))
+        XCTAssertFalse(replays("ftp://www.nicovideo.jp/k", "ftp://www.nicovideo.jp/"))
+        XCTAssertFalse(replays("not a url", nicoPage))
     }
 
-    // MARK: - Cookie Domain Filter
-
-    func testSiteDomainCookieCoversPageHost() {
-        XCTAssertTrue(VJDeckCookieScope.cookieDomain(".nicovideo.jp", coversPageHost: "www.nicovideo.jp"))
-        XCTAssertTrue(VJDeckCookieScope.cookieDomain(".nicovideo.jp", coversPageHost: "nicovideo.jp"))
-        XCTAssertTrue(VJDeckCookieScope.cookieDomain(".NicoVideo.jp", coversPageHost: "www.nicovideo.jp."))
+    func testICANNSuffixesSplitSites() {
+        XCTAssertFalse(replays("https://b.co.jp/k", "https://a.co.jp/"))
+        XCTAssertTrue(replays("https://cdn.example.co.jp/k", "https://www.example.co.jp/"))
+        XCTAssertFalse(replays("https://b.example.com/k", "https://a.example.net/"))
     }
 
-    func testHostOnlyCookieOfOtherHostIsDropped() {
-        // A cookie the key server set for itself only must not ride along.
-        XCTAssertFalse(VJDeckCookieScope.cookieDomain("delivery.domand.nicovideo.jp", coversPageHost: "www.nicovideo.jp"))
-        // A deeper domain cookie that does not cover the page host is dropped too.
-        XCTAssertFalse(VJDeckCookieScope.cookieDomain(".domand.nicovideo.jp", coversPageHost: "www.nicovideo.jp"))
+    /// Codex review: `.amazonaws.com` covers both hosts, but `s3.amazonaws.com` is a private suffix.
+    func testPrivateSuffixesSplitSites() {
+        XCTAssertFalse(replays("https://api.amazonaws.com/k", "https://tenant.s3.amazonaws.com/"))
+        XCTAssertFalse(replays("https://bob.github.io/k", "https://alice.github.io/"))
+        XCTAssertTrue(replays("https://cdn.alice.github.io/k", "https://alice.github.io/"))
     }
 
-    func testUnrelatedOrBareDomainsAreDropped() {
-        XCTAssertFalse(VJDeckCookieScope.cookieDomain(".example.com", coversPageHost: "www.nicovideo.jp"))
-        // Suffix match must fall on a label boundary.
-        XCTAssertFalse(VJDeckCookieScope.cookieDomain(".icovideo.jp", coversPageHost: "www.nicovideo.jp"))
-        XCTAssertFalse(VJDeckCookieScope.cookieDomain(".jp", coversPageHost: "www.nicovideo.jp"))
-        XCTAssertFalse(VJDeckCookieScope.cookieDomain(".", coversPageHost: "www.nicovideo.jp"))
-        XCTAssertFalse(VJDeckCookieScope.cookieDomain("", coversPageHost: "www.nicovideo.jp"))
+    /// Codex review: Chromium keeps a trailing dot as part of the host, so "x." and "x" differ.
+    func testTrailingDotHostIsAnotherSite() {
+        XCTAssertFalse(replays("https://www.nicovideo.jp/k", "https://www.nicovideo.jp./watch/1"))
+        XCTAssertTrue(replays("https://delivery.nicovideo.jp./k", "https://www.nicovideo.jp./watch/1"))
+    }
+
+    func testIPAddressesAreTheirOwnSite() {
+        XCTAssertTrue(replays("http://192.168.0.10:8080/k", "http://192.168.0.10/"))
+        XCTAssertFalse(replays("http://192.168.0.11/k", "http://192.168.0.10/"))
+        XCTAssertTrue(replays("http://[::1]:8080/k", "http://[::1]/"))
+    }
+
+    // MARK: - Site Computation
+
+    func testSiteForHost() {
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "delivery.domand.nicovideo.jp"), "nicovideo.jp")
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "WWW.Example.CO.UK"), "example.co.uk")
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "tenant.s3.amazonaws.com"), "tenant.s3.amazonaws.com")
+        // A public suffix or a single label is its own site.
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "co.jp"), "co.jp")
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "localhost"), "localhost")
+        // Wildcard and exception rules (`*.ck`, `!www.ck`).
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "a.b.foo.ck"), "b.foo.ck")
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "a.www.ck"), "www.ck")
+        // IDN rules are matched in their IDNA form (`公司.cn`); Unicode hosts are encoded first.
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "a.b.xn--55qx5d.cn"), "b.xn--55qx5d.cn")
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "a.b.公司.cn"), "b.xn--55qx5d.cn")
+        XCTAssertEqual(VJDeckCookieScope.site(forHost: "www.example.com."), "example.com.")
+        XCTAssertNil(VJDeckCookieScope.site(forHost: ""))
     }
 
     // MARK: - Niconico Playlist Shape
