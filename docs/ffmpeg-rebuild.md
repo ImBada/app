@@ -15,7 +15,7 @@ the macOS tools `clang`, `make`, `sysctl`, `install_name_tool`, `otool`, `curl`,
 
 | Source | URL | SHA-256 |
 | --- | --- | --- |
-| FFmpeg 9.0.3 | <https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz> | `ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da` |
+| FFmpeg 9.1 | <https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz> | `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433` |
 | dav1d 1.5.5 | <https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz> | `ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e` |
 
 The dav1d digest is published in VideoLAN's adjacent `.sha256` file. The FFmpeg
