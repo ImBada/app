@@ -36,6 +36,16 @@ enum WebBrowserVideoTrackerScript {
       let rafId = null;
       let forceMuteState = null;
       let loopOverride = true;
+      // Tracks when each <video> most recently entered playback so a newly started foreground
+      // audible player can take over from an older unpinned audible corner player.
+      const seenPlaying = new WeakSet();
+      const playStartedOrder = new WeakMap();
+      let nextPlayOrder = 0;
+      function notePlayStarted(v) {
+        if (!v || v.tagName !== 'VIDEO') return;
+        seenPlaying.add(v);
+        playStartedOrder.set(v, ++nextPlayOrder);
+      }
       // Deck playback range, normalized to the active video's duration (null: whole video).
       let rangeStart = null;
       let rangeEnd = null;
@@ -241,6 +251,55 @@ enum WebBrowserVideoTrackerScript {
         activeLastReadyAt = performance.now();
       }
 
+      // Whether the page itself treats this video as audible (as opposed to a muted autoplay
+      // hero banner or hover preview). Tab-level mute is enforced by CEF outside the DOM, so
+      // `v.muted` always reflects the page's own mute state.
+      function isAudibleCandidate(v) {
+        if (typeof v.volume === 'number' && v.volume <= 0) return false;
+        return !v.muted;
+      }
+
+      function isInPictureInPicture(v) {
+        if (!v) return false;
+        const root = (typeof v.getRootNode === 'function') ? v.getRootNode() : v.ownerDocument;
+        return !!(root && root.pictureInPictureElement === v);
+      }
+
+      function isVisibleVideo(v, layoutArea) {
+        if (layoutArea <= 0) return false;
+        try {
+          const win = (v.ownerDocument && v.ownerDocument.defaultView) || window;
+          if (win && typeof win.getComputedStyle === 'function') {
+            const style = win.getComputedStyle(v);
+            if (style) {
+              if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+                return false;
+              }
+              if (parseFloat(style.opacity) === 0) return false;
+            }
+          }
+        } catch (_) {}
+        return true;
+      }
+
+      function isAdElement(v) {
+        try {
+          if (!v || !v.closest) return false;
+          if (v.closest('.ima-ad-container, .video-ads, [data-ad-playing="true"]')) return true;
+          const ytPlayer = v.closest('.html5-video-player, #movie_player');
+          if (ytPlayer) {
+            if (ytPlayer.classList.contains('ad-showing') || ytPlayer.classList.contains('ad-interrupting')) {
+              return true;
+            }
+            const scopedOverlay = ytPlayer.querySelector(
+              '.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-skip-button-modern, .ytp-skip-ad-button'
+            );
+            return !!(scopedOverlay && (scopedOverlay.offsetWidth > 0 || scopedOverlay.offsetHeight > 0));
+          }
+        } catch (_) {}
+        return false;
+      }
+
       function getVideoCandidates() {
         const raw = collectCached('VIDEO');
         const candidates = [];
@@ -261,12 +320,25 @@ enum WebBrowserVideoTrackerScript {
           }
           const rect = v.getBoundingClientRect();
           const playing = !v.paused && !v.ended;
+          if (playing) {
+            if (!seenPlaying.has(v)) notePlayStarted(v);
+          } else {
+            seenPlaying.delete(v);
+          }
+          const audible = isAudibleCandidate(v);
+          const inPiP = isInPictureInPicture(v);
+          const isAd = isAdElement(v);
           const pixels = vw * vh;
           const layoutArea = Math.max(0, rect.width) * Math.max(0, rect.height);
-          candidates.push({ el: v, width: vw, height: vh, playing, pixels, layoutArea, holding });
+          const visible = isVisibleVideo(v, layoutArea);
+          const playOrder = playStartedOrder.get(v) || 0;
+          candidates.push({ el: v, width: vw, height: vh, playing, audible, inPiP, visible, isAd, playOrder, pixels, layoutArea, holding });
         }
         candidates.sort((a, b) => {
           if (a.playing !== b.playing) return a.playing ? -1 : 1;
+          if (a.inPiP !== b.inPiP) return a.inPiP ? -1 : 1;
+          if (a.visible !== b.visible) return a.visible ? -1 : 1;
+          if (a.audible !== b.audible) return a.audible ? -1 : 1;
           if (a.layoutArea !== b.layoutArea) return b.layoutArea - a.layoutArea;
           return b.pixels - a.pixels;
         });
@@ -295,16 +367,36 @@ enum WebBrowserVideoTrackerScript {
         return candidates;
       }
 
-      // The pinned element if listed, else a mirrored video holding its last frame (which must
-      // not lose its place to another video mid-seek), else the best-ranked candidate.
+      // The pinned element if listed, else the active video while it is holding its last frame or
+      // still playing (so shrinking into an in-page miniplayer/PiP never loses output to a larger
+      // homepage banner or preview of equal/lower priority), else the best-ranked candidate.
       function preferredIndex(list) {
         if (pinnedElement) {
           const idx = list.findIndex(c => c.el === pinnedElement);
           if (idx >= 0) return idx;
         }
         if (activeVideo) {
-          const idx = list.findIndex(c => c.el === activeVideo && c.holding);
-          if (idx >= 0) return idx;
+          const idx = list.findIndex(c => c.el === activeVideo);
+          if (idx >= 0) {
+            const active = list[idx];
+            const best = list[0];
+            if (active.holding) return idx;
+            const activeVisibleOrPiP = active.inPiP || active.visible;
+            if (active.playing && activeVisibleOrPiP) {
+              const bestOutranksTier =
+                (best.inPiP && !active.inPiP) ||
+                (best.playing && best.visible && best.audible && !active.audible) ||
+                (best.playing && best.visible && best.audible && active.audible &&
+                  best.el !== active.el && best.playOrder > active.playOrder);
+              if (!bestOutranksTier) return idx;
+            }
+            // Pausing the active video (Deck Pause/CUE or in-page pause) must not hand output
+            // over to a muted background autoplay video, even when the active video is site-muted
+            // or at zero volume. Natural end (`ended`) and recognized ad breaks still hand over.
+            if (active.el.paused && !active.el.ended && activeVisibleOrPiP) {
+              if (!best.audible && !best.inPiP && !best.isAd) return idx;
+            }
+          }
         }
         return 0;
       }
@@ -371,6 +463,10 @@ enum WebBrowserVideoTrackerScript {
       // crossOrigin="anonymous" at the same position and play state. Each URL is tried once per page.
       const corsRequestedURLs = new Set();
       const corsUpgradedVideos = new WeakMap(); // video -> media URL it was upgraded for
+      // Tracks user/page pauses per media URL (ignoring pauses emitted by our own `v.load()`),
+      // so a CORS reload triggered before `autoplay` starts at HAVE_ENOUGH_DATA does not cancel it.
+      const explicitPausedURL = new WeakMap();
+      const internalReloading = new WeakSet();
 
       function mediaURLWithoutHash(v) {
         const src = (v && v.currentSrc) || '';
@@ -388,8 +484,13 @@ enum WebBrowserVideoTrackerScript {
 
       // `state` carries the position and play state over from an earlier reload that failed.
       function reloadVideoKeepingState(v, crossOrigin, onFailure, state) {
-        const wasPaused = state ? state.wasPaused : v.paused;
         const time = state ? state.time : (Number.isFinite(v.currentTime) ? v.currentTime : 0);
+        const neverPlayed = !v.played || v.played.length === 0;
+        const pendingAutoplay = !!(
+          v.autoplay && v.paused && !v.ended && time === 0 && neverPlayed
+          && explicitPausedURL.get(v) !== mediaURLWithoutHash(v)
+        );
+        const wasPaused = state ? state.wasPaused : (v.paused && !pendingAutoplay);
         const rate = state ? state.rate : (Number(v.playbackRate) || 1.0);
         // With preload="none" a reloaded element fetches nothing and never reaches loadedmetadata,
         // so ask for metadata during the reload and give the page its own value back afterwards.
@@ -417,7 +518,13 @@ enum WebBrowserVideoTrackerScript {
             const p = v.play();
             if (p && p.catch) p.catch(() => {});
           }
-          if (activeVideo === v) detachVideoCallback();
+          if (activeVideo === v) {
+            if (hasDecodableFrame(v)) {
+              noteActiveFrameReady(v);
+              blitElement(v, v.videoWidth, v.videoHeight);
+            }
+            armVideoFrameCallback(v);
+          }
           report(true);
         };
         const fail = () => {
@@ -445,7 +552,8 @@ enum WebBrowserVideoTrackerScript {
         } else {
           v.removeAttribute('crossorigin');
         }
-        v.load();
+        internalReloading.add(v);
+        try { v.load(); } finally { internalReloading.delete(v); }
         // load() pauses the element; resume now so playback (and loading) does not wait for metadata.
         if (!wasPaused) {
           const p = v.play();
@@ -501,9 +609,16 @@ enum WebBrowserVideoTrackerScript {
         if (!v || v.tagName !== 'VIDEO' || !corsUpgradedVideos.has(v)) return;
         if (mediaURLWithoutHash(v) === corsUpgradedVideos.get(v)) return;
         corsUpgradedVideos.delete(v);
+        explicitPausedURL.delete(v);
         if (v.crossOrigin === 'anonymous') {
+          const shouldResume = !v.paused || !!v.autoplay;
           v.removeAttribute('crossorigin');
-          v.load();
+          internalReloading.add(v);
+          try { v.load(); } finally { internalReloading.delete(v); }
+          if (shouldResume) {
+            const p = v.play();
+            if (p && p.catch) p.catch(() => {});
+          }
         }
       };
       document.addEventListener('loadstart', releaseRetargetedUpgrade, true);
@@ -663,21 +778,19 @@ enum WebBrowserVideoTrackerScript {
         return true;
       }
 
-      // Playing with sound, apart from `muted` (which the tab's own mute sets).
+      // Playing with sound on the page itself, ignoring CEF's tab-level mute.
       function mediaHasSound(m) {
-        return !m.paused && !m.ended && m.volume > 0 && hasAudio(m);
+        return !m.paused && !m.ended && !m.muted && m.volume > 0 && hasAudio(m);
       }
 
-      // `audible`: sound is playing now. `audibleIfUnmuted`: sound would play if the tab's mute
-      // (which mutes media elements) were lifted, so unmuting can show the speaker right away.
+      // `audible`: sound is playing now. `audibleIfUnmuted`: sound would play if CEF's tab-level
+      // mute were lifted, so unmuting can show the speaker right away without counting muted banners.
       function audioState() {
-        let audible = false;
         let audibleIfUnmuted = false;
         const media = activeVideo ? [...seenMedia, activeVideo] : seenMedia;
         for (const m of media) {
           if (mediaHasSound(m)) {
             audibleIfUnmuted = true;
-            if (!m.muted) audible = true;
           } else if (!m.isConnected && (m.paused || m.ended)) {
             seenMedia.delete(m);
           }
@@ -685,13 +798,12 @@ enum WebBrowserVideoTrackerScript {
         for (const node of liveAudioSources) {
           const state = node.context ? node.context.state : 'closed';
           if (state === 'running') {
-            audible = true;
             audibleIfUnmuted = true;
           } else if (state === 'closed') {
             liveAudioSources.delete(node);
           }
         }
-        return { audible, audibleIfUnmuted };
+        return { audible: forceMuteState !== true && audibleIfUnmuted, audibleIfUnmuted };
       }
 
       // Whether the user is typing into the page, so VJDeck's keyboard mappings let the keys
@@ -743,9 +855,6 @@ enum WebBrowserVideoTrackerScript {
           const [targetW, targetH] = clampedDimensions(c.width, c.height);
           if (sourceMode === 'video') {
             const v = c.el;
-            if (forceMuteState === true && !v.muted) {
-              try { v.muted = true; } catch (_) {}
-            }
             const adPlaying = isAdPlaying(v);
             syncVideoLoop(v, adPlaying);
             attachVideoCallback(v);
@@ -771,7 +880,7 @@ enum WebBrowserVideoTrackerScript {
               sourceWidth: reportedW,
               sourceHeight: reportedH,
               isPlaying: c.playing,
-              isMuted: !!v.muted || v.volume === 0,
+              isMuted: forceMuteState === true || !!v.muted || v.volume === 0,
               volume: typeof v.volume === 'number' ? Math.round(v.volume * 100) / 100 : 1.0,
               isLooping: !!loopOverride,
               playbackRate: Number(v.playbackRate) || 1.0,
@@ -973,7 +1082,9 @@ enum WebBrowserVideoTrackerScript {
       window.__vjdeckSetVolume = function(vol) {
         const clamped = Math.max(0, Math.min(1, Number(vol)));
         if (!Number.isFinite(clamped)) return;
-        if (clamped > 0.001) {
+        const unmuting = clamped > 0.001;
+        const target = unmuting ? activeTargetVideo() : null;
+        if (unmuting) {
           forceMuteState = null;
         }
         const videos = [];
@@ -981,29 +1092,24 @@ enum WebBrowserVideoTrackerScript {
         for (const v of videos) {
           try {
             v.volume = clamped;
-            if (clamped > 0.001 && v.muted) v.muted = false;
+            if (unmuting && v === target && v.muted) {
+              v.muted = false;
+            }
           } catch (_) {}
         }
         try {
           document.querySelectorAll('audio').forEach(a => {
             a.volume = clamped;
-            if (clamped > 0.001 && a.muted) a.muted = false;
+            if (unmuting && a.muted) a.muted = false;
           });
         } catch (_) {}
         report(true);
       };
 
+      // Tab-level mute is enforced by CEF (`SetAudioMuted`) without mutating DOM `.muted`, so
+      // page-muted previews stay distinct and lifting tab mute never overrides page decisions.
       window.__vjdeckSetMuted = function(muted) {
-        const shouldMute = !!muted;
-        forceMuteState = shouldMute ? true : null;
-        const videos = [];
-        collectElements(document, 'VIDEO', videos);
-        for (const v of videos) {
-          try { v.muted = shouldMute; } catch (_) {}
-        }
-        try {
-          document.querySelectorAll('audio').forEach(a => { a.muted = shouldMute; });
-        } catch (_) {}
+        forceMuteState = muted ? true : null;
         report(true);
       };
 
@@ -1031,6 +1137,15 @@ enum WebBrowserVideoTrackerScript {
         document.addEventListener(evt, (e) => {
           if (sourceMode === 'video' && e.target && e.target.tagName === 'VIDEO') {
             const v = e.target;
+            if (evt === 'play') {
+              notePlayStarted(v);
+              explicitPausedURL.delete(v);
+            }
+            if (evt === 'pause') {
+              seenPlaying.delete(v);
+              if (!internalReloading.has(v)) explicitPausedURL.set(v, mediaURLWithoutHash(v));
+            }
+            if (evt === 'ended') seenPlaying.delete(v);
             if (v === activeVideo) {
               syncVideoLoop(v);
             }

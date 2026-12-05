@@ -1,5 +1,6 @@
 import CoreVideo
 import IOSurface
+import JavaScriptCore
 import XCTest
 
 final class WebBrowserDeckTests: XCTestCase {
@@ -694,6 +695,373 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual(tab.detectedMedia?.isAdPlaying, false)
     }
 
+    // MARK: - Video Tracker Candidate Selection (PiP & Muted Banners)
+
+    func testTrackerKeepsInPagePiPActiveOverLargerMutedHomepageBanner() throws {
+        let harness = try TrackerScriptHarness()
+
+        // Watch page: ED1 / live stream playing unmuted at full size.
+        harness.eval("""
+            const mainVideo = __makeVideo('main', { rectW: 1280, rectH: 720, muted: false, paused: false });
+            __setVideos([mainVideo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "main")
+
+        // SPA navigation to main page: existing video shrinks to in-page PiP while a larger
+        // muted autoplay hero banner mounts at the top of the page (AnimeThemes / Chzzk).
+        harness.eval("""
+            mainVideo.__rect = { width: 320, height: 180 };
+            const heroBanner = __makeVideo('banner', { rectW: 1280, rectH: 400, muted: true, paused: false });
+            __setVideos([heroBanner, mainVideo]);
+            window.__vjdeckForceReport();
+            window.__vjdeckSeek(42);
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.lastPayload?["count"] as? Int, 2)
+        XCTAssertEqual(harness.lastPayload?["activeIndex"] as? Int, 0)
+        XCTAssertEqual(harness.evalDouble("mainVideo.currentTime"), 42, accuracy: 0.001)
+        XCTAssertEqual(harness.evalDouble("heroBanner.currentTime"), 12, accuracy: 0.001)
+
+        // Pausing the active PiP video via Deck toggle must not hand output over to the muted banner.
+        harness.eval("""
+            window.__vjdeckTogglePlayPause();
+            window.__vjdeckForceReport();
+            window.__vjdeckSeek(55);
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.lastPayload?["isPlaying"] as? Bool, false)
+        XCTAssertEqual(harness.evalDouble("mainVideo.currentTime"), 55, accuracy: 0.001)
+
+        // Natural end (with Loop off) releases output instead of locking onto the ended video.
+        harness.eval("""
+            mainVideo.ended = true;
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "banner")
+        XCTAssertEqual(harness.lastPayload?["isPlaying"] as? Bool, true)
+
+        // Starting another unmuted video takes over from the muted banner.
+        harness.eval("""
+            const nextPlayer = __makeVideo('next', { rectW: 640, rectH: 360, muted: false, paused: false });
+            __setVideos([heroBanner, nextPlayer]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "next")
+
+        // Manual source cycling still allows explicitly pinning the muted banner.
+        harness.eval("window.__vjdeckSelectNextSource();")
+        XCTAssertEqual(harness.lastBlittedID, "banner")
+        XCTAssertEqual(harness.lastPayload?["activeIndex"] as? Int, 1)
+    }
+
+    func testTrackerPreservesTabMutedPiPAndAudioTelemetry() throws {
+        let harness = try TrackerScriptHarness()
+
+        // Tab mute relies on CEF's browser-level mute without mutating DOM `.muted`.
+        harness.eval("""
+            const mainVideo = __makeVideo('main', { rectW: 1280, rectH: 720, muted: false, paused: false });
+            __setVideos([mainVideo]);
+            window.__vjdeckForceReport();
+            window.__vjdeckSetMuted(true);
+
+            mainVideo.__rect = { width: 320, height: 180 };
+            const heroBanner = __makeVideo('banner', { rectW: 1280, rectH: 400, muted: true, paused: false });
+            __setVideos([heroBanner, mainVideo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.lastPayload?["isMuted"] as? Bool, true)
+        XCTAssertEqual(harness.lastPayload?["audible"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["audibleIfUnmuted"] as? Bool, true)
+        XCTAssertEqual(harness.evalBool("mainVideo.muted"), false)
+        XCTAssertEqual(harness.evalBool("heroBanner.muted"), true)
+
+        // If the page reuses an element as muted while tab-muted, lifting tab mute leaves it muted
+        // and audio telemetry must not report `audibleIfUnmuted: true` for page-muted banners.
+        harness.eval("""
+            mainVideo.muted = true;
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["audible"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["audibleIfUnmuted"] as? Bool, false)
+
+        harness.eval("window.__vjdeckSetMuted(false);")
+        XCTAssertEqual(harness.evalBool("mainVideo.muted"), true)
+        XCTAssertEqual(harness.evalBool("heroBanner.muted"), true)
+    }
+
+    func testTrackerPreservesSiteMutedAndZeroVolumeMiniplayerAcrossDeckPause() throws {
+        let harness = try TrackerScriptHarness()
+
+        // Site-muted miniplayer stays targeted across Deck Pause, Seek, and Play.
+        harness.eval("""
+            const mainVideo = __makeVideo('main', { rectW: 1280, rectH: 720, muted: true, paused: false });
+            __setVideos([mainVideo]);
+            window.__vjdeckForceReport();
+
+            mainVideo.__rect = { width: 320, height: 180 };
+            const heroBanner = __makeVideo('banner', { rectW: 1280, rectH: 400, muted: true, paused: false });
+            __setVideos([heroBanner, mainVideo]);
+            window.__vjdeckForceReport();
+
+            window.__vjdeckTogglePlayPause();
+            window.__vjdeckForceReport();
+            window.__vjdeckSeek(33);
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.evalBool("mainVideo.paused"), true)
+        XCTAssertEqual(harness.evalDouble("mainVideo.currentTime"), 33, accuracy: 0.001)
+        XCTAssertEqual(harness.evalDouble("heroBanner.currentTime"), 12, accuracy: 0.001)
+
+        // Pressing Play resumes the original miniplayer, not the banner.
+        harness.eval("""
+            window.__vjdeckTogglePlayPause();
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.evalBool("mainVideo.paused"), false)
+
+        // At Deck volume 0, pausing and then raising volume unmutes/targets mainVideo, never heroBanner.
+        harness.eval("""
+            window.__vjdeckSetVolume(0);
+            window.__vjdeckTogglePlayPause();
+            window.__vjdeckForceReport();
+            window.__vjdeckSetVolume(0.7);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.evalBool("mainVideo.muted"), false)
+        XCTAssertEqual(harness.evalBool("heroBanner.muted"), true)
+    }
+
+    func testTrackerAllowsNewForegroundAudiblePlayerToTakeOver() throws {
+        let harness = try TrackerScriptHarness()
+
+        harness.eval("""
+            const cornerVideo = __makeVideo('corner', { rectW: 320, rectH: 180, muted: false, paused: false });
+            __setVideos([cornerVideo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "corner")
+
+        // Starting a new full-size audible player while an unpinned corner player is still playing
+        // switches output and Deck controls to the new foreground player.
+        harness.eval("""
+            const foreground = __makeVideo('foreground', { rectW: 1280, rectH: 720, muted: false, paused: false });
+            __setVideos([cornerVideo, foreground]);
+            window.__vjdeckForceReport();
+            window.__vjdeckSeek(48);
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "foreground")
+        XCTAssertEqual(harness.evalDouble("foreground.currentTime"), 48, accuracy: 0.001)
+        XCTAssertEqual(harness.evalDouble("cornerVideo.currentTime"), 12, accuracy: 0.001)
+    }
+
+    func testTrackerPrefersVisibleVideoOverHiddenAudibleVideo() throws {
+        let harness = try TrackerScriptHarness()
+
+        // Zero-area or `visibility: hidden` unmuted videos must not beat a visible video.
+        harness.eval("""
+            const zeroArea = __makeVideo('zero', { rectW: 0, rectH: 0, muted: false, paused: false });
+            const hiddenVis = __makeVideo('hidden', { rectW: 640, rectH: 360, muted: false, paused: false, visibility: 'hidden' });
+            const visibleMuted = __makeVideo('visible', { rectW: 1280, rectH: 720, muted: true, paused: false });
+            __setVideos([zeroArea, hiddenVis, visibleMuted]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "visible")
+
+        // Fallback still works when a hidden video is the only source on the page.
+        harness.eval("""
+            __setVideos([hiddenVis]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "hidden")
+    }
+
+    func testTrackerHandsOverPausedContentToSeparateMutedAd() throws {
+        let harness = try TrackerScriptHarness()
+
+        harness.eval("""
+            const content = __makeVideo('content', { rectW: 1280, rectH: 720, muted: false, paused: false });
+            __setVideos([content]);
+            window.__vjdeckForceReport();
+
+            content.paused = true;
+            const adVideo = __makeVideo('ad', { rectW: 1280, rectH: 720, muted: true, paused: false, adContainer: true });
+            __setVideos([content, adVideo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "ad")
+        XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, true)
+
+        // When the ad finishes and content resumes, output switches back to content.
+        harness.eval("""
+            adVideo.paused = true;
+            content.paused = false;
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "content")
+        XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, false)
+    }
+
+    func testTrackerPreservesPausedMiniplayerAcrossCORSReload() throws {
+        let harness = try TrackerScriptHarness()
+
+        harness.eval("""
+            const mainVideo = __makeVideo('main', {
+              rectW: 320, rectH: 180, muted: false, paused: true, crossOrigin: null,
+              currentSrc: 'https://v.animethemes.moe/test.webm'
+            });
+            const heroBanner = __makeVideo('banner', { rectW: 1280, rectH: 400, muted: true, paused: false });
+            __setVideos([mainVideo]);
+            window.__vjdeckForceReport();
+            __setVideos([heroBanner, mainVideo]);
+            window.__vjdeckForceReport();
+
+            // Simulate CORS upgrade reload while paused: `load()` drops readyState to 0, then
+            // `loadedmetadata` fires at readyState 1 before a decodable frame exists.
+            window.__vjdeckCorsUpgradeReady('https://v.animethemes.moe/test.webm');
+            mainVideo.readyState = 1;
+            mainVideo.networkState = HTMLMediaElement.NETWORK_LOADING;
+            mainVideo.__dispatch('loadedmetadata');
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "main")
+
+        // Once the first frame decodes, Deck seek still targets the reloaded miniplayer.
+        harness.eval("""
+            mainVideo.readyState = 4;
+            mainVideo.__dispatch('loadeddata');
+            window.__vjdeckForceReport();
+            window.__vjdeckSeek(61);
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.evalDouble("mainVideo.currentTime"), 61, accuracy: 0.001)
+        XCTAssertEqual(harness.evalDouble("heroBanner.currentTime"), 12, accuracy: 0.001)
+    }
+
+    func testTrackerCORSReloadPreservesPendingAutoplayAndRespectsExplicitPause() throws {
+        let harness = try TrackerScriptHarness()
+
+        // Cold load: `<video autoplay>` hits readyState 2 (loadeddata) before autoplay starts at
+        // HAVE_ENOUGH_DATA, so `paused` is still true at t=0 with `played.length === 0`.
+        harness.eval("""
+            const v = __makeVideo('dandadan', {
+              rectW: 1280, rectH: 720, muted: false, paused: true, autoplay: true,
+              currentTime: 0, playedLength: 0, crossOrigin: null,
+              currentSrc: 'https://v.animethemes.moe/Dandadan-OP1.webm'
+            });
+            __setVideos([v]);
+            window.__vjdeckForceReport();
+            window.__vjdeckCorsUpgradeReady('https://v.animethemes.moe/Dandadan-OP1.webm');
+            v.readyState = 1;
+            v.__dispatch('loadedmetadata');
+        """)
+        XCTAssertEqual(harness.evalBool("v.paused"), false)
+
+        // If the user explicitly paused an autoplay video at t=0 before CORS reload, keep it paused.
+        harness.eval("""
+            const pausedAtStart = __makeVideo('pausedAutoplay', {
+              rectW: 1280, rectH: 720, muted: false, paused: true, autoplay: true,
+              currentTime: 0, playedLength: 0, crossOrigin: null,
+              currentSrc: 'https://v.animethemes.moe/Paused-OP1.webm'
+            });
+            __setVideos([pausedAtStart]);
+            pausedAtStart.__dispatch('pause');
+            window.__vjdeckForceReport();
+            window.__vjdeckCorsUpgradeReady('https://v.animethemes.moe/Paused-OP1.webm');
+            pausedAtStart.readyState = 1;
+            pausedAtStart.__dispatch('loadedmetadata');
+        """)
+        XCTAssertEqual(harness.evalBool("pausedAtStart.paused"), true)
+    }
+
+    func testTrackerRetargetedCORSUpgradeResumesAutoplayOnSPANavigation() throws {
+        let harness = try TrackerScriptHarness()
+
+        // SPA navigation reuses an already CORS-upgraded `<video autoplay>` for a new media URL.
+        harness.eval("""
+            const v = __makeVideo('player', {
+              rectW: 1280, rectH: 720, muted: false, paused: false, autoplay: true,
+              currentTime: 0, playedLength: 0, crossOrigin: null,
+              currentSrc: 'https://v.animethemes.moe/CyberpunkEdgerunners2-ED1.webm'
+            });
+            __setVideos([v]);
+            window.__vjdeckForceReport();
+            window.__vjdeckCorsUpgradeReady('https://v.animethemes.moe/CyberpunkEdgerunners2-ED1.webm');
+            v.readyState = 4;
+            v.__dispatch('loadedmetadata');
+
+            v.currentSrc = 'https://v.animethemes.moe/Dandadan-OP1.webm';
+            v.__dispatch('loadstart');
+        """)
+        XCTAssertEqual(harness.evalBool("v.crossOrigin === null"), true)
+        XCTAssertEqual(harness.evalBool("v.paused"), false)
+    }
+
+    func testTrackerSwitchesFromMutedBannerToRecreatedSmallerAudiblePiP() throws {
+        let harness = try TrackerScriptHarness()
+
+        // Even if a site remounts a brand-new <video> for PiP and the homepage muted banner
+        // finishes buffering first, the smaller audible PiP video takes over as soon as ready.
+        harness.eval("""
+            const heroBanner = __makeVideo('banner', { rectW: 1280, rectH: 400, muted: true, paused: false });
+            __setVideos([heroBanner]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "banner")
+
+        harness.eval("""
+            const pipVideo = __makeVideo('pip', { rectW: 320, rectH: 180, muted: false, paused: false });
+            __setVideos([heroBanner, pipVideo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "pip")
+    }
+
+    func testTrackerSwitchesFromMutedBannerToRecreatedPiPWhileTabMuted() throws {
+        let harness = try TrackerScriptHarness()
+
+        harness.eval("""
+            window.__vjdeckSetMuted(true);
+            const heroBanner = __makeVideo('banner', { rectW: 1280, rectH: 400, muted: true, paused: false });
+            __setVideos([heroBanner]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "banner")
+
+        harness.eval("""
+            const pipVideo = __makeVideo('pip', { rectW: 320, rectH: 180, muted: false, paused: false });
+            __setVideos([heroBanner, pipVideo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "pip")
+        XCTAssertEqual(harness.lastPayload?["isMuted"] as? Bool, true)
+        XCTAssertEqual(harness.evalBool("pipVideo.muted"), false)
+
+        harness.eval("window.__vjdeckForceReport();")
+        XCTAssertEqual(harness.lastBlittedID, "pip")
+    }
+
+    func testTrackerPrioritizesNativePictureInPictureIncludingShadowRoot() throws {
+        let harness = try TrackerScriptHarness()
+
+        harness.eval("""
+            const bigVideo = __makeVideo('big', { rectW: 1280, rectH: 720, muted: false, paused: false });
+            const shadowRoot = { pictureInPictureElement: null };
+            const pipVideo = __makeVideo('pip', { rectW: 320, rectH: 180, muted: false, paused: false, rootNode: shadowRoot });
+            __setVideos([bigVideo, pipVideo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "big")
+
+        harness.eval("""
+            shadowRoot.pictureInPictureElement = pipVideo;
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "pip")
+    }
+
     // MARK: - Helpers
 
     private func makeTestIOSurface(
@@ -740,4 +1108,246 @@ private final class RecordingPageController: WebBrowserPageController {
     func setAudioMuted(_ muted: Bool) {}
     func updateMirrorSize(width: Int, height: Int) {}
     func close() {}
+}
+
+/// Runs the production `WebBrowserVideoTrackerScript.source` inside `JavaScriptCore` against a
+/// minimal DOM/WebGL mock so candidate selection and mute behavior can be verified directly.
+private final class TrackerScriptHarness {
+    let context: JSContext
+    private(set) var lastBlittedID: String?
+    private(set) var lastPayload: [String: Any]?
+
+    init() throws {
+        let ctx = try XCTUnwrap(JSContext())
+        var jsError: String?
+        ctx.exceptionHandler = { _, exception in
+            jsError = exception?.toString()
+        }
+        self.context = ctx
+
+        let onBlit: @convention(block) (String) -> Void = { [weak self] id in
+            self?.lastBlittedID = id
+        }
+        let onMessage: @convention(block) (String) -> Void = { [weak self] msg in
+            guard msg.hasPrefix("__VJDECK_MSG__:"),
+                  let data = String(msg.dropFirst("__VJDECK_MSG__:".count)).data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return
+            }
+            self?.lastPayload = json
+        }
+        ctx.setObject(onBlit, forKeyedSubscript: "__swiftOnBlit" as NSString)
+        ctx.setObject(onMessage, forKeyedSubscript: "__swiftOnMessage" as NSString)
+
+        ctx.evaluateScript("""
+            var window = this;
+            var __videos = [];
+            var __now = 1000;
+            function HTMLMediaElement() {}
+            HTMLMediaElement.NETWORK_LOADING = 2;
+            HTMLMediaElement.NETWORK_NO_SOURCE = 3;
+            HTMLMediaElement.prototype.play = function() {
+              this.paused = false;
+              this.ended = false;
+              return Promise.resolve();
+            };
+            HTMLMediaElement.prototype.pause = function() { this.paused = true; };
+
+            var performance = { now: function() { __now += 10; return __now; } };
+            var console = { debug: function(msg) { __swiftOnMessage(String(msg)); } };
+            function setInterval() { return 1; }
+            function setTimeout() { return 1; }
+            function MutationObserver() { this.observe = function() {}; }
+
+            window.addEventListener = function() {};
+            window.requestAnimationFrame = function() { return 1; };
+            window.getComputedStyle = function(el) { return el.__style || { display: 'block', visibility: 'visible', opacity: '1' }; };
+
+            var document = {
+              defaultView: window,
+              pictureInPictureElement: null,
+              activeElement: null,
+              hasFocus: function() { return false; },
+              __listeners: {},
+              addEventListener: function(evt, fn) {
+                (this.__listeners[evt] = this.__listeners[evt] || []).push(fn);
+              },
+              __dispatch: function(evt, target) {
+                var arr = (this.__listeners[evt] || []).slice();
+                for (var i = 0; i < arr.length; i++) arr[i]({ type: evt, target: target });
+              },
+              querySelector: function() { return null; },
+              querySelectorAll: function(sel) {
+                if (sel === 'VIDEO, iframe' || sel === 'video, audio') return __videos.slice();
+                return [];
+              }
+            };
+
+            function __makeVideo(id, opts) {
+              opts = opts || {};
+              var v = Object.create(HTMLMediaElement.prototype);
+              v.__id = id;
+              v.id = id;
+              v.tagName = 'VIDEO';
+              v.isConnected = true;
+              v.ownerDocument = document;
+              v.__rootNode = opts.rootNode || document;
+              v.getRootNode = function() { return this.__rootNode; };
+              v.readyState = opts.readyState !== undefined ? opts.readyState : 4;
+              v.networkState = 1;
+              v.videoWidth = opts.videoWidth || 1920;
+              v.videoHeight = opts.videoHeight || 1080;
+              v.__rect = {
+                width: opts.rectW !== undefined ? opts.rectW : 640,
+                height: opts.rectH !== undefined ? opts.rectH : 360
+              };
+              v.getBoundingClientRect = function() { return this.__rect; };
+              v.__style = {
+                display: opts.display || 'block',
+                visibility: opts.visibility || 'visible',
+                opacity: opts.opacity !== undefined ? String(opts.opacity) : '1'
+              };
+              v.paused = !!opts.paused;
+              v.ended = !!opts.ended;
+              v.autoplay = !!opts.autoplay;
+              v.muted = !!opts.muted;
+              v.volume = opts.volume !== undefined ? opts.volume : 1.0;
+              v.loop = !!opts.loop;
+              v.playbackRate = 1.0;
+              v.currentTime = opts.currentTime !== undefined ? opts.currentTime : 12.0;
+              v.duration = 90.0;
+              v.played = { length: opts.playedLength !== undefined ? opts.playedLength : 1 };
+              v.seeking = false;
+              v.currentSrc = opts.currentSrc || ('https://example.com/' + id + '.webm');
+              v.crossOrigin = opts.crossOrigin !== undefined ? opts.crossOrigin : 'anonymous';
+              v.preload = 'auto';
+              v.__attrs = {};
+              v.getAttribute = function(k) { return k in this.__attrs ? this.__attrs[k] : null; };
+              v.setAttribute = function(k, val) { this.__attrs[k] = val; };
+              v.removeAttribute = function(k) {
+                delete this.__attrs[k];
+                if (k === 'crossorigin') this.crossOrigin = null;
+              };
+              v.__listeners = {};
+              v.addEventListener = function(evt, fn) {
+                (this.__listeners[evt] = this.__listeners[evt] || []).push(fn);
+              };
+              v.removeEventListener = function(evt, fn) {
+                var arr = this.__listeners[evt];
+                if (!arr) return;
+                this.__listeners[evt] = arr.filter(function(f) { return f !== fn; });
+              };
+              v.__dispatch = function(evt) {
+                document.__dispatch(evt, this);
+                var arr = (this.__listeners[evt] || []).slice();
+                for (var i = 0; i < arr.length; i++) arr[i]({ type: evt, target: this });
+              };
+              v.load = function() {
+                this.paused = true;
+                this.readyState = 0;
+                this.networkState = HTMLMediaElement.NETWORK_LOADING;
+              };
+              v.closest = function(sel) {
+                if (opts.adContainer && sel.indexOf('.ima-ad-container') >= 0) return {};
+                return null;
+              };
+              v.requestVideoFrameCallback = function() { return 1; };
+              v.cancelVideoFrameCallback = function() {};
+              return v;
+            }
+
+            function __setVideos(list) {
+              for (var i = 0; i < __videos.length; i++) __videos[i].isConnected = false;
+              __videos = list.slice();
+              for (var j = 0; j < __videos.length; j++) __videos[j].isConnected = true;
+            }
+
+            window.open = function() {
+              var canvas = {
+                width: 2,
+                height: 2,
+                style: {},
+                addEventListener: function() {},
+                getContext: function() {
+                  return {
+                    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, TEXTURE_2D: 3,
+                    TEXTURE_MIN_FILTER: 4, TEXTURE_MAG_FILTER: 5, LINEAR: 6,
+                    TEXTURE_WRAP_S: 7, TEXTURE_WRAP_T: 8, CLAMP_TO_EDGE: 9,
+                    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 10, RGBA: 11, UNSIGNED_BYTE: 12,
+                    TRIANGLE_STRIP: 13,
+                    get drawingBufferWidth() { return canvas.width; },
+                    get drawingBufferHeight() { return canvas.height; },
+                    isContextLost: function() { return false; },
+                    createShader: function() { return {}; },
+                    shaderSource: function() {},
+                    compileShader: function() {},
+                    createProgram: function() { return {}; },
+                    attachShader: function() {},
+                    linkProgram: function() {},
+                    createTexture: function() { return {}; },
+                    bindTexture: function() {},
+                    texParameteri: function() {},
+                    pixelStorei: function() {},
+                    viewport: function() {},
+                    useProgram: function() {},
+                    texImage2D: function(_t, _l, _i, _f, _ty, el) { __swiftOnBlit(el.__id || ''); },
+                    drawArrays: function() {}
+                  };
+                }
+              };
+              return {
+                closed: false,
+                close: function() {},
+                document: {
+                  documentElement: { style: {} },
+                  body: { style: {}, appendChild: function() {} },
+                  createElement: function() { return canvas; }
+                }
+              };
+            };
+        """)
+        if let jsError {
+            XCTFail("Mock setup failed: \(jsError)")
+        }
+
+        ctx.evaluateScript(WebBrowserVideoTrackerScript.source)
+        if let jsError {
+            XCTFail("Tracker script failed to initialize: \(jsError)")
+        }
+    }
+
+    func eval(_ script: String) {
+        var jsError: String?
+        context.exceptionHandler = { _, exception in
+            jsError = exception?.toString()
+        }
+        context.evaluateScript(script)
+        if let jsError {
+            XCTFail("JS evaluation failed: \(jsError)")
+        }
+    }
+
+    func evalBool(_ expr: String) -> Bool {
+        var jsError: String?
+        context.exceptionHandler = { _, exception in
+            jsError = exception?.toString()
+        }
+        let val = context.evaluateScript(expr)
+        if let jsError {
+            XCTFail("JS evaluation failed: \(jsError)")
+        }
+        return val?.toBool() ?? false
+    }
+
+    func evalDouble(_ expr: String) -> Double {
+        var jsError: String?
+        context.exceptionHandler = { _, exception in
+            jsError = exception?.toString()
+        }
+        let val = context.evaluateScript(expr)
+        if let jsError {
+            XCTFail("JS evaluation failed: \(jsError)")
+        }
+        return val?.toDouble() ?? .nan
+    }
 }
