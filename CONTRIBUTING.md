@@ -31,9 +31,8 @@ matches `origin/main` (`--dry-run` previews it). The script bumps
 `Bump version to vVERSION` commit and tag, and uploads `VJDeck.dmg` and
 `VJDeck-VERSION.zip` to the public
 [vjdeck/app releases](https://github.com/vjdeck/app/releases) with that
-changelog section as notes, then mirrors the same release to
-[vjdeck/site](https://github.com/vjdeck/site/releases). It needs
-`gh auth login` with write access to both repositories.
+changelog section as notes. It needs `gh auth login` with write access to
+vjdeck/app.
 Missing or empty release notes and missing repository write access stop the
 script before the version changes. If publishing fails after committing, the
 script prints commands to finish the release using the existing commit, tag,
@@ -60,10 +59,12 @@ Keep that asset name and the bundle ID unchanged,
 or installed copies ignore the release. Debug builds skip the check unless
 launched with `-forceUpdateCheck YES`; that flag still respects install locations.
 Ad-hoc signature verification detects damage but does not authenticate the
-publisher. Update authenticity continues to rely on control of vjdeck/app and vjdeck/site;
+publisher. Update authenticity continues to rely on control of vjdeck/app (and of vjdeck/site for copies up to 1.8.0);
 separate signed update metadata is not part of this implementation.
 
 Copies up to 1.8.0 still query `ImBada/VJDeck-site`, which GitHub redirects
-to `vjdeck/site` because the repository was transferred. The mirrored release
-there moves them to a version that checks `vjdeck/app`. Keep mirroring, and never
-create a repository at that old path, or those copies stop receiving updates.
+to `vjdeck/site` because the repository was transferred. Releases up to 1.9.0
+were mirrored there, and its latest release (v1.9.0) moves those copies to a
+version that checks `vjdeck/app`; later releases are published only to
+`vjdeck/app`. Never delete that v1.9.0 release or create a repository at the
+old path, or those copies stop receiving updates.

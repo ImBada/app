@@ -42,7 +42,7 @@ class ReleaseTests(unittest.TestCase):
         self.git("remote", "add", "origin", str(self.remote))
         self.git("push", "-u", "origin", "main")
         self.initial_head = self.git("rev-parse", "HEAD")
-        # Releases are recorded per repository. TEST_READONLY and TEST_FAIL_PUBLISH name one repository.
+        # Releases are recorded per repository. TEST_READONLY and TEST_FAIL_PUBLISH name the repository.
         self.stub("gh", r'''
 printf 'gh %s\n' "$*" >> "$TEST_LOG"
 repo=""
@@ -119,23 +119,27 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertFalse(self.log.exists())
 
     def test_write_access_is_checked_before_version_change(self):
-        for repo in ["vjdeck/app", "vjdeck/site"]:
-            with self.subTest(repo=repo):
-                result = self.release(TEST_READONLY=repo)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f"needs write access to {repo}", result.stderr)
-                self.assertEqual(self.version(), "1.5.4")
-                self.assertEqual(self.git("rev-parse", "HEAD"), self.initial_head)
-                self.assertNotIn("xcodebuild", self.log.read_text())
+        result = self.release(TEST_READONLY="vjdeck/app")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("needs write access to vjdeck/app", result.stderr)
+        self.assertEqual(self.version(), "1.5.4")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.initial_head)
+        self.assertNotIn("xcodebuild", self.log.read_text())
 
-    def test_existing_mirror_release_stops_before_version_change(self):
+    def test_existing_release_stops_before_version_change(self):
         markers = self.root / "releases"
         markers.mkdir()
-        (markers / "vjdeck_site").touch()
+        (markers / "vjdeck_app").touch()
         result = self.release()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("release already exists in vjdeck/site: v1.5.5", result.stderr)
+        self.assertIn("release already exists in vjdeck/app: v1.5.5", result.stderr)
         self.assertEqual(self.version(), "1.5.4")
+
+    def test_release_is_not_mirrored_to_the_site_repository(self):
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("vjdeck/site", self.log.read_text())
+        self.assertNotIn("vjdeck/site", result.stdout)
 
     def test_build_failure_restores_version_without_committing(self):
         result = self.release(TEST_FAIL_BUILD="1")
@@ -149,8 +153,7 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         result = self.release(TEST_FAIL_PUBLISH="vjdeck/app")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("git push --atomic origin main v1.5.5", result.stderr)
-        for repo in ["vjdeck/app", "vjdeck/site"]:
-            self.assertRegex(result.stderr, rf"gh release create v1\.5\.5 .+ -R {repo} --title v1\.5\.5 --notes-file")
+        self.assertRegex(result.stderr, r"gh release create v1\.5\.5 .+ -R vjdeck/app --title v1\.5\.5 --notes-file")
         self.assertEqual(self.version(), "1.5.5")
         self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "origin/main"))
         self.assertTrue((self.repo / "build/release/VJDeck-1.5.5.zip").exists())
@@ -161,13 +164,6 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertNotEqual(result.returncode, 0)
         self.assertRegex(result.stderr, r"gh release upload v1\.5\.5 .+ -R vjdeck/app --clobber")
         self.assertIn("gh release edit v1.5.5 -R vjdeck/app", result.stderr)
-
-    def test_mirror_failure_recovers_only_the_mirror(self):
-        result = self.release(TEST_FAIL_PUBLISH="vjdeck/site")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Published https://github.com/vjdeck/app/releases/tag/v1.5.5", result.stdout)
-        self.assertRegex(result.stderr, r"gh release upload v1\.5\.5 .+ -R vjdeck/app --clobber")
-        self.assertRegex(result.stderr, r"gh release create v1\.5\.5 .+ -R vjdeck/site --title v1\.5\.5")
 
     def test_push_failure_keeps_local_commit_and_prints_recovery(self):
         hook = self.remote / "hooks/pre-receive"
@@ -185,14 +181,13 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         result = self.release()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Published https://github.com/vjdeck/app/releases/tag/v1.5.5", result.stdout)
-        self.assertIn("Published https://github.com/vjdeck/site/releases/tag/v1.5.5", result.stdout)
         self.assertEqual(self.version(), "1.5.5")
         log = self.log.read_text()
         self.assertEqual(log.count("xcodebuild "), 1)
         self.assertEqual(log.count("hdiutil "), 1)
         self.assertIn("VJDeck-1.5.5.zip", log)
         creates = [line for line in log.splitlines() if line.startswith("gh release create")]
-        self.assertEqual([line.split(" -R ")[1].split()[0] for line in creates], ["vjdeck/app", "vjdeck/site"])
+        self.assertEqual([line.split(" -R ")[1].split()[0] for line in creates], ["vjdeck/app"])
         self.assertEqual((self.repo / "build/release/notes-1.5.5.md").read_text().strip(), "Update notes.")
         extracted = self.root / "extracted"
         subprocess.run(["/usr/bin/ditto", "-x", "-k", str(self.repo / "build/release/VJDeck-1.5.5.zip"), str(extracted)], check=True)
