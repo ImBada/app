@@ -27,6 +27,7 @@
 		0C3C18251708412911772199 /* VJDeckCEFMirrorClient.mm in Sources */ = {isa = PBXBuildFile; fileRef = 521637F350F9377D69D4B0B9 /* VJDeckCEFMirrorClient.mm */; };
 		0C757F55CE42AF5BF4AB08A3 /* MediaDurationProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED54D7F060D498430F4EFC87 /* MediaDurationProbe.swift */; };
 		0CB22E2F16F56251731979C4 /* VJDeckCEFBrowsingData.mm in Sources */ = {isa = PBXBuildFile; fileRef = 64590F648ABF15F7B2BE47F3 /* VJDeckCEFBrowsingData.mm */; };
+		0CDCF292D8DB336FB6A42155 /* VJDeckMediaPageIdentity.m in Sources */ = {isa = PBXBuildFile; fileRef = 3DAB3C157EF12150A32D6D74 /* VJDeckMediaPageIdentity.m */; };
 		0E09B0981C82EE8E4442C6F1 /* PlaylistSearchEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE3D2368E2C97D477E681B8 /* PlaylistSearchEngine.swift */; };
 		0E8ACCC8817F908DD08CC660 /* FileDropURLLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 756C332D69F0FEF0558E3AD6 /* FileDropURLLoader.swift */; };
 		0F9BD2748E557A464B4B888A /* ShazamSignatureBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DB23F2C0F54A19649B58683 /* ShazamSignatureBuilder.swift */; };
@@ -74,12 +75,14 @@
 		35D0830E6A93DD2CA5CF1A5A /* MetalShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = C6A1A2BD834B9BCC0C14F48C /* MetalShaders.metal */; };
 		3621C4E6A72DCCB865F9C2AF /* SyncSessionLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 043B07FC9A354B67A51D0F19 /* SyncSessionLifecycleTests.swift */; };
 		36371CC43B7ED1507F3B39DD /* PlaylistView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 741930891DA1B30CAD9E0FA4 /* PlaylistView.swift */; };
+		374BD294E3B821C1B3E2ABBF /* WebBrowserSPANavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33ED365DDD7A453D81C2BC57 /* WebBrowserSPANavigationTests.swift */; };
 		3AD85E951C47AC59E027CE93 /* MainContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6ED05AA78377730FBCEC52B2 /* MainContentView.swift */; };
 		3B673C34DBF1A26F6B2BAA64 /* libavfilter.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = CE0516CEFE87F1053042C30E /* libavfilter.dylib */; };
 		3B80FC7EFBCFCA1D362EB36B /* PlaylistDeckLoadButtons.swift in Sources */ = {isa = PBXBuildFile; fileRef = 251E52EAE504A675569B902A /* PlaylistDeckLoadButtons.swift */; };
 		3BA5AEF53B8F6E05A3B4DB0E /* PlaylistVisibleRowsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67FBBF53F85966672C63A1BB /* PlaylistVisibleRowsTests.swift */; };
 		3FF7BB22E88B57B72D32E18F /* UnloadButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1D23A98BE8507176DFB57B0 /* UnloadButton.swift */; };
 		400AD6BC337CA3C2B79EE26A /* VJDeckCEFInMemoryFetch.mm in Sources */ = {isa = PBXBuildFile; fileRef = 38E25402B3224D13E3BBC837 /* VJDeckCEFInMemoryFetch.mm */; };
+		401E6D89F87727B97E374325 /* WebBrowserCookieScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9839FC59D7E0AC0331A85656 /* WebBrowserCookieScopeTests.swift */; };
 		4053D9C79AB85F2EE41405CD /* WebVideoDownloadServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7464A2D6077CC22DF1EA1898 /* WebVideoDownloadServiceTests.swift */; };
 		4245EDCEE934F2066653F713 /* WebBrowserBookmarksSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91461F58068D763873E08ADE /* WebBrowserBookmarksSidebar.swift */; };
 		444DA467CB253B3055BB605A /* RealPlayerLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDF3294FF43AB4A684B83258 /* RealPlayerLifecycleTests.swift */; };
@@ -123,6 +126,7 @@
 		6298A59E797F0911082FF58F /* FFmpegInProcessPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80E2AFDB53AE5EDF494AEBC2 /* FFmpegInProcessPlayer.swift */; };
 		64246A9D6687C3A2812C2F68 /* StandardEditMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AA89C21A8251CFB9922E7F9 /* StandardEditMenu.swift */; };
 		64F4623B18131B0F398E16DD /* WebBrowserFaviconStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50E1963216EEA0E17C377C62 /* WebBrowserFaviconStore.swift */; };
+		6515BBDE9457A75758BA21AE /* VJDeckCookieScope.m in Sources */ = {isa = PBXBuildFile; fileRef = 0B56276E7D453758D7405B2D /* VJDeckCookieScope.m */; };
 		65B3ED8F0F68A70111130D35 /* MicCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 132B83D1D159AC8C8BDDB30D /* MicCaptureService.swift */; };
 		665B24A11D3C758F6B226988 /* PlaylistSearchDrag.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46004816D61194D66559EF60 /* PlaylistSearchDrag.swift */; };
 		66D17247A43C9E178ACBB262 /* MediaPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCF49F2FC762324C736D1729 /* MediaPresentationTests.swift */; };
@@ -193,6 +197,7 @@
 		98304A6FA256271B04AEB310 /* main.c in Sources */ = {isa = PBXBuildFile; fileRef = C2E1CA0177E5E057D67CCE09 /* main.c */; };
 		983B2773B5C9587795F3B62A /* PlaylistSearchReviewFixTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD37FB67AFF06414B821B8F6 /* PlaylistSearchReviewFixTests.swift */; };
 		98580F87B9243AA66CDDF3D6 /* PlaylistSearchNativeReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C409F180A7AC47C4FE14053 /* PlaylistSearchNativeReviewTests.swift */; };
+		995D66C68B5A88E12319CF69 /* effective_tld_names.dat in Resources */ = {isa = PBXBuildFile; fileRef = D0620BBB518DEFB96E49CC21 /* effective_tld_names.dat */; };
 		9A5907FADF21BBE912723BB3 /* WebBrowserManifestParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB31FF97600F36BD5578E29D /* WebBrowserManifestParser.swift */; };
 		9B5F17772D8802466947D426 /* VideoFrameSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = C36D039049DBA906BCCF1680 /* VideoFrameSource.swift */; };
 		9CD81953985D3C8EDDBADAFC /* core-green-audio.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 9E78C45BD7A22300A6CAC1EA /* core-green-audio.mp4 */; };
@@ -249,6 +254,7 @@
 		CE903F3D9AAE68E822D9137D /* WebBrowserWaveformService+YTDLP.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9614E628178EACE78014354 /* WebBrowserWaveformService+YTDLP.swift */; };
 		CEC960494BC5C40F7C214EA5 /* PlaylistSearchTagLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AC564DDF8CB4AB34F6FF6FF /* PlaylistSearchTagLayout.swift */; };
 		CF2F7825F83EB27A46FADD54 /* DeckWindowGeometryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC56F62EC66E00A03B098A76 /* DeckWindowGeometryTests.swift */; };
+		CF8530109912407772046DA8 /* effective_tld_names.dat in Resources */ = {isa = PBXBuildFile; fileRef = D0620BBB518DEFB96E49CC21 /* effective_tld_names.dat */; };
 		D02765BB438A6A7E54F2829E /* WebBrowserView+Shortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C400B7CEE3632CA317DFA33 /* WebBrowserView+Shortcuts.swift */; };
 		D1B90F024D3171CF974551A7 /* WebVideoDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA04D5A2A43639A12D613CAD /* WebVideoDownload.swift */; };
 		D2A979728F31AD11190F93C1 /* VJDeckUpdateSwap in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = A7F0F7BF69BE3C2E75072C1F /* VJDeckUpdateSwap */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -263,6 +269,7 @@
 		DAF9B9D7CF0159A210723B84 /* AudioQueryWindowAccumulator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E72B2FC1BDDED8F15CAA20F /* AudioQueryWindowAccumulator.swift */; };
 		DB5A07253D8D746BF60D574D /* PlaylistItemLocationCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C74912F5594476F04213CD9 /* PlaylistItemLocationCache.swift */; };
 		DBEBD7B50E958AF4954D8272 /* WebBrowserTabStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = A286D163F255627A2136D495 /* WebBrowserTabStrip.swift */; };
+		DC06968F22FD7916EC594D82 /* VJDeckCookieScope.m in Sources */ = {isa = PBXBuildFile; fileRef = 0B56276E7D453758D7405B2D /* VJDeckCookieScope.m */; };
 		DE0B82A590BA1337D6499EB9 /* PlayerViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 080DEE5EEDB7ECE91480C3A9 /* PlayerViewModel.swift */; };
 		DE41A1164224B5DD4514DDCD /* WebBrowserWaveformService+YTDLP.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9614E628178EACE78014354 /* WebBrowserWaveformService+YTDLP.swift */; };
 		DEACA04E6E713EFF382C7A8A /* AudioSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CF87242982C6DF6A2FF0823 /* AudioSyncTests.swift */; };
@@ -301,6 +308,7 @@
 		F1DC005FD57B24E7DCFAB6F0 /* WebBrowserVideoTrackerScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF5ACD564BA176B08263AC42 /* WebBrowserVideoTrackerScript.swift */; };
 		F236E8B4223E6894F9EF5441 /* PlaylistSearchPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = A82154B372A5193886D5A914 /* PlaylistSearchPreferences.swift */; };
 		F24266DBFCBB0080A130DD07 /* MicSelectButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33F4E56D8E90E45D95E67952 /* MicSelectButton.swift */; };
+		F39B88A6EADF2F0915A1FA78 /* VJDeckMediaPageIdentity.m in Sources */ = {isa = PBXBuildFile; fileRef = 3DAB3C157EF12150A32D6D74 /* VJDeckMediaPageIdentity.m */; };
 		F3D91ADA590F64BAC0899903 /* WebBrowserTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD3863BD55AA8A6911D4E17D /* WebBrowserTab.swift */; };
 		F4DB3D89865297CF2403FEA1 /* thirty-minutes.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = AEE27C022B47546735F0DD19 /* thirty-minutes.mp4 */; };
 		F4E7F83ECD8349B4AD324EB6 /* XcodeDebugMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25FB22942B5D63C6A5E6578F /* XcodeDebugMode.swift */; };
@@ -406,6 +414,7 @@
 		05CFA5771CAC938A6107584F /* PlaylistStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistStoreTests.swift; sourceTree = "<group>"; };
 		080DEE5EEDB7ECE91480C3A9 /* PlayerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewModel.swift; sourceTree = "<group>"; };
 		09856DB76FBE7241E5023CD1 /* FrameQueueLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameQueueLifecycleTests.swift; sourceTree = "<group>"; };
+		0B56276E7D453758D7405B2D /* VJDeckCookieScope.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = VJDeckCookieScope.m; sourceTree = "<group>"; };
 		0EA703E0F9CF86C0DF54B8D1 /* VJDeckCEFHelper */ = {isa = PBXFileReference; includeInIndex = 0; path = VJDeckCEFHelper; sourceTree = BUILT_PRODUCTS_DIR; };
 		0ECAD4DC20DD3A455B2321FF /* core-red-silent.mp4 */ = {isa = PBXFileReference; path = "core-red-silent.mp4"; sourceTree = "<group>"; };
 		107504E31D220D2DCD9553B0 /* HotCueCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotCueCacheTests.swift; sourceTree = "<group>"; };
@@ -445,6 +454,7 @@
 		32610CC4B3884BD8B0313DE6 /* FrameCacheScrubTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameCacheScrubTests.swift; sourceTree = "<group>"; };
 		32793525EAE0102A62F55149 /* PCMAudioEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMAudioEngineTests.swift; sourceTree = "<group>"; };
 		32CAFC30C224312317DD96F6 /* libavutil.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libavutil.dylib; path = Frameworks/FFmpeg/lib/libavutil.dylib; sourceTree = "<group>"; };
+		33ED365DDD7A453D81C2BC57 /* WebBrowserSPANavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserSPANavigationTests.swift; sourceTree = "<group>"; };
 		33F4E56D8E90E45D95E67952 /* MicSelectButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicSelectButton.swift; sourceTree = "<group>"; };
 		35AC215495D977A99C40D59A /* CueButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CueButton.swift; sourceTree = "<group>"; };
 		38E25402B3224D13E3BBC837 /* VJDeckCEFInMemoryFetch.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = VJDeckCEFInMemoryFetch.mm; sourceTree = "<group>"; };
@@ -453,6 +463,7 @@
 		3BA17CB39A64ECC949D64F43 /* WebBrowserTabItemView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserTabItemView.swift; sourceTree = "<group>"; };
 		3C12FA3CBDBB73DC566771D9 /* PlaylistSearchResultsTableTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchResultsTableTests.swift; sourceTree = "<group>"; };
 		3D07C1FCE9F46450500D9AC9 /* SyncViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncViewModel.swift; sourceTree = "<group>"; };
+		3DAB3C157EF12150A32D6D74 /* VJDeckMediaPageIdentity.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = VJDeckMediaPageIdentity.m; sourceTree = "<group>"; };
 		3E72B2FC1BDDED8F15CAA20F /* AudioQueryWindowAccumulator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioQueryWindowAccumulator.swift; sourceTree = "<group>"; };
 		40ED559AE07B83C0E15E155C /* VJDeckCEFMirrorClient.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VJDeckCEFMirrorClient.h; sourceTree = "<group>"; };
 		411A4CEF2D462F037E416CBB /* WebBrowserWaveformService+SegmentFetch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WebBrowserWaveformService+SegmentFetch.swift"; sourceTree = "<group>"; };
@@ -479,6 +490,7 @@
 		5C9C49982A352708D8555A30 /* stft.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = stft.h; sourceTree = "<group>"; };
 		5DA5564A55F06973B3F86213 /* PlaylistSearchRowDataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchRowDataTests.swift; sourceTree = "<group>"; };
 		5DB23F2C0F54A19649B58683 /* ShazamSignatureBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShazamSignatureBuilder.swift; sourceTree = "<group>"; };
+		5E164A67A3E416C50C663F46 /* VJDeckCookieScope.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VJDeckCookieScope.h; sourceTree = "<group>"; };
 		5EE187A6985659A006FB29D6 /* MasterOutputWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasterOutputWindowController.swift; sourceTree = "<group>"; };
 		5EE3D2368E2C97D477E681B8 /* PlaylistSearchEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchEngine.swift; sourceTree = "<group>"; };
 		5F58E50081842ADB6BC0F0CE /* BridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BridgingHeader.h; sourceTree = "<group>"; };
@@ -541,12 +553,14 @@
 		97045200E6EABFBBE124C0E8 /* WebVideoURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebVideoURLTests.swift; sourceTree = "<group>"; };
 		9797FEF7F52D8F422BA20C52 /* FileDropURLLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileDropURLLoaderTests.swift; sourceTree = "<group>"; };
 		97F823E81E84AE0DC68F7D74 /* SyphonOutputService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyphonOutputService.swift; sourceTree = "<group>"; };
+		9839FC59D7E0AC0331A85656 /* WebBrowserCookieScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserCookieScopeTests.swift; sourceTree = "<group>"; };
 		9A4FEB6C5A77CD90D853976B /* WebBrowserViewModel+Bookmarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WebBrowserViewModel+Bookmarks.swift"; sourceTree = "<group>"; };
 		9A887B3BEAF0395595E1CE42 /* InMemoryAudioDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InMemoryAudioDecoder.swift; sourceTree = "<group>"; };
 		9CC524949662BCC6FA25DB8D /* StandardEditMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StandardEditMenuTests.swift; sourceTree = "<group>"; };
 		9D07DD941B61E4688ABCA931 /* PlaylistViewportTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistViewportTracker.swift; sourceTree = "<group>"; };
 		9D759E440E4C4BB4E804873E /* PlaylistHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistHistoryTests.swift; sourceTree = "<group>"; };
 		9DB2D1F0320A5E304F9EC5B6 /* MasterOutputLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasterOutputLifecycleTests.swift; sourceTree = "<group>"; };
+		9E0252924D71EB30CD2A59AE /* VJDeckMediaPageIdentity.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VJDeckMediaPageIdentity.h; sourceTree = "<group>"; };
 		9E78C45BD7A22300A6CAC1EA /* core-green-audio.mp4 */ = {isa = PBXFileReference; path = "core-green-audio.mp4"; sourceTree = "<group>"; };
 		A1AC21BE77C1A6FFF70A3337 /* release-tests.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "release-tests.py"; sourceTree = "<group>"; };
 		A211F1B81D66AB25923AB246 /* AudioSyncOrchestratorLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSyncOrchestratorLifecycleTests.swift; sourceTree = "<group>"; };
@@ -590,6 +604,7 @@
 		CED624138AFE285832A61325 /* SignalsmithStretchBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = SignalsmithStretchBridge.mm; sourceTree = "<group>"; };
 		CF265A5B0D499056A3587C77 /* yt-dlp */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "yt-dlp"; path = ".web-tools/yt-dlp"; sourceTree = SOURCE_ROOT; };
 		CF5ACD564BA176B08263AC42 /* WebBrowserVideoTrackerScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserVideoTrackerScript.swift; sourceTree = "<group>"; };
+		D0620BBB518DEFB96E49CC21 /* effective_tld_names.dat */ = {isa = PBXFileReference; path = effective_tld_names.dat; sourceTree = "<group>"; };
 		D19959F998F4D223D288276C /* AppNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppNotifications.swift; sourceTree = "<group>"; };
 		D4014B4A27E887A6A70DB8A9 /* WebBrowserViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserViewModel.swift; sourceTree = "<group>"; };
 		D50DC09F067442A53E93D38B /* VJDeckCEFBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VJDeckCEFBridge.h; sourceTree = "<group>"; };
@@ -657,6 +672,14 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		10AD93B3719FC9009D09FCA3 /* PublicSuffix */ = {
+			isa = PBXGroup;
+			children = (
+				D0620BBB518DEFB96E49CC21 /* effective_tld_names.dat */,
+			);
+			path = PublicSuffix;
+			sourceTree = "<group>";
+		};
 		3920D71270D48DDCD58852C2 /* VJDeckTests */ = {
 			isa = PBXGroup;
 			children = (
@@ -705,9 +728,11 @@
 				043B07FC9A354B67A51D0F19 /* SyncSessionLifecycleTests.swift */,
 				26717646A4DC9AF09FC729B0 /* WebBrowserBookmarkTests.swift */,
 				642D30932A3AE02DDB9D653B /* WebBrowserCommandTests.swift */,
+				9839FC59D7E0AC0331A85656 /* WebBrowserCookieScopeTests.swift */,
 				60E96939402FC6E96FB7C9A7 /* WebBrowserDeckLinkTests.swift */,
 				2397A87F85C9FD6E1015BDA4 /* WebBrowserDeckTests.swift */,
 				DCC2E981F063054CEE5157E8 /* WebBrowserMIDIControllerTests.swift */,
+				33ED365DDD7A453D81C2BC57 /* WebBrowserSPANavigationTests.swift */,
 				C66569A2DF3338F468157B8F /* WebBrowserTabAudioIndicatorTests.swift */,
 				4C53A2AB571183B954763AC9 /* WebBrowserWaveformTests.swift */,
 				49F892F4E20178E91BB685E7 /* WebVideoCacheTests.swift */,
@@ -750,6 +775,7 @@
 				7087393BF9FB62B385774FBD /* Credits.rtf */,
 				5BDB54C3F56CDB2A2E397EAD /* Info.plist */,
 				7F3B611FDB220578EEC1E0E6 /* VJDeck.entitlements */,
+				10AD93B3719FC9009D09FCA3 /* PublicSuffix */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -850,6 +876,10 @@
 				521637F350F9377D69D4B0B9 /* VJDeckCEFMirrorClient.mm */,
 				C4A9A57D1064774B4DCB775B /* VJDeckCEFRuntime.mm */,
 				E91DD48BE9980BEC032A9BD5 /* VJDeckCEFTabController.mm */,
+				5E164A67A3E416C50C663F46 /* VJDeckCookieScope.h */,
+				0B56276E7D453758D7405B2D /* VJDeckCookieScope.m */,
+				9E0252924D71EB30CD2A59AE /* VJDeckMediaPageIdentity.h */,
+				3DAB3C157EF12150A32D6D74 /* VJDeckMediaPageIdentity.m */,
 			);
 			path = CEF;
 			sourceTree = "<group>";
@@ -1256,6 +1286,7 @@
 				B4581D248920D547D6E690A6 /* LICENSE-signalsmith-linear.txt in Resources */,
 				1C79E672DBE64483D351D6C4 /* LICENSE-signalsmith-stretch.txt in Resources */,
 				854A9C1956673BACDC6F7E8F /* WebBrowserVideoTracker.js in Resources */,
+				995D66C68B5A88E12319CF69 /* effective_tld_names.dat in Resources */,
 				5FDFAFC10C1E5129A4F83F3E /* ffmpeg in Resources */,
 				DA26FD9D4D0656FA2E19E809 /* yt-dlp in Resources */,
 			);
@@ -1273,6 +1304,7 @@
 				290D800ECD5A37AB00631A0C /* core-long-silent.mp4 in Resources */,
 				83CF5C76C0BD4FA69FC48E02 /* core-red-silent.mp4 in Resources */,
 				E4A8423FC5C2F67DB15AB046 /* delayed-video-thirty-minutes.mp4 in Resources */,
+				CF8530109912407772046DA8 /* effective_tld_names.dat in Resources */,
 				799B5D16A5201B734046586A /* release-tests.py in Resources */,
 				F4DB3D89865297CF2403FEA1 /* thirty-minutes.mp4 in Resources */,
 				EB71CD7C55DA5F22D66B4328 /* thirty-one-minutes.mkv in Resources */,
@@ -1293,6 +1325,7 @@
 				"$(SRCROOT)/Notices/FFmpeg-LGPL-2.1.txt",
 				"$(SRCROOT)/Notices/dav1d-BSD-2-Clause.txt",
 				"$(SRCROOT)/Notices/Syphon-BSD.txt",
+				"$(SRCROOT)/Notices/PublicSuffixList-MPL-2.0.txt",
 				"$(SRCROOT)/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-stretch.txt",
 				"$(SRCROOT)/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-linear.txt",
 				"$(SRCROOT)/.web-tools/licenses/yt-dlp-Unlicense.txt",
@@ -1308,6 +1341,7 @@
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/FFmpeg-LGPL-2.1.txt",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/dav1d-BSD-2-Clause.txt",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/Syphon-BSD.txt",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/PublicSuffixList-MPL-2.0.txt",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/Signalsmith-Stretch.txt",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/Signalsmith-Linear.txt",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/yt-dlp-Unlicense.txt",
@@ -1319,7 +1353,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nif [ ! -f \"$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt\" ] \\\n   || [ ! -f \"$SRCROOT/.web-tools/licenses/yt-dlp-Third-Party.txt\" ] \\\n   || [ ! -f \"$SRCROOT/.web-tools/licenses/Deno-MIT.txt\" ]; then\n  echo \"error: Missing web tool licenses. Run scripts/fetch-web-tools.sh before building VJDeck.\" >&2\n  exit 1\nfi\nif [ ! -f \"$SRCROOT/.cef/LICENSE.txt\" ] || [ ! -f \"$SRCROOT/.cef/CREDITS.html\" ]; then\n  echo \"error: Missing CEF license notices. Run scripts/fetch-cef.sh before building VJDeck.\" >&2\n  exit 1\nfi\nLIC_DST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses\"\nmkdir -p \"$LIC_DST\"\ncp \"$SRCROOT/Notices/FFmpeg-LGPL-2.1.txt\"                    \"$LIC_DST/FFmpeg-LGPL-2.1.txt\"\ncp \"$SRCROOT/Notices/dav1d-BSD-2-Clause.txt\"                 \"$LIC_DST/dav1d-BSD-2-Clause.txt\"\ncp \"$SRCROOT/Notices/Syphon-BSD.txt\"                         \"$LIC_DST/Syphon-BSD.txt\"\ncp \"$SRCROOT/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-stretch.txt\" \"$LIC_DST/Signalsmith-Stretch.txt\"\ncp \"$SRCROOT/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-linear.txt\"  \"$LIC_DST/Signalsmith-Linear.txt\"\ncp \"$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt\"                     \"$LIC_DST/yt-dlp-Unlicense.txt\"\ncp \"$SRCROOT/.web-tools/licenses/yt-dlp-Third-Party.txt\"                   \"$LIC_DST/yt-dlp-Third-Party.txt\"\ncp \"$SRCROOT/.web-tools/licenses/Deno-MIT.txt\"                             \"$LIC_DST/Deno-MIT.txt\"\ncp \"$SRCROOT/.cef/LICENSE.txt\"                                             \"$LIC_DST/CEF-BSD-3-Clause.txt\"\ncp \"$SRCROOT/.cef/CREDITS.html\"                                            \"$LIC_DST/Chromium-Credits.html\"\ncat > \"$LIC_DST/README.txt\" <<'EOF'\nVJDeck — Open Source Component Notices\n=======================================\n\nFFmpeg 9.1                (LGPL-2.1+)   — FFmpeg-LGPL-2.1.txt\n  Source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz\n  Shipped unmodified from upstream. Configure line: run\n  Contents/Resources/ffmpeg -version\n  The dylibs in VJDeck.app/Contents/Frameworks/ can be\n  replaced with your own builds.\n\ndav1d 1.5.5               (BSD-2-Clause) — dav1d-BSD-2-Clause.txt\n  Source: https://code.videolan.org/videolan/dav1d\n\nSignalsmith Stretch       (MIT)         — Signalsmith-Stretch.txt\nSignalsmith Linear        (MIT)         — Signalsmith-Linear.txt\n  Source: https://github.com/Signalsmith-Audio/signalsmith-stretch\n          https://github.com/Signalsmith-Audio/linear\n\nyt-dlp macOS 2026.11.23   (GPL-3.0+ combined work)\n  Source: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23\n  Official onedir build (yt-dlp_macos.zip), shipped unmodified\n  in Contents/Resources/yt-dlp/\n  Notices: yt-dlp-Unlicense.txt, yt-dlp-Third-Party.txt\n\nDeno 2.9.6                (MIT)          — Deno-MIT.txt\n  Source: https://github.com/denoland/deno/releases/tag/v2.9.6\n\nSyphon                    (Simplified BSD) — Syphon-BSD.txt\n  Source: https://github.com/Syphon/Syphon-Framework\n\nChromium Embedded Framework 150.25.31 / Chromium 150.0.7871.287\n                          (BSD-3-Clause) — CEF-BSD-3-Clause.txt\n  Chromium third-party notices          — Chromium-Credits.html\n  Prebuilt by the OBS Project:\n  https://cdn-fastly.obsproject.com/downloads/cef_binary_7871_macos_arm64_v2.tar.xz\nEOF\n";
+			shellScript = "set -e\nif [ ! -f \"$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt\" ] \\\n   || [ ! -f \"$SRCROOT/.web-tools/licenses/yt-dlp-Third-Party.txt\" ] \\\n   || [ ! -f \"$SRCROOT/.web-tools/licenses/Deno-MIT.txt\" ]; then\n  echo \"error: Missing web tool licenses. Run scripts/fetch-web-tools.sh before building VJDeck.\" >&2\n  exit 1\nfi\nif [ ! -f \"$SRCROOT/.cef/LICENSE.txt\" ] || [ ! -f \"$SRCROOT/.cef/CREDITS.html\" ]; then\n  echo \"error: Missing CEF license notices. Run scripts/fetch-cef.sh before building VJDeck.\" >&2\n  exit 1\nfi\nLIC_DST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses\"\nmkdir -p \"$LIC_DST\"\ncp \"$SRCROOT/Notices/FFmpeg-LGPL-2.1.txt\"                    \"$LIC_DST/FFmpeg-LGPL-2.1.txt\"\ncp \"$SRCROOT/Notices/dav1d-BSD-2-Clause.txt\"                 \"$LIC_DST/dav1d-BSD-2-Clause.txt\"\ncp \"$SRCROOT/Notices/Syphon-BSD.txt\"                         \"$LIC_DST/Syphon-BSD.txt\"\ncp \"$SRCROOT/Notices/PublicSuffixList-MPL-2.0.txt\"           \"$LIC_DST/PublicSuffixList-MPL-2.0.txt\"\ncp \"$SRCROOT/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-stretch.txt\" \"$LIC_DST/Signalsmith-Stretch.txt\"\ncp \"$SRCROOT/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-linear.txt\"  \"$LIC_DST/Signalsmith-Linear.txt\"\ncp \"$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt\"                     \"$LIC_DST/yt-dlp-Unlicense.txt\"\ncp \"$SRCROOT/.web-tools/licenses/yt-dlp-Third-Party.txt\"                   \"$LIC_DST/yt-dlp-Third-Party.txt\"\ncp \"$SRCROOT/.web-tools/licenses/Deno-MIT.txt\"                             \"$LIC_DST/Deno-MIT.txt\"\ncp \"$SRCROOT/.cef/LICENSE.txt\"                                             \"$LIC_DST/CEF-BSD-3-Clause.txt\"\ncp \"$SRCROOT/.cef/CREDITS.html\"                                            \"$LIC_DST/Chromium-Credits.html\"\ncat > \"$LIC_DST/README.txt\" <<'EOF'\nVJDeck — Open Source Component Notices\n=======================================\n\nFFmpeg 9.1                (LGPL-2.1+)   — FFmpeg-LGPL-2.1.txt\n  Source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz\n  Shipped unmodified from upstream. Configure line: run\n  Contents/Resources/ffmpeg -version\n  The dylibs in VJDeck.app/Contents/Frameworks/ can be\n  replaced with your own builds.\n\ndav1d 1.5.5               (BSD-2-Clause) — dav1d-BSD-2-Clause.txt\n  Source: https://code.videolan.org/videolan/dav1d\n\nSignalsmith Stretch       (MIT)         — Signalsmith-Stretch.txt\nSignalsmith Linear        (MIT)         — Signalsmith-Linear.txt\n  Source: https://github.com/Signalsmith-Audio/signalsmith-stretch\n          https://github.com/Signalsmith-Audio/linear\n\nyt-dlp macOS 2026.11.23   (GPL-3.0+ combined work)\n  Source: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23\n  Official onedir build (yt-dlp_macos.zip), shipped unmodified\n  in Contents/Resources/yt-dlp/\n  Notices: yt-dlp-Unlicense.txt, yt-dlp-Third-Party.txt\n\nDeno 2.9.6                (MIT)          — Deno-MIT.txt\n  Source: https://github.com/denoland/deno/releases/tag/v2.9.6\n\nSyphon                    (Simplified BSD) — Syphon-BSD.txt\n  Source: https://github.com/Syphon/Syphon-Framework\n\nPublic Suffix List        (MPL-2.0)      — PublicSuffixList-MPL-2.0.txt\n  Source: https://github.com/chromium/chromium/blob/150.0.7871.287/net/base/registry_controlled_domains/effective_tld_names.dat\n  Chromium's copy, matching the bundled CEF; shipped unmodified as\n  Contents/Resources/effective_tld_names.dat\n\nChromium Embedded Framework 150.25.31 / Chromium 150.0.7871.287\n                          (BSD-3-Clause) — CEF-BSD-3-Clause.txt\n  Chromium third-party notices          — Chromium-Credits.html\n  Prebuilt by the OBS Project:\n  https://cdn-fastly.obsproject.com/downloads/cef_binary_7871_macos_arm64_v2.tar.xz\nEOF\n";
 		};
 		CB985D584BCC3719A21A827B /* Embed Chromium Embedded Framework and CEF Helpers */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -1460,6 +1494,8 @@
 				0C3C18251708412911772199 /* VJDeckCEFMirrorClient.mm in Sources */,
 				E613464286F9B500457D4CB8 /* VJDeckCEFRuntime.mm in Sources */,
 				2D3D9EA1A3693C0C0CAB1DAB /* VJDeckCEFTabController.mm in Sources */,
+				6515BBDE9457A75758BA21AE /* VJDeckCookieScope.m in Sources */,
+				0CDCF292D8DB336FB6A42155 /* VJDeckMediaPageIdentity.m in Sources */,
 				9B5F17772D8802466947D426 /* VideoFrameSource.swift in Sources */,
 				965A65D3C15C5AB3787C05C4 /* VideoItem.swift in Sources */,
 				557AFBB75D9297CD20DE9497 /* VideoOverlayView.swift in Sources */,
@@ -1627,6 +1663,8 @@
 				C69257B7B673CE06C3A8E231 /* SyphonOutputService.swift in Sources */,
 				5AB3AB2B5B55448E7E007F0D /* SyphonServerBrowser.swift in Sources */,
 				EC4770A7F91F1E473FF0BB72 /* TimeFormatter.swift in Sources */,
+				DC06968F22FD7916EC594D82 /* VJDeckCookieScope.m in Sources */,
+				F39B88A6EADF2F0915A1FA78 /* VJDeckMediaPageIdentity.m in Sources */,
 				AE081F59969290C7DF7CD6DD /* VideoFrameSource.swift in Sources */,
 				248E98B04DF516FB0DEDC279 /* VideoItem.swift in Sources */,
 				E779FFB7AE747774FFDBA06F /* VideoPlayerService.swift in Sources */,
@@ -1637,6 +1675,7 @@
 				05E170C9A4884BCC88A52A8D /* WebBrowserCaptureService.swift in Sources */,
 				73B581841AD94B1C690E0834 /* WebBrowserCommand.swift in Sources */,
 				CAFA4C7124C6C3F7A8080098 /* WebBrowserCommandTests.swift in Sources */,
+				401E6D89F87727B97E374325 /* WebBrowserCookieScopeTests.swift in Sources */,
 				D49F7205C3154E90A8134273 /* WebBrowserDeckLink.swift in Sources */,
 				913EC64814D261C66DDA1FDF /* WebBrowserDeckLinkTests.swift in Sources */,
 				F133971AE73DCCFF20C0CA77 /* WebBrowserDeckTests.swift in Sources */,
@@ -1645,6 +1684,7 @@
 				562A8EA2673FD9DC465306DE /* WebBrowserMIDIController.swift in Sources */,
 				76502C3132A1BC255B0AD788 /* WebBrowserMIDIControllerTests.swift in Sources */,
 				6ECAD0AB1C45F674C57ECF67 /* WebBrowserManifestParser.swift in Sources */,
+				374BD294E3B821C1B3E2ABBF /* WebBrowserSPANavigationTests.swift in Sources */,
 				8F2A250CB151C961D5AAF3F1 /* WebBrowserTab.swift in Sources */,
 				8285737BC1ACD88E1643101C /* WebBrowserTabAudioIndicatorTests.swift in Sources */,
 				81606E69BED7ACC95DE66594 /* WebBrowserURLResolver.swift in Sources */,

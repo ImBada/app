@@ -93,9 +93,10 @@ typedef NS_OPTIONS(NSUInteger, VJDeckCEFBrowsingData) {
 /// Fetches an http(s) URL purely into RAM using this tab's Chromium request context.
 /// Passes `UR_FLAG_DISABLE_CACHE | UR_FLAG_STOP_ON_REDIRECT | UR_FLAG_NO_RETRY_ON_5XX`
 /// without `UR_FLAG_ALLOW_STORED_CREDENTIALS` so zero bytes are written to disk and `Set-Cookie`
-/// responses are never persisted. Same-origin requests relative to `pageOriginURL` receive a
-/// read-only snapshot of live cookies from Chromium's cookie store; cross-origin hops strip
-/// credentials. Cancels immediately if Content-Length or received bytes exceed `maxBytes`, or
+/// responses are never persisted. Requests that are same-site with `pageOriginURL` (schemeful, per
+/// the bundled Public Suffix List; see `VJDeckCookieScope`) receive a read-only snapshot of live
+/// cookies from Chromium's cookie store; cross-site requests receive none. Cross-origin hops strip
+/// `Authorization` / `Origin`. Cancels immediately if Content-Length or received bytes exceed `maxBytes`, or
 /// after `timeoutSeconds` if > 0. Returns a token that can be passed to `-cancelInMemoryFetch:`.
 /// Completion always runs once.
 - (nullable NSUUID *)fetchInMemoryURL:(NSString *)urlString

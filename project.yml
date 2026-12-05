@@ -82,6 +82,7 @@ targets:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/FFmpeg-LGPL-2.1.txt
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/dav1d-BSD-2-Clause.txt
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/Syphon-BSD.txt
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/PublicSuffixList-MPL-2.0.txt
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/Signalsmith-Stretch.txt
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/Signalsmith-Linear.txt
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/yt-dlp-Unlicense.txt
@@ -94,6 +95,7 @@ targets:
           - $(SRCROOT)/Notices/FFmpeg-LGPL-2.1.txt
           - $(SRCROOT)/Notices/dav1d-BSD-2-Clause.txt
           - $(SRCROOT)/Notices/Syphon-BSD.txt
+          - $(SRCROOT)/Notices/PublicSuffixList-MPL-2.0.txt
           - $(SRCROOT)/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-stretch.txt
           - $(SRCROOT)/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-linear.txt
           - $(SRCROOT)/.web-tools/licenses/yt-dlp-Unlicense.txt
@@ -118,6 +120,7 @@ targets:
           cp "$SRCROOT/Notices/FFmpeg-LGPL-2.1.txt"                    "$LIC_DST/FFmpeg-LGPL-2.1.txt"
           cp "$SRCROOT/Notices/dav1d-BSD-2-Clause.txt"                 "$LIC_DST/dav1d-BSD-2-Clause.txt"
           cp "$SRCROOT/Notices/Syphon-BSD.txt"                         "$LIC_DST/Syphon-BSD.txt"
+          cp "$SRCROOT/Notices/PublicSuffixList-MPL-2.0.txt"           "$LIC_DST/PublicSuffixList-MPL-2.0.txt"
           cp "$SRCROOT/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-stretch.txt" "$LIC_DST/Signalsmith-Stretch.txt"
           cp "$SRCROOT/Sources/ThirdParty/signalsmith/LICENSE-signalsmith-linear.txt"  "$LIC_DST/Signalsmith-Linear.txt"
           cp "$SRCROOT/.web-tools/licenses/yt-dlp-Unlicense.txt"                     "$LIC_DST/yt-dlp-Unlicense.txt"
@@ -155,6 +158,11 @@ targets:
 
           Syphon                    (Simplified BSD) — Syphon-BSD.txt
             Source: https://github.com/Syphon/Syphon-Framework
+
+          Public Suffix List        (MPL-2.0)      — PublicSuffixList-MPL-2.0.txt
+            Source: https://github.com/chromium/chromium/blob/150.0.7871.287/net/base/registry_controlled_domains/effective_tld_names.dat
+            Chromium's copy, matching the bundled CEF; shipped unmodified as
+            Contents/Resources/effective_tld_names.dat
 
           Chromium Embedded Framework 150.25.31 / Chromium 150.0.7871.287
                                     (BSD-3-Clause) — CEF-BSD-3-Clause.txt
@@ -327,6 +335,10 @@ targets:
       - path: Sources/Services/WaveformExtractor.swift
       - path: Sources/Services/InMemoryAudioDecoder.swift
       - path: Sources/WebBrowser/Services/WebBrowserManifestParser.swift
+      - path: Sources/WebBrowser/CEF/VJDeckCookieScope.m
+      - path: Sources/WebBrowser/CEF/VJDeckMediaPageIdentity.m
+      - path: Resources/PublicSuffix/effective_tld_names.dat
+        buildPhase: resources
       - path: Sources/WebBrowser/Services/WebBrowserWaveformService.swift
       - path: Sources/WebBrowser/Services/WebBrowserWaveformService+ObservedManifests.swift
       - path: Sources/WebBrowser/Services/WebBrowserWaveformService+SegmentFetch.swift

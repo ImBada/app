@@ -477,8 +477,10 @@ final class WebBrowserViewModel: ObservableObject {
               !urlString.isEmpty,
               let url = URL(string: urlString) else { return }
         // SPA navigations (e.g. YouTube video → video) change the address without a
-        // main-frame load start, so drop the previous video's CUE point here too.
-        if let previous = tab.currentURL, !Self.isSameDocument(previous, url) {
+        // main-frame load start, so drop the previous video's CUE point here too. A page that only
+        // strips tracking parameters from its address (Niconico drops `?rf=…&ra=…` after its player
+        // already fetched the new video's manifests) is still the same video: keep its manifests.
+        if let previous = tab.currentURL, !Self.isSameMediaPage(previous, url) {
             tab.resetCueState()
             tab.clearObservedManifests()
             tab.resetWaveformState()
@@ -504,6 +506,12 @@ final class WebBrowserViewModel: ObservableObject {
             return components.string ?? url.absoluteString
         }
         return stripped(lhs) == stripped(rhs)
+    }
+
+    /// Same video despite the address change; shared with CEF's navigation generation so a
+    /// manifest response in flight across the change is kept too (`VJDeckMediaPageIdentity`).
+    nonisolated static func isSameMediaPage(_ lhs: URL, _ rhs: URL) -> Bool {
+        VJDeckMediaPageIdentity.isSameMediaPage(lhs.absoluteString, newURL: rhs.absoluteString)
     }
 
     func handleTitleChange(_ title: String, for tabID: UUID) {

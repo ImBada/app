@@ -1,4 +1,6 @@
 #import "VJDeckCEFInMemoryFetch.h"
+#import "VJDeckCookieScope.h"
+#include "include/cef_parser.h"
 
 using namespace vjdeck::cef;
 
@@ -35,12 +37,22 @@ static bool HasSameOrigin(NSString *lhs, NSString *rhs) {
            lhsPort == rhsPort;
 }
 
+/// Chromium's canonical form of a URL (lowercased and IDNA-encoded host, IPv4 shorthand such as
+/// "192.168.1" expanded), so the site decision sees the hosts the network stack will use.
+static NSString *CanonicalURLSpec(NSString *url) {
+    if (url.length == 0) return @"";
+    CefURLParts parts;
+    if (!CefParseURL([url UTF8String], parts)) return @"";
+    std::string spec = CefString(&parts.spec).ToString();
+    return [NSString stringWithUTF8String:spec.c_str()] ?: @"";
+}
+
 static bool IsRedirectStatusCode(int statusCode) {
     return statusCode == 301 || statusCode == 302 || statusCode == 303 ||
            statusCode == 307 || statusCode == 308;
 }
 
-/// Read-only cookie collector for same-origin in-memory fetches. CEF runs Visit() on the UI thread
+/// Read-only cookie collector for same-site in-memory fetches. CEF runs Visit() on the UI thread
 /// and may skip Visit() altogether when 0 cookies match; the destructor always runs once visiting
 /// ends, guaranteeing exactly one delivery back onto TID_IO (or an abort signal if CEF is shutting down).
 class VJDeckCookieCollector : public CefCookieVisitor {
@@ -298,7 +310,11 @@ void VJDeckInMemoryFetchClient::BeginHopOnIO() {
             return;
         }
 
-        if (HasSameOrigin(current_url_, page_origin_url_)) {
+        // Same site as the page (schemeful, per the Public Suffix List): the cookies Chromium would
+        // send with the page's own request, e.g. `.nicovideo.jp` `domand_bid` for a Niconico HLS
+        // key on `delivery.domand.nicovideo.jp`. Cross-site URLs get none and are never looked up.
+        if ([VJDeckCookieScope shouldReplayCookiesForTargetURL:CanonicalURLSpec(current_url_)
+                                                 pageOriginURL:CanonicalURLSpec(page_origin_url_)]) {
             // Read from the tab's own cookie jar (falls back to the global one).
             CefRefPtr<CefCookieManager> cookieManager =
                 request_context_ ? request_context_->GetCookieManager(nullptr) : nullptr;
