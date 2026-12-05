@@ -60,18 +60,16 @@ struct MainContentView: View {
 
                     LocalInputMenu(
                         playerViewModel: playerViewModel,
-                        servers: syphonBrowser.servers
-                    )
-                    .equatable()
-
-                    WebVideoToolbarButton(
-                        playerViewModel: playerViewModel,
-                        isExpanded: isWebVideoImportPresented
+                        servers: syphonBrowser.servers,
+                        isURLImportPresented: isWebVideoImportPresented
                     ) {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             isWebVideoImportPresented.toggle()
                         }
                     }
+                    .equatable()
+
+                    DeckWebBrowserButton(playerViewModel: playerViewModel)
 
                     if !settings.hideToolbarButtons {
                         ToolbarMenu {

@@ -527,6 +527,70 @@ final class WebBrowserDeckTests: XCTestCase {
     }
 
     @MainActor
+    func testDeckSelectionKeepsMasterSourceAndDeckHolds() throws {
+        let capture = WebBrowserCaptureService.shared
+        let previousDecks = PlaylistViewModel.shared.activeDecks
+        defer {
+            PlaylistViewModel.shared.activeDecks = previousDecks
+            capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
+        }
+
+        let surface = try makeTestIOSurface(width: 32, height: 18, bgra: (0, 255, 0, 255))
+        let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(surface))
+        let deck = PlayerViewModel()
+        defer { deck.cleanup() }
+        PlaylistViewModel.shared.activeDecks = [1: deck]
+
+        let vm = WebBrowserViewModel(captureService: capture)
+        let routed = vm.selectedTab
+        capture.setStateForTesting(isAvailable: true, pixelBuffer: pb, tabID: routed.id)
+        vm.toggleDeckRouting(1)
+        XCTAssertEqual(vm.deckNumbers(for: routed.id), [1])
+        vm.handleTrackerMessage([
+            "found": true, "mode": "video", "sourceWidth": 1920, "sourceHeight": 1080,
+            "isPlaying": true, "isMuted": false, "volume": 1.0, "isLooping": false,
+            "playbackRate": 1.0, "currentTime": 30.0, "duration": 200.0, "isLive": false,
+            "count": 1, "activeIndex": 0, "corsBlocked": false,
+        ], for: routed.id)
+        XCTAssertEqual(capture.primaryOutputTabID, routed.id)
+
+        // A Deck's globe button opening a tab leaves the Master `Browser`
+        // source and the routed tab's Deck-held nudge alone.
+        routed.beginSpeedNudge(1.2)
+        let fresh = vm.openNewTab(focusAddressBar: true, fromDeck: true)
+        XCTAssertEqual(vm.selectedTabID, fresh.id)
+        XCTAssertEqual(capture.primaryOutputTabID, routed.id)
+        XCTAssertTrue(routed.isSpeedNudging)
+        XCTAssertTrue(vm.takeAddressBarFocusRequest())
+        XCTAssertFalse(vm.takeAddressBarFocusRequest(), "a focus request is applied once")
+
+        // Going back to the routed tab from the Deck keeps the output too.
+        vm.selectTab(routed.id, fromDeck: true)
+        XCTAssertEqual(capture.primaryOutputTabID, routed.id)
+        XCTAssertTrue(routed.isSpeedNudging)
+
+        // A switch made in the browser still moves the output and ends holds.
+        vm.selectTab(fresh.id)
+        XCTAssertEqual(capture.primaryOutputTabID, fresh.id)
+        XCTAssertFalse(routed.isSpeedNudging)
+
+        // An unrouted tab's hold ends even when a Deck switches away from it.
+        fresh.detectedMedia = routed.detectedMedia
+        fresh.beginSpeedNudge(0.8)
+        vm.selectTab(routed.id, fromDeck: true)
+        XCTAssertFalse(fresh.isSpeedNudging)
+    }
+
+    @MainActor
+    func testDeckGlobeHomePageMatchIgnoresTrailingSlashAndFragment() throws {
+        let home = try XCTUnwrap(URL(string: "https://www.youtube.com"))
+        XCTAssertTrue(WebBrowserURLResolver.isSamePage(try XCTUnwrap(URL(string: "https://www.youtube.com/")), home))
+        XCTAssertTrue(WebBrowserURLResolver.isSamePage(try XCTUnwrap(URL(string: "HTTPS://WWW.YouTube.com/#top")), home))
+        XCTAssertFalse(WebBrowserURLResolver.isSamePage(try XCTUnwrap(URL(string: "https://www.youtube.com/watch?v=1")), home))
+        XCTAssertFalse(WebBrowserURLResolver.isSamePage(try XCTUnwrap(URL(string: "https://youtube.com/")), home))
+    }
+
+    @MainActor
     func testVolumeZeroUnmuteLoopPersistenceAndOptimisticSeek() {
         let capture = WebBrowserCaptureService.shared
         defer { capture.setStateForTesting(isAvailable: false, pixelBuffer: nil) }

@@ -54,6 +54,9 @@ final class WebBrowserViewModel: ObservableObject {
     /// Debug-only GPU texture preview sidebar (Debug builds; right-click the GPU status chip).
     @Published var showMiniPreview = false
     @Published var addressBarFocusTrigger: Int = 0
+    /// Set with each focus request and cleared by the view that applies it, so a
+    /// request made before the browser window first renders is not lost.
+    private var isAddressBarFocusPending = false
     /// Shortcuts a focused web page left unhandled, for the window to perform.
     let commands = PassthroughSubject<WebBrowserCommand, Never>()
     @Published private(set) var availableDeckNumbers: [Int] = []
@@ -144,7 +147,8 @@ final class WebBrowserViewModel: ObservableObject {
     func openNewTab(
         url: URL? = nil,
         select: Bool = true,
-        focusAddressBar: Bool = false
+        focusAddressBar: Bool = false,
+        fromDeck: Bool = false
     ) -> WebBrowserTab {
         let initialURLString = url?.absoluteString ?? WebBrowserURLResolver.homeURL.absoluteString
         let title = url?.host ?? "New Tab"
@@ -152,24 +156,43 @@ final class WebBrowserViewModel: ObservableObject {
         tabs.append(tab)
         captureService.registerTab(tab.id, title: tab.title)
         if select {
-            selectTab(tab.id)
+            selectTab(tab.id, fromDeck: fromDeck)
         }
         if focusAddressBar {
-            addressBarFocusTrigger &+= 1
+            requestAddressBarFocus()
         }
         return tab
     }
 
-    func selectTab(_ id: UUID) {
+    func requestAddressBarFocus() {
+        isAddressBarFocusPending = true
+        addressBarFocusTrigger &+= 1
+    }
+
+    /// Returns whether a focus request is waiting, and clears it.
+    func takeAddressBarFocusRequest() -> Bool {
+        defer { isAddressBarFocusPending = false }
+        return isAddressBarFocusPending
+    }
+
+    /// `fromDeck` marks a selection made by a Deck control (its globe button)
+    /// rather than in the browser. It then leaves the Master Output `Browser`
+    /// source on its current tab and keeps a CUE or speed nudge held on a
+    /// Deck-routed tab running, since that hold belongs to the Deck.
+    func selectTab(_ id: UUID, fromDeck: Bool = false) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         if selectedTabID != id {
             let previousTab = selectedTab
-            previousTab.endSpeedNudge()
-            previousTab.cueRelease()
+            if !fromDeck || deckNumbers(for: previousTab.id).isEmpty {
+                previousTab.endSpeedNudge()
+                previousTab.cueRelease()
+            }
             isEditingAddressBar = false
             selectedTabID = id
             observeSelectedTab()
-            captureService.setPrimaryOutputTab(id)
+            if !fromDeck {
+                captureService.setPrimaryOutputTab(id)
+            }
             selectedTab.requestMirrorRefresh()
             // Switching tabs never changes any Deck's bound tab.
         }

@@ -9,6 +9,7 @@ struct WebBrowserView: View {
     @ObservedObject var midi: MIDIViewModel
     var onCloseWindow: () -> Void = {}
     @FocusState var isAddressBarFocused: Bool
+    @Environment(\.controlActiveState) private var controlActiveState
     @ObservedObject var bookmarkStore = WebBrowserBookmarkStore.shared
     /// Not observed here: only the favicon views redraw when an icon loads.
     let favicons = WebBrowserFaviconStore.shared
@@ -46,12 +47,27 @@ struct WebBrowserView: View {
             isAddressBarFocused = false
         }
         .onChange(of: viewModel.addressBarFocusTrigger) { _, _ in
-            Task { @MainActor in
-                isAddressBarFocused = true
-            }
+            applyPendingAddressBarFocus()
+        }
+        .onAppear {
+            // A request made while the window was being created arrives
+            // before this view observes the trigger.
+            applyPendingAddressBarFocus()
+        }
+        .onChange(of: controlActiveState) { _, _ in
+            // A Deck's globe button asks for focus in the same click that
+            // makes this window key; SwiftUI drops focus set before then.
+            applyPendingAddressBarFocus()
         }
         .onReceive(viewModel.commands) { command in
             perform(command)
+        }
+    }
+
+    private func applyPendingAddressBarFocus() {
+        guard controlActiveState == .key, viewModel.takeAddressBarFocusRequest() else { return }
+        Task { @MainActor in
+            isAddressBarFocused = true
         }
     }
 

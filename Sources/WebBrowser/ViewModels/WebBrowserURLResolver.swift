@@ -79,4 +79,23 @@ enum WebBrowserURLResolver {
         }
         return String(display)
     }
+
+    /// Same page ignoring a fragment and a trailing slash, so a restored
+    /// `https://www.youtube.com/` matches the home page `https://www.youtube.com`.
+    static func isSamePage(_ lhs: URL, _ rhs: URL) -> Bool {
+        func key(_ url: URL) -> String? {
+            guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                return nil
+            }
+            components.fragment = nil
+            components.scheme = components.scheme?.lowercased()
+            components.host = components.host?.lowercased()
+            while components.path.hasSuffix("/") {
+                components.path.removeLast()
+            }
+            return components.string
+        }
+        guard let left = key(lhs) else { return false }
+        return left == key(rhs)
+    }
 }

@@ -74,6 +74,8 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         window = nil
     }
 
+    var isWindowOpen: Bool { window != nil }
+
     func showWindow() {
         // Any live window is reused (a minimized one reports !isVisible); building a second one would
         // create a second Chromium browser for every tab.

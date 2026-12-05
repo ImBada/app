@@ -218,57 +218,59 @@ struct WebVideoImportView: View {
     }
 }
 
-struct WebVideoToolbarButton: View {
+/// Brings the Web Browser forward: to this deck's routed tab when it has one,
+/// otherwise to a fresh tab. It never routes a tab or moves the Master Output
+/// `Browser` source, so a stray click can't change what is on screen; routing
+/// happens in the browser.
+struct DeckWebBrowserButton: View {
     @ObservedObject var playerViewModel: PlayerViewModel
-    let isExpanded: Bool
-    let action: () -> Void
 
     @State private var isHovering = false
 
+    private var isActive: Bool { playerViewModel.browserInputActive }
+
     var body: some View {
-        Button(action: action) {
+        Button(action: open) {
             ZStack {
                 RoundedRectangle(cornerRadius: 5)
                     .fill(isHovering ? Color.white.opacity(0.12) : Color.white.opacity(0.06))
                 RoundedRectangle(cornerRadius: 5)
                     .stroke(
-                        isExpanded ? Color.cyan.opacity(0.45) : Color.white.opacity(0.08),
+                        isActive ? Color.cyan.opacity(0.45) : Color.white.opacity(0.08),
                         lineWidth: 1
                     )
-
-                switch playerViewModel.webVideoDownloadState {
-                case .downloading(let progress) where progress.fractionCompleted != nil:
-                    circularProgress(progress.fractionCompleted ?? 0)
-                case .validating, .downloading, .processing:
-                    ProgressView()
-                        .controlSize(.small)
-                        .scaleEffect(0.7)
-                case .idle, .failed:
-                    Image(systemName: "globe")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(isExpanded ? .cyan : .white.opacity(0.8))
-                }
+                Image(systemName: "globe")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(isActive ? .cyan : .white.opacity(0.8))
             }
             .frame(width: 32, height: 26)
         }
         .buttonStyle(.plain)
-        .keyboardShortcut("l", modifiers: .command)
         .onHover { isHovering = $0 }
-        .help("Open Web Video (⌘L)")
+        .help(isActive ? "Show Connected Web Browser Tab" : "Open Web Browser in New Tab")
     }
 
-    private func circularProgress(_ fraction: Double) -> some View {
-        ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.15), lineWidth: 2)
-            Circle()
-                .trim(from: 0, to: min(max(fraction, 0), 1))
-                .stroke(Color.cyan, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            Image(systemName: "globe")
-                .font(.system(size: 8, weight: .medium))
-                .foregroundColor(.white.opacity(0.8))
+    private func open() {
+        let controller = WebBrowserWindowController.shared
+        let browser = controller.viewModel
+        let wasOpen = controller.isWindowOpen
+        controller.showWindow()
+        if let tabID = playerViewModel.browserInputTabID,
+           browser.tabs.contains(where: { $0.id == tabID }) {
+            browser.selectTab(tabID, fromDeck: true)
+            return
         }
-        .frame(width: 17, height: 17)
+        // A window opened just now with only its untouched home-page tab
+        // already shows what a new tab would; reuse it instead of loading
+        // the same page twice.
+        if !wasOpen,
+           browser.tabs.count == 1,
+           let restoredURL = URL(string: browser.selectedTab.urlText),
+           WebBrowserURLResolver.isSamePage(restoredURL, WebBrowserURLResolver.homeURL),
+           browser.deckNumbers(for: browser.selectedTab.id).isEmpty {
+            browser.requestAddressBarFocus()
+            return
+        }
+        browser.openNewTab(focusAddressBar: true, fromDeck: true)
     }
 }
