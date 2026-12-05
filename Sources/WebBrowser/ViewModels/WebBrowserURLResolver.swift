@@ -3,6 +3,18 @@ import Foundation
 /// Normalizes address bar input (full URLs, bare hostnames, localhost, or search terms).
 enum WebBrowserURLResolver {
     static let defaultHomeURL = URL(string: "https://www.youtube.com")!
+    static let homePageDefaultsKey = "webBrowserHomePage"
+
+    /// The page a new tab opens: the home page set in Settings, or `defaultHomeURL`.
+    static var homeURL: URL {
+        homeURL(from: UserDefaults.standard.string(forKey: homePageDefaultsKey))
+    }
+
+    /// Resolves a stored home page. Anything that is not a web address falls back to `defaultHomeURL`.
+    static func homeURL(from stored: String?) -> URL {
+        guard let stored, let url = resolveWebAddress(stored) else { return defaultHomeURL }
+        return url
+    }
 
     static func resolve(_ rawInput: String) -> URL? {
         if let url = resolveWebAddress(rawInput) {

@@ -178,6 +178,40 @@ final class WebBrowserBookmarkTests: XCTestCase {
         XCTAssertEqual(tab.committedAddress, "https://vimeo.com/1")
     }
 
+    func testHomeURLFallsBackToDefaultForMissingOrInvalidValues() {
+        let fallback = WebBrowserURLResolver.defaultHomeURL
+        XCTAssertEqual(WebBrowserURLResolver.homeURL(from: nil), fallback)
+        XCTAssertEqual(WebBrowserURLResolver.homeURL(from: ""), fallback)
+        XCTAssertEqual(WebBrowserURLResolver.homeURL(from: "my set"), fallback)
+        XCTAssertEqual(WebBrowserURLResolver.homeURL(from: "vimeo.com").absoluteString, "https://vimeo.com")
+        XCTAssertEqual(WebBrowserURLResolver.homeURL(from: "https://www.twitch.tv/x").absoluteString, "https://www.twitch.tv/x")
+    }
+
+    @MainActor
+    func testNewTabOpensHomePageFromSettings() {
+        let defaults = UserDefaults.standard
+        let key = WebBrowserURLResolver.homePageDefaultsKey
+        let settings = AppSettings.shared
+        let savedDefault = defaults.object(forKey: key)
+        let savedSetting = settings.webBrowserHomePage
+        defer {
+            settings.webBrowserHomePage = savedSetting
+            if let savedDefault {
+                defaults.set(savedDefault, forKey: key)
+            } else {
+                defaults.removeObject(forKey: key)
+            }
+        }
+
+        settings.webBrowserHomePage = "https://vimeo.com/home-page-test"
+        let viewModel = WebBrowserViewModel(captureService: .shared)
+        let tab = viewModel.openNewTab()
+        XCTAssertEqual(tab.committedAddress, "https://vimeo.com/home-page-test")
+
+        settings.webBrowserHomePage = "not a web address"
+        XCTAssertEqual(viewModel.openNewTab().committedAddress, WebBrowserURLResolver.defaultHomeURL.absoluteString)
+    }
+
     func testWebAddressResolverRejectsSearchTerms() {
         XCTAssertEqual(WebBrowserURLResolver.resolveWebAddress("vimeo.com/1")?.absoluteString, "https://vimeo.com/1")
         XCTAssertEqual(WebBrowserURLResolver.resolveWebAddress("localhost:8080")?.absoluteString, "http://localhost:8080")

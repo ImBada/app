@@ -218,7 +218,7 @@ struct WebBrowserTabHostView: NSViewRepresentable {
         private func createRuntime(for tab: WebBrowserTab, in container: NSView) -> TabRuntime {
             let delegate = TabCEFDelegate(viewModel: viewModel)
             let initialURL = WebBrowserURLResolver.resolve(tab.urlText)?.absoluteString
-                ?? WebBrowserURLResolver.defaultHomeURL.absoluteString
+                ?? WebBrowserURLResolver.homeURL.absoluteString
 
             let controller = VJDeckCEFTabController(
                 tabID: tab.id,

@@ -146,7 +146,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
 
     init(
         id: UUID = UUID(),
-        initialURLString: String = WebBrowserURLResolver.defaultHomeURL.absoluteString,
+        initialURLString: String = WebBrowserURLResolver.homeURL.absoluteString,
         title: String = "New Tab"
     ) {
         self.id = id

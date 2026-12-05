@@ -95,7 +95,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .playback: return "Speed and playback behavior"
         case .output: return "Syphon and master output"
         case .cache: return "Memory and downloaded video storage"
-        case .browser: return "Web Browser cookies and cache"
+        case .browser: return "Web Browser home page, cookies, and cache"
         case .audio: return "Synchronization, processing, and devices"
         case .mapping: return "MIDI, OSC, and keyboard assignments"
         }
@@ -463,6 +463,10 @@ struct SettingsView: View {
 
     private var browserSection: some View {
         VStack(alignment: .leading, spacing: 18) {
+            settingsCard("Home Page") {
+                WebBrowserHomePageSettingsView(settings: settings)
+            }
+
             settingsCard("Browsing Data") {
                 HStack {
                     settingsRowText(
@@ -1057,6 +1061,80 @@ private struct MIDIMappingRow: View {
 
 /// Global OSC receiver settings. Kept separate so frequent message updates
 /// only redraw this card.
+/// Edits the page a new Web Browser tab opens. The address is applied on Return or when the
+/// field loses focus; anything that is not a web address is rejected and the field reverts.
+private struct WebBrowserHomePageSettingsView: View {
+    @ObservedObject var settings: AppSettings
+    @State private var text = ""
+    @State private var isInvalid = false
+    @FocusState private var isFocused: Bool
+
+    private var defaultAddress: String { WebBrowserURLResolver.defaultHomeURL.absoluteString }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Text("New Tab Opens")
+                    .foregroundColor(.secondary)
+                    .frame(width: 110, alignment: .leading)
+                TextField(defaultAddress, text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 320)
+                    .focused($isFocused)
+                    .onSubmit(apply)
+                Button("Reset") {
+                    isInvalid = false
+                    settings.webBrowserHomePage = defaultAddress
+                    text = defaultAddress
+                }
+                .controlSize(.small)
+                .disabled(settings.webBrowserHomePage == defaultAddress && text == defaultAddress)
+                Spacer()
+            }
+            .frame(minHeight: 30)
+
+            if isInvalid {
+                Text("Enter a web address, such as youtube.com or https://vimeo.com")
+                    .font(.caption2)
+                    .foregroundColor(.red)
+            } else {
+                Text("The page each new tab opens")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .onAppear {
+            text = settings.webBrowserHomePage
+        }
+        .onChange(of: settings.webBrowserHomePage) { _, address in
+            if !isFocused { text = address }
+        }
+        .onChange(of: isFocused) { _, focused in
+            if !focused { apply() }
+        }
+        // Switching sections or closing Settings can remove the field before its focus changes.
+        .onDisappear(perform: apply)
+    }
+
+    private func apply() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            isInvalid = false
+            settings.webBrowserHomePage = defaultAddress
+            text = defaultAddress
+            return
+        }
+        guard let url = WebBrowserURLResolver.resolveWebAddress(trimmed) else {
+            isInvalid = true
+            text = settings.webBrowserHomePage
+            return
+        }
+        isInvalid = false
+        settings.webBrowserHomePage = url.absoluteString
+        text = url.absoluteString
+    }
+}
+
 private struct OSCInputSettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject private var service = OSCService.shared

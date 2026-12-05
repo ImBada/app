@@ -125,7 +125,7 @@ final class WebBrowserViewModel: ObservableObject {
         self.captureService = captureService ?? .shared
         self.waveformService = waveformService
         let saved = UserDefaults.standard.string(forKey: Self.lastURLKey)
-        let initialURL = (saved?.isEmpty == false) ? saved! : WebBrowserURLResolver.defaultHomeURL.absoluteString
+        let initialURL = (saved?.isEmpty == false) ? saved! : WebBrowserURLResolver.homeURL.absoluteString
         let initialTab = WebBrowserTab(initialURLString: initialURL, title: "Web Browser")
         self.tabs = [initialTab]
         self.selectedTabID = initialTab.id
@@ -146,7 +146,7 @@ final class WebBrowserViewModel: ObservableObject {
         select: Bool = true,
         focusAddressBar: Bool = false
     ) -> WebBrowserTab {
-        let initialURLString = url?.absoluteString ?? WebBrowserURLResolver.defaultHomeURL.absoluteString
+        let initialURLString = url?.absoluteString ?? WebBrowserURLResolver.homeURL.absoluteString
         let title = url?.host ?? "New Tab"
         let tab = WebBrowserTab(initialURLString: initialURLString, title: title)
         tabs.append(tab)
@@ -197,7 +197,7 @@ final class WebBrowserViewModel: ObservableObject {
         guard let source = tabs.first(where: { $0.id == id }) else { return nil }
         let url = source.currentURL ?? WebBrowserURLResolver.resolve(source.urlText)
         let copy = WebBrowserTab(
-            initialURLString: url?.absoluteString ?? WebBrowserURLResolver.defaultHomeURL.absoluteString,
+            initialURLString: url?.absoluteString ?? WebBrowserURLResolver.homeURL.absoluteString,
             title: source.title
         )
         copy.sourceMode = source.sourceMode
@@ -305,7 +305,7 @@ final class WebBrowserViewModel: ObservableObject {
         }
         let lastURL = selectedTab.currentURL?.absoluteString
             ?? UserDefaults.standard.string(forKey: Self.lastURLKey)
-            ?? WebBrowserURLResolver.defaultHomeURL.absoluteString
+            ?? WebBrowserURLResolver.homeURL.absoluteString
         let cleanTab = WebBrowserTab(initialURLString: lastURL, title: "Web Browser")
         tabs = [cleanTab]
         selectedTabID = cleanTab.id
