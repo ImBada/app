@@ -1407,6 +1407,168 @@ final class WebBrowserWaveformTests: XCTestCase {
         XCTAssertEqual(environment["DENO_NO_UPDATE_CHECK"], "1")
     }
 
+    func testYTDLPYouTubeFastProfilePinsAdFreeClientWithoutHLS() {
+        let tools = WebVideoToolPaths(
+            ytDLP: URL(fileURLWithPath: "/app/Contents/Resources/yt-dlp/yt-dlp_macos"),
+            deno: URL(fileURLWithPath: "/app/Contents/Helpers/deno"),
+            ffmpeg: URL(fileURLWithPath: "/app/Contents/Resources/ffmpeg")
+        )
+        let pageURL = URL(string: "https://www.youtube.com/watch?v=dQw4w9WgXcQ")!
+        let fast = WebBrowserWaveformService.makeYTDLPArguments(
+            pageURL: pageURL,
+            tools: tools,
+            maxBytes: 50 * 1024 * 1024,
+            clientProfile: .youTubeFast
+        )
+        guard let extractorIndex = fast.firstIndex(of: "--extractor-args"), extractorIndex + 1 < fast.count else {
+            return XCTFail("Missing --extractor-args")
+        }
+        XCTAssertEqual(fast[extractorIndex + 1], "youtube:player_client=visionos;skip=hls")
+        XCTAssertEqual(fast.last, pageURL.absoluteString)
+        guard let formatIndex = fast.firstIndex(of: "--format"), formatIndex + 1 < fast.count else {
+            return XCTFail("Missing --format")
+        }
+        for alternative in fast[formatIndex + 1].split(separator: "/") {
+            XCTAssertTrue(alternative.hasSuffix(WebBrowserWaveformService.ytDLPStreamingProtocolFilter))
+        }
+
+        let standard = WebBrowserWaveformService.makeYTDLPArguments(
+            pageURL: pageURL,
+            tools: tools,
+            maxBytes: 50 * 1024 * 1024
+        )
+        XCTAssertFalse(standard.contains("--extractor-args"))
+        XCTAssertEqual(
+            fast.filter { $0 != "--extractor-args" && $0 != "youtube:player_client=visionos;skip=hls" },
+            standard
+        )
+    }
+
+    func testYTDLPClientProfilesTryFastClientOnlyForYouTube() {
+        let youTube = [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/shorts/abcdefghijk",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+            "https://www.youtube.com./watch?v=dQw4w9WgXcQ"
+        ]
+        for raw in youTube {
+            XCTAssertEqual(
+                WebBrowserWaveformService.ytDLPClientProfiles(for: URL(string: raw)!),
+                [.youTubeFast, .standard],
+                raw
+            )
+        }
+        let others = [
+            "https://www.bilibili.com/video/BV1Tt4y1A7Lj/",
+            "https://vimeo.com/76979871",
+            "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com.example.net/watch?v=dQw4w9WgXcQ"
+        ]
+        for raw in others {
+            XCTAssertEqual(WebBrowserWaveformService.ytDLPClientProfiles(for: URL(string: raw)!), [.standard], raw)
+        }
+    }
+
+    func testYTDLPFallsBackToStandardClientsOnlyAfterExtractionErrors() async {
+        typealias Outcome = WebBrowserWaveformService.ProcessStdoutOutcome
+        let youTube = URL(string: "https://www.youtube.com/watch?v=dQw4w9WgXcQ")!
+        let payload = Data("audio".utf8)
+
+        func run(
+            _ pageURL: URL,
+            _ outcomes: [WebBrowserWaveformService.YTDLPClientProfile: Outcome]
+        ) async -> (Data?, [WebBrowserWaveformService.YTDLPClientProfile]) {
+            var attempts: [WebBrowserWaveformService.YTDLPClientProfile] = []
+            let data = await WebBrowserWaveformService.fetchYTDLPAudio(pageURL: pageURL) { profile in
+                attempts.append(profile)
+                return outcomes[profile] ?? .stopped
+            }
+            return (data, attempts)
+        }
+
+        var (data, attempts) = await run(youTube, [.youTubeFast: .output(payload), .standard: .output(Data())])
+        XCTAssertEqual(data, payload)
+        XCTAssertEqual(attempts, [.youTubeFast])
+
+        // e.g. an age-restricted video the visionos client cannot serve.
+        (data, attempts) = await run(youTube, [.youTubeFast: .failed(exitStatus: 1), .standard: .output(payload)])
+        XCTAssertEqual(data, payload)
+        XCTAssertEqual(attempts, [.youTubeFast, .standard])
+
+        // --break-match-filters rejected the video (live or over 10 minutes): no second attempt.
+        (data, attempts) = await run(youTube, [.youTubeFast: .failed(exitStatus: 101), .standard: .output(payload)])
+        XCTAssertNil(data)
+        XCTAssertEqual(attempts, [.youTubeFast])
+
+        // Cancelled, timed out or over the size cap: retrying would only repeat it.
+        (data, attempts) = await run(youTube, [.youTubeFast: .stopped, .standard: .output(payload)])
+        XCTAssertNil(data)
+        XCTAssertEqual(attempts, [.youTubeFast])
+
+        (data, attempts) = await run(youTube, [.youTubeFast: .failed(exitStatus: 0), .standard: .output(payload)])
+        XCTAssertNil(data)
+        XCTAssertEqual(attempts, [.youTubeFast])
+
+        (data, attempts) = await run(youTube, [.youTubeFast: .failed(exitStatus: 1), .standard: .failed(exitStatus: 1)])
+        XCTAssertNil(data)
+        XCTAssertEqual(attempts, [.youTubeFast, .standard])
+
+        let bilibili = URL(string: "https://www.bilibili.com/video/BV1Tt4y1A7Lj/")!
+        (data, attempts) = await run(bilibili, [.standard: .failed(exitStatus: 1)])
+        XCTAssertNil(data)
+        XCTAssertEqual(attempts, [.standard])
+    }
+
+    func testSubprocessCaptureReportsExitStatusSeparatelyFromStops() async {
+        let shell = URL(fileURLWithPath: "/bin/sh")
+        let ok = await WebBrowserWaveformService.captureProcessStdoutInMemory(
+            executableURL: shell,
+            arguments: ["-c", "echo ok"],
+            maxBytes: 1024
+        )
+        XCTAssertEqual(ok, .output(Data("ok\n".utf8)))
+
+        let failed = await WebBrowserWaveformService.captureProcessStdoutInMemory(
+            executableURL: shell,
+            arguments: ["-c", "echo partial; exit 3"],
+            maxBytes: 1024
+        )
+        XCTAssertEqual(failed, .failed(exitStatus: 3))
+
+        // A descendant holding stdout open is killed after the grace period; the leader's own
+        // exit status still decides the outcome (so a yt-dlp error remains retryable).
+        let orphanMarker = "sleep 30.7314"
+        let failedWithOrphan = await WebBrowserWaveformService.captureProcessStdoutInMemory(
+            executableURL: shell,
+            arguments: ["-c", "echo partial; \(orphanMarker) & exit 3"],
+            maxBytes: 1024,
+            timeoutSeconds: 20,
+            pipeDrainGraceSeconds: 0.3
+        )
+        XCTAssertEqual(failedWithOrphan, .failed(exitStatus: 3))
+        let orphanGone = await Self.waitUntilProcessGone(matching: orphanMarker)
+        XCTAssertTrue(orphanGone)
+
+        let overflow = await WebBrowserWaveformService.captureProcessStdoutInMemory(
+            executableURL: shell,
+            arguments: ["-c", "head -c 4096 /dev/zero; exit 1"],
+            maxBytes: 1024
+        )
+        XCTAssertEqual(overflow, .stopped)
+
+        let timedOut = await WebBrowserWaveformService.captureProcessStdoutInMemory(
+            executableURL: shell,
+            arguments: ["-c", "sleep 30.7313; exit 1"],
+            maxBytes: 1024,
+            timeoutSeconds: 0.3,
+            pipeDrainGraceSeconds: 0.5
+        )
+        XCTAssertEqual(timedOut, .stopped)
+    }
+
     private static func isProcessRunning(matching pattern: String) -> Bool {
         let pgrep = Process()
         pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")

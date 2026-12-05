@@ -31,7 +31,70 @@ extension WebBrowserWaveformService {
         return components.url ?? pageURL
     }
 
-    static func makeYTDLPArguments(pageURL: URL, tools: WebVideoToolPaths, maxBytes: Int) -> [String] {
+    /// Which YouTube player clients yt-dlp asks for stream data.
+    enum YTDLPClientProfile: Sendable, Equatable {
+        /// yt-dlp's own client selection. Used for every non-YouTube site and as the YouTube fallback.
+        case standard
+        /// Only YouTube's `visionos` client, without HLS manifests. Its responses carry no pre-roll
+        /// ads, so yt-dlp skips the `available_at` wait (5-6 s on most popular videos) that the
+        /// default `tv_samsung` client imposes, and no Deno JS challenge has to run.
+        case youTubeFast
+    }
+
+    static let ytDLPYouTubeFastExtractorArguments = "youtube:player_client=visionos;skip=hls"
+
+    /// yt-dlp exits with 101 when it stops on purpose, e.g. `--break-match-filters` rejected a live,
+    /// upcoming or over-10-minute video. Another client would be rejected the same way.
+    static let ytDLPDownloadCancelledExitStatus: Int32 = 101
+
+    static func isYouTubePageURL(_ url: URL) -> Bool {
+        guard var host = url.host?.lowercased() else { return false }
+        // A fully qualified name ("www.youtube.com.") reaches the same site.
+        if host.hasSuffix(".") {
+            host.removeLast()
+        }
+        return ["youtube.com", "youtu.be", "youtube-nocookie.com"].contains { root in
+            host == root || host.hasSuffix("." + root)
+        }
+    }
+
+    /// Attempt order: YouTube tries the ad-free fast client first, then yt-dlp's defaults for videos
+    /// that client cannot serve (age-restricted, region-locked and similar).
+    static func ytDLPClientProfiles(for pageURL: URL) -> [YTDLPClientProfile] {
+        isYouTubePageURL(pageURL) ? [.youTubeFast, .standard] : [.standard]
+    }
+
+    /// Only an extraction or download error is worth another client. A stop we caused (cancel,
+    /// timeout, size cap) or a deliberate yt-dlp abort would just repeat.
+    static func shouldRetryYTDLPWithNextProfile(after outcome: ProcessStdoutOutcome) -> Bool {
+        guard case .failed(let exitStatus) = outcome else { return false }
+        return exitStatus > 0 && exitStatus != ytDLPDownloadCancelledExitStatus
+    }
+
+    static func fetchYTDLPAudio(
+        pageURL: URL,
+        run: (YTDLPClientProfile) async -> ProcessStdoutOutcome
+    ) async -> Data? {
+        let profiles = ytDLPClientProfiles(for: pageURL)
+        for (index, profile) in profiles.enumerated() {
+            guard !Task.isCancelled else { return nil }
+            let outcome = await run(profile)
+            if case .output(let data) = outcome {
+                return data
+            }
+            guard index + 1 < profiles.count, shouldRetryYTDLPWithNextProfile(after: outcome) else {
+                return nil
+            }
+        }
+        return nil
+    }
+
+    static func makeYTDLPArguments(
+        pageURL: URL,
+        tools: WebVideoToolPaths,
+        maxBytes: Int,
+        clientProfile: YTDLPClientProfile = .standard
+    ) -> [String] {
         let maxMB = max(1, maxBytes / (1024 * 1024))
         let streamable = ytDLPStreamingProtocolFilter
         // Prefer lowest-bitrate fullband Opus first (tiny ~3-4 MB for 10 min, clean 3-band FFT),
@@ -45,6 +108,14 @@ extension WebBrowserWaveformService {
             "worst[acodec!=none][filesize<=\(maxMB)M]\(streamable)",
             "best[vcodec=unknown][acodec=unknown]\(streamable)"
         ].joined(separator: "/")
+
+        let clientArguments: [String]
+        switch clientProfile {
+        case .standard:
+            clientArguments = []
+        case .youTubeFast:
+            clientArguments = ["--extractor-args", ytDLPYouTubeFastExtractorArguments]
+        }
 
         return [
             "--no-playlist",
@@ -63,7 +134,8 @@ extension WebBrowserWaveformService {
             "--http-chunk-size", "10M",
             "--break-match-filters", "!is_live & live_status!=?is_upcoming & duration<=?600",
             "--max-filesize", "\(maxMB)M",
-            "--js-runtimes", "deno:\(tools.deno.path)",
+            "--js-runtimes", "deno:\(tools.deno.path)"
+        ] + clientArguments + [
             "--format", audioFormat,
             "--output", "-",
             canonicalYTDLPPageURL(pageURL).absoluteString
@@ -89,28 +161,41 @@ extension WebBrowserWaveformService {
               let tools = try? WebVideoToolLocator.bundledTools() else {
             return nil
         }
-        let args = makeYTDLPArguments(pageURL: pageURL, tools: tools, maxBytes: maxBytes)
         var isDirectory: ObjCBool = false
         let readOnlyDirectory = FileManager.default.fileExists(
             atPath: readOnlyScratchDirectory.path,
             isDirectory: &isDirectory
         ) && isDirectory.boolValue ? readOnlyScratchDirectory : nil
-        return await runProcessStdoutInMemory(
-            executableURL: tools.ytDLP,
-            arguments: args,
-            maxBytes: maxBytes,
-            environment: makeYTDLPEnvironment(base: ProcessInfo.processInfo.environment),
-            currentDirectoryURL: readOnlyDirectory
-        )
+        let environment = makeYTDLPEnvironment(base: ProcessInfo.processInfo.environment)
+        return await fetchYTDLPAudio(pageURL: pageURL) { clientProfile in
+            await captureProcessStdoutInMemory(
+                executableURL: tools.ytDLP,
+                arguments: makeYTDLPArguments(
+                    pageURL: pageURL,
+                    tools: tools,
+                    maxBytes: maxBytes,
+                    clientProfile: clientProfile
+                ),
+                maxBytes: maxBytes,
+                environment: environment,
+                currentDirectoryURL: readOnlyDirectory
+            )
+        }
     }
 
-    /// Runs a subprocess and captures stdout purely into RAM up to `maxBytes`.
-    ///
-    /// The child runs in its own process group (Foundation's `Process` makes it the group leader),
-    /// and every stop signal targets that whole group so helpers it spawned (e.g. Deno) die with it.
-    /// On overflow, wall-clock timeout, or task cancellation the group gets SIGTERM, then SIGKILL.
-    /// If descendants keep the stdout pipe open after the leader exits, the group is killed after
-    /// `pipeDrainGraceSeconds` and the call returns nil rather than waiting for EOF indefinitely.
+    /// How an in-memory subprocess capture ended.
+    enum ProcessStdoutOutcome: Sendable, Equatable {
+        /// Exited with status 0 after writing a non-empty stdout.
+        case output(Data)
+        /// Exited on its own: a non-zero status, an empty stdout, or -1 for an uncaught signal.
+        /// Killing leftover descendants after the leader exited does not change this: the leader's
+        /// own exit status still decides the outcome.
+        case failed(exitStatus: Int32)
+        /// Never launched, or stopped by us: cancellation, timeout, output cap, or a pipe that
+        /// stayed open even after the process group was killed.
+        case stopped
+    }
+
     static func runProcessStdoutInMemory(
         executableURL: URL,
         arguments: [String],
@@ -120,6 +205,38 @@ extension WebBrowserWaveformService {
         currentDirectoryURL: URL? = nil,
         pipeDrainGraceSeconds: Double = 3.0
     ) async -> Data? {
+        let outcome = await captureProcessStdoutInMemory(
+            executableURL: executableURL,
+            arguments: arguments,
+            maxBytes: maxBytes,
+            timeoutSeconds: timeoutSeconds,
+            environment: environment,
+            currentDirectoryURL: currentDirectoryURL,
+            pipeDrainGraceSeconds: pipeDrainGraceSeconds
+        )
+        if case .output(let data) = outcome {
+            return data
+        }
+        return nil
+    }
+
+    /// Runs a subprocess and captures stdout purely into RAM up to `maxBytes`.
+    ///
+    /// The child runs in its own process group (Foundation's `Process` makes it the group leader),
+    /// and every stop signal targets that whole group so helpers it spawned (e.g. Deno) die with it.
+    /// On overflow, wall-clock timeout, or task cancellation the group gets SIGTERM, then SIGKILL.
+    /// If descendants keep the stdout pipe open after the leader exits, the group is killed after
+    /// `pipeDrainGraceSeconds`; the outcome then follows the leader's exit status, or is `.stopped`
+    /// if the pipe still does not close, rather than waiting for EOF indefinitely.
+    static func captureProcessStdoutInMemory(
+        executableURL: URL,
+        arguments: [String],
+        maxBytes: Int,
+        timeoutSeconds: Double = 45.0,
+        environment: [String: String]? = nil,
+        currentDirectoryURL: URL? = nil,
+        pipeDrainGraceSeconds: Double = 3.0
+    ) async -> ProcessStdoutOutcome {
         let process = Process()
         process.executableURL = executableURL
         process.arguments = arguments
@@ -184,7 +301,7 @@ extension WebBrowserWaveformService {
         }
 
         return await withTaskCancellationHandler {
-            if Task.isCancelled { return nil }
+            if Task.isCancelled { return .stopped }
             return await withCheckedContinuation { continuation in
                 let drainGroup = DispatchGroup()
 
@@ -200,16 +317,17 @@ extension WebBrowserWaveformService {
                     box.timeoutWorkItem = nil
                     box.killWorkItem?.cancel()
                     box.killWorkItem = nil
-                    let ok = drained
-                        && box.exitStatus == 0
-                        && !box.overflowed
-                        && !box.cancelled
-                        && !box.timedOut
-                        && !box.data.isEmpty
-                    let result: Data? = ok ? box.data : nil
+                    let outcome: ProcessStdoutOutcome
+                    if !drained || box.overflowed || box.cancelled || box.timedOut {
+                        outcome = .stopped
+                    } else if box.exitStatus == 0 && !box.data.isEmpty {
+                        outcome = .output(box.data)
+                    } else {
+                        outcome = .failed(exitStatus: box.exitStatus)
+                    }
                     box.data = Data()
                     box.lock.unlock()
-                    continuation.resume(returning: result)
+                    continuation.resume(returning: outcome)
                 }
 
                 process.terminationHandler = { proc in
@@ -287,7 +405,7 @@ extension WebBrowserWaveformService {
                     box.lock.lock()
                     box.resumed = true
                     box.lock.unlock()
-                    continuation.resume(returning: nil)
+                    continuation.resume(returning: .stopped)
                     return
                 }
 
