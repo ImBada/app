@@ -155,8 +155,24 @@ final class AVAudioEngineOutput: PCMAudioOutput {
             }
         }
 
-        let totalFrames = deviceLatency + safetyOffset + bufferFrames + streamLatency
-        return Double(totalFrames) / format.sampleRate
+        return Self.latencySeconds(
+            frames: [deviceLatency, safetyOffset, bufferFrames, streamLatency],
+            deviceSampleRate: AudioDeviceProperties.nominalSampleRate(for: deviceID),
+            fallbackSampleRate: format.sampleRate
+        )
+    }
+
+    /// Core Audio counts these latencies in frames of the device's own
+    /// sample rate, which can differ from the deck's 44.1 kHz: 48 or 96 kHz
+    /// on many interfaces, 16 kHz for a Bluetooth headset in its call
+    /// profile (vjdeck/app#18). Without a usable device rate the deck's is
+    /// the best guess. Sums as Double, so no reported value can overflow.
+    static func latencySeconds(frames: [UInt32], deviceSampleRate: Double?, fallbackSampleRate: Double) -> Double {
+        let totalFrames = frames.reduce(0) { $0 + Double($1) }
+        guard let deviceSampleRate, deviceSampleRate.isFinite, deviceSampleRate > 0 else {
+            return totalFrames / fallbackSampleRate
+        }
+        return totalFrames / deviceSampleRate
     }
 
     func tearDown() {

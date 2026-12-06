@@ -918,3 +918,36 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         String(format: "%.2fs", seconds)
     }
 }
+
+/// vjdeck/app#18: the output latency that the video clock subtracts was
+/// always divided by the deck's 44.1 kHz, though Core Audio counts it in
+/// the device's own frames.
+final class PCMAudioOutputLatencyTests: XCTestCase {
+    private func latency(_ frames: [UInt32], deviceRate: Double?) -> Double {
+        AVAudioEngineOutput.latencySeconds(frames: frames, deviceSampleRate: deviceRate, fallbackSampleRate: 44_100)
+    }
+
+    func testLatencyIsCountedInTheDevicesFrames() {
+        // The MacBook speakers at 44.1 kHz: 56 + 48 + 512 + 1181 frames.
+        XCTAssertEqual(latency([56, 48, 512, 1181], deviceRate: 44_100), 1797.0 / 44_100, accuracy: 1e-12)
+        // An interface at 48 kHz: 512 frames are 10.7 ms, not 11.6 ms.
+        XCTAssertEqual(latency([0, 0, 512, 0], deviceRate: 48_000), 512.0 / 48_000, accuracy: 1e-12)
+        XCTAssertEqual(latency([24, 16, 256, 32], deviceRate: 96_000), 328.0 / 96_000, accuracy: 1e-12)
+        // A Bluetooth headset in its call profile runs at 16 kHz: frames
+        // that read as 120.9 ms at 44.1 kHz are 333 ms.
+        let callProfile = latency([5332], deviceRate: 16_000)
+        XCTAssertEqual(callProfile, 0.33325, accuracy: 1e-9)
+        XCTAssertEqual(callProfile / latency([5332], deviceRate: 44_100), 44_100.0 / 16_000, accuracy: 1e-9)
+    }
+
+    func testDeckRateStandsInForAnUnusableDeviceRate() {
+        for rate in [nil, 0, -48_000, .nan, .infinity] as [Double?] {
+            XCTAssertEqual(latency([441], deviceRate: rate), 0.01, accuracy: 1e-12, "\(String(describing: rate))")
+        }
+    }
+
+    func testReportedFramesNeverOverflow() {
+        let huge = latency([.max, .max, .max, .max], deviceRate: 48_000)
+        XCTAssertEqual(huge, 4 * Double(UInt32.max) / 48_000, accuracy: 1e-6)
+    }
+}
