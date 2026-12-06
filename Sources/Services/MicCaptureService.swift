@@ -1110,13 +1110,19 @@ final class MicCaptureService: @unchecked Sendable {
         await restartAfterConfigurationChange(generation: generation)
     }
 
-    /// False if a newer change superseded this one, the capture is gone, or
-    /// a check for this generation is already in flight (which then rechecks).
+    /// False if a newer change superseded this one, the capture is gone, a
+    /// check that began after this change already covers it, or a check for
+    /// this generation is already in flight (which then rechecks).
     private func beginConfigurationCheck(generation: UInt64, sequence: UInt64) -> Bool {
         captureLock.lock()
         defer { captureLock.unlock() }
 
         guard sequence == configurationChangeSequence, capturingLocked(generation) != nil else {
+            return false
+        }
+        // A recheck takes in every change posted before it began, so a
+        // debounce that wakes late must not queue yet another Core Audio check.
+        guard sequence > configurationCheckedSequence else {
             return false
         }
         guard configurationCheckInFlight != generation else {
