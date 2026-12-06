@@ -1261,6 +1261,27 @@ final class WebBrowserDeckTests: XCTestCase {
         }
     }
 
+    func testTrackerKeepsPausedContentOverPausedLeftoverAd() throws {
+        let harness = try TrackerScriptHarness()
+
+        // SOOP keeps its ad <video> on the page after the pre-roll. Pausing muted content from the
+        // Deck must not hand output to that larger, paused ad.
+        harness.eval("""
+            const content = __makeVideo('content', { rectW: 960, rectH: 540, muted: true, paused: false });
+            __setVideos([content]);
+            window.__vjdeckForceReport();
+
+            content.paused = true;
+            const leftoverAd = __makeVideo('ad', {
+              rectW: 1280, rectH: 720, muted: true, paused: true, adWrapper: 'video#da_video'
+            });
+            __setVideos([content, leftoverAd]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "content")
+        XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, false)
+    }
+
     func testTrackerKeepsContentLoopingInsideChzzkAdBreakRoot() throws {
         let harness = try TrackerScriptHarness()
 
@@ -1968,6 +1989,7 @@ private final class TrackerScriptHarness {
                 this.networkState = HTMLMediaElement.NETWORK_LOADING;
               };
               v.closest = function(sel) {
+                __checkSelectorList(sel);
                 if (opts.adContainer && sel.indexOf('.ima-ad-container') >= 0) return {};
                 if (opts.adWrapper && sel.indexOf(opts.adWrapper) >= 0) return {};
                 return null;
@@ -1975,6 +1997,35 @@ private final class TrackerScriptHarness {
               v.requestVideoFrameCallback = function() { return 1; };
               v.cancelVideoFrameCallback = function() {};
               return v;
+            }
+
+            // A malformed selector list makes the real closest() throw, which the tracker catches
+            // as "no ad", so throw here too: every item non-empty, brackets and quotes balanced.
+            function __checkSelectorList(sel) {
+              var depth = 0, quote = null, item = '';
+              var items = [];
+              for (var i = 0; i < sel.length; i++) {
+                var ch = sel[i];
+                if (quote) {
+                  if (ch === quote) quote = null;
+                } else if (ch === '"' || ch === "'") {
+                  quote = ch;
+                } else if (ch === '[' || ch === '(') {
+                  depth++;
+                } else if (ch === ']' || ch === ')') {
+                  depth--;
+                  if (depth < 0) throw new SyntaxError('unbalanced selector: ' + sel);
+                } else if (ch === ',' && depth === 0) {
+                  items.push(item);
+                  item = '';
+                  continue;
+                }
+                item += ch;
+              }
+              items.push(item);
+              if (quote || depth !== 0 || items.some(function(s) { return !s.trim(); })) {
+                throw new SyntaxError('malformed selector list: ' + sel);
+              }
             }
 
             function __setVideos(list) {
