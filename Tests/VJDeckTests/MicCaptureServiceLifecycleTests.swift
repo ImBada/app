@@ -671,6 +671,34 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         XCTAssertEqual(handle?.closeCount, 0)
     }
 
+    /// A4: a change posted just before a wedged check returns is covered by
+    /// the recheck, so its debounce waking afterwards does not check again.
+    func testRecheckCoversChangeWhoseDebounceWakesAfterIt() {
+        let backend = FakeMicBackend()
+        backend.configureHandle = { $0.stallsCheck = true }
+        defer { backend.releaseStalls() }
+        let service = makeService(backend: backend)
+        defer { service.stopCapture() }
+        startAndWait(service)
+        let handle = backend.handle(0)
+
+        handle?.triggerConfigurationChanges()
+        waitUntil("check entered") { handle?.checkCount == 1 }
+        handle?.triggerConfigurationChanges()
+        // Lets this change's debounce ask the wedged check for a recheck.
+        settle(0.4)
+        // The recheck starts and ends well before this change's debounce.
+        handle?.fireConfigurationChangeNow()
+        backend.releaseStalls()
+
+        waitUntil("recheck ran") { (handle?.checkCount ?? 0) >= 2 }
+        settle(0.5)
+        XCTAssertEqual(handle?.checkCount, 2)
+        XCTAssertEqual(handle?.maxConcurrentChecks, 1)
+        XCTAssertEqual(backend.openCount, 1)
+        XCTAssertEqual(handle?.closeCount, 0)
+    }
+
     /// A5: a change posted while the same generation is still starting is
     /// checked once the start completes.
     func testConfigurationChangeDuringStartIsCheckedAfterStart() {
