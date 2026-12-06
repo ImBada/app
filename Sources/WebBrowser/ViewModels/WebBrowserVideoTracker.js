@@ -518,6 +518,57 @@
     return hash >= 0 ? src.slice(0, hash) : src;
   }
 
+  // Live detection. Most live players report an infinite duration, but some MSE live players
+  // (Niconico Live) report a finite duration that grows with the live edge, which would read as
+  // a short VOD and keep restarting the waveform analysis. Such media is live when the page is a
+  // Niconico Live program on air, or once its duration has grown three times for the same media
+  // (VOD players can extend a duration once or twice, e.g. around ads or when the last segment
+  // lands; growth during an ad is not counted).
+  const LIVE_DURATION_GROWTH_SECONDS = 1.0;
+  const LIVE_DURATION_GROWTH_COUNT = 3;
+  const durationGrowth = new WeakMap(); // video -> { src, maxDuration, grows }
+
+  function hasGrowingDuration(v, d) {
+    const src = mediaURLWithoutHash(v);
+    let g = durationGrowth.get(v);
+    if (!g || g.src !== src || d < g.maxDuration - LIVE_DURATION_GROWTH_SECONDS) {
+      g = { src, maxDuration: d, grows: 0 };
+      durationGrowth.set(v, g);
+    } else if (d >= g.maxDuration + LIVE_DURATION_GROWTH_SECONDS) {
+      g.maxDuration = d;
+      if (!isAdPlaying(v)) g.grows += 1;
+    }
+    return g.grows >= LIVE_DURATION_GROWTH_COUNT;
+  }
+
+  let niconicoLiveCheckedURL = null;
+  let niconicoLiveOnAir = false;
+  function isNiconicoLiveOnAir() {
+    let href;
+    try {
+      if (location.hostname !== 'live.nicovideo.jp' || !location.pathname.startsWith('/watch/')) return false;
+      href = location.href;
+    } catch (_) { return false; }
+    if (href === niconicoLiveCheckedURL) return niconicoLiveOnAir;
+    let status = null;
+    try {
+      const props = document.getElementById('embedded-data')?.getAttribute('data-props');
+      if (props) status = JSON.parse(props)?.program?.status || null;
+    } catch (_) {}
+    // The props render with the page; until they do, the next report checks again.
+    if (status === null) return false;
+    niconicoLiveCheckedURL = href;
+    niconicoLiveOnAir = status === 'ON_AIR';
+    return niconicoLiveOnAir;
+  }
+
+  function isLiveVideo(v) {
+    const d = v.duration;
+    if (!Number.isFinite(d) || d <= 0 || d > 86400 * 7) return true;
+    const growing = hasGrowingDuration(v, d);
+    return growing || isNiconicoLiveOnAir();
+  }
+
   function requestCORSUpgrade(v) {
     if (v.crossOrigin !== null || v.srcObject) return;
     const url = mediaURLWithoutHash(v);
@@ -910,7 +961,7 @@
           timing = activeTiming;
         } else {
           const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
-          const isLive = !Number.isFinite(v.duration) || v.duration <= 0 || v.duration > 86400 * 7;
+          const isLive = isLiveVideo(v);
           timing = {
             currentTime: Number.isFinite(v.currentTime) && v.currentTime >= 0 ? Math.round(v.currentTime * 10) / 10 : 0,
             duration: isLive ? 0 : Math.round(dur * 10) / 10,
@@ -1242,7 +1293,7 @@
       let isPiP = false;
       if (sourceMode === 'video') {
         const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-        isLive = !Number.isFinite(el.duration) || el.duration <= 0 || el.duration > 86400 * 7;
+        isLive = isLiveVideo(el);
         currentTime = Number.isFinite(el.currentTime) && el.currentTime >= 0
           ? Math.round(el.currentTime * 10) / 10 : 0;
         duration = isLive ? 0 : Math.round(dur * 10) / 10;
@@ -1394,7 +1445,7 @@
   function playbackRangeSeconds(v) {
     if (rangeStart === null || !v) return null;
     const d = v.duration;
-    if (!Number.isFinite(d) || d <= 0 || d > 86400 * 7) return null;
+    if (isLiveVideo(v)) return null;
     return { start: rangeStart * d, end: rangeEnd * d };
   }
 

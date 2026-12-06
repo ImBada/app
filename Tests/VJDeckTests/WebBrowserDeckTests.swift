@@ -849,6 +849,94 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual(harness.lastPayload?["activeIndex"] as? Int, 1)
     }
 
+    func testTrackerReportsGrowingFiniteDurationAsLive() throws {
+        let harness = try TrackerScriptHarness()
+
+        // An MSE live player whose finite duration follows the live edge reads as a short VOD
+        // until the duration has grown three times for the same media.
+        harness.eval("""
+            const liveVideo = __makeVideo('live', { paused: false, currentSrc: 'blob:https://example.com/live' });
+            liveVideo.duration = 20.0;
+            __setVideos([liveVideo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 20.0)
+
+        harness.eval("liveVideo.duration = 24.0; window.__vjdeckForceReport();")
+        harness.eval("liveVideo.duration = 28.0; window.__vjdeckForceReport();")
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
+
+        harness.eval("liveVideo.duration = 32.0; window.__vjdeckForceReport();")
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, true)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 0)
+
+        // New media on the same element starts over as a VOD.
+        harness.eval("""
+            liveVideo.currentSrc = 'https://example.com/clip.mp4';
+            liveVideo.duration = 180.0;
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 180.0)
+    }
+
+    func testTrackerKeepsVODWhoseDurationIsExtendedOnce() throws {
+        let harness = try TrackerScriptHarness()
+
+        harness.eval("""
+            const vod = __makeVideo('vod', { paused: false, currentSrc: 'blob:https://example.com/vod' });
+            vod.duration = 19.0;
+            __setVideos([vod]);
+            window.__vjdeckForceReport();
+            vod.duration = 20.3;
+            window.__vjdeckForceReport();
+            vod.duration = 20.3;
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 20.3)
+    }
+
+    func testTrackerReportsNiconicoLiveOnAirAsLiveImmediately() throws {
+        let harness = try TrackerScriptHarness()
+
+        harness.eval("""
+            var __niconicoStatus = 'ON_AIR';
+            window.location = {
+              hostname: 'live.nicovideo.jp',
+              pathname: '/watch/lv1',
+              href: 'https://live.nicovideo.jp/watch/lv1'
+            };
+            document.getElementById = function(id) {
+              if (id !== 'embedded-data') return null;
+              return { getAttribute: function() { return JSON.stringify({ program: { status: __niconicoStatus } }); } };
+            };
+            const nicoVideo = __makeVideo('nico', { paused: false, currentSrc: 'blob:https://live.nicovideo.jp/a' });
+            nicoVideo.duration = 20.0;
+            __setVideos([nicoVideo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, true)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 0)
+
+        // A timeshift (ended program) page plays as a VOD.
+        harness.eval("""
+            __niconicoStatus = 'ENDED';
+            window.location = {
+              hostname: 'live.nicovideo.jp',
+              pathname: '/watch/lv2',
+              href: 'https://live.nicovideo.jp/watch/lv2'
+            };
+            const timeshift = __makeVideo('ts', { paused: false, currentSrc: 'blob:https://live.nicovideo.jp/b' });
+            timeshift.duration = 300.0;
+            __setVideos([timeshift]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 300.0)
+    }
+
     func testTrackerPreservesTabMutedPiPAndAudioTelemetry() throws {
         let harness = try TrackerScriptHarness()
 
