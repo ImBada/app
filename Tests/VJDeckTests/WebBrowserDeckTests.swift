@@ -849,115 +849,6 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual(harness.lastPayload?["activeIndex"] as? Int, 1)
     }
 
-    func testTrackerReportsDurationGrowingInRealTimeAsLive() throws {
-        let harness = try TrackerScriptHarness()
-
-        // An MSE live player whose finite duration follows the live edge reads as a short VOD
-        // until its duration has grown at about real time for two 8 s windows in a row.
-        harness.eval("""
-            const liveVideo = __makeVideo('live', { paused: false, currentSrc: 'blob:https://example.com/live' });
-            liveVideo.duration = 20.0;
-            __setVideos([liveVideo]);
-            window.__vjdeckForceReport();
-            __now += 4000; liveVideo.duration = 24.0; window.__vjdeckForceReport();
-            __now += 4000; liveVideo.duration = 28.0; window.__vjdeckForceReport();
-        """)
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
-        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 28.0)
-
-        harness.eval("""
-            __now += 4000; liveVideo.duration = 32.0; window.__vjdeckForceReport();
-            __now += 4000; liveVideo.duration = 36.0; window.__vjdeckForceReport();
-        """)
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, true)
-        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 0)
-
-        // A live player trimming its duration (e.g. re-creating a SourceBuffer) stays live.
-        harness.eval("__now += 1000; liveVideo.duration = 33.0; window.__vjdeckForceReport();")
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, true)
-
-        // Reports that come rarely (a throttled tab) still measure the rate over wall-clock time.
-        harness.eval("__now += 30000; liveVideo.duration = 63.0; window.__vjdeckForceReport();")
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, true)
-
-        // New media on the same element starts over as a VOD.
-        harness.eval("""
-            liveVideo.currentSrc = 'https://example.com/clip.mp4';
-            liveVideo.duration = 180.0;
-            window.__vjdeckForceReport();
-        """)
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
-        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 180.0)
-    }
-
-    func testTrackerReturnsToVODWhenDurationStopsGrowing() throws {
-        let harness = try TrackerScriptHarness()
-
-        // A player whose duration grew at real time while loading slowly, then stopped.
-        harness.eval("""
-            const slow = __makeVideo('slow', { paused: false, currentSrc: 'blob:https://example.com/slow' });
-            slow.duration = 20.0;
-            __setVideos([slow]);
-            window.__vjdeckForceReport();
-            __now += 8000; slow.duration = 28.0; window.__vjdeckForceReport();
-            __now += 8000; slow.duration = 36.0; window.__vjdeckForceReport();
-        """)
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, true)
-
-        harness.eval("__now += 8000; window.__vjdeckForceReport();")
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, true)
-        harness.eval("__now += 8000; window.__vjdeckForceReport();")
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
-        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 36.0)
-    }
-
-    func testTrackerKeepsVODWhoseDurationIsExtendedOnce() throws {
-        let harness = try TrackerScriptHarness()
-
-        harness.eval("""
-            const vod = __makeVideo('vod', { paused: false, currentSrc: 'blob:https://example.com/vod' });
-            vod.duration = 19.0;
-            __setVideos([vod]);
-            window.__vjdeckForceReport();
-            __now += 5000; vod.duration = 20.3; window.__vjdeckForceReport();
-            for (var i = 0; i < 4; i++) { __now += 8000; window.__vjdeckForceReport(); }
-        """)
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
-        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 20.3)
-    }
-
-    func testTrackerKeepsVODWhoseDurationGrowsFasterThanRealTime() throws {
-        let harness = try TrackerScriptHarness()
-
-        // A VOD player raising its duration as segments load runs ahead of the wall clock, even
-        // when reports see it grow in small steps.
-        harness.eval("""
-            const loading = __makeVideo('loading', { paused: false, currentSrc: 'blob:https://example.com/loading' });
-            loading.duration = 1.0;
-            __setVideos([loading]);
-            window.__vjdeckForceReport();
-            for (var i = 0; i < 120; i++) {
-              __now += 180;
-              loading.duration += 0.54;
-              window.__vjdeckForceReport();
-            }
-        """)
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
-    }
-
-    func testTrackerDoesNotCountPausedWindowsTowardLive() throws {
-        let harness = try TrackerScriptHarness()
-
-        harness.eval("""
-            const paused = __makeVideo('paused', { paused: true, currentSrc: 'blob:https://example.com/paused' });
-            paused.duration = 20.0;
-            __setVideos([paused]);
-            window.__vjdeckForceReport();
-            for (var i = 0; i < 4; i++) { __now += 8000; paused.duration += 8; window.__vjdeckForceReport(); }
-        """)
-        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
-    }
-
     func testTrackerReportsNiconicoLiveOnAirAsLiveImmediately() throws {
         let harness = try TrackerScriptHarness()
 
@@ -1007,9 +898,31 @@ final class WebBrowserDeckTests: XCTestCase {
         harness.eval("__niconicoStatus = 'ON_AIR'; __now += 6000; window.__vjdeckForceReport();")
         XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, true)
 
+        // Props still describing the first program after an in-page move to another program are
+        // not trusted.
+        harness.eval("""
+            __niconicoStatus = 'ON_AIR';
+            var __niconicoPropsID = 'lv3';
+            document.getElementById = function(id) {
+              if (id !== 'embedded-data') return null;
+              return { getAttribute: function() {
+                return JSON.stringify({ program: { nicoliveProgramId: __niconicoPropsID, status: __niconicoStatus } });
+              } };
+            };
+            window.location = {
+              hostname: 'live.nicovideo.jp',
+              pathname: '/watch/lv4',
+              href: 'https://live.nicovideo.jp/watch/lv4'
+            };
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 20.0)
+
         // A timeshift (ended program) page plays as a VOD.
         harness.eval("""
             __niconicoStatus = 'ENDED';
+            __niconicoPropsID = 'lv2';
             window.location = {
               hostname: 'live.nicovideo.jp',
               pathname: '/watch/lv2',

@@ -518,85 +518,52 @@
     return hash >= 0 ? src.slice(0, hash) : src;
   }
 
-  // Live detection. Most live players report an infinite duration, but some MSE live players
-  // (Niconico Live) report a finite duration that grows with the live edge, which would read as
-  // a short VOD and keep restarting the waveform analysis. Such media is live when it is the
-  // MSE player of a Niconico Live program on air, or while its duration grows at about playback
-  // speed. The growth is measured over windows of LIVE_WINDOW_MS of wall-clock time, so it does
-  // not depend on how often reports run: two windows in a row at 0.4-1.6x real time make the
-  // media live, and two windows in a row outside that range (a VOD loading segments faster than
-  // real time, or a duration that stopped growing) make it a VOD again. Windows spent paused or
-  // in an ad are skipped, and new media on the element starts over.
-  const LIVE_WINDOW_MS = 8000;
-  const LIVE_WINDOW_MIN_RATE = 0.4;
-  const LIVE_WINDOW_MAX_RATE = 1.6;
-  const LIVE_WINDOW_STREAK = 2;
-  const durationGrowth = new WeakMap(); // video -> { src, windowAt, windowDuration, live, streak }
-
-  function hasGrowingDuration(v, d) {
-    const src = mediaURLWithoutHash(v);
-    const now = performance.now();
-    let g = durationGrowth.get(v);
-    if (!g || g.src !== src) {
-      g = { src, windowAt: now, windowDuration: d, live: false, streak: 0 };
-      durationGrowth.set(v, g);
-      return false;
-    }
-    if (d < g.windowDuration - 1) {
-      // The player trimmed its duration; measure again from here without changing the state.
-      g.windowAt = now;
-      g.windowDuration = d;
-      return g.live;
-    }
-    const elapsed = (now - g.windowAt) / 1000;
-    if (elapsed * 1000 < LIVE_WINDOW_MS) return g.live;
-    const growth = d - g.windowDuration;
-    g.windowAt = now;
-    g.windowDuration = d;
-    if (v.paused || isAdPlaying(v)) return g.live;
-    const realTime = growth >= elapsed * LIVE_WINDOW_MIN_RATE && growth <= elapsed * LIVE_WINDOW_MAX_RATE;
-    if (realTime === g.live) {
-      g.streak = 0;
-    } else if (++g.streak >= LIVE_WINDOW_STREAK) {
-      g.live = realTime;
-      g.streak = 0;
-    }
-    return g.live;
-  }
-
-  // `#embedded-data` is rendered with the page. Its program status is read again at most every
-  // NICONICO_STATUS_RETRY_MS until it says ON_AIR, so a page opened before the broadcast (or
-  // before the props render) is picked up without parsing them on every report.
+  // Live detection. Most live players report an infinite duration, but Niconico Live's MSE
+  // player reports a finite duration that grows with the live edge, which would read as a short
+  // VOD and keep restarting the waveform analysis. Its program pages carry the program status in
+  // `#embedded-data`, rendered with the page: the program's MSE player is live while it says
+  // ON_AIR. The status is read again at most every NICONICO_STATUS_RETRY_MS until it settles
+  // (ON_AIR or ENDED), so a page opened in the waiting room is picked up once the broadcast
+  // starts without parsing the props on every report. Props describing another program (the
+  // address changed in-page after they rendered) are not trusted.
   const NICONICO_STATUS_RETRY_MS = 5000;
   let niconicoLiveCheckedURL = null;
-  let niconicoLiveOnAir = false;
+  let niconicoLiveStatus = null;
   let niconicoLiveCheckedAt = 0;
   function isNiconicoLiveOnAir() {
     let href;
+    let programID;
     try {
       if (location.hostname !== 'live.nicovideo.jp' || !location.pathname.startsWith('/watch/')) return false;
       href = location.href;
+      programID = location.pathname.split('/')[2] || '';
     } catch (_) { return false; }
     const now = performance.now();
     if (href === niconicoLiveCheckedURL
-        && (niconicoLiveOnAir || now - niconicoLiveCheckedAt < NICONICO_STATUS_RETRY_MS)) {
-      return niconicoLiveOnAir;
+        && (niconicoLiveStatus === 'ON_AIR' || niconicoLiveStatus === 'ENDED' || niconicoLiveStatus === 'OTHER_PROGRAM'
+            || now - niconicoLiveCheckedAt < NICONICO_STATUS_RETRY_MS)) {
+      return niconicoLiveStatus === 'ON_AIR';
     }
     let status = null;
     try {
       const props = document.getElementById('embedded-data')?.getAttribute('data-props');
-      if (props) status = JSON.parse(props)?.program?.status || null;
+      const program = props ? JSON.parse(props)?.program : null;
+      if (program) {
+        const propsID = program.nicoliveProgramId;
+        status = (typeof propsID === 'string' && propsID !== programID)
+          ? 'OTHER_PROGRAM'
+          : (typeof program.status === 'string' ? program.status : null);
+      }
     } catch (_) {}
     niconicoLiveCheckedURL = href;
-    niconicoLiveOnAir = status === 'ON_AIR';
+    niconicoLiveStatus = status;
     niconicoLiveCheckedAt = now;
-    return niconicoLiveOnAir;
+    return status === 'ON_AIR';
   }
 
   function isLiveVideo(v) {
     const d = v.duration;
     if (!Number.isFinite(d) || d <= 0 || d > 86400 * 7) return true;
-    if (hasGrowingDuration(v, d)) return true;
     // Only the program's MSE player; a promo clip on the page keeps its own timeline.
     return mediaURLWithoutHash(v).startsWith('blob:') && isNiconicoLiveOnAir();
   }
