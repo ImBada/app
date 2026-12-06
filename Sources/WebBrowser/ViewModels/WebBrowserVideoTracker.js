@@ -326,10 +326,18 @@
     return true;
   }
 
+  // Ad players outside YouTube's own markup: Google IMA, and CHZZK's pre-roll/mid-roll ad
+  // wrappers and the pzp player's ad layer. Only containers that hold nothing but ads belong
+  // here: pzp's `pzp-pc--adbreak` state class sits on the root that also holds the content
+  // video, so matching it would mark the content as an ad too.
+  const AD_CONTAINER_SELECTOR =
+    '.ima-ad-container, .video-ads, [data-ad-playing="true"], ' +
+    '#preAdPlayerWrapper, #midAdPlayerWrapper, .webplayer-internal-core-ad-ui';
+
   function isAdElement(v) {
     try {
       if (!v || !v.closest) return false;
-      if (v.closest('.ima-ad-container, .video-ads, [data-ad-playing="true"]')) return true;
+      if (v.closest(AD_CONTAINER_SELECTOR)) return true;
       const ytPlayer = v.closest('.html5-video-player, #movie_player');
       if (ytPlayer) {
         if (ytPlayer.classList.contains('ad-showing') || ytPlayer.classList.contains('ad-interrupting')) {
@@ -793,6 +801,10 @@
       const overlaySelector =
         '.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-skip-button-modern, .ytp-skip-ad-button';
       if (v && v.closest) {
+        // Same order as isAdElement, so ranking and loop suspension agree on every video.
+        if (v.closest(AD_CONTAINER_SELECTOR)) {
+          return true;
+        }
         const ytPlayer = v.closest('.html5-video-player, #movie_player');
         if (ytPlayer) {
           if (ytPlayer.classList.contains('ad-showing') || ytPlayer.classList.contains('ad-interrupting')) {
@@ -800,9 +812,6 @@
           }
           const scopedOverlay = ytPlayer.querySelector(overlaySelector);
           return !!(scopedOverlay && (scopedOverlay.offsetWidth > 0 || scopedOverlay.offsetHeight > 0));
-        }
-        if (v.closest('.ima-ad-container, .video-ads, [data-ad-playing="true"]')) {
-          return true;
         }
       }
       if (doc.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting')) {
