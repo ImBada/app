@@ -1,0 +1,182 @@
+  // Reports the picked source and its state to VJDeck, and lets VJDeck choose the source.
+
+  // Whether the user is typing into the page, so VJDeck's keyboard mappings let the keys
+  // through. Follows focus into shadow roots and same-origin frames; a cross-origin frame
+  // cannot be inspected and counts as not typing.
+  const nonTextInputTypes = new Set([
+    'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'
+  ]);
+  function isTextEntryElement(el) {
+    if (!el || el.disabled) return false;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName;
+    if (tag === 'TEXTAREA') return !el.readOnly;
+    if (tag === 'SELECT') return true;
+    if (tag === 'INPUT') {
+      return !el.readOnly && !nonTextInputTypes.has(String(el.type || 'text').toLowerCase());
+    }
+    const role = el.getAttribute ? el.getAttribute('role') : null;
+    return role === 'textbox' || role === 'searchbox' || role === 'combobox';
+  }
+  function isEditingText() {
+    if (!document.hasFocus()) return false;
+    let el = document.activeElement;
+    for (let depth = 0; el && depth < 16; depth++) {
+      if (el.shadowRoot && el.shadowRoot.activeElement) {
+        el = el.shadowRoot.activeElement;
+      } else if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let inner = null;
+        try { inner = el.contentDocument && el.contentDocument.activeElement; } catch (_) {}
+        if (!inner) return false;
+        el = inner;
+      } else {
+        break;
+      }
+    }
+    return isTextEntryElement(el);
+  }
+
+  function report(force) {
+    const picked = pickCandidate();
+    let payload;
+    canvasTarget = (picked.candidate && sourceMode === 'canvas') ? picked.candidate.el : null;
+    if (!picked.candidate) {
+      detachVideoCallback();
+      lastCORSBlocked = false;
+      payload = { found: false, mode: sourceMode, count: 0, corsBlocked: false };
+    } else {
+      const c = picked.candidate;
+      const [targetW, targetH] = clampedDimensions(c.width, c.height);
+      if (sourceMode === 'video') {
+        const v = c.el;
+        const adPlaying = isAdPlaying(v);
+        syncVideoLoop(v, adPlaying);
+        attachVideoCallback(v);
+        if (!v.requestVideoFrameCallback) ensureCanvasLoop();
+        const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
+        const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
+        let timing;
+        if (c.holding && activeTiming && !(Number.isFinite(v.duration) && v.duration > 0)) {
+          timing = activeTiming;
+        } else {
+          const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+          const isLive = isLiveVideo(v);
+          timing = {
+            currentTime: Number.isFinite(v.currentTime) && v.currentTime >= 0 ? Math.round(v.currentTime * 10) / 10 : 0,
+            duration: isLive ? 0 : Math.round(dur * 10) / 10,
+            isLive
+          };
+          if (!c.holding) activeTiming = timing;
+        }
+        payload = {
+          found: true,
+          mode: 'video',
+          sourceWidth: reportedW,
+          sourceHeight: reportedH,
+          isPlaying: c.playing,
+          isMuted: forceMuteState === true || !!v.muted || v.volume === 0,
+          volume: typeof v.volume === 'number' ? Math.round(v.volume * 100) / 100 : 1.0,
+          isLooping: !!loopOverride,
+          playbackRate: Number(v.playbackRate) || 1.0,
+          currentTime: timing.currentTime,
+          duration: timing.duration,
+          isLive: timing.isLive,
+          isAdPlaying: adPlaying,
+          count: picked.count,
+          activeIndex: picked.index,
+          activeSourceId: getSourceId(c.el),
+          corsBlocked: lastCORSBlocked,
+          mediaSrc: mediaURLWithoutHash(v)
+        };
+      } else {
+        detachVideoCallback();
+        ensureCanvasLoop();
+        const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
+        const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
+        payload = {
+          found: true,
+          mode: 'canvas',
+          sourceWidth: reportedW,
+          sourceHeight: reportedH,
+          isPlaying: true,
+          isMuted: false,
+          volume: 1.0,
+          isLooping: false,
+          playbackRate: 1.0,
+          currentTime: 0,
+          duration: 0,
+          isLive: true,
+          isAdPlaying: false,
+          count: picked.count,
+          activeIndex: picked.index,
+          activeSourceId: getSourceId(c.el),
+          corsBlocked: lastCORSBlocked,
+          mediaSrc: ''
+        };
+      }
+    }
+
+    const audio = audioState();
+    payload.audible = audio.audible;
+    payload.audibleIfUnmuted = audio.audibleIfUnmuted;
+    payload.editingText = isEditingText();
+    const sig = JSON.stringify(payload);
+    if (!force && sig === lastSignature) return;
+    lastSignature = sig;
+    try {
+      console.debug('__VJDECK_MSG__:' + sig);
+    } catch (_) {}
+  }
+
+  window.__vjdeckSetSourceMode = function(mode) {
+    const next = (mode === 'canvas') ? 'canvas' : 'video';
+    if (sourceMode !== next) {
+      sourceMode = next;
+      pinnedElement = null;
+      lastCORSBlocked = false;
+      detachVideoCallback();
+    }
+    updateFocusHold();
+    report(true);
+  };
+
+  window.__vjdeckForceReport = function() {
+    invalidateCandidateCache();
+    const picked = pickCandidate();
+    // A held video has no frame to upload; re-blitting it would replace the held frame.
+    if (picked.candidate && !picked.candidate.holding) {
+      blitElement(picked.candidate.el, picked.candidate.width, picked.candidate.height);
+    }
+    report(true);
+  };
+
+  window.__vjdeckSelectNextSource = function() {
+    const list = sourceMode === 'canvas' ? getCanvasCandidates() : getVideoCandidates();
+    if (list.length <= 1) return;
+    const picked = pickCandidate();
+    const nextIdx = (picked.index + 1) % list.length;
+    pinnedElement = list[nextIdx].el;
+    lastCORSBlocked = false;
+    report(true);
+  };
+
+  window.__vjdeckSelectSource = function(sourceId) {
+    const list = sourceMode === 'canvas' ? getCanvasCandidates() : getVideoCandidates();
+    if (!list.length) return;
+    const match = list.find(c => getSourceId(c.el) === sourceId);
+    if (!match) {
+      // The clicked source vanished before selection: refresh the picker instead of switching
+      // the live Deck to a different element that moved into the old index.
+      if (previewActive) renderPreviewAtlasFrame(true);
+      return;
+    }
+    pinnedElement = match.el;
+    lastCORSBlocked = false;
+    if (sourceMode === 'canvas') {
+      canvasTarget = match.el;
+      if (match.el.width > 0 && match.el.height > 0) {
+        blitElement(match.el, match.el.width, match.el.height);
+      }
+    }
+    report(true);
+  };

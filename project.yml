@@ -381,7 +381,7 @@ targets:
       - path: Sources/WebBrowser/ViewModels/WebBrowserDeckLink.swift
       - path: Sources/WebBrowser/ViewModels/WebBrowserURLResolver.swift
       - path: Sources/WebBrowser/ViewModels/WebBrowserVideoTrackerScript.swift
-      - path: Sources/WebBrowser/ViewModels/WebBrowserVideoTracker.js
+      - path: Sources/WebBrowser/ViewModels/VideoTracker
         buildPhase: resources
       - path: Sources/WebBrowser/ViewModels/WebBrowserCommand.swift
       - path: Sources/WebBrowser/Models/WebBrowserBookmark.swift
