@@ -1635,12 +1635,12 @@
   // other apps, so the window's blur is held back from the page until the output ends; the page
   // then gets the blur it missed. Only the window's own focus events are touched: the page still
   // sees focus moving between its elements, and document.hasFocus() is unchanged. Blur listeners
-  // the page added with addEventListener before this script ran still get the blur.
+  // the page added with addEventListener before this script ran still get the blur (and get it
+  // again when the hold ends).
   let deckOutputActive = false;
   let holdingFocus = false;
   // The page has been told the window is focused although it is not.
   let blurWithheld = false;
-  let dispatchingWindowFocusEvent = false;
 
   function dispatchWindowFocusEvent(type) {
     let evt = null;
@@ -1649,8 +1649,7 @@
     } catch (_) {
       try { evt = new Event(type); } catch (_) { return; }
     }
-    dispatchingWindowFocusEvent = true;
-    try { window.dispatchEvent(evt); } catch (_) {} finally { dispatchingWindowFocusEvent = false; }
+    try { window.dispatchEvent(evt); } catch (_) {}
   }
 
   function updateFocusHold() {
@@ -1669,8 +1668,10 @@
     }
   }
 
+  // Only the browser's own blur is held back; blur dispatched from script (the page's, or the
+  // tracker's own at the end of a hold) passes through.
   function withholdsBlur(e) {
-    if (!holdingFocus || dispatchingWindowFocusEvent || !e || e.target !== window) return false;
+    if (!holdingFocus || !e || !e.isTrusted || e.target !== window) return false;
     blurWithheld = true;
     reportFocusChange();
     return true;
@@ -1680,6 +1681,8 @@
   // script runs after the page's own scripts, so no listener of ours gets ahead of a page's
   // window.onblur. Its handler slot is taken over instead: the page's handler, now or set later,
   // is called through a check, and reading window.onblur still returns the page's own function.
+  // The slot is held only while the page has a handler, so clearing and setting onblur moves it
+  // to the end of the listener list as it would without the tracker.
   (function guardWindowOnBlur() {
     try {
       let desc = null;
@@ -1687,16 +1690,26 @@
         desc = Object.getOwnPropertyDescriptor(o, 'onblur');
       }
       if (!desc || !desc.get || !desc.set || !desc.configurable) return;
-      let pageHandler = desc.get.call(window);
-      desc.set.call(window, function(e) {
+      let pageHandler = null;
+      let slotHeld = false;
+      const guard = function(e) {
         if (withholdsBlur(e)) return undefined;
-        return typeof pageHandler === 'function' ? pageHandler.call(this, e) : undefined;
-      });
+        return typeof pageHandler === 'function' ? Reflect.apply(pageHandler, this, [e]) : undefined;
+      };
+      const setPageHandler = (v) => {
+        pageHandler = (typeof v === 'function') ? v : null;
+        const hold = pageHandler !== null;
+        if (hold !== slotHeld) {
+          desc.set.call(window, hold ? guard : null);
+          slotHeld = hold;
+        }
+      };
+      setPageHandler(desc.get.call(window));
       Object.defineProperty(window, 'onblur', {
         configurable: true,
         enumerable: desc.enumerable,
         get() { return pageHandler; },
-        set(v) { pageHandler = (typeof v === 'function') ? v : null; }
+        set(v) { setPageHandler(v); }
       });
     } catch (_) {}
   })();
@@ -1704,8 +1717,9 @@
   window.addEventListener('blur', (e) => {
     if (withholdsBlur(e)) e.stopImmediatePropagation();
   });
+  // Only a real return of focus settles a withheld blur; a focus event the page dispatches does not.
   window.addEventListener('focus', (e) => {
-    if (!dispatchingWindowFocusEvent && e.target === window) blurWithheld = false;
+    if (e.isTrusted && e.target === window) blurWithheld = false;
   });
 
   // Bilibili renders window.__playinfo__ (the DASH stream list) into the page for the video the

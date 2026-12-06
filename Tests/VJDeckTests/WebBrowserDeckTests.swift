@@ -903,6 +903,55 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(true);"), "focus")
         XCTAssertEqual(pageEvents(after: "__setWindowFocused(true); __setWindowFocused(false);"), "focus")
         XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(false);"), "blur2,blurListener")
+
+        // A focus event the page dispatches itself does not settle the blur the page is owed.
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(true);"), "focus")
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(true); __setWindowFocused(false);"), "focus")
+        XCTAssertEqual(pageEvents(after: "window.dispatchEvent(new FocusEvent('focus'));"), "focus")
+        XCTAssertFalse(harness.evalBool("document.hasFocus()"))
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(false);"), "blur2,blurListener")
+        // A blur the page dispatches itself reaches it even while held.
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(true);"), "focus")
+        XCTAssertEqual(pageEvents(after: "window.dispatchEvent(new FocusEvent('blur'));"), "blur2,blurListener")
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(false);"), "blur2,blurListener")
+    }
+
+    /// Outside a hold the tracker must not change how the page's onblur runs: its place among the
+    /// window's blur listeners, clearing and setting it again, and handlers with an own `call`.
+    func testTrackerKeepsPageOnBlurOrderingAndCalls() throws {
+        // The page has no onblur when the tracker loads.
+        let harness = try TrackerScriptHarness(pageScript: "var pageEvents = [];")
+        func pageEvents(after script: String) -> String {
+            harness.eval("pageEvents = []; \(script)")
+            return harness.context.evaluateScript("pageEvents.join(',')")?.toString() ?? ""
+        }
+
+        // A listener added before onblur is set runs first.
+        harness.eval("""
+            window.addEventListener('blur', function() { pageEvents.push('listener'); });
+            window.onblur = function() { pageEvents.push('onblur'); };
+        """)
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(false);"), "listener,onblur")
+
+        // Clearing and setting onblur again moves it after a listener added in between.
+        harness.eval("""
+            window.onblur = null;
+            window.addEventListener('blur', function() { pageEvents.push('listener2'); });
+            window.onblur = function() { pageEvents.push('onblur2'); };
+        """)
+        XCTAssertTrue(harness.evalBool("window.onblur !== null"))
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(false);"), "listener,listener2,onblur2")
+        harness.eval("window.onblur = null;")
+        XCTAssertTrue(harness.evalBool("window.onblur === null"))
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(false);"), "listener,listener2")
+
+        // A handler whose own `call` property is replaced still runs, with the window as `this`.
+        harness.eval("""
+            var handler = function() { pageEvents.push(this === window ? 'own-call-ok' : 'wrong-this'); };
+            handler.call = null;
+            window.onblur = handler;
+        """)
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(false);"), "listener,listener2,own-call-ok")
     }
 
     @MainActor
@@ -1708,26 +1757,34 @@ private final class TrackerScriptHarness {
             };
             function Event(type) {
               this.type = type;
+              this.isTrusted = false;
               this.__stopped = false;
               this.stopImmediatePropagation = function() { this.__stopped = true; };
             }
             function FocusEvent(type) { Event.call(this, type); }
-            // As in Chromium: an on<type> handler is a configurable accessor on the window, and its
-            // listener takes its place in the list when first set to a function.
+            // As in Chromium: an on<type> handler is a configurable accessor on the window. Setting
+            // a function adds its listener at the end of the list (a later function keeps that
+            // place); setting null removes it.
             var __handlerSlots = {};
             ['blur', 'focus'].forEach(function(type) {
+              var entry = null;
               Object.defineProperty(window, 'on' + type, {
                 configurable: true,
                 enumerable: true,
                 get: function() { return __handlerSlots[type] || null; },
                 set: function(v) {
-                  if (typeof v === 'function' && !(type in __handlerSlots)) {
-                    __windowListeners.push({ type: type, capture: false, fn: function(e) {
+                  var fn = (typeof v === 'function') ? v : null;
+                  if (fn && !entry) {
+                    entry = { type: type, capture: false, fn: function(e) {
                       var h = __handlerSlots[type];
-                      if (typeof h === 'function') h.call(window, e);
-                    } });
+                      if (typeof h === 'function') Function.prototype.call.call(h, window, e);
+                    } };
+                    __windowListeners.push(entry);
+                  } else if (!fn && entry) {
+                    __windowListeners.splice(__windowListeners.indexOf(entry), 1);
+                    entry = null;
                   }
-                  __handlerSlots[type] = (typeof v === 'function') ? v : null;
+                  __handlerSlots[type] = fn;
                 }
               });
             });
@@ -1741,7 +1798,9 @@ private final class TrackerScriptHarness {
             };
             function __setWindowFocused(focused) {
               __hasFocus = focused;
-              window.dispatchEvent(new FocusEvent(focused ? 'focus' : 'blur'));
+              var e = new FocusEvent(focused ? 'focus' : 'blur');
+              e.isTrusted = true;
+              window.dispatchEvent(e);
             }
             window.requestAnimationFrame = function() { return 1; };
             window.getComputedStyle = function(el) { return el.__style || { display: 'block', visibility: 'visible', opacity: '1' }; };
