@@ -365,6 +365,22 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         pageController?.evaluateJavaScript("window.__vjdeckSetSourceMode && window.__vjdeckSetSourceMode('\(modeStr)');")
     }
 
+    /// A Deck shows this tab. In Canvas mode the page then keeps drawing while the window is
+    /// unfocused (the tracker holds back the window's blur from it).
+    private(set) var isRoutedToDeck = false
+
+    func setRoutedToDeck(_ routed: Bool) {
+        guard routed != isRoutedToDeck else { return }
+        isRoutedToDeck = routed
+        applyDeckOutputState()
+    }
+
+    func applyDeckOutputState() {
+        pageController?.evaluateJavaScript(
+            "window.__vjdeckSetDeckOutput && window.__vjdeckSetDeckOutput(\(isRoutedToDeck));"
+        )
+    }
+
     func setPlaybackRate(_ rate: Double) {
         let clamped = max(Self.minPlaybackRate, min(Self.maxPlaybackRate, rate))
         guard abs(clamped - playbackRate) >= 0.001 else { return }
@@ -541,6 +557,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
 
     func requestMirrorRefresh() {
         applySourceMode()
+        applyDeckOutputState()
         pageController?.evaluateJavaScript("window.__vjdeckForceReport && window.__vjdeckForceReport();")
     }
 

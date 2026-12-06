@@ -849,6 +849,99 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual(harness.lastPayload?["activeIndex"] as? Int, 1)
     }
 
+    // MARK: - Canvas Output Focus Hold
+
+    /// Pages like Shadertoy stop drawing on window blur; while their canvas feeds a Deck the page
+    /// must not see the window lose focus, and must get the missed blur once the output ends.
+    func testTrackerHoldsWindowBlurFromPageOnlyWhileCanvasFeedsDeck() throws {
+        // Like Shadertoy, the page sets window.onblur before the tracker is injected (at load end).
+        let harness = try TrackerScriptHarness(pageScript: """
+            var pageEvents = [];
+            window.onblur = function() { pageEvents.push('blur'); };
+            window.onfocus = function() { pageEvents.push('focus'); };
+        """)
+        func pageEvents(after script: String) -> String {
+            harness.eval("pageEvents = []; \(script)")
+            return harness.context.evaluateScript("pageEvents.join(',')")?.toString() ?? ""
+        }
+
+        // Not on a Deck, or on a Deck in Video mode: focus changes reach the page as usual.
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(true); __setWindowFocused(false);"), "focus,blur")
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(true);"), "")
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(true); __setWindowFocused(false);"), "focus,blur")
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(false);"), "")
+
+        // Canvas mode without a Deck: still as usual.
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetSourceMode('canvas');"), "")
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(true); __setWindowFocused(false);"), "focus,blur")
+
+        // Routed while the window is unfocused: the page that stopped on blur is told to resume.
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(true);"), "focus")
+        // While the canvas feeds the Deck, the page never sees the window lose focus.
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(true); __setWindowFocused(false);"), "focus")
+        XCTAssertFalse(harness.evalBool("document.hasFocus()"))
+        // The output ends while unfocused: the page gets the blur it missed.
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(false);"), "blur")
+
+        // Switching to Video mode ends the hold the same way.
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(true);"), "focus")
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetSourceMode('video');"), "blur")
+
+        // The output ends while the window is focused: nothing to deliver.
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetSourceMode('canvas');"), "focus")
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(true);"), "focus")
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(false);"), "")
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(false);"), "blur")
+
+        // Handlers the page sets or adds after the tracker loaded are held back too, and reading
+        // window.onblur still gives the page its own function.
+        harness.eval("""
+            window.onblur = function() { pageEvents.push('blur2'); };
+            window.addEventListener('blur', function() { pageEvents.push('blurListener'); });
+        """)
+        XCTAssertTrue(harness.evalBool("String(window.onblur).indexOf('blur2') >= 0"))
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(true);"), "focus")
+        XCTAssertEqual(pageEvents(after: "__setWindowFocused(true); __setWindowFocused(false);"), "focus")
+        XCTAssertEqual(pageEvents(after: "window.__vjdeckSetDeckOutput(false);"), "blur2,blurListener")
+    }
+
+    @MainActor
+    func testDeckRoutingTellsTrackerTheTabFeedsADeck() throws {
+        let capture = WebBrowserCaptureService.shared
+        let previousDecks = PlaylistViewModel.shared.activeDecks
+        defer {
+            PlaylistViewModel.shared.activeDecks = previousDecks
+            capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
+        }
+
+        let surface = try makeTestIOSurface(width: 32, height: 18, bgra: (0, 255, 0, 255))
+        let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(surface))
+        let deck = PlayerViewModel()
+        defer { deck.cleanup() }
+        PlaylistViewModel.shared.activeDecks = [1: deck]
+
+        let vm = WebBrowserViewModel(captureService: capture)
+        let tab = vm.selectedTab
+        let page = RecordingPageController()
+        tab.pageController = page
+        capture.setStateForTesting(isAvailable: true, pixelBuffer: pb, pageTitle: tab.title, tabID: tab.id)
+
+        vm.toggleDeckRouting(1)
+        XCTAssertTrue(tab.isRoutedToDeck)
+        XCTAssertTrue(page.scripts.contains("window.__vjdeckSetDeckOutput && window.__vjdeckSetDeckOutput(true);"))
+
+        // A new page in the tab learns the state again once it loads.
+        page.scripts.removeAll()
+        vm.handleNavigationFinish(for: tab.id)
+        XCTAssertTrue(page.scripts.contains("window.__vjdeckSetDeckOutput && window.__vjdeckSetDeckOutput(true);"))
+
+        page.scripts.removeAll()
+        vm.toggleDeckRouting(1)
+        XCTAssertFalse(tab.isRoutedToDeck)
+        XCTAssertTrue(page.scripts.contains("window.__vjdeckSetDeckOutput && window.__vjdeckSetDeckOutput(false);"))
+        XCTAssertFalse(page.scripts.contains { $0.contains("__vjdeckSetDeckOutput(true)") })
+    }
+
     func testTrackerReportsNiconicoLiveOnAirAsLiveImmediately() throws {
         let harness = try TrackerScriptHarness()
 
@@ -1560,7 +1653,8 @@ private final class TrackerScriptHarness {
     private(set) var lastPayload: [String: Any]?
     private(set) var lastSnapshotPayload: [String: Any]?
 
-    init() throws {
+    /// `pageScript` runs after the DOM mock and before the tracker, like the page's own scripts.
+    init(pageScript: String = "") throws {
         let ctx = try XCTUnwrap(JSContext())
         var jsError: String?
         ctx.exceptionHandler = { _, exception in
@@ -1606,7 +1700,49 @@ private final class TrackerScriptHarness {
             function setTimeout() { return 1; }
             function MutationObserver() { this.observe = function() {}; }
 
-            window.addEventListener = function() {};
+            var __hasFocus = false;
+            var __windowListeners = [];
+            window.addEventListener = function(type, fn, options) {
+              var capture = options === true || !!(options && options.capture);
+              __windowListeners.push({ type: type, fn: fn, capture: capture });
+            };
+            function Event(type) {
+              this.type = type;
+              this.__stopped = false;
+              this.stopImmediatePropagation = function() { this.__stopped = true; };
+            }
+            function FocusEvent(type) { Event.call(this, type); }
+            // As in Chromium: an on<type> handler is a configurable accessor on the window, and its
+            // listener takes its place in the list when first set to a function.
+            var __handlerSlots = {};
+            ['blur', 'focus'].forEach(function(type) {
+              Object.defineProperty(window, 'on' + type, {
+                configurable: true,
+                enumerable: true,
+                get: function() { return __handlerSlots[type] || null; },
+                set: function(v) {
+                  if (typeof v === 'function' && !(type in __handlerSlots)) {
+                    __windowListeners.push({ type: type, capture: false, fn: function(e) {
+                      var h = __handlerSlots[type];
+                      if (typeof h === 'function') h.call(window, e);
+                    } });
+                  }
+                  __handlerSlots[type] = (typeof v === 'function') ? v : null;
+                }
+              });
+            });
+            // Chromium runs a window's listeners in the order they were added, capture or not
+            // (measured on Chrome 152: a capture listener added after onfocus runs after it).
+            window.dispatchEvent = function(e) {
+              e.target = window;
+              var order = __windowListeners.filter(function(l) { return l.type === e.type; });
+              for (var i = 0; i < order.length && !e.__stopped; i++) order[i].fn(e);
+              return true;
+            };
+            function __setWindowFocused(focused) {
+              __hasFocus = focused;
+              window.dispatchEvent(new FocusEvent(focused ? 'focus' : 'blur'));
+            }
             window.requestAnimationFrame = function() { return 1; };
             window.getComputedStyle = function(el) { return el.__style || { display: 'block', visibility: 'visible', opacity: '1' }; };
 
@@ -1614,7 +1750,7 @@ private final class TrackerScriptHarness {
               defaultView: window,
               pictureInPictureElement: null,
               activeElement: null,
-              hasFocus: function() { return false; },
+              hasFocus: function() { return __hasFocus; },
               __listeners: {},
               addEventListener: function(evt, fn) {
                 (this.__listeners[evt] = this.__listeners[evt] || []).push(fn);
@@ -1811,6 +1947,13 @@ private final class TrackerScriptHarness {
         """)
         if let jsError {
             XCTFail("Mock setup failed: \(jsError)")
+        }
+
+        if !pageScript.isEmpty {
+            ctx.evaluateScript(pageScript)
+            if let jsError {
+                XCTFail("Page script failed: \(jsError)")
+            }
         }
 
         ctx.evaluateScript(WebBrowserVideoTrackerScript.source)
