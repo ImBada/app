@@ -849,6 +849,94 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual(harness.lastPayload?["activeIndex"] as? Int, 1)
     }
 
+    func testTrackerReportsNiconicoLiveOnAirAsLiveImmediately() throws {
+        let harness = try TrackerScriptHarness()
+
+        harness.eval("""
+            var __niconicoStatus = 'ON_AIR';
+            window.location = {
+              hostname: 'live.nicovideo.jp',
+              pathname: '/watch/lv1',
+              href: 'https://live.nicovideo.jp/watch/lv1'
+            };
+            document.getElementById = function(id) {
+              if (id !== 'embedded-data') return null;
+              return { getAttribute: function() { return JSON.stringify({ program: { status: __niconicoStatus } }); } };
+            };
+            const nicoVideo = __makeVideo('nico', { paused: false, currentSrc: 'blob:https://live.nicovideo.jp/a' });
+            nicoVideo.duration = 20.0;
+            __setVideos([nicoVideo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, true)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 0)
+
+        // A promo clip on the same page is not the program's MSE player.
+        harness.eval("""
+            const promo = __makeVideo('promo', { paused: false, currentSrc: 'https://example.com/promo.mp4' });
+            promo.duration = 15.0;
+            __setVideos([promo]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 15.0)
+
+        // A page opened in the waiting room picks up the broadcast once its status says ON_AIR.
+        harness.eval("""
+            __niconicoStatus = 'RELEASED';
+            window.location = {
+              hostname: 'live.nicovideo.jp',
+              pathname: '/watch/lv3',
+              href: 'https://live.nicovideo.jp/watch/lv3'
+            };
+            const waiting = __makeVideo('waiting', { paused: false, currentSrc: 'blob:https://live.nicovideo.jp/c' });
+            waiting.duration = 20.0;
+            __setVideos([waiting]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
+        harness.eval("__niconicoStatus = 'ON_AIR'; __now += 6000; window.__vjdeckForceReport();")
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, true)
+
+        // Props still describing the first program after an in-page move to another program are
+        // not trusted.
+        harness.eval("""
+            __niconicoStatus = 'ON_AIR';
+            var __niconicoPropsID = 'lv3';
+            document.getElementById = function(id) {
+              if (id !== 'embedded-data') return null;
+              return { getAttribute: function() {
+                return JSON.stringify({ program: { nicoliveProgramId: __niconicoPropsID, status: __niconicoStatus } });
+              } };
+            };
+            window.location = {
+              hostname: 'live.nicovideo.jp',
+              pathname: '/watch/lv4',
+              href: 'https://live.nicovideo.jp/watch/lv4'
+            };
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 20.0)
+
+        // A timeshift (ended program) page plays as a VOD.
+        harness.eval("""
+            __niconicoStatus = 'ENDED';
+            __niconicoPropsID = 'lv2';
+            window.location = {
+              hostname: 'live.nicovideo.jp',
+              pathname: '/watch/lv2',
+              href: 'https://live.nicovideo.jp/watch/lv2'
+            };
+            const timeshift = __makeVideo('ts', { paused: false, currentSrc: 'blob:https://live.nicovideo.jp/b' });
+            timeshift.duration = 300.0;
+            __setVideos([timeshift]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 300.0)
+    }
+
     func testTrackerPreservesTabMutedPiPAndAudioTelemetry() throws {
         let harness = try TrackerScriptHarness()
 
