@@ -1,6 +1,7 @@
 import AVFoundation
 import Accelerate
 import CoreAudio
+import os
 
 struct AudioOutputDevice: Identifiable, Hashable {
     let id: AudioDeviceID
@@ -10,6 +11,7 @@ struct AudioOutputDevice: Identifiable, Hashable {
 /// Unified audio engine that plays PCM samples directly via AVAudioSourceNode.
 /// Supports forward/reverse playback, variable rate, volume with normalize gain, and scratch.
 final class PCMAudioEngine {
+    private static let logger = Logger(subsystem: "VJDeck", category: "PCMAudio")
     private static let scratchVelocityLifetime: Double = 0.05
     private var engine: AVAudioEngine?
     private var sourceNode: AVAudioSourceNode?
@@ -161,12 +163,12 @@ final class PCMAudioEngine {
            let audioUnit = engine.outputNode.audioUnit {
             let status = Self.setAudioUnitOutputDevice(audioUnit, deviceID)
             if status != noErr {
-                print("[PCMAudio] Failed to apply saved output device \(deviceID): \(status). Falling back to system default.")
+                Self.logger.error("Failed to apply saved output device \(deviceID, privacy: .public): \(status, privacy: .public). Falling back to system default.")
                 Self.clearPersistedOutputDeviceIfNeeded(deviceID)
                 if let defaultID = Self.defaultOutputDeviceID() {
                     let fallbackStatus = Self.setAudioUnitOutputDevice(audioUnit, defaultID)
                     if fallbackStatus != noErr {
-                        print("[PCMAudio] Failed to apply system default output device \(defaultID): \(fallbackStatus)")
+                        Self.logger.error("Failed to apply system default output device \(defaultID, privacy: .public): \(fallbackStatus, privacy: .public)")
                     }
                 }
             }
@@ -180,7 +182,7 @@ final class PCMAudioEngine {
         } catch {
             if let deviceID = outputDeviceID,
                let audioUnit = engine.outputNode.audioUnit {
-                print("[PCMAudio] Engine start failed for saved output device \(deviceID): \(error). Falling back to system default.")
+                Self.logger.error("Engine start failed for saved output device \(deviceID, privacy: .public): \(String(describing: error), privacy: .public). Falling back to system default.")
                 Self.clearPersistedOutputDeviceIfNeeded(deviceID)
                 if let defaultID = Self.defaultOutputDeviceID() {
                     let status = Self.setAudioUnitOutputDevice(audioUnit, defaultID)
@@ -190,14 +192,14 @@ final class PCMAudioEngine {
                             didStart = true
                             updateChainLatency(engine: engine, sourceNode: sourceNode, reason: "Engine started with system default output")
                         } catch {
-                            print("[PCMAudio] Engine start failed after system default fallback: \(error)")
+                            Self.logger.error("Engine start failed after system default fallback: \(String(describing: error), privacy: .public)")
                         }
                     } else {
-                        print("[PCMAudio] Failed to apply system default output device \(defaultID): \(status)")
+                        Self.logger.error("Failed to apply system default output device \(defaultID, privacy: .public): \(status, privacy: .public)")
                     }
                 }
             } else {
-                print("[PCMAudio] Engine start failed: \(error)")
+                Self.logger.error("Engine start failed: \(String(describing: error), privacy: .public)")
             }
         }
 
@@ -283,7 +285,7 @@ final class PCMAudioEngine {
             targetID = deviceID
         } else {
             guard let defaultID = Self.defaultOutputDeviceID() else {
-                print("[PCMAudio] Failed to resolve system default output device")
+                Self.logger.error("Failed to resolve system default output device")
                 if wasRunning {
                     reconnectAndStart()
                 }
@@ -294,15 +296,15 @@ final class PCMAudioEngine {
 
         let status = Self.setAudioUnitOutputDevice(audioUnit, targetID)
         if status != noErr {
-            print("[PCMAudio] Failed to set output device: \(status)")
+            Self.logger.error("Failed to set output device: \(status, privacy: .public)")
             if let deviceID {
                 Self.clearPersistedOutputDeviceIfNeeded(deviceID)
                 if let defaultID = Self.defaultOutputDeviceID() {
                     let fallbackStatus = Self.setAudioUnitOutputDevice(audioUnit, defaultID)
                     if fallbackStatus == noErr {
-                        print("[PCMAudio] Fell back to system default output device")
+                        Self.logger.notice("Fell back to system default output device")
                     } else {
-                        print("[PCMAudio] Failed to set system default output device: \(fallbackStatus)")
+                        Self.logger.error("Failed to set system default output device: \(fallbackStatus, privacy: .public)")
                     }
                 }
             }
@@ -358,7 +360,7 @@ final class PCMAudioEngine {
             try engine.start()
             updateChainLatency(engine: engine, sourceNode: sourceNode, reason: "Engine restarted")
         } catch {
-            print("[PCMAudio] Engine restart failed: \(error)")
+            Self.logger.error("Engine restart failed: \(String(describing: error), privacy: .public)")
         }
     }
 
@@ -450,7 +452,7 @@ final class PCMAudioEngine {
     private func updateChainLatency(engine: AVAudioEngine, sourceNode: AVAudioSourceNode, reason: String) {
         let audioHW = queryDeviceOutputLatency(engine: engine)
         outputLatency = audioHW
-        print("[PCMAudio] \(reason). Audio HW latency: \(String(format: "%.1f", audioHW * 1000))ms (Signalsmith adds \(String(format: "%.1f", stretchLatencySeconds * 1000))ms when MT on), running: \(engine.isRunning)")
+        Self.logger.notice("\(reason, privacy: .public). Audio HW latency: \(audioHW * 1000, format: .fixed(precision: 1), privacy: .public)ms (Signalsmith adds \(self.stretchLatencySeconds * 1000, format: .fixed(precision: 1), privacy: .public)ms when MT on), running: \(engine.isRunning, privacy: .public)")
     }
 
     // MARK: - Render (audio thread)

@@ -112,6 +112,7 @@
 		55D3A8DE776643096D11596F /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 72117B6F2646A0F78574262D /* main.mm */; };
 		562A8EA2673FD9DC465306DE /* WebBrowserMIDIController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 264A0BD5E417384586E071DA /* WebBrowserMIDIController.swift */; };
 		571F93FB760E90AFCB390512 /* MasterOutputViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 568DF687D9E1C91C39ACAA6E /* MasterOutputViewModel.swift */; };
+		5804D7B53B8CAAA0E8954557 /* AudioDeviceProperties.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4C85EC1C5F891FE3763D7E /* AudioDeviceProperties.swift */; };
 		58869D0CD8C180EE78B2F564 /* MasterOutputViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 568DF687D9E1C91C39ACAA6E /* MasterOutputViewModel.swift */; };
 		59804FACC19F17B0DB44285C /* WaveformData.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8324489353849B7B683EB5D /* WaveformData.swift */; };
 		5AB3AB2B5B55448E7E007F0D /* SyphonServerBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E3ED8390DEBDB9B0C76CE05 /* SyphonServerBrowser.swift */; };
@@ -123,6 +124,7 @@
 		5E93837C302BED797CCB735E /* VJDeckCEFManifestObserver.mm in Sources */ = {isa = PBXBuildFile; fileRef = 631B0AE97842FD26C17ABC6C /* VJDeckCEFManifestObserver.mm */; };
 		5FDFAFC10C1E5129A4F83F3E /* ffmpeg in Resources */ = {isa = PBXBuildFile; fileRef = B55F3EDAEDBA2B81217BF10D /* ffmpeg */; };
 		603635075B8C125A9C9A7FB3 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD2EE008A297A5AA1F4102A2 /* AppDelegate.swift */; };
+		607A791DB53E8D2331956A56 /* MicCaptureBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9480998A33753AD7008DAD7 /* MicCaptureBackend.swift */; };
 		61775274F846E7F17F6108D8 /* WebBrowserCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05914A92657851554C686548 /* WebBrowserCaptureService.swift */; };
 		6298A59E797F0911082FF58F /* FFmpegInProcessPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80E2AFDB53AE5EDF494AEBC2 /* FFmpegInProcessPlayer.swift */; };
 		64246A9D6687C3A2812C2F68 /* StandardEditMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AA89C21A8251CFB9922E7F9 /* StandardEditMenu.swift */; };
@@ -207,6 +209,7 @@
 		9DC743382E73AC5494DE57DB /* PlaylistItemsTable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83DC0041CF9866BB9DB632EB /* PlaylistItemsTable.swift */; };
 		9E325C772959E5A03FA015B4 /* PlaylistStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B299D0541403C7D2EC8E5F45 /* PlaylistStore.swift */; };
 		9E5A183387A02DF556F30C79 /* PlaylistSearchIntegration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76EAD58F20A7A221B7138B67 /* PlaylistSearchIntegration.swift */; };
+		9FCA596A8A68BB6E262EFC1B /* MicCaptureServiceLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DC8E139B9E305C20A9731C4 /* MicCaptureServiceLifecycleTests.swift */; };
 		9FD924A41B97277B1F794492 /* MediaLoadPreflightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 766D3F1B0F2F7F0C11377D23 /* MediaLoadPreflightView.swift */; };
 		A03FADD0F49E74A2FBA5FDBC /* PlaylistStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05CFA5771CAC938A6107584F /* PlaylistStoreTests.swift */; };
 		A0F2FB3B845DCFEDC84DF244 /* InMemoryAudioDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A887B3BEAF0395595E1CE42 /* InMemoryAudioDecoder.swift */; };
@@ -247,6 +250,7 @@
 		C50751AF60258A637737EA9E /* PlaylistSearchIntegration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76EAD58F20A7A221B7138B67 /* PlaylistSearchIntegration.swift */; };
 		C54CE6D1B18DE0FA01312B57 /* PlaylistSearchLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F55D66E9F80A79079E18897 /* PlaylistSearchLibraryView.swift */; };
 		C69257B7B673CE06C3A8E231 /* SyphonOutputService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97F823E81E84AE0DC68F7D74 /* SyphonOutputService.swift */; };
+		C72EC50DA4A99BE0F228DB20 /* AudioDeviceProperties.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4C85EC1C5F891FE3763D7E /* AudioDeviceProperties.swift */; };
 		C8473BC390BF3206142B4628 /* build-ffmpeg-source-tests.sh in Resources */ = {isa = PBXBuildFile; fileRef = F8CE048BDCEAD57E7B1E5C42 /* build-ffmpeg-source-tests.sh */; };
 		C88EC0C9897F314CC4FC3E03 /* PlaylistSessionStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDD4AAD3C89A0B35FD430871 /* PlaylistSessionStateTests.swift */; };
 		C91C65D4FFA5D3760B830849 /* SyncResult.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8E9DC2E8F5441715B8DF295 /* SyncResult.swift */; };
@@ -296,6 +300,7 @@
 		E97CC2A5488E63798D0FF9F4 /* WebVideoDownloadService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8924C33D8B0B9056C4EB9368 /* WebVideoDownloadService.swift */; };
 		EA3B39239D95D9C0917A5262 /* PlaylistItemsTable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83DC0041CF9866BB9DB632EB /* PlaylistItemsTable.swift */; };
 		EA7B4835DEAA6C926FBD0CE0 /* libswresample.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = B941AEF90A09530D2AD4F054 /* libswresample.dylib */; };
+		EA8553B3A7AFDAB45941B68F /* MicCaptureBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9480998A33753AD7008DAD7 /* MicCaptureBackend.swift */; };
 		EA85E0D5E1BD4DD3FB70DA2A /* WebBrowserVolumeControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80D9F411A36711F4E67C8A81 /* WebBrowserVolumeControl.swift */; };
 		EB1C01FF5C793A9BEBF633F1 /* MediaLoadPreflight.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF1F8246B1C5383EE8ECD81D /* MediaLoadPreflight.swift */; };
 		EB71CD7C55DA5F22D66B4328 /* thirty-one-minutes.mkv in Resources */ = {isa = PBXBuildFile; fileRef = 74B4C00B61F09A4B679A1611 /* thirty-one-minutes.mkv */; };
@@ -418,6 +423,7 @@
 		080DEE5EEDB7ECE91480C3A9 /* PlayerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewModel.swift; sourceTree = "<group>"; };
 		09856DB76FBE7241E5023CD1 /* FrameQueueLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameQueueLifecycleTests.swift; sourceTree = "<group>"; };
 		0B56276E7D453758D7405B2D /* VJDeckCookieScope.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = VJDeckCookieScope.m; sourceTree = "<group>"; };
+		0DC8E139B9E305C20A9731C4 /* MicCaptureServiceLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicCaptureServiceLifecycleTests.swift; sourceTree = "<group>"; };
 		0EA703E0F9CF86C0DF54B8D1 /* VJDeckCEFHelper */ = {isa = PBXFileReference; includeInIndex = 0; path = VJDeckCEFHelper; sourceTree = BUILT_PRODUCTS_DIR; };
 		0ECAD4DC20DD3A455B2321FF /* core-red-silent.mp4 */ = {isa = PBXFileReference; path = "core-red-silent.mp4"; sourceTree = "<group>"; };
 		107504E31D220D2DCD9553B0 /* HotCueCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotCueCacheTests.swift; sourceTree = "<group>"; };
@@ -463,6 +469,7 @@
 		35AC215495D977A99C40D59A /* CueButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CueButton.swift; sourceTree = "<group>"; };
 		38E25402B3224D13E3BBC837 /* VJDeckCEFInMemoryFetch.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = VJDeckCEFInMemoryFetch.mm; sourceTree = "<group>"; };
 		39380881D644C1E43FFD869A /* PlaylistItemLocationCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistItemLocationCacheTests.swift; sourceTree = "<group>"; };
+		3A4C85EC1C5F891FE3763D7E /* AudioDeviceProperties.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDeviceProperties.swift; sourceTree = "<group>"; };
 		3AA89C21A8251CFB9922E7F9 /* StandardEditMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StandardEditMenu.swift; sourceTree = "<group>"; };
 		3BA17CB39A64ECC949D64F43 /* WebBrowserTabItemView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserTabItemView.swift; sourceTree = "<group>"; };
 		3C12FA3CBDBB73DC566771D9 /* PlaylistSearchResultsTableTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchResultsTableTests.swift; sourceTree = "<group>"; };
@@ -586,6 +593,7 @@
 		B7E5F0E3F2319084D8FAC7DD /* WebBrowserVideoTracker.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = WebBrowserVideoTracker.js; sourceTree = "<group>"; };
 		B8324489353849B7B683EB5D /* WaveformData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaveformData.swift; sourceTree = "<group>"; };
 		B941AEF90A09530D2AD4F054 /* libswresample.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libswresample.dylib; path = Frameworks/FFmpeg/lib/libswresample.dylib; sourceTree = "<group>"; };
+		B9480998A33753AD7008DAD7 /* MicCaptureBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicCaptureBackend.swift; sourceTree = "<group>"; };
 		B9AFD494125F22914AC58391 /* delayed-video-thirty-minutes.mp4 */ = {isa = PBXFileReference; path = "delayed-video-thirty-minutes.mp4"; sourceTree = "<group>"; };
 		BB31FF97600F36BD5578E29D /* WebBrowserManifestParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserManifestParser.swift; sourceTree = "<group>"; };
 		BD2EE008A297A5AA1F4102A2 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
@@ -706,6 +714,7 @@
 				8E5E887FBEB815ABE787D162 /* MediaDurationProbeTests.swift */,
 				79FD625B1F3C0726A36DE439 /* MediaLoadPreflightTests.swift */,
 				FCF49F2FC762324C736D1729 /* MediaPresentationTests.swift */,
+				0DC8E139B9E305C20A9731C4 /* MicCaptureServiceLifecycleTests.swift */,
 				7D47D5265D01BAA828C1BABE /* MIDIBehaviorTests.swift */,
 				4CC5A9DBE0CC175D1823BCBE /* MIDIMappingTests.swift */,
 				42D44958EBAADF66EAAC5E5A /* OSCMappingTests.swift */,
@@ -980,6 +989,7 @@
 			isa = PBXGroup;
 			children = (
 				D19959F998F4D223D288276C /* AppNotifications.swift */,
+				3A4C85EC1C5F891FE3763D7E /* AudioDeviceProperties.swift */,
 				F8921572895BCD08CBE70251 /* AudioUtils.swift */,
 				8ADFC5728925F5F9D46D3F9F /* AVAudioTapInstaller.h */,
 				E2DD630E54B38B85ED0D0094 /* AVAudioTapInstaller.m */,
@@ -1022,6 +1032,7 @@
 				2FDAD7B10B9EBD4CAD7D7384 /* MasterMixerRenderer.swift */,
 				ED54D7F060D498430F4EFC87 /* MediaDurationProbe.swift */,
 				13F26F6B583117D5573F14E3 /* MetalRenderer.swift */,
+				B9480998A33753AD7008DAD7 /* MicCaptureBackend.swift */,
 				132B83D1D159AC8C8BDDB30D /* MicCaptureService.swift */,
 				B30DD8476E28E0B92BFA38AF /* MIDIService.swift */,
 				E7B2F9D24C1C76910E41A3B4 /* OSCService.swift */,
@@ -1433,6 +1444,7 @@
 				740EF5E7D9CF959B03D5E634 /* AppNotifications.swift in Sources */,
 				2C249F394E3298F3188C156F /* AppSettings.swift in Sources */,
 				BCA39479C19A76B5CAB0601B /* AppUpdater.swift in Sources */,
+				5804D7B53B8CAAA0E8954557 /* AudioDeviceProperties.swift in Sources */,
 				C9A3640E9D9A47FA4641A5AE /* AudioQueryWindowAccumulator.swift in Sources */,
 				C13E0ECADB92AC2F71D7FB65 /* AudioSyncClockTracker.swift in Sources */,
 				E021653301113F256CFFCEE5 /* AudioSyncOrchestrator.swift in Sources */,
@@ -1462,6 +1474,7 @@
 				9FD924A41B97277B1F794492 /* MediaLoadPreflightView.swift in Sources */,
 				1763F6C3AE160CF6978BB39E /* MetalRenderer.swift in Sources */,
 				35D0830E6A93DD2CA5CF1A5A /* MetalShaders.metal in Sources */,
+				607A791DB53E8D2331956A56 /* MicCaptureBackend.swift in Sources */,
 				65B3ED8F0F68A70111130D35 /* MicCaptureService.swift in Sources */,
 				F24266DBFCBB0080A130DD07 /* MicSelectButton.swift in Sources */,
 				79E637A86ECC2D88FC328E70 /* OSCMessage.swift in Sources */,
@@ -1594,6 +1607,7 @@
 				7623DDCD43649BF3FB20B2E6 /* AppSettingsTests.swift in Sources */,
 				7415B83931357EC26066700E /* AppUpdater.swift in Sources */,
 				97A0612C0D17E8CA1D93ED5E /* AppUpdaterTests.swift in Sources */,
+				C72EC50DA4A99BE0F228DB20 /* AudioDeviceProperties.swift in Sources */,
 				FDDD4E6973DCC656ED5EE559 /* AudioExtractionLifecycleTests.swift in Sources */,
 				DAF9B9D7CF0159A210723B84 /* AudioQueryWindowAccumulator.swift in Sources */,
 				451ACB4C825C196D45072975 /* AudioSyncClockTracker.swift in Sources */,
@@ -1630,7 +1644,9 @@
 				66D17247A43C9E178ACBB262 /* MediaPresentationTests.swift in Sources */,
 				0FABA205447574DEFB0B44B6 /* MetalRenderer.swift in Sources */,
 				BC6378602FD3F62D3DC56B6F /* MetalShaders.metal in Sources */,
+				EA8553B3A7AFDAB45941B68F /* MicCaptureBackend.swift in Sources */,
 				119E368BF98F91B77D69425E /* MicCaptureService.swift in Sources */,
+				9FCA596A8A68BB6E262EFC1B /* MicCaptureServiceLifecycleTests.swift in Sources */,
 				338D500080789A0AC0994629 /* OSCMappingTests.swift in Sources */,
 				8F15D91C99A76FF7E5E7F1AF /* OSCMessage.swift in Sources */,
 				ABA8961DB921FA9C329F3440 /* OSCService.swift in Sources */,

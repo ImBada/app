@@ -3,6 +3,7 @@ import CoreAudio
 import CoreMedia
 import QuartzCore
 import SwiftUI
+import os
 
 enum SyncState: Equatable {
     case idle
@@ -22,6 +23,8 @@ enum SyncState: Equatable {
 
 @MainActor
 final class SyncViewModel: ObservableObject {
+    private static let logger = Logger(subsystem: "VJDeck", category: "AudioSync")
+
     @Published var state: SyncState = .idle
     @Published var syncedPositionSeconds: Double?
 
@@ -127,6 +130,7 @@ final class SyncViewModel: ObservableObject {
         orchestrator.stopListening()
         runGeneration &+= 1
         let generation = runGeneration
+        Self.logger.notice("Auto Sync start requested (run \(generation, privacy: .public))")
         clockTracker.reset()
         seekFailureTracker.reset()
         lastCommandedRate = nil
@@ -239,6 +243,7 @@ final class SyncViewModel: ObservableObject {
                     return
                 }
                 orchestrator.stopListening()
+                Self.logFailure(error, run: generation)
                 viewModel.state = .failed(error.localizedDescription)
                 try? await Task.sleep(for: .seconds(2))
             }
@@ -288,7 +293,7 @@ final class SyncViewModel: ObservableObject {
                     }
                     syncedPositionSeconds = target
                     state = .outsideRange(target)
-                    print("[Sync] \(String(format: "%.3f", target))s is outside the playback range")
+                    Self.logger.info("\(target, format: .fixed(precision: 3), privacy: .public)s is outside the playback range")
                     return true
                 }
             }
@@ -303,10 +308,7 @@ final class SyncViewModel: ObservableObject {
                             "Video seek failed repeatedly"
                         )
                     }
-                    print(
-                        "[Sync] hard seek failed at \(String(format: "%.3f", target))s; "
-                            + "waiting to retry"
-                    )
+                    Self.logger.error("Hard seek failed at \(target, format: .fixed(precision: 3), privacy: .public)s; waiting to retry")
                     return false
                 }
                 seekFailureTracker.reset()
@@ -315,10 +317,8 @@ final class SyncViewModel: ObservableObject {
                 onRateAdjust(Float(rate))
                 syncedPositionSeconds = target
                 state = .synced(target)
-                print(
-                    "[Sync] hard seek to \(String(format: "%.3f", target))s " +
-                    "(drift \(String(format: "%+.0f", drift * 1000))ms, " +
-                    "rate \(String(format: "%.4f", rate)))"
+                Self.logger.notice(
+                    "Hard seek to \(target, format: .fixed(precision: 3), privacy: .public)s (drift \(String(format: "%+.0f", drift * 1000), privacy: .public)ms, rate \(rate, format: .fixed(precision: 4), privacy: .public))"
                 )
                 return true
             }
@@ -334,10 +334,8 @@ final class SyncViewModel: ObservableObject {
             syncedPositionSeconds = target
             state = .synced(target)
 
-            print(
-                "[Sync] drift \(String(format: "%+.0f", drift * 1000))ms, " +
-                "clock \(String(format: "%.4f", estimate.referenceRate))× → " +
-                "rate \(String(format: "%.4f", commandedRate))×"
+            Self.logger.debug(
+                "Drift \(String(format: "%+.0f", drift * 1000), privacy: .public)ms, clock \(estimate.referenceRate, format: .fixed(precision: 4), privacy: .public)× → rate \(commandedRate, format: .fixed(precision: 4), privacy: .public)×"
             )
             return true
         }
@@ -372,6 +370,9 @@ final class SyncViewModel: ObservableObject {
     }
 
     func stopSync() {
+        if syncTask != nil || isActive {
+            Self.logger.notice("Auto Sync stop requested (run \(self.runGeneration, privacy: .public))")
+        }
         runGeneration &+= 1
         syncTask?.cancel()
         syncTask = nil
@@ -403,6 +404,19 @@ final class SyncViewModel: ObservableObject {
         prepareAudioTask?.cancel()
         syncTask?.cancel()
         orchestrator.stopListening()
+    }
+
+    /// Messages VJDeck composes itself carry no file names or paths and are
+    /// logged in full; any other error keeps its description private.
+    private static func logFailure(_ error: Error, run generation: UInt64) {
+        if error is AudioSyncRuntimeError ||
+            error is MicCaptureService.CaptureError ||
+            error is AudioSyncOrchestrator.SyncError {
+            logger.error("Auto Sync failed (run \(generation, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+        } else {
+            let nsError = error as NSError
+            logger.error("Auto Sync failed (run \(generation, privacy: .public)): \(nsError.domain, privacy: .public) \(nsError.code, privacy: .public): \(nsError.localizedDescription, privacy: .private)")
+        }
     }
 
     private enum AudioSyncRuntimeError: LocalizedError {

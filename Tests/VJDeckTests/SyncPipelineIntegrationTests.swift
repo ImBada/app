@@ -24,6 +24,9 @@ final class SyncPipelineIntegrationTests: XCTestCase {
             started?.fulfill()
         }
         func stopCapture() { stops += 1 }
+        func captureActivity() -> MicCaptureService.CaptureActivity {
+            MicCaptureService.CaptureActivity(isRestarting: false, captureStartedHostTime: nil)
+        }
 
         func feed(_ samples: [Float], startingAt hostTime: TimeInterval, old: Bool = false) {
             let format = AVAudioFormat(

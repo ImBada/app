@@ -13,6 +13,7 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
         var stops = 0
         var isCapturing = false
         var failNextStart = false
+        var activity = MicCaptureService.CaptureActivity(isRestarting: false, captureStartedHostTime: nil)
 
         func selectDevice(_ deviceID: AudioDeviceID?) { selectedDevice = deviceID }
         func setAudioBufferHandler(_ handler: MicCaptureService.AudioBufferHandler?) {
@@ -35,6 +36,7 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
             stops += 1
             isCapturing = false
         }
+        func captureActivity() -> MicCaptureService.CaptureActivity { activity }
 
         enum StartError: Error { case failed }
     }
@@ -182,6 +184,55 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
         XCTAssertNil(capture.bufferHandler)
         XCTAssertNil(capture.failureHandler)
         XCTAssertNil(orchestrator.activitySnapshot())
+    }
+
+    func testActivitySnapshotFollowsCaptureRestarts() async throws {
+        let capture = FakeCapture()
+        let orchestrator = AudioSyncOrchestrator(micCapture: capture)
+        let url = referenceURL()
+        AudioUtils.putCachedPCM(referenceSamples(), for: url)
+        defer {
+            orchestrator.stopListening()
+            AudioUtils.clearPCMCache(for: url)
+        }
+        await orchestrator.prepareVideoAudio(url: url)
+        _ = try await orchestrator.startListening()
+
+        func liveness(at hostTime: TimeInterval) throws -> AudioSyncLiveness {
+            try XCTUnwrap(orchestrator.activitySnapshot()).liveness(
+                at: hostTime,
+                audioTimeout: 2.5,
+                matcherTimeout: 6,
+                matcherFailureTimeout: 12,
+                queryTimeout: 4
+            )
+        }
+
+        let baseline = try XCTUnwrap(orchestrator.activitySnapshot())
+        XCTAssertFalse(baseline.captureRestartInProgress)
+        XCTAssertEqual(try liveness(at: baseline.lastAudioHostTime + 3), .audioStalled)
+
+        // While capture restarts, neither audio nor the matcher can stall the run.
+        capture.activity = .init(isRestarting: true, captureStartedHostTime: nil)
+        XCTAssertTrue(try XCTUnwrap(orchestrator.activitySnapshot()).captureRestartInProgress)
+        XCTAssertEqual(try liveness(at: baseline.lastAudioHostTime + 100), .healthy)
+
+        // The restarted capture is a fresh baseline for both.
+        let restartedAt = baseline.lastAudioHostTime + 50
+        capture.activity = .init(isRestarting: false, captureStartedHostTime: restartedAt)
+        let restarted = try XCTUnwrap(orchestrator.activitySnapshot())
+        XCTAssertFalse(restarted.captureRestartInProgress)
+        XCTAssertEqual(restarted.lastAudioHostTime, restartedAt)
+        XCTAssertEqual(restarted.lastMatcherHostTime, restartedAt)
+        XCTAssertEqual(try liveness(at: restartedAt + 2), .healthy)
+        XCTAssertEqual(try liveness(at: restartedAt + 3), .audioStalled)
+
+        // An older capture start never moves the baseline back.
+        capture.activity = .init(isRestarting: false, captureStartedHostTime: baseline.lastAudioHostTime - 10)
+        XCTAssertEqual(
+            try XCTUnwrap(orchestrator.activitySnapshot()).lastAudioHostTime,
+            baseline.lastAudioHostTime
+        )
     }
 
     func testCaptureStartFailureCleansUpAndAllowsRestart() async throws {

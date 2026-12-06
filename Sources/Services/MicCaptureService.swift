@@ -1,5 +1,7 @@
 import AVFoundation
 import CoreAudio
+import QuartzCore
+import os
 
 struct AudioInputDevice: Identifiable, Hashable {
     let id: AudioDeviceID
@@ -86,7 +88,9 @@ private final class MicrophoneSampleRateConverter {
     }
 }
 
-private final class MicrophoneCaptureProcessor {
+/// One per capture, used only from that capture's tap callback, which
+/// AVAudioEngine invokes serially.
+private final class MicrophoneCaptureProcessor: @unchecked Sendable {
     private static let sampleRateTolerance: Double = 0.5
 
     private let targetSampleRate: Double
@@ -121,7 +125,7 @@ private final class MicrophoneCaptureProcessor {
             loggedSampleRate.map({ abs($0 - format.sampleRate) >= Self.sampleRateTolerance }) ?? true {
             loggedChannelCount = format.channelCount
             loggedSampleRate = format.sampleRate
-            print("[Mic] Capture buffer format: \(format.channelCount)ch @ \(format.sampleRate)Hz")
+            MicCaptureLog.logger.notice("Capture buffer format: \(format.channelCount, privacy: .public)ch @ \(format.sampleRate, privacy: .public)Hz")
         }
 
         if abs(format.sampleRate - targetSampleRate) >= 0.5 {
@@ -193,58 +197,200 @@ private final class MicrophoneCaptureProcessor {
     }
 }
 
-private struct MicrophoneInputFormatSnapshot: Equatable {
-    private static let sampleRateTolerance: Double = 0.5
-
-    let sampleRate: Double
-    let channelCount: AVAudioChannelCount
-
-    init(_ format: AVAudioFormat) {
-        sampleRate = format.sampleRate
-        channelCount = format.channelCount
-    }
-
-    var description: String {
-        "\(channelCount)ch @ \(sampleRate)Hz"
-    }
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.channelCount == rhs.channelCount &&
-            abs(lhs.sampleRate - rhs.sampleRate) < sampleRateTolerance
-    }
-}
-
-/// Core Audio and configuration callbacks arrive on different executors. Each
-/// mutable state family is protected by handlerLock, captureLock, or
-/// engineLifecycleLock.
+/// Owns the microphone capture lifecycle. Every Core Audio call goes through
+/// `backend` on `lifecycleQueue`; `captureLock` guards only state and is never
+/// held across Core Audio or a wait, so callers on the main thread (stop,
+/// device selection) return immediately even while Core Audio is stalled.
 final class MicCaptureService: @unchecked Sendable {
     typealias AudioBufferHandler = (AVAudioPCMBuffer, AVAudioTime?) -> Void
     typealias CaptureFailureHandler = (String) -> Void
 
+    /// What the Auto Sync watchdog needs to know about capture.
+    struct CaptureActivity: Equatable, Sendable {
+        /// Audio is expected to pause: a configuration change is waiting for
+        /// its restart decision (for at most the start timeout, as AVAudioEngine
+        /// stops itself before posting the change), or a device or
+        /// configuration change stopped capture and the restart has not yet
+        /// started capturing, failed, or been stopped.
+        var isRestarting: Bool
+        /// When the current capture started, in CACurrentMediaTime seconds;
+        /// nil while not capturing.
+        var captureStartedHostTime: TimeInterval?
+    }
+
     private static let targetSampleRate: Double = 44100
     private static let tapBufferFrameCapacity: AVAudioFrameCount = 2048
-    private static let tapInstallAttemptCount = 3
-    private static let tapInstallRetryDelay: Duration = .milliseconds(80)
+    private static let configurationCheckDelay: Duration = .milliseconds(150)
+    /// Configuration-change restarts allowed per window before capture gives
+    /// up, so a device that reconfigures on every start cannot loop forever.
+    static let configurationRestartLimit = 3
+    static let configurationRestartWindow: TimeInterval = 10
+
+    /// One pending start. Resolved exactly once by whichever path moves the
+    /// state out of `.starting(self)`: open success or failure, stop,
+    /// timeout, or task cancellation.
+    private final class StartAttempt: @unchecked Sendable {
+        let generation: UInt64
+        let requestedAt: UInt64
+        /// Guarded by captureLock.
+        var configurationChangedWhileStarting = false
+        /// Guarded by captureLock. False until the open leaves the lifecycle
+        /// queue's backlog and reaches the backend.
+        var openBegan = false
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var result: Result<Void, Error>?
+
+        init(generation: UInt64, requestedAt: UInt64) {
+            self.generation = generation
+            self.requestedAt = requestedAt
+        }
+
+        func resolve(_ result: Result<Void, Error>) {
+            lock.lock()
+            guard self.result == nil else {
+                lock.unlock()
+                return
+            }
+            self.result = result
+            let continuation = self.continuation
+            self.continuation = nil
+            lock.unlock()
+            continuation?.resume(with: result)
+        }
+
+        /// Call at most once.
+        func wait() async throws {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                if let result {
+                    lock.unlock()
+                    continuation.resume(with: result)
+                    return
+                }
+                self.continuation = continuation
+                lock.unlock()
+            }
+        }
+    }
+
+    private final class ActiveCapture {
+        let generation: UInt64
+        let handle: MicCaptureHandle
+        let requestedAt: UInt64
+        /// CACurrentMediaTime when the start completed.
+        let startedHostTime: TimeInterval
+        /// Guarded by captureLock.
+        var didDeliverFirstBuffer = false
+
+        init(generation: UInt64, handle: MicCaptureHandle, requestedAt: UInt64, startedHostTime: TimeInterval) {
+            self.generation = generation
+            self.handle = handle
+            self.requestedAt = requestedAt
+            self.startedHostTime = startedHostTime
+        }
+    }
+
+    /// An internal restart. It belongs to the capture session that was
+    /// current when it stopped the old capture.
+    private struct RestartToken {
+        let session: UInt64
+        let id: UInt64
+    }
+
+    private enum StartBeginning {
+        case begun(StartAttempt)
+        case cancelled
+        case alreadyActive
+        case sessionEnded
+    }
 
     private enum CaptureState {
         case idle
-        case starting(UInt64)
-        case capturing(UInt64)
+        case starting(StartAttempt)
+        case capturing(ActiveCapture)
     }
 
-    private var audioEngine: AVAudioEngine?
+    /// What an invalidation left to do outside captureLock.
+    private struct Teardown {
+        var tasksToCancel: [Task<Void, Never>] = []
+        var abandonedAttempt: StartAttempt?
+        var closedGeneration: UInt64?
+    }
+
+    private enum ConfigurationRestartDecision {
+        case notCurrent
+        case restart(RestartToken, count: Int)
+        /// Stays "restarting" until the failure is reported.
+        case budgetExceeded(RestartToken)
+    }
+
+    /// A configuration change on the capturing generation that has no
+    /// restart decision yet.
+    private struct PendingConfigurationCheck {
+        let generation: UInt64
+        /// CACurrentMediaTime of the first change.
+        let since: TimeInterval
+    }
+
+    private let backend: MicCaptureBackend
+    private let permissionCheck: @Sendable () async -> Bool
+    private let startTimeout: TimeInterval
+    private let lifecycleQueue = DispatchQueue(label: "VJDeck.MicCapture.lifecycle", qos: .userInitiated)
+    /// Device diagnostics read Core Audio and can stall like any other call,
+    /// so they run here, fire-and-forget. Nothing ever waits on this queue.
+    private let diagnosticsQueue = DispatchQueue(label: "VJDeck.MicCapture.diagnostics", qos: .utility)
+    private var logger: Logger { MicCaptureLog.logger }
+
+    private let handlerLock = NSLock()
     private var audioBufferHandler: AudioBufferHandler?
     private var captureFailureHandler: CaptureFailureHandler?
-    private let handlerLock = NSLock()
+
     private let captureLock = NSLock()
-    private let engineLifecycleLock = NSLock()
     private var captureState: CaptureState = .idle
     private var captureGeneration: UInt64 = 0
+    /// Incremented by every stopCapture(). A restart from an earlier session
+    /// neither starts capture nor reports a failure.
+    private var captureSession: UInt64 = 0
+    /// The restart in progress, if any; see `CaptureActivity.isRestarting`.
+    private var pendingRestartID: UInt64?
+    private var restartSerial: UInt64 = 0
     private var selectedDeviceIDStorage: AudioDeviceID?
-    private var inputConfigurationChangeObserver: NSObjectProtocol?
-    private var configurationChangeRestartTask: Task<Void, Never>?
     private var deviceSelectionRestartTask: Task<Void, Never>?
-    private var activeTapFormat: MicrophoneInputFormatSnapshot?
+    /// Debounce and restart tasks for configuration changes, by sequence.
+    /// Only real stops cancel them; a newer change supersedes an older one
+    /// through `configurationChangeSequence` instead.
+    private var configurationTasks: [UInt64: Task<Void, Never>] = [:]
+    private var configurationChangeSequence: UInt64 = 0
+    /// Generation whose restart check is queued or running, if any.
+    private var configurationCheckInFlight: UInt64?
+    private var configurationRecheckRequested = false
+    private var pendingConfigurationCheck: PendingConfigurationCheck?
+    /// The change sequence the running check covers. A decision to keep
+    /// capture ends the pending check only if no newer change is waiting.
+    private var configurationCheckedSequence: UInt64 = 0
+    /// Uptime of recent configuration-change restarts in this capture session.
+    private var configurationRestartTimes: [UInt64] = []
+
+    /// `startTimeout` bounds the time from the open request (after the
+    /// permission check) until the backend open completes, including any
+    /// wait behind earlier work on the lifecycle queue.
+    init(
+        backend: MicCaptureBackend = AVAudioEngineMicBackend(),
+        permissionCheck: @escaping @Sendable () async -> Bool = { await MicCaptureService.checkPermission() },
+        startTimeout: TimeInterval = 10
+    ) {
+        self.backend = backend
+        self.permissionCheck = permissionCheck
+        self.startTimeout = startTimeout
+    }
+
+    deinit {
+        if case .capturing(let active) = captureState {
+            let handle = active.handle
+            lifecycleQueue.async { handle.close() }
+        }
+    }
 
     enum CaptureError: Error, LocalizedError {
         case microphoneNotAvailable
@@ -253,6 +399,10 @@ final class MicCaptureService: @unchecked Sendable {
         case deviceNotFound
         case invalidInputFormat(String)
         case tapInstallFailed(String)
+        case startTimedOut(seconds: TimeInterval)
+        /// Timed out before the open could begin: earlier Core Audio work on
+        /// the lifecycle queue has not returned.
+        case deviceBusy
 
         var errorDescription: String? {
             switch self {
@@ -262,6 +412,13 @@ final class MicCaptureService: @unchecked Sendable {
             case .deviceNotFound: return "Audio device not found"
             case .invalidInputFormat(let message): return "Audio input format is not ready: \(message)"
             case .tapInstallFailed(let message): return "Audio input tap failed: \(message)"
+            case .startTimedOut(let seconds):
+                let unit = seconds == 1 ? "second" : "seconds"
+                return "Microphone did not start within \(String(format: "%g", seconds)) \(unit). " +
+                    "The audio device may not be responding."
+            case .deviceBusy:
+                return "Microphone is still busy finishing an earlier start or stop. " +
+                    "If this keeps happening, restart VJDeck."
             }
         }
     }
@@ -331,58 +488,85 @@ final class MicCaptureService: @unchecked Sendable {
         return inputDevices
     }
 
-    private func beginStart() -> UInt64? {
+    // MARK: - State (captureLock)
+
+    /// A restart starts only while its session is current, so one that
+    /// stopped the old capture just before a stopCapture() cannot start again
+    /// before its task is cancelled.
+    private func beginStart(restart: RestartToken?) -> StartBeginning {
         captureLock.lock()
         defer { captureLock.unlock() }
 
-        guard !Task.isCancelled, case .idle = captureState else { return nil }
+        guard !Task.isCancelled else { return .cancelled }
+        if let restart, restart.session != captureSession { return .sessionEnded }
+        guard case .idle = captureState else { return .alreadyActive }
 
         captureGeneration &+= 1
-        let generation = captureGeneration
-        captureState = .starting(generation)
-        return generation
+        let attempt = StartAttempt(generation: captureGeneration, requestedAt: MicCaptureLog.now())
+        captureState = .starting(attempt)
+        return .begun(attempt)
     }
 
-    private func isStartCurrent(_ generation: UInt64) -> Bool {
+    private func isStartCurrent(_ attempt: StartAttempt) -> Bool {
         captureLock.lock()
         defer { captureLock.unlock() }
 
-        guard case .starting(let currentGeneration) = captureState else { return false }
-        return currentGeneration == generation
+        guard case .starting(let current) = captureState else { return false }
+        return current === attempt
     }
 
-    private func finishStartIfCurrent(_ generation: UInt64) {
+    /// Moves `.starting(attempt)` to idle; false if the attempt is no longer current.
+    private func abandonStart(_ attempt: StartAttempt) -> Bool {
         captureLock.lock()
         defer { captureLock.unlock() }
 
-        guard case .starting(let currentGeneration) = captureState,
-              currentGeneration == generation else {
-            return
-        }
-
-        captureState = .idle
-    }
-
-    private func completeStart(_ generation: UInt64, engine: AVAudioEngine) -> Bool {
-        captureLock.lock()
-        defer { captureLock.unlock() }
-
-        guard case .starting(let currentGeneration) = captureState,
-              currentGeneration == generation else {
+        guard case .starting(let current) = captureState, current === attempt else {
             return false
         }
-
-        audioEngine = engine
-        captureState = .capturing(generation)
+        captureState = .idle
         return true
     }
 
-    private func isCapturingCurrent(_ generation: UInt64) -> Bool {
+    /// Atomically checks the attempt is still current and records the open
+    /// capture, so a concurrent stop either sees it (and closes the handle) or
+    /// has already invalidated the attempt (and the opener closes it). A
+    /// configuration change that arrived while starting gets its check now.
+    private func completeStart(
+        _ attempt: StartAttempt,
+        handle: MicCaptureHandle
+    ) -> (completed: Bool, configurationChanged: Bool) {
         captureLock.lock()
         defer { captureLock.unlock() }
 
-        guard case .capturing(let currentGeneration) = captureState else { return false }
-        return currentGeneration == generation
+        guard case .starting(let current) = captureState, current === attempt else {
+            return (false, false)
+        }
+        captureState = .capturing(ActiveCapture(
+            generation: attempt.generation,
+            handle: handle,
+            requestedAt: attempt.requestedAt,
+            startedHostTime: CACurrentMediaTime()
+        ))
+        // Capturing again ends any restart in progress.
+        pendingRestartID = nil
+        if attempt.configurationChangedWhileStarting {
+            scheduleConfigurationCheckLocked(generation: attempt.generation)
+        }
+        return (true, attempt.configurationChangedWhileStarting)
+    }
+
+    /// captureLock must be held.
+    private func capturingLocked(_ generation: UInt64) -> ActiveCapture? {
+        guard case .capturing(let active) = captureState, active.generation == generation else {
+            return nil
+        }
+        return active
+    }
+
+    private func capturingHandle(_ generation: UInt64) -> MicCaptureHandle? {
+        captureLock.lock()
+        defer { captureLock.unlock() }
+        return capturingLocked(generation)?.handle
     }
 
     private func currentSelectedDeviceID() -> AudioDeviceID? {
@@ -391,418 +575,318 @@ final class MicCaptureService: @unchecked Sendable {
         return selectedDeviceIDStorage
     }
 
-    private func updateActiveTapFormat(_ format: AVAudioFormat) {
+    /// Any thread.
+    func captureActivity() -> CaptureActivity {
         captureLock.lock()
-        activeTapFormat = MicrophoneInputFormatSnapshot(format)
+        defer { captureLock.unlock() }
+
+        var startedHostTime: TimeInterval?
+        var checkPending = false
+        if case .capturing(let active) = captureState {
+            startedHostTime = active.startedHostTime
+            // A check stuck in Core Audio, or changes that keep postponing
+            // it, count as restarting only up to the start timeout.
+            if let pending = pendingConfigurationCheck, pending.generation == active.generation {
+                checkPending = CACurrentMediaTime() - pending.since < startTimeout
+            }
+        }
+        return CaptureActivity(
+            isRestarting: pendingRestartID != nil || checkPending,
+            captureStartedHostTime: startedHostTime
+        )
+    }
+
+    /// captureLock must be held, in the same step that stops the old capture.
+    private func beginRestartLocked() -> RestartToken {
+        restartSerial &+= 1
+        pendingRestartID = restartSerial
+        return RestartToken(session: captureSession, id: restartSerial)
+    }
+
+    /// Called when a restart task ends, after any failure was reported, so
+    /// the watchdog never sees a gap between the restart and its failure.
+    private func endRestart(_ restart: RestartToken) {
+        captureLock.lock()
+        if pendingRestartID == restart.id {
+            pendingRestartID = nil
+        }
         captureLock.unlock()
     }
 
-    private func updateSelectedDeviceAndCheckRestart(_ deviceID: AudioDeviceID?) -> Bool {
-        captureLock.lock()
-        defer { captureLock.unlock() }
-
-        selectedDeviceIDStorage = deviceID
-
-        switch captureState {
-        case .idle: return false
-        case .starting, .capturing: return true
+    /// Moves the state to idle. An open capture is queued for closing here,
+    /// under the lock, so it closes before any later open. captureLock must
+    /// be held; pass the result to `finish(_:reason:)` after unlocking.
+    private func invalidateLocked(cancellingRestartTasks: Bool) -> Teardown {
+        var teardown = Teardown()
+        if cancellingRestartTasks {
+            teardown.tasksToCancel = Array(configurationTasks.values)
+            configurationTasks.removeAll()
+            if let task = deviceSelectionRestartTask {
+                teardown.tasksToCancel.append(task)
+            }
+            deviceSelectionRestartTask = nil
         }
-    }
 
-    private func invalidateCaptureAndTakeEngine() -> (engine: AVAudioEngine?, wasActive: Bool) {
-        captureLock.lock()
-        defer { captureLock.unlock() }
-
+        pendingConfigurationCheck = nil
         switch captureState {
         case .idle:
-            return (nil, false)
-        case .starting, .capturing:
-            captureState = .idle
-            let engine = audioEngine
-            audioEngine = nil
-            activeTapFormat = nil
-            return (engine, true)
-        }
-    }
-
-    private static func cleanupEngine(_ engine: AVAudioEngine, didInstallTap: Bool) {
-        if didInstallTap {
-            engine.inputNode.removeTap(onBus: 0)
-        }
-        engine.stop()
-    }
-
-    private func cleanupPendingEngine(_ engine: AVAudioEngine, didInstallTap: Bool, generation: UInt64) {
-        Self.cleanupEngine(engine, didInstallTap: didInstallTap)
-        finishStartIfCurrent(generation)
-    }
-
-    private func withEngineLifecycleLock<T>(_ work: () throws -> T) rethrows -> T {
-        engineLifecycleLock.lock()
-        defer { engineLifecycleLock.unlock() }
-        return try work()
-    }
-
-    private func installInputConfigurationChangeObserver(for engine: AVAudioEngine, generation: UInt64) {
-        removeInputConfigurationChangeObserver()
-        inputConfigurationChangeObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange,
-            object: engine,
-            queue: .main
-        ) { [weak self] _ in
-            self?.scheduleRestartAfterInputConfigurationChange(generation: generation)
-        }
-    }
-
-    private func removeInputConfigurationChangeObserver() {
-        if let inputConfigurationChangeObserver {
-            NotificationCenter.default.removeObserver(inputConfigurationChangeObserver)
-            self.inputConfigurationChangeObserver = nil
-        }
-    }
-
-    private func scheduleRestartAfterInputConfigurationChange(generation: UInt64) {
-        guard isCapturingCurrent(generation) else { return }
-
-        withEngineLifecycleLock {
-            guard isCapturingCurrent(generation) else { return }
-
-            configurationChangeRestartTask?.cancel()
-            configurationChangeRestartTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: .milliseconds(150))
-                } catch {
-                    return
-                }
-
-                guard let self, self.isCapturingCurrent(generation) else { return }
-                if self.inputFormatStillMatchesActiveTap() {
-                    return
-                }
-
-                print("[Mic] Input configuration changed; restarting capture")
-                self.stopCapture(cancelPendingConfigurationRestart: false)
-
-                do {
-                    try await self.startContinuousCapture()
-                } catch is CancellationError {
-                    return
-                } catch {
-                    let message = "Restart after input configuration change failed: \(error.localizedDescription)"
-                    print("[Mic] \(message)")
-                    self.reportCaptureFailure(message)
-                }
+            break
+        case .starting(let attempt):
+            teardown.abandonedAttempt = attempt
+        case .capturing(let active):
+            teardown.closedGeneration = active.generation
+            let handle = active.handle
+            let generation = active.generation
+            lifecycleQueue.async { [self] in
+                close(handle, generation: generation)
             }
         }
+        captureState = .idle
+        return teardown
     }
 
-    private func inputFormatStillMatchesActiveTap() -> Bool {
-        captureLock.lock()
-        let selectedDeviceID = selectedDeviceIDStorage
-        let activeTapFormat = activeTapFormat
-        captureLock.unlock()
-
-        guard let activeTapFormat,
-              let currentFormat = Self.hardwareInputFormat(for: selectedDeviceID) else {
-            return false
+    /// Call without captureLock: task cancellation handlers take it.
+    private func finish(_ teardown: Teardown, reason: String) {
+        teardown.tasksToCancel.forEach { $0.cancel() }
+        if let attempt = teardown.abandonedAttempt {
+            logger.notice("[gen \(attempt.generation, privacy: .public)] \(reason, privacy: .public) while starting")
+            // A start that was stopped returns without an error.
+            attempt.resolve(.success(()))
         }
-
-        let currentSnapshot = MicrophoneInputFormatSnapshot(currentFormat)
-        if currentSnapshot == activeTapFormat {
-            print("[Mic] Input configuration changed but tap format is unchanged: \(currentSnapshot.description)")
-            return true
+        if let generation = teardown.closedGeneration {
+            logger.notice("[gen \(generation, privacy: .public)] \(reason, privacy: .public)")
         }
-
-        print("[Mic] Input format changed: \(activeTapFormat.description) -> \(currentSnapshot.description)")
-        return false
     }
 
-    private static func isUsableInputFormat(_ format: AVAudioFormat) -> Bool {
-        format.sampleRate.isFinite && format.sampleRate > 0 && format.channelCount > 0
-    }
-
-    private static func waitBeforeRetryingTapInstall(after attempt: Int) async throws -> Bool {
-        guard attempt < tapInstallAttemptCount - 1 else { return false }
-        try await Task.sleep(for: tapInstallRetryDelay)
-        return true
-    }
-
-    private static func defaultInputDeviceID() -> AudioDeviceID? {
-        var deviceID = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-
-        let status = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            &size,
-            &deviceID
-        )
-        return status == noErr && deviceID != 0 ? deviceID : nil
-    }
-
-    private static func inputChannelCount(for deviceID: AudioDeviceID) -> AVAudioChannelCount? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamConfiguration,
-            mScope: kAudioDevicePropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-
-        var bufferListSize: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &bufferListSize) == noErr,
-              bufferListSize > 0 else {
-            return nil
-        }
-
-        let rawBufferList = UnsafeMutableRawPointer.allocate(
-            byteCount: Int(bufferListSize),
-            alignment: MemoryLayout<AudioBufferList>.alignment
-        )
-        defer { rawBufferList.deallocate() }
-
-        let bufferList = rawBufferList.bindMemory(to: AudioBufferList.self, capacity: 1)
-        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &bufferListSize, bufferList) == noErr else {
-            return nil
-        }
-
-        let channelCount = UnsafeMutableAudioBufferListPointer(bufferList).reduce(UInt32(0)) {
-            $0 + $1.mNumberChannels
-        }
-        return channelCount > 0 ? AVAudioChannelCount(channelCount) : nil
-    }
-
-    private static func nominalSampleRate(for deviceID: AudioDeviceID) -> Double? {
-        var sampleRate = Float64(0)
-        var size = UInt32(MemoryLayout<Float64>.size)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyNominalSampleRate,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-
-        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &sampleRate)
-        return status == noErr && sampleRate.isFinite && sampleRate > 0 ? Double(sampleRate) : nil
-    }
-
-    private static func hardwareInputFormat(for selectedDeviceID: AudioDeviceID?) -> AVAudioFormat? {
-        guard let deviceID = selectedDeviceID ?? defaultInputDeviceID(),
-              let sampleRate = nominalSampleRate(for: deviceID),
-              let channelCount = inputChannelCount(for: deviceID) else {
-            return nil
-        }
-
-        return AVAudioFormat(
-            standardFormatWithSampleRate: sampleRate,
-            channels: channelCount
-        )
-    }
-
-    private func installCaptureTap(
-        on inputNode: AVAudioInputNode,
-        selectedDeviceID: AudioDeviceID?,
-        generation: UInt64
-    ) async throws -> Bool {
-        var lastTapInstallError: String?
-
-        for attempt in 0..<Self.tapInstallAttemptCount {
-            guard !Task.isCancelled else {
-                throw CancellationError()
-            }
-
-            let didInstall = try withEngineLifecycleLock {
-                guard !Task.isCancelled else {
-                    throw CancellationError()
-                }
-                guard isStartCurrent(generation) else {
-                    return false
-                }
-
-                let reportedFormat = inputNode.outputFormat(forBus: 0)
-                let tapFormat = Self.hardwareInputFormat(for: selectedDeviceID) ?? reportedFormat
-                guard Self.isUsableInputFormat(tapFormat) else {
-                    let message = "invalid format \(tapFormat)"
-                    lastTapInstallError = message
-                    return false
-                }
-
-                let captureProcessor = MicrophoneCaptureProcessor(
-                    targetSampleRate: Self.targetSampleRate,
-                    expectedInputFrameCapacity: Self.tapBufferFrameCapacity
-                )
-                print("[Mic] Starting capture. Device: \(selectedDeviceID.map { "\($0)" } ?? "default"), Reported: \(reportedFormat.channelCount)ch @ \(reportedFormat.sampleRate)Hz, Tap: \(tapFormat.channelCount)ch @ \(tapFormat.sampleRate)Hz")
-
-                var tapError: NSError?
-                let installed = VJDeckInstallAudioTap(inputNode, 0, Self.tapBufferFrameCapacity, tapFormat, { [weak self] buffer, audioTime in
-                    captureProcessor.process(buffer, at: audioTime) { convertedBuffer, convertedTime in
-                        self?.deliverAudioBuffer(convertedBuffer, at: convertedTime)
-                    }
-                }, &tapError)
-
-                if installed {
-                    updateActiveTapFormat(tapFormat)
-                    return true
-                }
-
-                let message = tapError?.localizedDescription ?? "unknown installTap failure"
-                lastTapInstallError = message
-                print("[Mic] Tap install failed: \(message)")
-                return false
-            }
-
-            if didInstall {
-                return true
-            }
-
-            guard isStartCurrent(generation) else {
-                return false
-            }
-            if try await Self.waitBeforeRetryingTapInstall(after: attempt) {
-                continue
-            }
-        }
-
-        if let lastTapInstallError, lastTapInstallError.hasPrefix("invalid format ") {
-            throw CaptureError.invalidInputFormat(lastTapInstallError)
-        }
-        throw CaptureError.tapInstallFailed(lastTapInstallError ?? "unknown installTap failure")
-    }
+    // MARK: - Lifecycle
 
     /// Set the audio input device for the engine
     func selectDevice(_ deviceID: AudioDeviceID?) {
-        let shouldRestart = updateSelectedDeviceAndCheckRestart(deviceID)
-        // If capture is running or starting, invalidate it and restart with the new device.
-        if shouldRestart {
-            stopCapture()
-            withEngineLifecycleLock {
-                deviceSelectionRestartTask = Task { [weak self] in
-                    guard let self else { return }
-                    guard !Task.isCancelled else { return }
-                    do {
-                        try await self.startContinuousCapture()
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        let message = "Input-device restart failed: \(error.localizedDescription)"
-                        print("[Mic] \(message)")
-                        self.reportCaptureFailure(message)
-                    }
-                }
-            }
+        let deviceLabel = Self.deviceLabel(deviceID)
+        captureLock.lock()
+        guard deviceID != selectedDeviceIDStorage else {
+            captureLock.unlock()
+            logger.debug("Input device unchanged (\(deviceLabel, privacy: .public)); keeping capture as is")
+            return
+        }
+        selectedDeviceIDStorage = deviceID
+        if case .idle = captureState {
+            // A restart waiting to begin picks up the new device.
+            let restartPending = pendingRestartID != nil
+            captureLock.unlock()
+            logger.notice("Input device set to \(deviceLabel, privacy: .public); \(restartPending ? "pending restart will use it" : "capture idle", privacy: .public)")
+            return
+        }
+
+        // If capture is running or starting, invalidate it and restart with
+        // the new device. Stopping and storing the restart task in one step
+        // means a concurrent stopCapture() either runs first (nothing left to
+        // restart) or sees the task and cancels it.
+        let teardown = invalidateLocked(cancellingRestartTasks: true)
+        let restart = beginRestartLocked()
+        deviceSelectionRestartTask = Task { [weak self] in
+            await self?.restartAfterDeviceSelection(restart)
+        }
+        captureLock.unlock()
+
+        logger.notice("Input device set to \(deviceLabel, privacy: .public); restarting capture")
+        finish(teardown, reason: "Stopped for input device change")
+    }
+
+    private func restartAfterDeviceSelection(_ restart: RestartToken) async {
+        defer { endRestart(restart) }
+        guard !Task.isCancelled else { return }
+        do {
+            try await startCapture(restart: restart)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            reportRestartFailure(
+                "Input-device restart failed: \(error.localizedDescription)",
+                session: restart.session
+            )
         }
     }
 
     func startContinuousCapture() async throws {
+        try await startCapture(restart: nil)
+    }
+
+    private func startCapture(restart: RestartToken?) async throws {
         try Task.checkCancellation()
-        guard let startGeneration = beginStart() else {
-            try Task.checkCancellation()
+        let attempt: StartAttempt
+        switch beginStart(restart: restart) {
+        case .begun(let begun):
+            attempt = begun
+        case .cancelled:
+            throw CancellationError()
+        case .alreadyActive:
+            logger.notice("Start requested while capture is already starting or running; ignored")
+            return
+        case .sessionEnded:
+            logger.notice("Restart skipped; capture was stopped")
             return
         }
+        let generation = attempt.generation
+        let inputLabel = Self.deviceLabel(currentSelectedDeviceID())
+        logger.notice("[gen \(generation, privacy: .public)] Start requested; input \(inputLabel, privacy: .public)")
 
         guard !Task.isCancelled else {
-            finishStartIfCurrent(startGeneration)
+            _ = abandonStart(attempt)
             throw CancellationError()
         }
 
-        let hasPermission = await Self.checkPermission()
+        let hasPermission = await permissionCheck()
+        logger.notice("[gen \(generation, privacy: .public)] Microphone permission \(hasPermission ? "granted" : "denied", privacy: .public)")
 
         guard !Task.isCancelled else {
-            finishStartIfCurrent(startGeneration)
+            _ = abandonStart(attempt)
             throw CancellationError()
         }
-        guard isStartCurrent(startGeneration) else { return }
+        guard isStartCurrent(attempt) else { return }
         guard hasPermission else {
-            finishStartIfCurrent(startGeneration)
+            // A start stopped meanwhile returns quietly instead of failing.
+            guard abandonStart(attempt) else { return }
             throw CaptureError.permissionDenied
         }
 
-        guard !Task.isCancelled else {
-            finishStartIfCurrent(startGeneration)
-            throw CancellationError()
+        try await withTaskCancellationHandler {
+            try await openCapture(for: attempt)
+        } onCancel: {
+            self.cancelStart(attempt)
+        }
+    }
+
+    /// Runs the backend open on the lifecycle queue and waits for it, a stop,
+    /// cancellation, or the start timeout, whichever comes first.
+    private func openCapture(for attempt: StartAttempt) async throws {
+        let timeout = startTimeout
+        let timer = DispatchWorkItem { [weak self] in
+            self?.timeOutStart(attempt, after: timeout)
+        }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout, execute: timer)
+        defer { timer.cancel() }
+
+        lifecycleQueue.async { [self] in
+            performOpen(for: attempt)
+        }
+        logDeviceContext(generation: attempt.generation)
+        try await attempt.wait()
+    }
+
+    /// Fire-and-forget on the diagnostics queue.
+    private func logDeviceContext(generation: UInt64) {
+        let deviceID = currentSelectedDeviceID()
+        diagnosticsQueue.async { [backend] in
+            backend.logDeviceContext(generation: generation, selectedDeviceID: deviceID)
+        }
+    }
+
+    /// Lifecycle queue only.
+    private func performOpen(for attempt: StartAttempt) {
+        let generation = attempt.generation
+        captureLock.lock()
+        let isCurrent: Bool
+        if case .starting(let current) = captureState, current === attempt {
+            isCurrent = true
+            attempt.openBegan = true
+        } else {
+            isCurrent = false
+        }
+        let deviceID = selectedDeviceIDStorage
+        captureLock.unlock()
+
+        guard isCurrent else {
+            logger.notice("[gen \(generation, privacy: .public)] Skipped open; start is no longer current")
+            return
         }
 
-        let engine = AVAudioEngine()
-        var didInstallTap = false
-        var didCompleteStart = false
-        defer {
-            if !didCompleteStart {
-                withEngineLifecycleLock {
-                    cleanupPendingEngine(engine, didInstallTap: didInstallTap, generation: startGeneration)
-                }
-            }
-        }
-
-        let selectedDeviceID = currentSelectedDeviceID()
-
-        let didConfigureEngine = try withEngineLifecycleLock {
-            guard !Task.isCancelled else {
-                finishStartIfCurrent(startGeneration)
-                throw CancellationError()
-            }
-            guard isStartCurrent(startGeneration) else { return false }
-
-            // Set input device if specified
-            if let deviceID = selectedDeviceID {
-                guard let audioUnit = engine.inputNode.audioUnit else {
-                    throw CaptureError.microphoneNotAvailable
-                }
-                var id = deviceID
-                let status = AudioUnitSetProperty(
-                    audioUnit,
-                    kAudioOutputUnitProperty_CurrentDevice,
-                    kAudioUnitScope_Global,
-                    0,
-                    &id,
-                    UInt32(MemoryLayout<AudioDeviceID>.size)
-                )
-                guard status == noErr else {
-                    print("[Mic] Could not select input device \(deviceID): OSStatus \(status)")
-                    throw CaptureError.deviceNotFound
-                }
-            }
-
-            return true
-        }
-        guard didConfigureEngine else { return }
-
-        let inputNode = engine.inputNode
-        let installed = try await installCaptureTap(
-            on: inputNode,
-            selectedDeviceID: selectedDeviceID,
-            generation: startGeneration
+        let processor = MicrophoneCaptureProcessor(
+            targetSampleRate: Self.targetSampleRate,
+            expectedInputFrameCapacity: Self.tapBufferFrameCapacity
         )
-        guard installed else { return }
-        didInstallTap = true
+        let request = MicCaptureOpenRequest(
+            generation: generation,
+            deviceID: deviceID,
+            bufferFrameCapacity: Self.tapBufferFrameCapacity,
+            isCurrent: { [weak self] in
+                self?.isStartCurrent(attempt) ?? false
+            },
+            deliverBuffer: { [weak self] buffer, audioTime in
+                guard let self, self.acceptsBuffer(for: generation) else { return }
+                processor.process(buffer, at: audioTime) { convertedBuffer, convertedTime in
+                    self.deliverAudioBuffer(convertedBuffer, at: convertedTime)
+                }
+            },
+            configurationChanged: { [weak self] in
+                self?.handleConfigurationChange(generation: generation)
+            }
+        )
 
-        try withEngineLifecycleLock {
-            guard !Task.isCancelled else {
-                throw CancellationError()
+        let openBegan = MicCaptureLog.now()
+        let handle: MicCaptureHandle
+        do {
+            handle = try backend.open(request)
+        } catch {
+            let elapsed = MicCaptureLog.milliseconds(since: openBegan)
+            if abandonStart(attempt) {
+                logger.error("[gen \(generation, privacy: .public)] Start failed after \(elapsed, format: .fixed(precision: 1), privacy: .public) ms: \(error.localizedDescription, privacy: .public)")
+                attempt.resolve(.failure(error))
+            } else {
+                logger.notice("[gen \(generation, privacy: .public)] Abandoned open ended after \(elapsed, format: .fixed(precision: 1), privacy: .public) ms: \(error.localizedDescription, privacy: .public)")
             }
-            guard isStartCurrent(startGeneration) else {
-                return
-            }
-
-            do {
-                try engine.start()
-            } catch {
-                throw CaptureError.engineStartFailed(error)
-            }
-
-            guard !Task.isCancelled else {
-                throw CancellationError()
-            }
-            guard completeStart(startGeneration, engine: engine) else {
-                return
-            }
-            installInputConfigurationChangeObserver(for: engine, generation: startGeneration)
-            didCompleteStart = true
-            print("[Mic] Continuous capture started")
+            return
         }
+
+        let elapsed = MicCaptureLog.milliseconds(since: openBegan)
+        let completion = completeStart(attempt, handle: handle)
+        if completion.completed {
+            logger.notice("[gen \(generation, privacy: .public)] Capture started; open took \(elapsed, format: .fixed(precision: 1), privacy: .public) ms, \(MicCaptureLog.milliseconds(since: attempt.requestedAt), format: .fixed(precision: 1), privacy: .public) ms since request")
+            if completion.configurationChanged {
+                logger.notice("[gen \(generation, privacy: .public)] Audio configuration changed while starting; checking input")
+            }
+            attempt.resolve(.success(()))
+        } else {
+            logger.notice("[gen \(generation, privacy: .public)] Open finished after \(elapsed, format: .fixed(precision: 1), privacy: .public) ms but the start was abandoned; closing")
+            close(handle, generation: generation)
+        }
+    }
+
+    /// Lifecycle queue only.
+    private func close(_ handle: MicCaptureHandle, generation: UInt64) {
+        let began = MicCaptureLog.now()
+        handle.close()
+        logger.notice("[gen \(generation, privacy: .public)] Capture closed in \(MicCaptureLog.milliseconds(since: began), format: .fixed(precision: 1), privacy: .public) ms")
+    }
+
+    private func timeOutStart(_ attempt: StartAttempt, after timeout: TimeInterval) {
+        captureLock.lock()
+        guard case .starting(let current) = captureState, current === attempt else {
+            captureLock.unlock()
+            return
+        }
+        captureState = .idle
+        let openBegan = attempt.openBegan
+        captureLock.unlock()
+
+        let generation = attempt.generation
+        let error: CaptureError
+        if openBegan {
+            logger.error("[gen \(generation, privacy: .public)] Start timed out after \(timeout, format: .fixed(precision: 1), privacy: .public) s; the open will be closed if it ever returns")
+            error = .startTimedOut(seconds: timeout)
+        } else {
+            logger.error("[gen \(generation, privacy: .public)] Start timed out after \(timeout, format: .fixed(precision: 1), privacy: .public) s before its open began; the lifecycle queue is still busy with earlier Core Audio work")
+            error = .deviceBusy
+        }
+        logDeviceContext(generation: generation)
+        attempt.resolve(.failure(error))
+    }
+
+    private func cancelStart(_ attempt: StartAttempt) {
+        guard abandonStart(attempt) else { return }
+        logger.notice("[gen \(attempt.generation, privacy: .public)] Start cancelled")
+        attempt.resolve(.failure(CancellationError()))
     }
 
     func setAudioBufferHandler(_ handler: AudioBufferHandler?) {
@@ -817,6 +901,23 @@ final class MicCaptureService: @unchecked Sendable {
         handlerLock.unlock()
     }
 
+    /// Tap thread. Drops buffers from captures that were stopped or replaced.
+    private func acceptsBuffer(for generation: UInt64) -> Bool {
+        captureLock.lock()
+        guard let active = capturingLocked(generation) else {
+            captureLock.unlock()
+            return false
+        }
+        let isFirstBuffer = !active.didDeliverFirstBuffer
+        active.didDeliverFirstBuffer = true
+        captureLock.unlock()
+
+        if isFirstBuffer {
+            logger.notice("[gen \(generation, privacy: .public)] First microphone buffer \(MicCaptureLog.milliseconds(since: active.requestedAt), format: .fixed(precision: 1), privacy: .public) ms after start request")
+        }
+        return true
+    }
+
     private func deliverAudioBuffer(_ buffer: AVAudioPCMBuffer, at audioTime: AVAudioTime?) {
         handlerLock.lock()
         let handler = audioBufferHandler
@@ -824,38 +925,212 @@ final class MicCaptureService: @unchecked Sendable {
         handler?(buffer, audioTime)
     }
 
-    private func reportCaptureFailure(_ message: String) {
+    /// Restart failures reach the handler only while their session is
+    /// current. The handler is read in the same step as the session check,
+    /// so a failure from a stopped session never reaches a later session's
+    /// handler.
+    private func reportRestartFailure(_ message: String, session: UInt64) {
+        captureLock.lock()
+        let isCurrent = session == captureSession
         handlerLock.lock()
-        let handler = captureFailureHandler
+        let handler = isCurrent ? captureFailureHandler : nil
         handlerLock.unlock()
+        captureLock.unlock()
+
+        guard isCurrent else {
+            logger.notice("Dropped restart failure from a stopped capture session: \(message, privacy: .public)")
+            return
+        }
+        logger.error("\(message, privacy: .public)")
         handler?(message)
     }
 
+    /// Returns immediately; any open capture is closed later on the lifecycle
+    /// queue. Ends the capture session, including pending restarts.
     func stopCapture() {
-        stopCapture(cancelPendingConfigurationRestart: true)
+        captureLock.lock()
+        let teardown = invalidateLocked(cancellingRestartTasks: true)
+        captureSession &+= 1
+        pendingRestartID = nil
+        configurationRestartTimes.removeAll()
+        captureLock.unlock()
+        finish(teardown, reason: "Stop requested")
     }
 
-    private func stopCapture(cancelPendingConfigurationRestart: Bool) {
-        withEngineLifecycleLock {
-            if cancelPendingConfigurationRestart {
-                configurationChangeRestartTask?.cancel()
-                configurationChangeRestartTask = nil
-            }
-            deviceSelectionRestartTask?.cancel()
-            deviceSelectionRestartTask = nil
+    // MARK: - Configuration changes
+
+    /// Any thread. Only schedules the debounced check; a change during the
+    /// same generation's start is remembered and checked once it completes.
+    private func handleConfigurationChange(generation: UInt64) {
+        captureLock.lock()
+        switch captureState {
+        case .capturing(let active) where active.generation == generation:
+            scheduleConfigurationCheckLocked(generation: generation)
+            captureLock.unlock()
+            logger.notice("[gen \(generation, privacy: .public)] Audio configuration changed; checking input")
+        case .starting(let attempt) where attempt.generation == generation:
+            attempt.configurationChangedWhileStarting = true
+            captureLock.unlock()
+            logger.notice("[gen \(generation, privacy: .public)] Audio configuration changed while starting")
+        default:
+            captureLock.unlock()
         }
-
-        let capture = invalidateCaptureAndTakeEngine()
-        guard capture.wasActive else { return }
-
-        withEngineLifecycleLock {
-            removeInputConfigurationChangeObserver()
-            if let engine = capture.engine {
-                Self.cleanupEngine(engine, didInstallTap: true)
-            }
-        }
-
-        print("[Mic] Capture stopped")
     }
 
+    /// captureLock must be held. Older pending checks see a newer sequence
+    /// after their delay and return. The first change starts the pending
+    /// check that `captureActivity()` reports as restarting.
+    private func scheduleConfigurationCheckLocked(generation: UInt64) {
+        if pendingConfigurationCheck?.generation != generation {
+            pendingConfigurationCheck = PendingConfigurationCheck(generation: generation, since: CACurrentMediaTime())
+        }
+        configurationChangeSequence &+= 1
+        let sequence = configurationChangeSequence
+        configurationTasks[sequence] = Task { [weak self] in
+            defer { self?.removeConfigurationTask(sequence) }
+            do {
+                try await Task.sleep(for: Self.configurationCheckDelay)
+            } catch {
+                return
+            }
+            await self?.checkConfiguration(generation: generation, sequence: sequence)
+        }
+    }
+
+    private func removeConfigurationTask(_ sequence: UInt64) {
+        captureLock.lock()
+        configurationTasks[sequence] = nil
+        captureLock.unlock()
+    }
+
+    /// Keeps at most one check per generation queued or running; changes
+    /// that arrive meanwhile make it check again if it decided to keep capture.
+    private func checkConfiguration(generation: UInt64, sequence: UInt64) async {
+        guard beginConfigurationCheck(generation: generation, sequence: sequence) else { return }
+
+        var needsRestart: Bool?
+        repeat {
+            needsRestart = await needsRestartAfterConfigurationChange(generation: generation)
+        } while finishConfigurationCheck(generation: generation, needsRestart: needsRestart)
+
+        guard needsRestart == true, !Task.isCancelled else { return }
+        await restartAfterConfigurationChange(generation: generation)
+    }
+
+    /// False if a newer change superseded this one, the capture is gone, or
+    /// a check for this generation is already in flight (which then rechecks).
+    private func beginConfigurationCheck(generation: UInt64, sequence: UInt64) -> Bool {
+        captureLock.lock()
+        defer { captureLock.unlock() }
+
+        guard sequence == configurationChangeSequence, capturingLocked(generation) != nil else {
+            return false
+        }
+        guard configurationCheckInFlight != generation else {
+            configurationRecheckRequested = true
+            return false
+        }
+        configurationCheckInFlight = generation
+        configurationRecheckRequested = false
+        configurationCheckedSequence = sequence
+        return true
+    }
+
+    /// Returns true if the check must run again because more changes arrived
+    /// while it decided to keep capture. A restart decision leaves the check
+    /// pending until the restart stops the capture.
+    private func finishConfigurationCheck(generation: UInt64, needsRestart: Bool?) -> Bool {
+        captureLock.lock()
+        defer { captureLock.unlock() }
+
+        let recheck = needsRestart == false &&
+            configurationRecheckRequested &&
+            capturingLocked(generation) != nil
+        configurationRecheckRequested = false
+        if recheck {
+            configurationCheckedSequence = configurationChangeSequence
+            return true
+        }
+        if configurationCheckInFlight == generation {
+            configurationCheckInFlight = nil
+        }
+        if needsRestart == false,
+           configurationCheckedSequence == configurationChangeSequence,
+           pendingConfigurationCheck?.generation == generation {
+            pendingConfigurationCheck = nil
+        }
+        return false
+    }
+
+    /// The handle's check reads Core Audio, so it runs on the lifecycle
+    /// queue; nil if the capture was stopped before the check could run.
+    private func needsRestartAfterConfigurationChange(generation: UInt64) async -> Bool? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool?, Never>) in
+            lifecycleQueue.async { [self] in
+                guard let handle = capturingHandle(generation) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: handle.needsRestartAfterConfigurationChange())
+            }
+        }
+    }
+
+    private func restartAfterConfigurationChange(generation: UInt64) async {
+        let limit = Self.configurationRestartLimit
+        let window = Int(Self.configurationRestartWindow)
+        switch stopForConfigurationRestart(generation: generation) {
+        case .notCurrent:
+            return
+        case .budgetExceeded(let restart):
+            defer { endRestart(restart) }
+            logger.notice("[gen \(generation, privacy: .public)] Configuration restart budget exceeded; capture stopped")
+            reportRestartFailure(
+                "Audio input kept reconfiguring (\(limit) restarts within \(window) seconds); " +
+                    "microphone capture stopped",
+                session: restart.session
+            )
+        case .restart(let restart, let count):
+            defer { endRestart(restart) }
+            logger.notice("[gen \(generation, privacy: .public)] Restarting capture after configuration change (\(count, privacy: .public)/\(limit, privacy: .public) within \(window, privacy: .public) s)")
+            do {
+                try await startCapture(restart: restart)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                reportRestartFailure(
+                    "Restart after input configuration change failed: \(error.localizedDescription)",
+                    session: restart.session
+                )
+            }
+        }
+    }
+
+    /// Checks that `generation` is still capturing and stops it in one step,
+    /// without cancelling restart tasks: a newer change or a device selection
+    /// can then neither stop a capture this restart started nor leave capture
+    /// stopped with nobody restarting it. The session and the restart's
+    /// "restarting" state are recorded in the same step, so a stopCapture()
+    /// right after it invalidates the restart and the watchdog sees no gap
+    /// after the pending check.
+    private func stopForConfigurationRestart(generation: UInt64) -> ConfigurationRestartDecision {
+        let now = MicCaptureLog.now()
+        let window = UInt64(Self.configurationRestartWindow * 1_000_000_000)
+        captureLock.lock()
+        defer { captureLock.unlock() }
+
+        guard !Task.isCancelled, capturingLocked(generation) != nil else { return .notCurrent }
+        configurationRestartTimes.removeAll { now &- $0 >= window }
+        _ = invalidateLocked(cancellingRestartTasks: false)
+        guard configurationRestartTimes.count < Self.configurationRestartLimit else {
+            return .budgetExceeded(beginRestartLocked())
+        }
+        configurationRestartTimes.append(now)
+        return .restart(beginRestartLocked(), count: configurationRestartTimes.count)
+    }
+
+    private static func deviceLabel(_ deviceID: AudioDeviceID?) -> String {
+        deviceID.map { "device \($0)" } ?? "system default"
+    }
 }

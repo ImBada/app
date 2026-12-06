@@ -12,4 +12,12 @@ BOOL VJDeckInstallAudioTap(
     NSError *_Nullable *_Nullable error
 );
 
+/// Starts the engine. AVAudioEngine raises an exception instead of returning
+/// an error when input or output is unavailable; that exception is returned
+/// as an NSError carrying its name and reason.
+BOOL VJDeckStartAudioEngine(
+    AVAudioEngine *_Nonnull engine,
+    NSError *_Nullable *_Nullable error
+);
+
 #endif

@@ -607,6 +607,30 @@ final class AudioSyncActivitySnapshotTests: XCTestCase {
         )
     }
 
+    func testCaptureRestartPausesAudioAndMatcherChecksButNotQueryTimeout() {
+        func liveness(_ snapshot: AudioSyncActivitySnapshot) -> AudioSyncLiveness {
+            snapshot.liveness(
+                at: 100,
+                audioTimeout: 2.5,
+                matcherTimeout: 6,
+                matcherFailureTimeout: 12,
+                queryTimeout: 4
+            )
+        }
+
+        XCTAssertEqual(liveness(AudioSyncActivitySnapshot(
+            lastAudioHostTime: 0, lastMatcherHostTime: 0, activeQueryStartedHostTime: nil,
+            captureRestartInProgress: true
+        )), .healthy)
+        XCTAssertEqual(liveness(AudioSyncActivitySnapshot(
+            lastAudioHostTime: 0, lastMatcherHostTime: 0, activeQueryStartedHostTime: 90,
+            captureRestartInProgress: true
+        )), .queryTimedOut)
+        XCTAssertEqual(liveness(AudioSyncActivitySnapshot(
+            lastAudioHostTime: 0, lastMatcherHostTime: 0, activeQueryStartedHostTime: nil
+        )), .audioStalled)
+    }
+
     func testCancelledShazamRemainsVisibleWithoutFallbackLock() {
         XCTAssertEqual(
             AudioSyncQueryActivity.oldestActiveStart(
