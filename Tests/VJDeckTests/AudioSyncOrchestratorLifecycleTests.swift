@@ -8,14 +8,14 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
         var failureHandler: MicCaptureService.CaptureFailureHandler?
         var oldBufferHandlers: [MicCaptureService.AudioBufferHandler] = []
         var oldFailureHandlers: [MicCaptureService.CaptureFailureHandler] = []
-        var selectedDevice: AudioDeviceID?
+        var selectedDevice: AudioDeviceSelection?
         var starts = 0
         var stops = 0
         var isCapturing = false
         var failNextStart = false
         var activity = MicCaptureService.CaptureActivity(isRestarting: false, captureStartedHostTime: nil)
 
-        func selectDevice(_ deviceID: AudioDeviceID?) { selectedDevice = deviceID }
+        func selectDevice(_ selection: AudioDeviceSelection) { selectedDevice = selection }
         func setAudioBufferHandler(_ handler: MicCaptureService.AudioBufferHandler?) {
             bufferHandler = handler
             if let handler { oldBufferHandlers.append(handler) }
@@ -54,8 +54,8 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
 
         func consume(_ stream: AsyncStream<AudioSyncEvent>) async {
             for await event in stream {
-                if case .failure(let message) = event {
-                    recordFailure(message)
+                if case .failure(let failure) = event {
+                    recordFailure(failure.message)
                 }
             }
             finished.fulfill()
@@ -136,8 +136,8 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
             AudioUtils.clearPCMCache(for: url)
         }
         await orchestrator.prepareVideoAudio(url: url)
-        orchestrator.setInputDevice(42)
-        XCTAssertEqual(capture.selectedDevice, 42)
+        orchestrator.setInputDevice(.device(uid: "usb-mic", name: "USB Mic"))
+        XCTAssertEqual(capture.selectedDevice?.uid, "usb-mic")
 
         let first = try await orchestrator.startListening()
         let firstEnded = expectation(description: "first stream finished")
@@ -168,9 +168,9 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
         let secondReader = Task { await secondRecorder.consume(second) }
         let baseline = try XCTUnwrap(orchestrator.activitySnapshot()).lastAudioHostTime
         capture.oldBufferHandlers[0](audioBuffer(), nil)
-        capture.oldFailureHandlers[0]("old capture")
+        capture.oldFailureHandlers[0](AudioSyncFailure("old capture"))
         XCTAssertEqual(try XCTUnwrap(orchestrator.activitySnapshot()).lastAudioHostTime, baseline)
-        capture.failureHandler?("current capture")
+        capture.failureHandler?(AudioSyncFailure("current capture"))
         await fulfillment(of: [currentFailure], timeout: 2)
         XCTAssertEqual(firstRecorder.messages, [])
         XCTAssertEqual(secondRecorder.messages, ["current capture"])

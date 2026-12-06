@@ -3,11 +3,6 @@ import Accelerate
 import CoreAudio
 import os
 
-struct AudioOutputDevice: Identifiable, Hashable {
-    let id: AudioDeviceID
-    let name: String
-}
-
 /// Unified audio engine that plays PCM samples directly via AVAudioSourceNode.
 /// Supports forward/reverse playback, variable rate, volume with normalize gain, and scratch.
 final class PCMAudioEngine {
@@ -103,9 +98,11 @@ final class PCMAudioEngine {
 
     // MARK: - Load
 
-    func load(samples: [Float], originalPeak: Float, normalizeAudio: Bool, outputDeviceID: AudioDeviceID?) {
+    /// Resolves `outputDevice` through Core Audio when it creates the
+    /// engine, so call it off the main thread.
+    func load(samples: [Float], originalPeak: Float, normalizeAudio: Bool, outputDevice: AudioDeviceSelection) {
         replaceSamples(samples, originalPeak: originalPeak, normalizeAudio: normalizeAudio)
-        if engine == nil { setupEngine(outputDeviceID: outputDeviceID) }
+        if engine == nil { setupEngine(outputDevice: outputDevice) }
     }
 
     private func replaceSamples(_ samples: [Float], originalPeak: Float, normalizeAudio: Bool) {
@@ -129,7 +126,7 @@ final class PCMAudioEngine {
 
     // MARK: - Engine Setup
 
-    private func setupEngine(outputDeviceID: AudioDeviceID?) {
+    private func setupEngine(outputDevice: AudioDeviceSelection) {
         let engine = AVAudioEngine()
         let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
 
@@ -158,14 +155,25 @@ final class PCMAudioEngine {
             warmUpStretch(ctx)
         }
 
-        // Apply global default output device before starting (per-deck override applied by PlayerViewModel)
+        // Apply global default output device before starting (per-deck override applied by PlayerViewModel).
+        // A saved device that is not connected starts on the system default
+        // and stays saved; PlayerViewModel switches back when it reconnects.
+        let outputDeviceID: AudioDeviceID?
+        switch AudioDeviceDirectory.system.resolve(outputDevice) {
+        case .systemDefault:
+            outputDeviceID = nil
+        case .device(let deviceID):
+            outputDeviceID = deviceID
+        case .notConnected:
+            outputDeviceID = nil
+            Self.logger.notice("Saved output device is not connected; starting on the system default")
+        }
         if let deviceID = outputDeviceID,
            let audioUnit = engine.outputNode.audioUnit {
             let status = Self.setAudioUnitOutputDevice(audioUnit, deviceID)
             if status != noErr {
                 Self.logger.error("Failed to apply saved output device \(deviceID, privacy: .public): \(status, privacy: .public). Falling back to system default.")
-                Self.clearPersistedOutputDeviceIfNeeded(deviceID)
-                if let defaultID = Self.defaultOutputDeviceID() {
+                if let defaultID = AudioDeviceProperties.defaultOutputDeviceID() {
                     let fallbackStatus = Self.setAudioUnitOutputDevice(audioUnit, defaultID)
                     if fallbackStatus != noErr {
                         Self.logger.error("Failed to apply system default output device \(defaultID, privacy: .public): \(fallbackStatus, privacy: .public)")
@@ -183,8 +191,7 @@ final class PCMAudioEngine {
             if let deviceID = outputDeviceID,
                let audioUnit = engine.outputNode.audioUnit {
                 Self.logger.error("Engine start failed for saved output device \(deviceID, privacy: .public): \(String(describing: error), privacy: .public). Falling back to system default.")
-                Self.clearPersistedOutputDeviceIfNeeded(deviceID)
-                if let defaultID = Self.defaultOutputDeviceID() {
+                if let defaultID = AudioDeviceProperties.defaultOutputDeviceID() {
                     let status = Self.setAudioUnitOutputDevice(audioUnit, defaultID)
                     if status == noErr {
                         do {
@@ -223,57 +230,9 @@ final class PCMAudioEngine {
 
     // MARK: - Output Device
 
-    static func listOutputDevices() -> [AudioOutputDevice] {
-        var propSize: UInt32 = 0
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-
-        AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &propSize)
-        let deviceCount = Int(propSize) / MemoryLayout<AudioDeviceID>.size
-        var deviceIDs = [AudioDeviceID](repeating: 0, count: deviceCount)
-        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &propSize, &deviceIDs)
-
-        var devices: [AudioOutputDevice] = []
-
-        for id in deviceIDs {
-            var outputAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyStreamConfiguration,
-                mScope: kAudioDevicePropertyScopeOutput,
-                mElement: kAudioObjectPropertyElementMain
-            )
-
-            var bufferListSize: UInt32 = 0
-            AudioObjectGetPropertyDataSize(id, &outputAddress, 0, nil, &bufferListSize)
-            guard bufferListSize > 0 else { continue }
-
-            let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(bufferListSize), alignment: MemoryLayout<AudioBufferList>.alignment)
-            defer { raw.deallocate() }
-            let ptr = raw.bindMemory(to: AudioBufferList.self, capacity: 1)
-            AudioObjectGetPropertyData(id, &outputAddress, 0, nil, &bufferListSize, ptr)
-
-            let bufferList = ptr.pointee
-            guard bufferList.mNumberBuffers > 0, bufferList.mBuffers.mNumberChannels > 0 else { continue }
-
-            var nameAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyDeviceNameCFString,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            var name: CFString = "" as CFString
-            var nameSize = UInt32(MemoryLayout<CFString>.size)
-            _ = withUnsafeMutablePointer(to: &name) { p in
-                AudioObjectGetPropertyData(id, &nameAddress, 0, nil, &nameSize, UnsafeMutableRawPointer(p))
-            }
-
-            devices.append(AudioOutputDevice(id: id, name: name as String))
-        }
-
-        return devices
-    }
-
+    /// Switches the running engine to `deviceID`; nil means the system
+    /// default. Takes an ID PlayerViewModel already resolved from the saved
+    /// UID, and falls back to the system default if the device is gone.
     func setOutputDevice(_ deviceID: AudioDeviceID?) {
         guard let engine = engine, let audioUnit = engine.outputNode.audioUnit else { return }
 
@@ -284,7 +243,7 @@ final class PCMAudioEngine {
         if let deviceID = deviceID {
             targetID = deviceID
         } else {
-            guard let defaultID = Self.defaultOutputDeviceID() else {
+            guard let defaultID = AudioDeviceProperties.defaultOutputDeviceID() else {
                 Self.logger.error("Failed to resolve system default output device")
                 if wasRunning {
                     reconnectAndStart()
@@ -297,15 +256,12 @@ final class PCMAudioEngine {
         let status = Self.setAudioUnitOutputDevice(audioUnit, targetID)
         if status != noErr {
             Self.logger.error("Failed to set output device: \(status, privacy: .public)")
-            if let deviceID {
-                Self.clearPersistedOutputDeviceIfNeeded(deviceID)
-                if let defaultID = Self.defaultOutputDeviceID() {
-                    let fallbackStatus = Self.setAudioUnitOutputDevice(audioUnit, defaultID)
-                    if fallbackStatus == noErr {
-                        Self.logger.notice("Fell back to system default output device")
-                    } else {
-                        Self.logger.error("Failed to set system default output device: \(fallbackStatus, privacy: .public)")
-                    }
+            if deviceID != nil, let defaultID = AudioDeviceProperties.defaultOutputDeviceID() {
+                let fallbackStatus = Self.setAudioUnitOutputDevice(audioUnit, defaultID)
+                if fallbackStatus == noErr {
+                    Self.logger.notice("Fell back to system default output device")
+                } else {
+                    Self.logger.error("Failed to set system default output device: \(fallbackStatus, privacy: .public)")
                 }
             }
         }
@@ -313,19 +269,6 @@ final class PCMAudioEngine {
         if wasRunning {
             reconnectAndStart()
         }
-    }
-
-    private static func defaultOutputDeviceID() -> AudioDeviceID? {
-        var defaultID: AudioDeviceID = 0
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &defaultID)
-        guard status == noErr, defaultID != 0 else { return nil }
-        return defaultID
     }
 
     private static func setAudioUnitOutputDevice(_ audioUnit: AudioUnit, _ deviceID: AudioDeviceID) -> OSStatus {
@@ -338,13 +281,6 @@ final class PCMAudioEngine {
             &id,
             UInt32(MemoryLayout<AudioDeviceID>.size)
         )
-    }
-
-    private static func clearPersistedOutputDeviceIfNeeded(_ deviceID: AudioDeviceID) {
-        Task { @MainActor in
-            guard AppSettings.shared.selectedOutputDeviceID == deviceID else { return }
-            AppSettings.shared.selectedOutputDeviceID = nil
-        }
     }
 
     /// Re-wire the node graph and start the engine.

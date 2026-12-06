@@ -1,5 +1,4 @@
 import AppKit
-import CoreAudio
 import SwiftUI
 
 @MainActor
@@ -135,10 +134,9 @@ struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var updater = AppUpdater.shared
     @ObservedObject private var navigation = SettingsNavigation.shared
+    @ObservedObject private var audioDevices = AudioDeviceMonitor.shared
 
     @State private var selectedDeck: Int = 1
-    @State private var inputDevices: [AudioInputDevice] = []
-    @State private var outputDevices: [AudioOutputDevice] = []
     @State private var webVideoCacheUsage: WebVideoCacheUsage = .empty
     @State private var isWebVideoCacheBusy = false
     @State private var isClearCacheConfirmationPresented = false
@@ -180,11 +178,9 @@ struct SettingsView: View {
         }
         .frame(minWidth: 640, minHeight: 440)
         .task {
-            let (inputs, outputs) = await Task.detached(priority: .userInitiated) {
-                (MicCaptureService.listInputDevices(), PCMAudioEngine.listOutputDevices())
-            }.value
-            inputDevices = inputs
-            outputDevices = outputs
+            // The monitor follows device changes on its own queue; this only
+            // makes sure the lists are fresh when Settings opens.
+            audioDevices.refresh()
             webVideoCacheUsage = await WebVideoCache.shared.usage()
         }
         .alert("Clear Web Video Cache?", isPresented: $isClearCacheConfirmationPresented) {
@@ -520,17 +516,21 @@ struct SettingsView: View {
             }
 
             Section("Devices") {
-                Picker("Input", selection: micDeviceBinding) {
-                    Text("System Default").tag(nil as AudioDeviceID?)
-                    ForEach(inputDevices) { device in
-                        Text(device.name).tag(device.id as AudioDeviceID?)
+                Picker("Input", selection: $settings.selectedInputDevice) {
+                    ForEach(AudioDevicePickerOption.options(
+                        devices: audioDevices.snapshot?.inputDevices,
+                        keeping: settings.selectedInputDevice
+                    )) { option in
+                        Text(option.title).tag(option.selection)
                     }
                 }
 
-                Picker("Output", selection: outputDeviceBinding) {
-                    Text("System Default").tag(nil as AudioDeviceID?)
-                    ForEach(outputDevices) { device in
-                        Text(device.name).tag(device.id as AudioDeviceID?)
+                Picker("Output", selection: $settings.selectedOutputDevice) {
+                    ForEach(AudioDevicePickerOption.options(
+                        devices: audioDevices.snapshot?.outputDevices,
+                        keeping: settings.selectedOutputDevice
+                    )) { option in
+                        Text(option.title).tag(option.selection)
                     }
                 }
             }
@@ -604,26 +604,6 @@ struct SettingsView: View {
                     settings.latencyOffset = seconds
                 }
             }
-        )
-    }
-
-    private var micDeviceBinding: Binding<AudioDeviceID?> {
-        Binding(
-            get: {
-                guard let id = settings.selectedInputDeviceID else { return nil }
-                return inputDevices.contains(where: { $0.id == id }) ? id : nil
-            },
-            set: { settings.selectedInputDeviceID = $0 }
-        )
-    }
-
-    private var outputDeviceBinding: Binding<AudioDeviceID?> {
-        Binding(
-            get: {
-                guard let id = settings.selectedOutputDeviceID else { return nil }
-                return outputDevices.contains(where: { $0.id == id }) ? id : nil
-            },
-            set: { settings.selectedOutputDeviceID = $0 }
         )
     }
 

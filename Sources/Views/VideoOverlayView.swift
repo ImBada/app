@@ -199,6 +199,7 @@ private struct AudioOutputButtonLabel: View {
 private struct AudioOutputPopover: View {
     @Binding var selection: DeckAudioOutput
     let dismiss: () -> Void
+    @ObservedObject private var audioDevices = AudioDeviceMonitor.shared
 
     var body: some View {
         ScrollView {
@@ -209,13 +210,19 @@ private struct AudioOutputPopover: View {
                 Divider()
                     .padding(.vertical, 2)
 
-                ForEach(PCMAudioEngine.listOutputDevices()) { device in
-                    audioOutputRow(device.name, output: .device(device.id))
+                // The monitor's list, so opening the menu makes no Core Audio call.
+                ForEach(AudioDevicePickerOption.deviceOptions(
+                    devices: audioDevices.snapshot?.outputDevices,
+                    keeping: selection.selection ?? .systemDefault
+                )) { option in
+                    audioOutputRow(option.title, output: DeckAudioOutput(option.selection))
                 }
             }
             .padding(6)
         }
         .frame(minWidth: 190, maxHeight: 260, alignment: .topLeading)
+        // Catches devices whose streams appeared after the last list change.
+        .onAppear { audioDevices.refresh() }
     }
 
     private func audioOutputRow(_ title: String, output: DeckAudioOutput) -> some View {

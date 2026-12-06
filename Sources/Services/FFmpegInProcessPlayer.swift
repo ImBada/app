@@ -369,7 +369,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                         samples: pcm,
                         originalPeak: peak,
                         normalizeAudio: settingsSnapshot.normalizeAudio,
-                        outputDeviceID: settingsSnapshot.selectedOutputDeviceID
+                        outputDevice: settingsSnapshot.selectedOutputDevice
                     )
                 }
                 #else
@@ -378,7 +378,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     samples: pcm,
                     originalPeak: peak,
                     normalizeAudio: settingsSnapshot.normalizeAudio,
-                    outputDeviceID: settingsSnapshot.selectedOutputDeviceID
+                    outputDevice: settingsSnapshot.selectedOutputDevice
                 )
                 #endif
                 // Disable PCMAudioEngine's internal looping — the decode loop's

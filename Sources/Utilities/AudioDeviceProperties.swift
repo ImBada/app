@@ -13,6 +13,53 @@ enum AudioDeviceProperties {
         defaultDeviceID(selector: kAudioHardwarePropertyDefaultOutputDevice)
     }
 
+    /// Every audio device Core Audio currently knows, inputs and outputs alike.
+    static func deviceIDs() -> [AudioDeviceID] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let systemObject = AudioObjectID(kAudioObjectSystemObject)
+
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(systemObject, &address, 0, nil, &size) == noErr,
+              size > 0 else {
+            return []
+        }
+        var deviceIDs = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(systemObject, &address, 0, nil, &size, &deviceIDs) == noErr else {
+            return []
+        }
+        // The list can shrink between the two calls.
+        return Array(deviceIDs.prefix(Int(size) / MemoryLayout<AudioDeviceID>.size))
+    }
+
+    /// The current ID of the device with this UID; nil if none is connected.
+    static func deviceID(forUID uid: String) -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var qualifier = uid as CFString
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+
+        // An unknown UID succeeds with kAudioObjectUnknown.
+        let status = withUnsafeMutablePointer(to: &qualifier) { qualifier in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                UInt32(MemoryLayout<CFString>.size),
+                qualifier,
+                &size,
+                &deviceID
+            )
+        }
+        return status == noErr && deviceID != kAudioObjectUnknown ? deviceID : nil
+    }
+
     /// Total channels in the device's input or output streams; nil if unreadable.
     static func channelCount(
         for deviceID: AudioDeviceID,
