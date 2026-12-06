@@ -311,11 +311,11 @@ struct SettingsView: View {
                                     updater.restartToUpdate()
                                 }
                                 .buttonStyle(.borderedProminent)
+                            } else if updater.isDownloading {
+                                // The download installs itself; the release page is only for manual installs.
+                                ProgressView()
+                                    .controlSize(.small)
                             } else {
-                                if updater.isDownloading {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                }
                                 Button("Download") {
                                     updater.openDownloadPage()
                                 }
