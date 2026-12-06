@@ -3,13 +3,17 @@
   // Ads. While an ad plays, Deck loop and the playback range leave the video alone, and the
   // source picker may hand output over to it.
   //
-  // Containers that hold nothing but ads: Google IMA, and CHZZK's pre-roll/mid-roll ad
-  // wrappers and the pzp player's ad layer. pzp's `pzp-pc--adbreak` state class does not belong
-  // here: it sits on the root that also holds the content video, so matching it would mark the
-  // content as an ad too.
+  // Ad videos, or containers that hold nothing but ads (`closest` also matches the video):
+  // - Google IMA: its container, and the ad <video> it creates with title="Advertisement" when
+  //   the page gives it no video element (Niconico's pre-roll, in unclassed divs).
+  // - CHZZK: the pre-roll/mid-roll ad wrappers and the pzp player's ad layer. pzp's
+  //   `pzp-pc--adbreak` state class does not belong here: it sits on the root that also holds the
+  //   content video, so matching it would mark the content as an ad too.
+  // - SOOP: the pre-roll ad <video> that plays beside the paused live player.
   const AD_CONTAINER_SELECTOR =
-    '.ima-ad-container, .video-ads, [data-ad-playing="true"], ' +
-    '#preAdPlayerWrapper, #midAdPlayerWrapper, .webplayer-internal-core-ad-ui';
+    '.ima-ad-container, .video-ads, [data-ad-playing="true"], video[title="Advertisement"], ' +
+    '#preAdPlayerWrapper, #midAdPlayerWrapper, .webplayer-internal-core-ad-ui, ' +
+    'video#da_video';
   // YouTube marks an ad with a class on its player root, or shows the ad overlay.
   const YOUTUBE_PLAYER_SELECTOR = '.html5-video-player, #movie_player';
   const YOUTUBE_AD_PLAYER_SELECTOR = '.html5-video-player.ad-showing, .html5-video-player.ad-interrupting';

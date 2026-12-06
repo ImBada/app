@@ -1228,8 +1228,13 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, false)
     }
 
-    func testTrackerSuspendsLoopDuringChzzkAds() throws {
-        for wrapper in ["#preAdPlayerWrapper", "#midAdPlayerWrapper", ".webplayer-internal-core-ad-ui"] {
+    func testTrackerSuspendsLoopDuringSiteAds() throws {
+        let adSelectors = [
+            "video[title=\"Advertisement\"]", // Google IMA ad video (Niconico)
+            "#preAdPlayerWrapper", "#midAdPlayerWrapper", ".webplayer-internal-core-ad-ui", // CHZZK
+            "video#da_video", // SOOP
+        ]
+        for wrapper in adSelectors {
             let harness = try TrackerScriptHarness()
 
             harness.eval("""
