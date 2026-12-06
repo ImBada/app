@@ -1,10 +1,10 @@
+import Combine
 import SwiftUI
-import CoreAudio
 
 struct AppSettingsSnapshot: Sendable {
     let normalizeAudio: Bool
     let masterTempo: Bool
-    let selectedOutputDeviceID: AudioDeviceID?
+    let selectedOutputDevice: AudioDeviceSelection
     let frameCacheMB: Int
     let timelinePreviewCacheMB: Int
 }
@@ -59,29 +59,20 @@ final class AppSettings: ObservableObject {
     }() {
         didSet { UserDefaults.standard.set(latencyOffset, forKey: "latencyOffset") }
     }
-    @Published var selectedInputDeviceID: AudioDeviceID? = {
-        let v = UserDefaults.standard.integer(forKey: "selectedInputDeviceID")
-        return v > 0 ? AudioDeviceID(v) : nil
-    }() {
+
+    /// The microphone Auto Sync listens to. Capture fails with an error
+    /// while this device is not connected instead of using another one.
+    @Published var selectedInputDevice: AudioDeviceSelection {
         didSet {
-            if let id = selectedInputDeviceID {
-                UserDefaults.standard.set(Int(id), forKey: "selectedInputDeviceID")
-            } else {
-                UserDefaults.standard.removeObject(forKey: "selectedInputDeviceID")
-            }
+            audioDeviceStore.save(selectedInputDevice, forKey: AudioDeviceSettingsStore.inputKey)
         }
     }
 
-    @Published var selectedOutputDeviceID: AudioDeviceID? = {
-        let v = UserDefaults.standard.integer(forKey: "selectedOutputDeviceID")
-        return v > 0 ? AudioDeviceID(v) : nil
-    }() {
+    /// The decks' default output. While this device is not connected decks
+    /// play to the system default, and they switch back when it reconnects.
+    @Published var selectedOutputDevice: AudioDeviceSelection {
         didSet {
-            if let id = selectedOutputDeviceID {
-                UserDefaults.standard.set(Int(id), forKey: "selectedOutputDeviceID")
-            } else {
-                UserDefaults.standard.removeObject(forKey: "selectedOutputDeviceID")
-            }
+            audioDeviceStore.save(selectedOutputDevice, forKey: AudioDeviceSettingsStore.outputKey)
             NotificationCenter.default.post(name: .audioOutputDeviceChanged, object: nil)
         }
     }
@@ -224,11 +215,41 @@ final class AppSettings: ObservableObject {
         AppSettingsSnapshot(
             normalizeAudio: normalizeAudio,
             masterTempo: masterTempo,
-            selectedOutputDeviceID: selectedOutputDeviceID,
+            selectedOutputDevice: selectedOutputDevice,
             frameCacheMB: frameCacheMB,
             timelinePreviewCacheMB: timelinePreviewCacheMB
         )
     }
 
-    private init() {}
+    private let audioDeviceStore = AudioDeviceSettingsStore(defaults: .standard)
+    private var deviceNamesObserver: AnyCancellable?
+
+    private init() {
+        // Includes the one-time conversion of the numeric device IDs earlier
+        // versions saved, which reads Core Audio only on the first launch
+        // after updating.
+        let selections = AudioDeviceSettingsStore(defaults: .standard).loadSelections(
+            migratingWith: AudioDeviceDirectory.system.device(withID:)
+        )
+        selectedInputDevice = selections.input
+        selectedOutputDevice = selections.output
+
+        deviceNamesObserver = AudioDeviceMonitor.shared.$snapshot
+            .compactMap { $0 }
+            .sink { [weak self] snapshot in
+                self?.refreshDeviceNames(in: snapshot.devices)
+            }
+    }
+
+    /// Saves the current name of a selected device that was renamed, so the
+    /// "Not Connected" row and errors show it. Selections compare by UID, so
+    /// capture keeps running and decks keep their routing.
+    private func refreshDeviceNames(in devices: [AudioDeviceInfo]) {
+        if let renamed = selectedInputDevice.renamed(in: devices) {
+            selectedInputDevice = renamed
+        }
+        if let renamed = selectedOutputDevice.renamed(in: devices) {
+            selectedOutputDevice = renamed
+        }
+    }
 }

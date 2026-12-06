@@ -33,7 +33,7 @@ final class RealPlayerLifecycleTests: XCTestCase {
     }
 
     private let settings = AppSettingsSnapshot(
-        normalizeAudio: false, masterTempo: false, selectedOutputDeviceID: nil,
+        normalizeAudio: false, masterTempo: false, selectedOutputDevice: .systemDefault,
         frameCacheMB: 32, timelinePreviewCacheMB: 500
     )
 

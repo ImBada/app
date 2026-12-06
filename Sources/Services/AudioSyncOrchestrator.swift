@@ -10,7 +10,7 @@ protocol AudioSyncOrchestrating: AnyObject {
     var latencyCompensation: Double { get set }
     func prepareVideoAudio(url: URL) async
     func resetPreparedVideoAudio()
-    func setInputDevice(_ deviceID: AudioDeviceID?)
+    func setInputDevice(_ selection: AudioDeviceSelection)
     func startListening() async throws -> AsyncStream<AudioSyncEvent>
     func updateLocalTrackingEstimate(_ estimate: AudioSyncClockEstimate?)
     func activitySnapshot() -> AudioSyncActivitySnapshot?
@@ -21,7 +21,7 @@ protocol AudioSyncOrchestrating: AnyObject {
 /// Only the capture boundary is replaceable; session and matching state stay
 /// inside AudioSyncOrchestrator.
 protocol AudioSyncMicrophoneCapturing: AnyObject {
-    func selectDevice(_ deviceID: AudioDeviceID?)
+    func selectDevice(_ selection: AudioDeviceSelection)
     func setAudioBufferHandler(_ handler: MicCaptureService.AudioBufferHandler?)
     func setCaptureFailureHandler(_ handler: MicCaptureService.CaptureFailureHandler?)
     func startContinuousCapture() async throws
@@ -246,8 +246,8 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
 
     // MARK: - Streaming matching
 
-    func setInputDevice(_ deviceID: AudioDeviceID?) {
-        micCapture.selectDevice(deviceID)
+    func setInputDevice(_ selection: AudioDeviceSelection) {
+        micCapture.selectDevice(selection)
     }
 
     func startListening() async throws -> AsyncStream<AudioSyncEvent> {
@@ -295,9 +295,9 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
             guard let self, let session else { return }
             self.consumeAudioBuffer(buffer: buffer, at: audioTime, for: session)
         }
-        micCapture.setCaptureFailureHandler { [weak self, weak session] message in
+        micCapture.setCaptureFailureHandler { [weak self, weak session] failure in
             guard let self, let session else { return }
-            self.emitFailure(message, for: session)
+            self.emitFailure(failure, for: session)
         }
 
         do {
@@ -682,7 +682,7 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
 
         if shouldFail {
             emitFailure(
-                "Shazam repeatedly failed: \(message)",
+                AudioSyncFailure("Shazam repeatedly failed: \(message)"),
                 for: session
             )
         } else {
@@ -884,7 +884,7 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
         stateLock.unlock()
     }
 
-    private func emitFailure(_ message: String, for session: SHSession) {
+    private func emitFailure(_ failure: AudioSyncFailure, for session: SHSession) {
         stateLock.lock()
         guard activeSession === session else {
             stateLock.unlock()
@@ -893,7 +893,7 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
         let continuation = eventContinuation
         lastMatcherHostTime = CACurrentMediaTime()
         stateLock.unlock()
-        continuation?.yield(.failure(message))
+        continuation?.yield(.failure(failure))
     }
 
     func activitySnapshot() -> AudioSyncActivitySnapshot? {
@@ -928,7 +928,7 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
         let continuation = eventContinuation
         lastMatcherHostTime = CACurrentMediaTime()
         stateLock.unlock()
-        continuation?.yield(.failure(message))
+        continuation?.yield(.failure(AudioSyncFailure(message)))
     }
 
     func stopListening() {

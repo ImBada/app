@@ -9,7 +9,34 @@ import QuartzCore
 enum DeckAudioOutput: Hashable {
     case appDefault     // use Settings global output
     case systemDefault  // explicit system default
-    case device(AudioDeviceID)
+    /// Chosen by Core Audio UID, which survives the ID change of a Bluetooth
+    /// reconnect; `name` is display-only.
+    case device(uid: String, name: String)
+
+    init(_ selection: AudioDeviceSelection) {
+        switch selection {
+        case .systemDefault: self = .systemDefault
+        case .device(let uid, let name): self = .device(uid: uid, name: name)
+        }
+    }
+
+    /// The deck's own selection; nil follows Settings.
+    var selection: AudioDeviceSelection? {
+        switch self {
+        case .appDefault: return nil
+        case .systemDefault: return .systemDefault
+        case .device(let uid, let name): return .device(uid: uid, name: name)
+        }
+    }
+
+    /// Devices compare by UID, like AudioDeviceSelection.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.selection == rhs.selection
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(selection)
+    }
 }
 
 enum AudioProcessingState {
@@ -288,7 +315,10 @@ final class PlayerViewModel: ObservableObject {
                 }
             }
 
-        setupAppDefaultObserver()
+        // Starts following the device list and the output chosen in
+        // Settings: a missing device falls back to the system default and a
+        // reconnected one comes back.
+        _ = outputController
         frameCacheObserver = AppSettings.shared.$frameCacheMB
             .dropFirst()
             .sink { [weak self] budgetMB in
@@ -1227,8 +1257,7 @@ final class PlayerViewModel: ObservableObject {
         frameCacheObserver = nil
         hotCueCacheObserver?.cancel()
         hotCueCacheObserver = nil
-        appDefaultObserver?.cancel()
-        appDefaultObserver = nil
+        outputController.stop()
 
         // Syphon & Web Browser input cleanup
         disconnectSyphonInput()
@@ -1287,14 +1316,20 @@ final class PlayerViewModel: ObservableObject {
             playerService.setVolume(isMuted ? 0 : volume)
         }
     }
+    /// Set by the deck's output menu. Every set applies, so choosing the
+    /// current output again re-applies it.
     @Published var deckAudioOutput: DeckAudioOutput = .appDefault {
         didSet {
-            applyOutputDevice()
+            outputController.select(deckAudioOutput)
             saveDeckAudioOutput()
-            setupAppDefaultObserver()
         }
     }
-    private var appDefaultObserver: AnyCancellable?
+    private lazy var outputController = DeckAudioOutputController(
+        deviceSnapshots: AudioDeviceMonitor.shared.$snapshot.eraseToAnyPublisher(),
+        appDefault: AppSettings.shared.$selectedOutputDevice.eraseToAnyPublisher()
+    ) { [weak self] deviceID in
+        self?.playerService.setOutputDevice(deviceID)
+    }
 
     private var wasPlayingBeforeNudge = false
     private var isNudging = false
@@ -2376,28 +2411,14 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
 
     // MARK: - Per-Deck Audio Output
 
+    /// Gives a newly loaded audio engine this deck's output, resolved against
+    /// the monitor's device list so the main thread makes no UID lookup.
     private func applyOutputDevice() {
-        let deviceID: AudioDeviceID?
-        switch deckAudioOutput {
-        case .appDefault: deviceID = AppSettings.shared.selectedOutputDeviceID
-        case .systemDefault: deviceID = nil
-        case .device(let id): deviceID = id
-        }
-        playerService.setOutputDevice(deviceID)
+        outputController.engineCreated()
     }
 
     private func saveDeckAudioOutput() {
         // Per-deck output device is session-only, not persisted across app launches.
     }
 
-    private func setupAppDefaultObserver() {
-        appDefaultObserver?.cancel()
-        appDefaultObserver = nil
-        guard case .appDefault = deckAudioOutput else { return }
-        appDefaultObserver = AppSettings.shared.$selectedOutputDeviceID
-            .dropFirst()
-            .sink { [weak self] newDeviceID in
-                self?.playerService.setOutputDevice(newDeviceID)
-            }
-    }
 }

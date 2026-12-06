@@ -13,7 +13,7 @@ final class SyncSessionLifecycleTests: XCTestCase {
 
         func prepareVideoAudio(url: URL) async {}
         func resetPreparedVideoAudio() {}
-        func setInputDevice(_ deviceID: AudioDeviceID?) {}
+        func setInputDevice(_ selection: AudioDeviceSelection) {}
         func startListening() async throws -> AsyncStream<AudioSyncEvent> {
             starts += 1
             return AsyncStream { streams.append($0) }
@@ -22,7 +22,7 @@ final class SyncSessionLifecycleTests: XCTestCase {
         func activitySnapshot() -> AudioSyncActivitySnapshot? { snapshot }
         func reportRuntimeFailure(_ message: String) {
             failureMessages.append(message)
-            streams.last?.yield(.failure(message))
+            streams.last?.yield(.failure(AudioSyncFailure(message)))
         }
         func stopListening() { stops += 1 }
     }
@@ -59,10 +59,10 @@ final class SyncSessionLifecycleTests: XCTestCase {
 
         viewModel.startSync(currentTime: { 0 }, onSeek: { _ in true }, onRateAdjust: { rates.append($0) })
         try await waitUntil { fake.starts == 2 }
-        fake.streams[0].yield(.failure("old session"))
+        fake.streams[0].yield(.failure(AudioSyncFailure("old session")))
         try await Task.sleep(for: .milliseconds(30))
         XCTAssertTrue(viewModel.isListening)
-        fake.streams[1].yield(.failure("current session"))
+        fake.streams[1].yield(.failure(AudioSyncFailure("current session")))
         try await waitUntil { viewModel.isFailed }
         XCTAssertEqual(viewModel.errorMessage, "Auto Sync failed: current session")
         viewModel.stopSync()

@@ -17,6 +17,8 @@ enum MicCaptureLog {
 /// What one microphone open needs from MicCaptureService.
 struct MicCaptureOpenRequest {
     let generation: UInt64
+    /// The selected device's current ID, resolved from its UID for this
+    /// open; nil opens the system default input.
     let deviceID: AudioDeviceID?
     let bufferFrameCapacity: AVAudioFrameCount
     /// False once the service abandoned this start; a slow open should stop early.
@@ -44,8 +46,10 @@ protocol MicCaptureBackend: AnyObject, Sendable {
     func open(_ request: MicCaptureOpenRequest) throws -> MicCaptureHandle
     /// Logs device details for diagnostics. Called on a separate serial
     /// queue that nothing waits on, possibly while an open is running, so a
-    /// slow device query never delays capture.
-    func logDeviceContext(generation: UInt64, selectedDeviceID: AudioDeviceID?)
+    /// slow device query never delays capture. `selectedDeviceID` is the
+    /// selected device's current ID; nil for the system default or when the
+    /// selected device is not connected.
+    func logDeviceContext(generation: UInt64, selection: AudioDeviceSelection, selectedDeviceID: AudioDeviceID?)
 }
 
 struct MicrophoneInputFormatSnapshot: Equatable {
@@ -192,7 +196,7 @@ final class AVAudioEngineMicBackend: MicCaptureBackend {
         return handle
     }
 
-    func logDeviceContext(generation: UInt64, selectedDeviceID: AudioDeviceID?) {
+    func logDeviceContext(generation: UInt64, selection: AudioDeviceSelection, selectedDeviceID: AudioDeviceID?) {
         let defaultInputID = AudioDeviceProperties.defaultInputDeviceID()
         let defaultOutputID = AudioDeviceProperties.defaultOutputDeviceID()
 
@@ -209,7 +213,10 @@ final class AVAudioEngineMicBackend: MicCaptureBackend {
             logger.notice("[gen \(generation, privacy: .public)] \(role, privacy: .public): \(descriptor.name, privacy: .private) [\(descriptor.details, privacy: .public)]")
         }
 
-        log("selected input", selectedDeviceID, fallback: "system default")
+        let selectedFallback = selection.uid.map {
+            "not connected [uidHash=\(AudioDeviceLogDescriptor.shortHash($0))]"
+        } ?? "system default"
+        log("selected input", selectedDeviceID, fallback: selectedFallback)
         log("default input", defaultInputID, fallback: "none")
         log("default output", defaultOutputID, fallback: "none")
     }

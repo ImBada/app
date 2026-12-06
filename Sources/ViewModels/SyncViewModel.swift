@@ -49,8 +49,10 @@ final class SyncViewModel: ObservableObject {
     private let matcherFailureTimeout: TimeInterval = 12.0
     private let queryTimeout: TimeInterval = 4.0
 
+    /// `inputDevice` defaults to the microphone chosen in Settings.
     init(
         orchestrator: AudioSyncOrchestrating = AudioSyncOrchestrator(),
+        inputDevice: AnyPublisher<AudioDeviceSelection, Never>? = nil,
         now: @escaping () -> TimeInterval = { CACurrentMediaTime() },
         watchdogInterval: Duration = .seconds(1)
     ) {
@@ -63,8 +65,11 @@ final class SyncViewModel: ObservableObject {
             self?.orchestrator.latencyCompensation = value
         }.store(in: &settingsObservers)
 
-        AppSettings.shared.$selectedInputDeviceID.sink { [weak self] id in
-            self?.orchestrator.setInputDevice(id)
+        // Also re-sent when AppSettings refreshes the device's name; the
+        // capture service keeps running for the same UID.
+        let inputDevice = inputDevice ?? AppSettings.shared.$selectedInputDevice.eraseToAnyPublisher()
+        inputDevice.sink { [weak self] selection in
+            self?.orchestrator.setInputDevice(selection)
         }.store(in: &settingsObservers)
     }
 
@@ -231,8 +236,8 @@ final class SyncViewModel: ObservableObject {
                             onRateAdjust: onRateAdjust
                         )
 
-                    case .failure(let message):
-                        throw AudioSyncRuntimeError.matchingFailed(message)
+                    case .failure(let failure):
+                        throw AudioSyncRuntimeError.matchingFailed(failure)
                     }
                 }
             } catch is CancellationError {
@@ -406,12 +411,15 @@ final class SyncViewModel: ObservableObject {
         orchestrator.stopListening()
     }
 
-    /// Messages VJDeck composes itself carry no file names or paths and are
-    /// logged in full; any other error keeps its description private.
+    /// Messages VJDeck composes itself carry no file names, paths or device
+    /// names and are logged in full; any other error keeps its description
+    /// private.
     private static func logFailure(_ error: Error, run generation: UInt64) {
-        if error is AudioSyncRuntimeError ||
-            error is MicCaptureService.CaptureError ||
-            error is AudioSyncOrchestrator.SyncError {
+        if let captureError = error as? MicCaptureService.CaptureError {
+            logger.error("Auto Sync failed (run \(generation, privacy: .public)): \(captureError.logDescription, privacy: .public)")
+        } else if let runtimeError = error as? AudioSyncRuntimeError {
+            logger.error("Auto Sync failed (run \(generation, privacy: .public)): \(runtimeError.logDescription, privacy: .public)")
+        } else if error is AudioSyncOrchestrator.SyncError {
             logger.error("Auto Sync failed (run \(generation, privacy: .public)): \(error.localizedDescription, privacy: .public)")
         } else {
             let nsError = error as NSError
@@ -420,12 +428,20 @@ final class SyncViewModel: ObservableObject {
     }
 
     private enum AudioSyncRuntimeError: LocalizedError {
-        case matchingFailed(String)
+        case matchingFailed(AudioSyncFailure)
 
         var errorDescription: String? {
             switch self {
-            case .matchingFailed(let message):
-                return "Auto Sync failed: \(message)"
+            case .matchingFailed(let failure):
+                return "Auto Sync failed: \(failure.message)"
+            }
+        }
+
+        /// `errorDescription` without device names, for `.public` logging.
+        var logDescription: String {
+            switch self {
+            case .matchingFailed(let failure):
+                return "Auto Sync failed: \(failure.logMessage)"
             }
         }
     }

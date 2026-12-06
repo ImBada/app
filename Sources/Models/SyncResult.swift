@@ -92,7 +92,25 @@ struct SyncResult: Sendable {
 enum AudioSyncEvent: Sendable {
     case match(SyncResult)
     case noMatch
-    case failure(String)
+    case failure(AudioSyncFailure)
+}
+
+/// Why Auto Sync stopped. `message` is for the one-line status and may name
+/// a device; `logMessage` leaves device names out, since they often contain
+/// people's names, and is logged `.public`.
+struct AudioSyncFailure: Equatable, Sendable {
+    let message: String
+    let logMessage: String
+
+    init(message: String, logMessage: String) {
+        self.message = message
+        self.logMessage = logMessage
+    }
+
+    /// A failure whose message names no device.
+    init(_ message: String) {
+        self.init(message: message, logMessage: message)
+    }
 }
 
 enum AudioSyncLiveness: Equatable, Sendable {

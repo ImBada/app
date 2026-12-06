@@ -13,7 +13,7 @@ final class SyncPipelineIntegrationTests: XCTestCase {
         var starts = 0
         var stops = 0
 
-        func selectDevice(_ deviceID: AudioDeviceID?) {}
+        func selectDevice(_ selection: AudioDeviceSelection) {}
         func setAudioBufferHandler(_ handler: MicCaptureService.AudioBufferHandler?) {
             self.handler = handler
             if let handler { previousHandlers.append(handler) }

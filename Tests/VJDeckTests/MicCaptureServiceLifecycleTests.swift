@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CoreAudio
 import CoreFoundation
 import QuartzCore
@@ -385,6 +386,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
 
         waitUntil("failure reported") { !failures.messages.isEmpty }
         XCTAssertEqual(failures.messages, ["Input-device restart failed: Audio input tap failed: simulated"])
+        XCTAssertEqual(failures.logMessages, failures.messages, "names no device, so status and log agree")
         XCTAssertEqual(backend.openedDeviceIDs, [nil, 7])
         XCTAssertEqual(backend.handle(0)?.closeCount, 1)
     }
@@ -750,6 +752,195 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         XCTAssertEqual(backend.handle(1)?.closeCount, 0)
     }
 
+    // MARK: - Device UIDs (vjdeck/app#11)
+
+    /// A saved device ID can point at another device after a reboot or a
+    /// Bluetooth reconnect, so the selection is a UID resolved at open time.
+    /// A selected microphone that is not connected fails the start instead
+    /// of capturing from another one (a headset's microphone would switch
+    /// the headset into its call profile).
+    func testSelectedMicrophoneThatIsNotConnectedFailsStartWithoutOpening() {
+        let devices = FakeAudioDeviceQuery()
+        let backend = FakeMicBackend()
+        let service = makeService(backend: backend, devices: devices)
+        service.selectDevice(.device(uid: "usb-mic", name: "USB Mic"))
+
+        let start = startInBackground(service)
+        wait(for: [start.finished], timeout: waitTimeout)
+
+        guard case .selectedDeviceNotConnected(let name)? = start.error as? MicCaptureService.CaptureError else {
+            return XCTFail("Expected selectedDeviceNotConnected, got \(String(describing: start.error))")
+        }
+        XCTAssertEqual(name, "USB Mic")
+        XCTAssertEqual(
+            start.error?.localizedDescription,
+            "Selected microphone “USB Mic” isn't connected"
+        )
+        XCTAssertEqual(
+            MicCaptureService.CaptureError.selectedDeviceNotConnected(name: "USB Mic").logDescription,
+            "Selected microphone isn't connected",
+            "logged descriptions leave out device names"
+        )
+        settle(0.1)
+        XCTAssertEqual(backend.openCount, 0, "no microphone may be opened in place of the selected one")
+        XCTAssertEqual(service.captureActivity(), .init(isRestarting: false, captureStartedHostTime: nil))
+
+        // Once connected, the next start opens it under its current ID.
+        devices.add(.init(id: 31, uid: "usb-mic", name: "USB Mic", inputChannels: 1))
+        startAndWait(service)
+        XCTAssertEqual(backend.openedDeviceIDs, [31])
+        XCTAssertEqual(devices.mainThreadCalls, 0, "UIDs must be resolved off the main thread")
+        service.stopCapture()
+    }
+
+    func testSelectedMicrophoneOpensUnderItsCurrentID() {
+        let devices = FakeAudioDeviceQuery([
+            .init(id: 12, uid: "built-in", name: "MacBook Microphone", inputChannels: 1),
+            .init(id: 31, uid: "usb-mic", name: "USB Mic", inputChannels: 2)
+        ])
+        let backend = FakeMicBackend()
+        let service = makeService(backend: backend, devices: devices)
+        defer { service.stopCapture() }
+
+        let selection = AudioDeviceSelection.device(uid: "usb-mic", name: "USB Mic")
+        let elapsed = measureMainThreadCall { service.selectDevice(selection) }
+        XCTAssertEqual(devices.lookups, 0, "selecting a device must not query Core Audio")
+        XCTAssertLessThan(elapsed, mainThreadBudget)
+        startAndWait(service)
+
+        XCTAssertEqual(backend.openedDeviceIDs, [31])
+        XCTAssertEqual(devices.mainThreadCalls, 0)
+    }
+
+    /// A Bluetooth microphone that reconnects comes back under a new ID; the
+    /// configuration-change restart looks the UID up again.
+    func testConfigurationRestartAfterReconnectOpensTheNewID() {
+        let devices = FakeAudioDeviceQuery([.init(id: 31, uid: "headset", name: "Headset", inputChannels: 1)])
+        let backend = FakeMicBackend()
+        backend.configureHandle = { $0.needsRestart = $0.index == 0 }
+        let service = makeService(backend: backend, devices: devices)
+        defer { service.stopCapture() }
+        let failures = FailureRecorder(service)
+        service.selectDevice(.device(uid: "headset", name: "Headset"))
+        startAndWait(service)
+
+        devices.remove(uid: "headset")
+        devices.add(.init(id: 47, uid: "headset", name: "Headset", inputChannels: 1))
+        backend.handle(0)?.triggerConfigurationChanges()
+
+        waitUntil("restarted") { backend.handle(1) != nil }
+        XCTAssertEqual(backend.openedDeviceIDs, [31, 47])
+        XCTAssertEqual(failures.messages, [])
+        XCTAssertEqual(devices.mainThreadCalls, 0)
+    }
+
+    func testConfigurationRestartWhileSelectedMicrophoneIsGoneReportsItWithoutFallingBack() {
+        let devices = FakeAudioDeviceQuery([.init(id: 31, uid: "headset", name: "Headset", inputChannels: 1)])
+        let backend = FakeMicBackend()
+        backend.configureHandle = { $0.needsRestart = true }
+        let service = makeService(backend: backend, devices: devices)
+        defer { service.stopCapture() }
+        let failures = FailureRecorder(service)
+        service.selectDevice(.device(uid: "headset", name: "Headset"))
+        startAndWait(service)
+
+        devices.remove(uid: "headset")
+        backend.handle(0)?.triggerConfigurationChanges()
+
+        waitUntil("failure reported") { !failures.messages.isEmpty }
+        // The one-line status names the device; the public log does not.
+        XCTAssertEqual(failures.messages, ["Selected microphone “Headset” isn't connected"])
+        XCTAssertEqual(
+            failures.logMessages,
+            ["Restart after input configuration change failed: Selected microphone isn't connected"]
+        )
+        XCTAssertEqual(backend.openCount, 1)
+        XCTAssertEqual(backend.handle(0)?.closeCount, 1)
+    }
+
+    /// Selections compare by UID: the settings observer re-sending the same
+    /// device, even under a new name, keeps capture running, and the newest
+    /// name is the one an error shows.
+    func testReselectingTheSameMicrophoneUnderANewNameKeepsCapture() {
+        let devices = FakeAudioDeviceQuery([.init(id: 31, uid: "usb-mic", name: "USB Mic", inputChannels: 1)])
+        let backend = FakeMicBackend()
+        let service = makeService(backend: backend, devices: devices)
+        service.selectDevice(.device(uid: "usb-mic", name: "USB Mic"))
+        startAndWait(service)
+
+        service.selectDevice(.device(uid: "usb-mic", name: "Studio Mic"))
+        XCTAssertFalse(service.captureActivity().isRestarting)
+        settle(0.2)
+        XCTAssertEqual(backend.openCount, 1)
+        XCTAssertEqual(backend.handle(0)?.closeCount, 0)
+
+        service.stopCapture()
+        devices.remove(uid: "usb-mic")
+        let start = startInBackground(service)
+        wait(for: [start.finished], timeout: waitTimeout)
+        XCTAssertEqual(
+            start.error?.localizedDescription,
+            "Selected microphone “Studio Mic” isn't connected"
+        )
+    }
+
+    /// AppSettings re-sends the selected microphone when the device list
+    /// shows it under a new name. Through the real view model and
+    /// orchestrator that keeps capture running; another device restarts it.
+    @MainActor
+    func testAutoSyncKeepsCaptureWhenTheSelectedMicrophoneIsRenamed() async throws {
+        let devices = FakeAudioDeviceQuery([
+            .init(id: 31, uid: "usb-mic", name: "USB Mic", inputChannels: 1),
+            .init(id: 32, uid: "studio-mic", name: "Studio Mic", inputChannels: 1)
+        ])
+        let backend = FakeMicBackend()
+        let service = makeService(backend: backend, devices: devices)
+        let inputDevice = CurrentValueSubject<AudioDeviceSelection, Never>(
+            .device(uid: "usb-mic", name: "USB Mic")
+        )
+        let harness = await makeAutoSyncHarness(service: service, inputDevice: inputDevice.eraseToAnyPublisher())
+        defer { harness.tearDown() }
+        harness.viewModel.startSync(currentTime: { 0 }, onSeek: { _ in true }, onRateAdjust: { _ in })
+        try await waitOnMain("capture started") { service.captureActivity().captureStartedHostTime != nil }
+        XCTAssertEqual(backend.openedDeviceIDs, [31])
+
+        inputDevice.send(.device(uid: "usb-mic", name: "Bada's USB Mic"))
+        XCTAssertFalse(service.captureActivity().isRestarting)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(backend.openCount, 1)
+        XCTAssertEqual(backend.handle(0)?.closeCount, 0)
+        XCTAssertFalse(harness.viewModel.isFailed, "\(harness.viewModel.state)")
+
+        inputDevice.send(.device(uid: "studio-mic", name: "Studio Mic"))
+        try await waitOnMain("restarted on the other microphone") { backend.handle(1) != nil }
+        XCTAssertEqual(backend.openedDeviceIDs, [31, 32])
+        XCTAssertEqual(backend.handle(0)?.closeCount, 1)
+    }
+
+    /// The status line has one line: a restart that finds the microphone
+    /// gone names it there, without the start error's advice.
+    @MainActor
+    func testAutoSyncStatusNamesAMicrophoneThatDisappearedDuringARestart() async throws {
+        let devices = FakeAudioDeviceQuery([.init(id: 31, uid: "headset", name: "Headset", inputChannels: 1)])
+        let backend = FakeMicBackend()
+        backend.configureHandle = { $0.needsRestart = true }
+        let service = makeService(backend: backend, devices: devices)
+        let inputDevice = CurrentValueSubject<AudioDeviceSelection, Never>(
+            .device(uid: "headset", name: "Headset")
+        )
+        let harness = await makeAutoSyncHarness(service: service, inputDevice: inputDevice.eraseToAnyPublisher())
+        defer { harness.tearDown() }
+        harness.viewModel.startSync(currentTime: { 0 }, onSeek: { _ in true }, onRateAdjust: { _ in })
+        try await waitOnMain("capture started") { service.captureActivity().captureStartedHostTime != nil }
+
+        devices.remove(uid: "headset")
+        backend.handle(0)?.triggerConfigurationChanges()
+
+        try await waitOnMain("failure shown") { harness.viewModel.isFailed }
+        XCTAssertEqual(harness.viewModel.errorMessage, "Auto Sync failed: Selected microphone “Headset” isn't connected")
+        XCTAssertEqual(backend.openCount, 1, "no other microphone is opened")
+    }
+
     // MARK: - Restarts after configuration changes
 
     func testStopDuringStalledConfigurationRestartReportsNothing() {
@@ -923,7 +1114,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         harness.viewModel.startSync(currentTime: { 0 }, onSeek: { _ in true }, onRateAdjust: { _ in })
         try await waitOnMain("capture started") { service.captureActivity().captureStartedHostTime != nil }
 
-        harness.orchestrator.setInputDevice(harness.otherDeviceID)
+        harness.orchestrator.setInputDevice(harness.otherDevice)
         try await waitOnMain("restart open entered") { backend.openCount == 2 }
         // Far past every watchdog timeout, on the watchdog's clock only.
         harness.clock.offset = 100
@@ -949,7 +1140,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         harness.viewModel.startSync(currentTime: { 0 }, onSeek: { _ in true }, onRateAdjust: { _ in })
         try await waitOnMain("capture started") { service.captureActivity().captureStartedHostTime != nil }
 
-        harness.orchestrator.setInputDevice(harness.otherDeviceID)
+        harness.orchestrator.setInputDevice(harness.otherDevice)
         try await waitOnMain("restart open entered") { backend.openCount == 2 }
         harness.clock.offset = 100
         // The real stall makes the pre-restart baseline older than the
@@ -1665,7 +1856,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
             return handle
         }
 
-        func logDeviceContext(generation: UInt64, selectedDeviceID: AudioDeviceID?) {
+        func logDeviceContext(generation: UInt64, selection: AudioDeviceSelection, selectedDeviceID: AudioDeviceID?) {
             if stallsDeviceContext {
                 gate.wait(upTo: MicCaptureServiceLifecycleTests.stallAutoRelease)
             }
@@ -1761,20 +1952,28 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
     private final class FailureRecorder: @unchecked Sendable {
         private let lock = NSLock()
         private weak var service: MicCaptureService?
-        private var messagesStorage: [String] = []
+        private var failuresStorage: [AudioSyncFailure] = []
         private var restartingStorage: [Bool] = []
 
         init(_ service: MicCaptureService) {
             self.service = service
-            service.setCaptureFailureHandler { [weak self] message in
-                self?.record(message)
+            service.setCaptureFailureHandler { [weak self] failure in
+                self?.record(failure)
             }
         }
 
+        /// What the Auto Sync status shows.
         var messages: [String] {
             lock.lock()
             defer { lock.unlock() }
-            return messagesStorage
+            return failuresStorage.map(\.message)
+        }
+
+        /// What is logged `.public`.
+        var logMessages: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return failuresStorage.map(\.logMessage)
         }
 
         /// `captureActivity().isRestarting` as seen by each report.
@@ -1784,10 +1983,10 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
             return restartingStorage
         }
 
-        private func record(_ message: String) {
+        private func record(_ failure: AudioSyncFailure) {
             let restarting = service?.captureActivity().isRestarting ?? false
             lock.lock()
-            messagesStorage.append(message)
+            failuresStorage.append(failure)
             restartingStorage.append(restarting)
             lock.unlock()
         }
@@ -1844,13 +2043,17 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
 
     private struct WaitTimeout: Error {}
 
+    /// By default every UID from `selectDevice(_ deviceID:)` resolves to
+    /// its number, so tests pick device numbers freely.
     private func makeService(
         backend: FakeMicBackend,
+        devices: FakeAudioDeviceQuery = FakeAudioDeviceQuery(resolvesNumberedUIDs: true),
         startTimeout: TimeInterval = 10,
         permission: PermissionCounter = PermissionCounter()
     ) -> MicCaptureService {
         MicCaptureService(
             backend: backend,
+            deviceDirectory: AudioDeviceDirectory(query: devices),
             permissionCheck: { await permission.check() },
             startTimeout: startTimeout
         )
@@ -1954,7 +2157,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         let url: URL
         /// Differs from the device in the user's settings, which the view
         /// model selects when it is created.
-        let otherDeviceID: AudioDeviceID
+        let otherDevice: AudioDeviceSelection
 
         func tearDown() {
             viewModel.stopSync()
@@ -1962,8 +2165,12 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         }
     }
 
+    /// `inputDevice` stands in for the microphone chosen in Settings.
     @MainActor
-    private func makeAutoSyncHarness(service: MicCaptureService) async -> AutoSyncHarness {
+    private func makeAutoSyncHarness(
+        service: MicCaptureService,
+        inputDevice: AnyPublisher<AudioDeviceSelection, Never>? = nil
+    ) async -> AutoSyncHarness {
         let orchestrator = AudioSyncOrchestrator(micCapture: service)
         let url = URL(string: "vjdeck-audio://mic-capture-\(UUID().uuidString)")!
         AudioUtils.putCachedPCM(Self.referenceSamples(), for: url)
@@ -1971,16 +2178,17 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         let clock = WatchdogClock()
         let viewModel = SyncViewModel(
             orchestrator: orchestrator,
+            inputDevice: inputDevice,
             now: { clock.now() },
             watchdogInterval: .milliseconds(20)
         )
-        let settingsDeviceID = AppSettings.shared.selectedInputDeviceID
+        let first = AudioDeviceSelection.numbered(4242)
         return AutoSyncHarness(
             orchestrator: orchestrator,
             viewModel: viewModel,
             clock: clock,
             url: url,
-            otherDeviceID: settingsDeviceID == 4242 ? 4243 : 4242
+            otherDevice: AppSettings.shared.selectedInputDevice == first ? .numbered(4243) : first
         )
     }
 
@@ -2082,5 +2290,12 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
 
     private static func format(_ seconds: TimeInterval) -> String {
         String(format: "%.2fs", seconds)
+    }
+}
+
+private extension MicCaptureService {
+    /// The PR1 tests select devices by number; see `AudioDeviceSelection.numbered`.
+    func selectDevice(_ deviceID: AudioDeviceID?) {
+        selectDevice(deviceID.map(AudioDeviceSelection.numbered) ?? .systemDefault)
     }
 }
