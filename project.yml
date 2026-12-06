@@ -360,6 +360,7 @@ targets:
       - path: Sources/Models/AudioDeviceSelection.swift
       - path: Sources/Services/AudioDeviceMonitor.swift
       - path: Sources/Services/AudioOutputRouting.swift
+      - path: Sources/Utilities/AVAudioEngineExceptionGuard.m
       - path: Sources/Services/AudioSyncOrchestrator.swift
       - path: Sources/ViewModels/SyncViewModel.swift
       - path: Sources/ViewModels/PlayerViewModel.swift
