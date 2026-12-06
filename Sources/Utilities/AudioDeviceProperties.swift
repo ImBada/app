@@ -13,6 +13,11 @@ enum AudioDeviceProperties {
         defaultDeviceID(selector: kAudioHardwarePropertyDefaultOutputDevice)
     }
 
+    /// The default input device's UID; nil if there is none or it cannot be read.
+    static func defaultInputDeviceUID() -> String? {
+        defaultInputDeviceID().flatMap { stringProperty(kAudioDevicePropertyDeviceUID, for: $0) }
+    }
+
     /// Every audio device Core Audio currently knows, inputs and outputs alike.
     static func deviceIDs() -> [AudioDeviceID] {
         var address = AudioObjectPropertyAddress(
@@ -105,36 +110,6 @@ enum AudioDeviceProperties {
 
         let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &sampleRate)
         return status == noErr && sampleRate.isFinite && sampleRate > 0 ? Double(sampleRate) : nil
-    }
-
-    /// The selected device's (or the default input's) nominal input format.
-    static func hardwareInputFormat(for selectedDeviceID: AudioDeviceID?) -> AVAudioFormat? {
-        guard let deviceID = selectedDeviceID ?? defaultInputDeviceID(),
-              let sampleRate = nominalSampleRate(for: deviceID),
-              let channelCount = channelCount(for: deviceID, scope: kAudioDevicePropertyScopeInput) else {
-            return nil
-        }
-        return inputFormat(sampleRate: sampleRate, channelCount: channelCount)
-    }
-
-    /// Deinterleaved Float32. The standard-format initializer returns nil
-    /// above two channels, so wider devices get a discrete channel layout.
-    static func inputFormat(sampleRate: Double, channelCount: AVAudioChannelCount) -> AVAudioFormat? {
-        guard sampleRate.isFinite, sampleRate > 0, channelCount > 0 else { return nil }
-        if channelCount <= 2 {
-            return AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channelCount)
-        }
-        guard let layout = AVAudioChannelLayout(
-            layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | AudioChannelLayoutTag(channelCount)
-        ) else {
-            return nil
-        }
-        return AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: sampleRate,
-            interleaved: false,
-            channelLayout: layout
-        )
     }
 
     static func transportType(for deviceID: AudioDeviceID) -> UInt32? {

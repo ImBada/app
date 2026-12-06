@@ -10,7 +10,6 @@
 
 // Signalsmith Stretch bridge
 #import "SignalsmithStretchBridge.h"
-#import "AVAudioTapInstaller.h"
 #import "VJDeckCEFBridge.h"
 #import "VJDeckMediaPageIdentity.h"
 

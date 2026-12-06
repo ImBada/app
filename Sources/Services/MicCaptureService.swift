@@ -83,8 +83,8 @@ private final class MicrophoneSampleRateConverter {
     }
 }
 
-/// One per capture, used only from that capture's tap callback, which
-/// AVAudioEngine invokes serially.
+/// One per capture, used only from that capture's buffer callback, which
+/// the backend invokes serially.
 private final class MicrophoneCaptureProcessor: @unchecked Sendable {
     private static let sampleRateTolerance: Double = 0.5
 
@@ -107,7 +107,7 @@ private final class MicrophoneCaptureProcessor: @unchecked Sendable {
 
     func process(
         _ buffer: AVAudioPCMBuffer,
-        at audioTime: AVAudioTime,
+        at audioTime: AVAudioTime?,
         deliver: (AVAudioPCMBuffer, AVAudioTime?) -> Void
     ) {
         let format = buffer.format
@@ -136,7 +136,7 @@ private final class MicrophoneCaptureProcessor: @unchecked Sendable {
                 Self.deliverBuffer(
                     samples: convertedSamples,
                     format: outputFormat,
-                    audioTime: Self.convertedAudioTime(audioTime, targetSampleRate: targetSampleRate),
+                    audioTime: audioTime.flatMap { Self.convertedAudioTime($0, targetSampleRate: targetSampleRate) },
                     deliver: deliver
                 )
             }
@@ -150,7 +150,7 @@ private final class MicrophoneCaptureProcessor: @unchecked Sendable {
         Self.deliverBuffer(
             samples: UnsafeBufferPointer(start: channelData, count: frameCount),
             format: outputFormat,
-            audioTime: Self.convertedAudioTime(audioTime, targetSampleRate: targetSampleRate),
+            audioTime: audioTime.flatMap { Self.convertedAudioTime($0, targetSampleRate: targetSampleRate) },
             deliver: deliver
         )
     }
@@ -203,8 +203,8 @@ final class MicCaptureService: @unchecked Sendable {
     /// What the Auto Sync watchdog needs to know about capture.
     struct CaptureActivity: Equatable, Sendable {
         /// Audio is expected to pause: a configuration change is waiting for
-        /// its restart decision (for at most the start timeout, as AVAudioEngine
-        /// stops itself before posting the change), or a device or
+        /// its restart decision (for at most the start timeout, as errors and
+        /// disconnects are posted after audio stopped), or a device or
         /// configuration change stopped capture and the restart has not yet
         /// started capturing, failed, or been stopped.
         var isRestarting: Bool
@@ -213,8 +213,13 @@ final class MicCaptureService: @unchecked Sendable {
         var captureStartedHostTime: TimeInterval?
     }
 
-    private static let targetSampleRate: Double = 44100
-    private static let tapBufferFrameCapacity: AVAudioFrameCount = 2048
+    /// The rate Auto Sync analyzes. The device runs at its own rate and the
+    /// backend's capture output converts to this one, so the processor's
+    /// resampler is only a fallback for an output that ignores the rate.
+    static let targetSampleRate: Double = 44100
+    /// Room the resampler reserves per buffer; capture buffers hold about
+    /// 470 frames.
+    private static let expectedBufferFrameCapacity: AVAudioFrameCount = 2048
     private static let configurationCheckDelay: Duration = .milliseconds(150)
     /// Configuration-change restarts allowed per window before capture gives
     /// up, so a device that reconfigures on every start cannot loop forever.
@@ -374,7 +379,7 @@ final class MicCaptureService: @unchecked Sendable {
     /// permission check) until the backend open completes, including any
     /// wait behind earlier work on the lifecycle queue.
     init(
-        backend: MicCaptureBackend = AVAudioEngineMicBackend(),
+        backend: MicCaptureBackend = AVCaptureSessionMicBackend(),
         deviceDirectory: AudioDeviceDirectory = .system,
         permissionCheck: @escaping @Sendable () async -> Bool = { await MicCaptureService.checkPermission() },
         startTimeout: TimeInterval = 10
@@ -393,12 +398,18 @@ final class MicCaptureService: @unchecked Sendable {
     }
 
     enum CaptureError: Error, LocalizedError {
+        /// There is no default input device.
         case microphoneNotAvailable
         case permissionDenied
-        case engineStartFailed(Error)
-        case deviceNotFound
-        case invalidInputFormat(String)
-        case tapInstallFailed(String)
+        /// The capture session could not be set up with the device.
+        case captureSetupFailed(Error)
+        /// The capture session reported an error or stopped while starting.
+        case captureStartFailed(Error?)
+        /// The capture session runs but delivered no audio.
+        case noAudioAfterStart(seconds: TimeInterval)
+        /// The capture output delivered a format the backend cannot read;
+        /// the associated value describes it for the log.
+        case unsupportedInputFormat(String)
         case startTimedOut(seconds: TimeInterval)
         /// Timed out before the open could begin: earlier Core Audio work on
         /// the lifecycle queue has not returned.
@@ -407,13 +418,25 @@ final class MicCaptureService: @unchecked Sendable {
         /// falls back to another microphone: opening a Bluetooth headset's
         /// microphone switches the headset into its call profile.
         case selectedDeviceNotConnected(name: String)
+        /// Core Audio lists the microphone but AVFoundation did not before
+        /// the start deadline; nil when the name could not be read.
+        case inputNotReady(name: String?)
 
         /// `errorDescription` without device names, which often contain
-        /// people's names, for `.public` logging.
+        /// people's names, for `.public` logging. System errors are logged
+        /// by domain and code, as their descriptions may name the device.
         var logDescription: String {
             switch self {
             case .selectedDeviceNotConnected:
                 return "Selected microphone isn't connected"
+            case .inputNotReady:
+                return "Microphone isn't available yet"
+            case .unsupportedInputFormat(let format):
+                return "Microphone audio format isn't supported (\(format))"
+            case .captureSetupFailed(let error):
+                return "Microphone could not be opened (\(MicCaptureLog.errorSummary(error)))"
+            case .captureStartFailed(let error?):
+                return "Microphone capture failed to start (\(MicCaptureLog.errorSummary(error)))"
             default:
                 return errorDescription ?? String(describing: self)
             }
@@ -423,10 +446,17 @@ final class MicCaptureService: @unchecked Sendable {
             switch self {
             case .microphoneNotAvailable: return "Microphone not available"
             case .permissionDenied: return "Microphone permission denied"
-            case .engineStartFailed(let e): return "Audio engine failed: \(e.localizedDescription)"
-            case .deviceNotFound: return "Audio device not found"
-            case .invalidInputFormat(let message): return "Audio input format is not ready: \(message)"
-            case .tapInstallFailed(let message): return "Audio input tap failed: \(message)"
+            case .captureSetupFailed(let error):
+                return "Microphone could not be opened: \(error.localizedDescription)"
+            case .captureStartFailed(let error):
+                return error.map { "Microphone capture failed to start: \($0.localizedDescription)" } ??
+                    "Microphone capture failed to start"
+            case .noAudioAfterStart(let seconds):
+                let unit = seconds == 1 ? "second" : "seconds"
+                return "Microphone started but sent no audio within \(String(format: "%g", seconds)) \(unit)"
+            case .unsupportedInputFormat:
+                // The format details are only logged.
+                return "Microphone audio format isn't supported"
             case .startTimedOut(let seconds):
                 let unit = seconds == 1 ? "second" : "seconds"
                 return "Microphone did not start within \(String(format: "%g", seconds)) \(unit). " +
@@ -437,6 +467,8 @@ final class MicCaptureService: @unchecked Sendable {
             case .selectedDeviceNotConnected(let name):
                 // Shown in a one-line status, so it stays short.
                 return "Selected microphone “\(name)” isn't connected"
+            case .inputNotReady(let name):
+                return name.map { "Microphone “\($0)” isn't available yet" } ?? "Microphone isn't available yet"
             }
         }
     }
@@ -726,14 +758,17 @@ final class MicCaptureService: @unchecked Sendable {
     /// cancellation, or the start timeout, whichever comes first.
     private func openCapture(for attempt: StartAttempt) async throws {
         let timeout = startTimeout
+        // DispatchTime counts the same uptime nanoseconds as
+        // MicCaptureLog.now(), so the backend sees the timer's deadline.
+        let deadline = DispatchTime.now() + timeout
         let timer = DispatchWorkItem { [weak self] in
             self?.timeOutStart(attempt, after: timeout)
         }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout, execute: timer)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline, execute: timer)
         defer { timer.cancel() }
 
         lifecycleQueue.async { [self] in
-            performOpen(for: attempt)
+            performOpen(for: attempt, deadline: deadline.uptimeNanoseconds)
         }
         logDeviceContext(generation: attempt.generation)
         try await attempt.wait()
@@ -749,8 +784,8 @@ final class MicCaptureService: @unchecked Sendable {
         }
     }
 
-    /// Lifecycle queue only.
-    private func performOpen(for attempt: StartAttempt) {
+    /// Lifecycle queue only. `deadline` is when the start times out.
+    private func performOpen(for attempt: StartAttempt, deadline: UInt64) {
         let generation = attempt.generation
         captureLock.lock()
         let isCurrent: Bool
@@ -768,15 +803,15 @@ final class MicCaptureService: @unchecked Sendable {
             return
         }
 
-        // Resolved here rather than when selected: AudioDeviceIDs change
+        // Checked here rather than when selected: AudioDeviceIDs change
         // across reboots and Bluetooth reconnects, so every open, including
         // a restart, looks the UID up again. The start timeout covers it.
-        let deviceID: AudioDeviceID?
+        // The backend opens the device by its UID; Core Audio answers the
+        // common case of a device that is not connected without it.
         switch deviceDirectory.resolve(selection) {
         case .systemDefault:
-            deviceID = nil
+            break
         case .device(let resolvedID):
-            deviceID = resolvedID
             logger.notice("[gen \(generation, privacy: .public)] \(Self.deviceLabel(selection), privacy: .public) is device \(resolvedID, privacy: .public)")
         case .notConnected:
             let error = CaptureError.selectedDeviceNotConnected(name: selection.name ?? "")
@@ -789,12 +824,12 @@ final class MicCaptureService: @unchecked Sendable {
 
         let processor = MicrophoneCaptureProcessor(
             targetSampleRate: Self.targetSampleRate,
-            expectedInputFrameCapacity: Self.tapBufferFrameCapacity
+            expectedInputFrameCapacity: Self.expectedBufferFrameCapacity
         )
         let request = MicCaptureOpenRequest(
             generation: generation,
-            deviceID: deviceID,
-            bufferFrameCapacity: Self.tapBufferFrameCapacity,
+            selection: selection,
+            startDeadline: deadline,
             isCurrent: { [weak self] in
                 self?.isStartCurrent(attempt) ?? false
             },
@@ -819,7 +854,7 @@ final class MicCaptureService: @unchecked Sendable {
                 logger.error("[gen \(generation, privacy: .public)] Start failed after \(elapsed, format: .fixed(precision: 1), privacy: .public) ms: \(Self.failureDescription(error), privacy: .public)")
                 attempt.resolve(.failure(error))
             } else {
-                logger.notice("[gen \(generation, privacy: .public)] Abandoned open ended after \(elapsed, format: .fixed(precision: 1), privacy: .public) ms: \(error.localizedDescription, privacy: .public)")
+                logger.notice("[gen \(generation, privacy: .public)] Abandoned open ended after \(elapsed, format: .fixed(precision: 1), privacy: .public) ms: \(Self.failureDescription(error), privacy: .public)")
             }
             return
         }
@@ -886,7 +921,8 @@ final class MicCaptureService: @unchecked Sendable {
         handlerLock.unlock()
     }
 
-    /// Tap thread. Drops buffers from captures that were stopped or replaced.
+    /// Buffer delivery queue. Drops buffers from captures that were stopped,
+    /// replaced, or are still starting.
     private func acceptsBuffer(for generation: UInt64) -> Bool {
         captureLock.lock()
         guard let active = capturingLocked(generation) else {
@@ -1122,19 +1158,20 @@ final class MicCaptureService: @unchecked Sendable {
         selection.uid.map { "device uidHash=\(AudioDeviceLogDescriptor.shortHash($0))" } ?? "system default"
     }
 
-    /// Without device names, for `.public` logs.
+    /// Without device names, for `.public` logs. Other errors are logged
+    /// by domain and code, as their descriptions may name the device.
     private static func failureDescription(_ error: Error) -> String {
-        (error as? CaptureError)?.logDescription ?? error.localizedDescription
+        (error as? CaptureError)?.logDescription ?? MicCaptureLog.errorSummary(error)
     }
 
-    /// A restart failure, logged after `context` without device names. A
-    /// missing microphone is shown as the start error is, without the
-    /// restart context, so the name fits the one-line status.
+    /// A restart failure. The one-line status shows the error as a failed
+    /// start does, without the restart context, and may name the device;
+    /// the log adds the context and leaves names out.
     private static func restartFailure(_ context: String, _ error: Error) -> AudioSyncFailure {
         let logMessage = "\(context): \(failureDescription(error))"
-        guard case .selectedDeviceNotConnected(let name)? = error as? CaptureError else {
-            return AudioSyncFailure(logMessage)
+        guard let captureError = error as? CaptureError else {
+            return AudioSyncFailure(message: context, logMessage: logMessage)
         }
-        return AudioSyncFailure(message: "Selected microphone “\(name)” isn't connected", logMessage: logMessage)
+        return AudioSyncFailure(message: captureError.localizedDescription, logMessage: logMessage)
     }
 }
