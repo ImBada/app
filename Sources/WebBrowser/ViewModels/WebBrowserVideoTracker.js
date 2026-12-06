@@ -520,53 +520,73 @@
 
   // Live detection. Most live players report an infinite duration, but some MSE live players
   // (Niconico Live) report a finite duration that grows with the live edge, which would read as
-  // a short VOD and keep restarting the waveform analysis. Such media is live when the page is a
-  // Niconico Live program on air, or once its duration has grown three times for the same media
-  // (VOD players can extend a duration once or twice, e.g. around ads or when the last segment
-  // lands; growth during an ad is not counted).
+  // a short VOD and keep restarting the waveform analysis. Such media is live when it is the
+  // MSE player of a Niconico Live program on air, or once its duration has grown three times in
+  // real time for the same media. A growth counts only when it is no faster than the wall clock
+  // (a live edge advances at playback speed; a VOD revising its duration while segments load
+  // jumps ahead), and not during an ad. Once live, the media stays live until its source changes.
   const LIVE_DURATION_GROWTH_SECONDS = 1.0;
   const LIVE_DURATION_GROWTH_COUNT = 3;
-  const durationGrowth = new WeakMap(); // video -> { src, maxDuration, grows }
+  const LIVE_DURATION_GROWTH_RATE_SLACK = 1.5;
+  const durationGrowth = new WeakMap(); // video -> { src, maxDuration, grows, at }
 
   function hasGrowingDuration(v, d) {
     const src = mediaURLWithoutHash(v);
+    const now = performance.now();
     let g = durationGrowth.get(v);
-    if (!g || g.src !== src || d < g.maxDuration - LIVE_DURATION_GROWTH_SECONDS) {
-      g = { src, maxDuration: d, grows: 0 };
+    if (!g || g.src !== src) {
+      g = { src, maxDuration: d, grows: 0, at: now };
       durationGrowth.set(v, g);
-    } else if (d >= g.maxDuration + LIVE_DURATION_GROWTH_SECONDS) {
+    } else if (g.grows >= LIVE_DURATION_GROWTH_COUNT) {
+      return true;
+    } else if (d < g.maxDuration - LIVE_DURATION_GROWTH_SECONDS) {
       g.maxDuration = d;
-      if (!isAdPlaying(v)) g.grows += 1;
+      g.grows = 0;
+      g.at = now;
+    } else if (d >= g.maxDuration + LIVE_DURATION_GROWTH_SECONDS) {
+      const elapsed = Math.max(0, now - g.at) / 1000;
+      const realTime = d - g.maxDuration <= elapsed * LIVE_DURATION_GROWTH_RATE_SLACK + LIVE_DURATION_GROWTH_SECONDS;
+      g.maxDuration = d;
+      g.at = now;
+      if (realTime && !isAdPlaying(v)) g.grows += 1;
     }
     return g.grows >= LIVE_DURATION_GROWTH_COUNT;
   }
 
+  // `#embedded-data` is rendered with the page. Until it carries a program status, it is read
+  // again at most every NICONICO_STATUS_RETRY_MS rather than on every report.
+  const NICONICO_STATUS_RETRY_MS = 2000;
   let niconicoLiveCheckedURL = null;
-  let niconicoLiveOnAir = false;
+  let niconicoLiveStatus = null;
+  let niconicoLiveCheckedAt = 0;
   function isNiconicoLiveOnAir() {
     let href;
     try {
       if (location.hostname !== 'live.nicovideo.jp' || !location.pathname.startsWith('/watch/')) return false;
       href = location.href;
     } catch (_) { return false; }
-    if (href === niconicoLiveCheckedURL) return niconicoLiveOnAir;
+    const now = performance.now();
+    if (href === niconicoLiveCheckedURL
+        && (niconicoLiveStatus !== null || now - niconicoLiveCheckedAt < NICONICO_STATUS_RETRY_MS)) {
+      return niconicoLiveStatus === 'ON_AIR';
+    }
     let status = null;
     try {
       const props = document.getElementById('embedded-data')?.getAttribute('data-props');
       if (props) status = JSON.parse(props)?.program?.status || null;
     } catch (_) {}
-    // The props render with the page; until they do, the next report checks again.
-    if (status === null) return false;
     niconicoLiveCheckedURL = href;
-    niconicoLiveOnAir = status === 'ON_AIR';
-    return niconicoLiveOnAir;
+    niconicoLiveStatus = typeof status === 'string' ? status : null;
+    niconicoLiveCheckedAt = now;
+    return niconicoLiveStatus === 'ON_AIR';
   }
 
   function isLiveVideo(v) {
     const d = v.duration;
     if (!Number.isFinite(d) || d <= 0 || d > 86400 * 7) return true;
-    const growing = hasGrowingDuration(v, d);
-    return growing || isNiconicoLiveOnAir();
+    if (hasGrowingDuration(v, d)) return true;
+    // Only the program's MSE player; a promo clip on the page keeps its own timeline.
+    return mediaURLWithoutHash(v).startsWith('blob:') && isNiconicoLiveOnAir();
   }
 
   function requestCORSUpgrade(v) {
