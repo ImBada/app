@@ -1228,6 +1228,50 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, false)
     }
 
+    func testTrackerSuspendsLoopDuringChzzkAds() throws {
+        for wrapper in ["#preAdPlayerWrapper", "#midAdPlayerWrapper", ".webplayer-internal-core-ad-ui"] {
+            let harness = try TrackerScriptHarness()
+
+            harness.eval("""
+                const adVideo = __makeVideo('ad', {
+                  rectW: 1280, rectH: 720, muted: false, paused: false, loop: true, adWrapper: '\(wrapper)'
+                });
+                __setVideos([adVideo]);
+                window.__vjdeckForceReport();
+            """)
+            XCTAssertEqual(harness.lastBlittedID, "ad", wrapper)
+            XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, true, wrapper)
+            XCTAssertEqual(harness.evalBool("adVideo.loop"), false, wrapper)
+
+            // Content after the ad loops again.
+            harness.eval("""
+                adVideo.paused = true;
+                const content = __makeVideo('content', { rectW: 1280, rectH: 720, muted: false, paused: false });
+                __setVideos([adVideo, content]);
+                window.__vjdeckForceReport();
+            """)
+            XCTAssertEqual(harness.lastBlittedID, "content", wrapper)
+            XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, false, wrapper)
+            XCTAssertEqual(harness.evalBool("content.loop"), true, wrapper)
+        }
+    }
+
+    func testTrackerKeepsContentLoopingInsideChzzkAdBreakRoot() throws {
+        let harness = try TrackerScriptHarness()
+
+        // pzp puts `pzp-pc--adbreak` on the root that also holds the content video.
+        harness.eval("""
+            const content = __makeVideo('content', {
+              rectW: 1280, rectH: 720, muted: false, paused: false, adWrapper: '.pzp-pc--adbreak'
+            });
+            __setVideos([content]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastBlittedID, "content")
+        XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, false)
+        XCTAssertTrue(harness.evalBool("content.loop"))
+    }
+
     func testTrackerPreservesPausedMiniplayerAcrossCORSReload() throws {
         let harness = try TrackerScriptHarness()
 
@@ -1920,6 +1964,7 @@ private final class TrackerScriptHarness {
               };
               v.closest = function(sel) {
                 if (opts.adContainer && sel.indexOf('.ima-ad-container') >= 0) return {};
+                if (opts.adWrapper && sel.indexOf(opts.adWrapper) >= 0) return {};
                 return null;
               };
               v.requestVideoFrameCallback = function() { return 1; };
