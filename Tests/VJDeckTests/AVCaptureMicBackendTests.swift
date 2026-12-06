@@ -379,6 +379,66 @@ final class AVCaptureMicBackendTests: XCTestCase {
         XCTAssertTrue(AVCaptureSessionMicBackend.needsRestart(failed))
     }
 
+    /// The handle's check takes the chooser's pick for the selection. A
+    /// system default capture restarts when the pick moved off its input,
+    /// not when Core Audio's default moved to a skipped headset microphone;
+    /// any capture it keeps takes the pick's notice.
+    func testConfigurationCheckFollowsTheChoiceAndKeepsItsNotice() {
+        func check(
+            opened: String,
+            followsSystemDefault: Bool = true,
+            connected: Bool = true,
+            _ choice: MicInputChoice
+        ) -> AVCaptureSessionMicBackend.ConfigurationCheckOutcome {
+            AVCaptureSessionMicBackend.configurationCheck(
+                isRunning: true,
+                hadRuntimeError: false,
+                isDeviceConnected: connected,
+                openedDeviceUID: opened,
+                followsSystemDefault: followsSystemDefault,
+                choice: choice
+            ).outcome
+        }
+        let builtIn = "BuiltInMicrophoneDevice"
+        let headset = "50-1B-6A-3B-4D-71:input"
+
+        // A headset that became the default input is skipped: capture stays.
+        XCTAssertEqual(
+            check(opened: builtIn, MicInputChoice(uid: builtIn, skippedUID: headset)),
+            .keep(.headsetMicrophoneSkipped)
+        )
+        XCTAssertEqual(check(opened: builtIn, MicInputChoice(uid: builtIn)), .keep(nil))
+        // No deck plays to the headset any more: its microphone is the pick.
+        XCTAssertEqual(check(opened: builtIn, MicInputChoice(uid: headset)), .restart)
+        // A deck moved onto the headset whose microphone is open.
+        XCTAssertEqual(
+            check(opened: headset, MicInputChoice(uid: builtIn, skippedUID: headset)),
+            .restart
+        )
+        XCTAssertEqual(check(opened: builtIn, MicInputChoice(uid: nil)), .restart)
+
+        // A selected microphone stays as chosen; its notice follows the decks.
+        XCTAssertEqual(
+            check(opened: headset, followsSystemDefault: false, MicInputChoice(uid: headset, isDeckHeadsetMicrophone: true)),
+            .keep(.headsetMicrophoneInUse)
+        )
+        XCTAssertEqual(check(opened: headset, followsSystemDefault: false, MicInputChoice(uid: headset)), .keep(nil))
+        XCTAssertEqual(
+            check(opened: headset, followsSystemDefault: false, connected: false, MicInputChoice(uid: headset)),
+            .restart
+        )
+
+        let (status, _) = AVCaptureSessionMicBackend.configurationCheck(
+            isRunning: true,
+            hadRuntimeError: false,
+            isDeviceConnected: true,
+            openedDeviceUID: builtIn,
+            followsSystemDefault: true,
+            choice: MicInputChoice(uid: builtIn, skippedUID: headset)
+        )
+        XCTAssertEqual(status.systemDefault, .init(openedDeviceUID: builtIn, currentDefaultUID: builtIn))
+    }
+
     // MARK: - Default input forwarding
 
     func testDefaultInputChangeReachesEverySubscriberUntilItUnsubscribes() {

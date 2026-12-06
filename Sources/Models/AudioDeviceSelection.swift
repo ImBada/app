@@ -188,13 +188,17 @@ struct AudioDevicePickerOption: Identifiable, Hashable {
     /// connected keeps a row, "<name> (Not Connected)", so the picker shows
     /// what is actually saved instead of falling back to another row.
     /// `devices` is nil until the device list has loaded; the selected device
-    /// then shows under its saved name alone.
+    /// then shows under its saved name alone. With `marksBluetooth`, for the
+    /// microphone picker, a Bluetooth device's row says that listening with
+    /// it lowers its headset's audio quality.
     static func deviceOptions(
         devices: [AudioDeviceInfo]?,
-        keeping selected: AudioDeviceSelection
+        keeping selected: AudioDeviceSelection,
+        marksBluetooth: Bool = false
     ) -> [AudioDevicePickerOption] {
-        var options = (devices ?? []).map {
-            AudioDevicePickerOption(selection: $0.selection, title: $0.name)
+        var options = (devices ?? []).map { device in
+            let title = marksBluetooth && device.isBluetooth ? bluetoothInputTitle(device.name) : device.name
+            return AudioDevicePickerOption(selection: device.selection, title: title)
         }
         if case .device(let uid, let name) = selected,
            !options.contains(where: { $0.selection.uid == uid }) {
@@ -207,8 +211,15 @@ struct AudioDevicePickerOption: Identifiable, Hashable {
     /// "System Default" followed by `deviceOptions`.
     static func options(
         devices: [AudioDeviceInfo]?,
-        keeping selected: AudioDeviceSelection
+        keeping selected: AudioDeviceSelection,
+        marksBluetooth: Bool = false
     ) -> [AudioDevicePickerOption] {
-        [systemDefault] + deviceOptions(devices: devices, keeping: selected)
+        [systemDefault] + deviceOptions(devices: devices, keeping: selected, marksBluetooth: marksBluetooth)
+    }
+
+    /// Opening a Bluetooth headset's microphone switches the headset to its
+    /// call profile (vjdeck/app#16).
+    static func bluetoothInputTitle(_ name: String) -> String {
+        "\(name) (Bluetooth: lowers headset audio quality)"
     }
 }

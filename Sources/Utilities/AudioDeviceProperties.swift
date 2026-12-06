@@ -20,24 +20,13 @@ enum AudioDeviceProperties {
 
     /// Every audio device Core Audio currently knows, inputs and outputs alike.
     static func deviceIDs() -> [AudioDeviceID] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let systemObject = AudioObjectID(kAudioObjectSystemObject)
+        objectIDs(kAudioHardwarePropertyDevices, of: AudioObjectID(kAudioObjectSystemObject))
+    }
 
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(systemObject, &address, 0, nil, &size) == noErr,
-              size > 0 else {
-            return []
-        }
-        var deviceIDs = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(systemObject, &address, 0, nil, &size, &deviceIDs) == noErr else {
-            return []
-        }
-        // The list can shrink between the two calls.
-        return Array(deviceIDs.prefix(Int(size) / MemoryLayout<AudioDeviceID>.size))
+    /// The devices Core Audio groups with this one, such as a headset's
+    /// input and output; usually includes the device itself.
+    static func relatedDeviceIDs(for deviceID: AudioDeviceID) -> [AudioDeviceID] {
+        objectIDs(kAudioDevicePropertyRelatedDevices, of: deviceID)
     }
 
     /// The current ID of the device with this UID; nil if none is connected.
@@ -140,6 +129,29 @@ enum AudioDeviceProperties {
         let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &value)
         guard status == noErr, let value else { return nil }
         return value.takeRetainedValue() as String
+    }
+
+    /// An AudioObjectID array property; empty if it cannot be read.
+    private static func objectIDs(
+        _ selector: AudioObjectPropertySelector,
+        of object: AudioObjectID
+    ) -> [AudioObjectID] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(object, &address, 0, nil, &size) == noErr,
+              size > 0 else {
+            return []
+        }
+        var objectIDs = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &objectIDs) == noErr else {
+            return []
+        }
+        // The list can shrink between the two calls.
+        return Array(objectIDs.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
     }
 
     private static func defaultDeviceID(selector: AudioObjectPropertySelector) -> AudioDeviceID? {

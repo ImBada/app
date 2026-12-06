@@ -335,6 +335,25 @@ final class AudioDeviceSelectionTests: XCTestCase {
         XCTAssertEqual(directory.device(withID: 10)?.uid, "speakers")
     }
 
+    func testDirectoryReadsTransportTypes() {
+        let query = FakeAudioDeviceQuery([
+            .init(id: 10, uid: "built-in", name: "MacBook Microphone", inputChannels: 1,
+                  transportType: kAudioDeviceTransportTypeBuiltIn),
+            .init(id: 20, uid: "50-1B-6A-3B-4D-71:input", name: "JBL Tour Pro 3", inputChannels: 1,
+                  transportType: kAudioDeviceTransportTypeBluetooth),
+            .init(id: 30, uid: "le-headset", name: "LE Headset", inputChannels: 1,
+                  transportType: kAudioDeviceTransportTypeBluetoothLE),
+            .init(id: 40, uid: "unreadable", name: "Unreadable", inputChannels: 1)
+        ])
+        let devices = AudioDeviceDirectory(query: query).devices()
+
+        XCTAssertEqual(devices.map(\.transportType), [
+            kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeBluetooth,
+            kAudioDeviceTransportTypeBluetoothLE, nil
+        ])
+        XCTAssertEqual(devices.map(\.isBluetooth), [false, true, true, false])
+    }
+
     func testDirectoryMarksAMissingNameAsUnknown() {
         let query = FakeAudioDeviceQuery([
             .init(id: 10, uid: "speakers", name: "MacBook Speakers", outputChannels: 2),
@@ -387,6 +406,42 @@ final class AudioDeviceSelectionTests: XCTestCase {
             ["System Default"]
         )
         XCTAssertEqual(AudioDevicePickerOption.deviceOptions(devices: [], keeping: .systemDefault), [])
+    }
+
+    /// Listening with a Bluetooth headset's microphone switches the headset
+    /// to its call profile (vjdeck/app#16), so the microphone picker says so.
+    func testMicrophonePickerMarksBluetoothInputs() {
+        var headset = Self.device(20, "50-1B-6A-3B-4D-71:input", "JBL Tour Pro 3", inputs: 1)
+        headset.transportType = kAudioDeviceTransportTypeBluetooth
+        var hearingAid = Self.device(30, "le-headset", "LE Headset", inputs: 1)
+        hearingAid.transportType = kAudioDeviceTransportTypeBluetoothLE
+        var builtIn = Self.device(10, "built-in", "MacBook Microphone", inputs: 1)
+        builtIn.transportType = kAudioDeviceTransportTypeBuiltIn
+        let devices = [builtIn, headset, hearingAid]
+
+        let options = AudioDevicePickerOption.options(devices: devices, keeping: headset.selection, marksBluetooth: true)
+
+        XCTAssertEqual(options.map(\.title), [
+            "System Default",
+            "MacBook Microphone",
+            "JBL Tour Pro 3 (Bluetooth: lowers headset audio quality)",
+            "LE Headset (Bluetooth: lowers headset audio quality)"
+        ])
+        XCTAssertEqual(options.map(\.selection), [.systemDefault, builtIn.selection, headset.selection, hearingAid.selection])
+        XCTAssertEqual(
+            AudioDevicePickerOption.options(devices: devices, keeping: .systemDefault).map(\.title),
+            ["System Default", "MacBook Microphone", "JBL Tour Pro 3", "LE Headset"],
+            "output pickers are unmarked"
+        )
+        XCTAssertEqual(
+            AudioDevicePickerOption.options(
+                devices: [builtIn],
+                keeping: .device(uid: "gone", name: "AirPods"),
+                marksBluetooth: true
+            ).map(\.title),
+            ["System Default", "MacBook Microphone", "AirPods (Not Connected)"],
+            "a device that is not connected has no transport to show"
+        )
     }
 
     func testDeckOutputComparesDevicesByUID() {
@@ -511,19 +566,22 @@ final class DeckAudioOutputControllerTests: XCTestCase {
 
     private var devices: CurrentValueSubject<AudioDeviceSnapshot?, Never>!
     private var appDefault: CurrentValueSubject<AudioDeviceSelection, Never>!
+    private var outputs: DeckOutputSelections!
     private var applied: [AudioDeviceID?] = []
 
     override func setUp() async throws {
         try await super.setUp()
         devices = CurrentValueSubject(snapshot([speakers, airpodsDevice(id: 20)]))
         appDefault = CurrentValueSubject(.systemDefault)
+        outputs = DeckOutputSelections()
         applied = []
     }
 
     private func makeController() -> DeckAudioOutputController {
         DeckAudioOutputController(
             deviceSnapshots: devices.eraseToAnyPublisher(),
-            appDefault: appDefault.eraseToAnyPublisher()
+            appDefault: appDefault.eraseToAnyPublisher(),
+            outputs: outputs
         ) { [weak self] in self?.applied.append($0) }
     }
 
@@ -595,6 +653,67 @@ final class DeckAudioOutputControllerTests: XCTestCase {
 
         controller.select(.appDefault)
         XCTAssertEqual(applied, [nil, 20, 20, nil, 10])
+    }
+
+    /// Auto Sync reads where every open deck plays (vjdeck/app#16), loaded
+    /// or not, from its own queue.
+    func testDeckOutputIsListedForAutoSyncUntilTheDeckStops() {
+        appDefault.send(airpods)
+        let first = makeController()
+        var second: DeckAudioOutputController? = makeController()
+        XCTAssertEqual(outputs.selections(), [airpods, airpods], "both decks follow Settings")
+
+        second?.select(.systemDefault)
+        appDefault.send(.device(uid: "speakers", name: "MacBook Speakers"))
+        XCTAssertEqual(outputs.selections().map(\.uid), ["speakers", nil])
+
+        first.select(DeckAudioOutput(airpods))
+        XCTAssertEqual(outputs.selections(), [airpods, .systemDefault])
+
+        second = nil
+        XCTAssertEqual(outputs.selections(), [airpods], "a released deck is gone")
+        first.stop()
+        XCTAssertEqual(outputs.selections(), [])
+        first.select(.systemDefault)
+        XCTAssertEqual(outputs.selections(), [], "a stopped deck stays gone")
+    }
+
+    /// Auto Sync checks its microphone again whenever a deck may play to
+    /// another device: a new choice, a deck coming or going, its device
+    /// connecting or disconnecting, or a new system default output.
+    func testAutoSyncHearsWhenADeckMayPlayElsewhere() {
+        let changes = ChangeCounter()
+        let observer = outputs.addObserver { changes.increment() }
+        let controller = makeController()
+        XCTAssertEqual(changes.count, 1, "a new deck")
+
+        controller.select(DeckAudioOutput(airpods))
+        controller.select(DeckAudioOutput(airpods))
+        XCTAssertEqual(changes.count, 2, "choosing the same output again changes nothing")
+
+        devices.send(snapshot([speakers, airpodsDevice(id: 20), usbMic]))
+        XCTAssertEqual(changes.count, 2, "an unrelated device came")
+        devices.send(snapshot([speakers, usbMic]))
+        XCTAssertEqual(changes.count, 3, "the deck's device disconnected")
+        devices.send(snapshot([speakers, usbMic, airpodsDevice(id: 33)]))
+        XCTAssertEqual(changes.count, 4, "and reconnected")
+
+        controller.select(.systemDefault)
+        XCTAssertEqual(changes.count, 5)
+        devices.send(snapshot([speakers, usbMic, airpodsDevice(id: 33)], defaultOutput: 33))
+        XCTAssertEqual(changes.count, 6, "the system default output changed")
+        devices.send(snapshot([speakers, airpodsDevice(id: 33)], defaultOutput: 33))
+        XCTAssertEqual(changes.count, 6)
+
+        controller.stop()
+        XCTAssertEqual(changes.count, 7, "the deck stopped")
+        devices.send(snapshot([speakers], defaultOutput: 10))
+        controller.stop()
+        XCTAssertEqual(changes.count, 7)
+
+        outputs.removeObserver(observer)
+        _ = makeController()
+        XCTAssertEqual(changes.count, 7, "a removed observer hears nothing")
     }
 }
 
@@ -689,5 +808,23 @@ final class AudioDeviceMonitorTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(10))
         }
+    }
+}
+
+/// Counts calls from any thread.
+private final class ChangeCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func increment() {
+        lock.lock()
+        value += 1
+        lock.unlock()
     }
 }

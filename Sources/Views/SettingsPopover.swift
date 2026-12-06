@@ -519,7 +519,8 @@ struct SettingsView: View {
                 Picker("Input", selection: $settings.selectedInputDevice) {
                     ForEach(AudioDevicePickerOption.options(
                         devices: audioDevices.snapshot?.inputDevices,
-                        keeping: settings.selectedInputDevice
+                        keeping: settings.selectedInputDevice,
+                        marksBluetooth: true
                     )) { option in
                         Text(option.title).tag(option.selection)
                     }

@@ -19,6 +19,7 @@ final class SyncPipelineIntegrationTests: XCTestCase {
             if let handler { previousHandlers.append(handler) }
         }
         func setCaptureFailureHandler(_ handler: MicCaptureService.CaptureFailureHandler?) {}
+        func setInputNoticeHandler(_ handler: MicCaptureService.InputNoticeHandler?) {}
         func startContinuousCapture() async throws {
             starts += 1
             started?.fulfill()
