@@ -2,7 +2,6 @@
 #define VJDeckTests_BridgingHeader_h
 
 #import "SignalsmithStretchBridge.h"
-#import "AVAudioTapInstaller.h"
 #import "VJDeckCookieScope.h"
 #import "VJDeckMediaPageIdentity.h"
 #import <Syphon/Syphon.h>

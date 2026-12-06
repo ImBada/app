@@ -354,12 +354,12 @@ targets:
       - path: Sources/Services/AppDisplayLinkDriver.swift
       - path: Sources/Services/MicCaptureService.swift
       - path: Sources/Services/MicCaptureBackend.swift
+      - path: Sources/Services/AVCaptureMicBackend.swift
       - path: Sources/Utilities/AudioDeviceProperties.swift
       - path: Sources/Utilities/AudioDeviceDirectory.swift
       - path: Sources/Models/AudioDeviceSelection.swift
       - path: Sources/Services/AudioDeviceMonitor.swift
       - path: Sources/Services/AudioOutputRouting.swift
-      - path: Sources/Utilities/AVAudioTapInstaller.m
       - path: Sources/Services/AudioSyncOrchestrator.swift
       - path: Sources/ViewModels/SyncViewModel.swift
       - path: Sources/ViewModels/PlayerViewModel.swift

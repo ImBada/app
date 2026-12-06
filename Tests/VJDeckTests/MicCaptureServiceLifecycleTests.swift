@@ -12,7 +12,7 @@ import XCTest
 /// thread in the app (`SyncViewModel.stopSync()` and the input-device
 /// setting observer).
 ///
-/// A fake backend stands in for AVAudioEngine, so these tests never request
+/// A fake backend stands in for the capture session, so these tests never request
 /// microphone permission or open an audio device. Stalls release themselves
 /// after a few seconds and every wait is bounded, so a regression fails an
 /// assertion instead of hanging the test run.
@@ -65,7 +65,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         XCTAssertNil(start.error)
         // The device change restarts capture once the stall clears.
         waitUntil("restart opened a handle") { backend.handle(1) != nil }
-        XCTAssertEqual(backend.openedDeviceIDs, [nil, 42])
+        XCTAssertEqual(backend.openedUIDs, [nil, FakeAudioDeviceQuery.numberedUID(42)])
         let stale = backend.handle(0)
         waitUntil("stale handle closed") { stale?.closeCount == 1 }
         assertCloseOfOpen(0, finishesBeforeOpen: 1, in: backend)
@@ -147,7 +147,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         XCTAssertEqual(backend.openCount, 1, "the new device must not open before the old capture closed")
         backend.releaseStalls()
         waitUntil("reopened") { backend.handle(1) != nil }
-        XCTAssertEqual(backend.openedDeviceIDs, [nil, 42])
+        XCTAssertEqual(backend.openedUIDs, [nil, FakeAudioDeviceQuery.numberedUID(42)])
         XCTAssertEqual(handle?.closeCount, 1)
         assertCloseOfOpen(0, finishesBeforeOpen: 1, in: backend)
     }
@@ -344,7 +344,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         do {
             try await withDeadline { try await service.startContinuousCapture() }
             XCTFail("Expected the open failure")
-        } catch MicCaptureService.CaptureError.tapInstallFailed {
+        } catch MicCaptureService.CaptureError.captureStartFailed {
             // The backend error is propagated.
         }
 
@@ -385,10 +385,51 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         service.selectDevice(7)
 
         waitUntil("failure reported") { !failures.messages.isEmpty }
-        XCTAssertEqual(failures.messages, ["Input-device restart failed: Audio input tap failed: simulated"])
-        XCTAssertEqual(failures.logMessages, failures.messages, "names no device, so status and log agree")
-        XCTAssertEqual(backend.openedDeviceIDs, [nil, 7])
+        // The status shows the error as a failed start does; the log adds
+        // the restart context.
+        XCTAssertEqual(failures.messages, ["Microphone capture failed to start"])
+        XCTAssertEqual(failures.logMessages, ["Input-device restart failed: Microphone capture failed to start"])
+        XCTAssertEqual(backend.openedUIDs, [nil, FakeAudioDeviceQuery.numberedUID(7)])
         XCTAssertEqual(backend.handle(0)?.closeCount, 1)
+    }
+
+    /// The backend gets the deadline of the service's start timer, so it
+    /// can use all the time a Bluetooth headset may need and still report
+    /// its own error before the timer reports a generic timeout.
+    func testOpenGetsTheStartDeadline() throws {
+        let backend = FakeMicBackend()
+        let service = makeService(backend: backend, startTimeout: 5)
+        defer { service.stopCapture() }
+        let before = MicCaptureLog.now()
+        startAndWait(service)
+        let after = MicCaptureLog.now()
+
+        let deadline = try XCTUnwrap(backend.openedStartDeadlines.first)
+        XCTAssertGreaterThanOrEqual(deadline, before + 5_000_000_000)
+        XCTAssertLessThanOrEqual(deadline, after + 5_000_000_000)
+    }
+
+    /// The backend gives up early enough that closing its session, which
+    /// can take a while on a Bluetooth headset, still ends before the start
+    /// timeout.
+    func testOpenFailingJustBeforeTheStartDeadlineReportsItsOwnError() {
+        let backend = FakeMicBackend()
+        backend.teardownBeforeNoAudioFailure = 0.3
+        let service = makeService(backend: backend, startTimeout: 2)
+
+        let start = startInBackground(service)
+        wait(for: [start.finished], timeout: waitTimeout)
+        guard case .noAudioAfterStart? = start.error as? MicCaptureService.CaptureError else {
+            return XCTFail("Expected noAudioAfterStart, got \(String(describing: start.error))")
+        }
+        XCTAssertGreaterThan(start.elapsed ?? 0, 0.9, "the open waits until shortly before the deadline")
+
+        // The start timer finds the start already over.
+        settle(0.5)
+        XCTAssertEqual(service.captureActivity(), .init(isRestarting: false, captureStartedHostTime: nil))
+        startAndWait(service)
+        XCTAssertEqual(backend.openCount, 2)
+        service.stopCapture()
     }
 
     func testSelectDeviceWhileIdleNeverOpensTheMicrophone() {
@@ -402,7 +443,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         XCTAssertEqual(backend.openCount, 0)
 
         startAndWait(service)
-        XCTAssertEqual(backend.openedDeviceIDs, [9])
+        XCTAssertEqual(backend.openedUIDs, [FakeAudioDeviceQuery.numberedUID(9)])
         service.stopCapture()
     }
 
@@ -468,9 +509,10 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         backend.handle(0)?.triggerConfigurationChanges()
 
         waitUntil("failure reported") { !failures.messages.isEmpty }
+        XCTAssertEqual(failures.messages, ["Microphone capture failed to start"])
         XCTAssertEqual(
-            failures.messages,
-            ["Restart after input configuration change failed: Audio input tap failed: simulated"]
+            failures.logMessages,
+            ["Restart after input configuration change failed: Microphone capture failed to start"]
         )
     }
 
@@ -572,7 +614,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
             return recorder.count > 0
         }
         settle(0.4)
-        XCTAssertEqual(backend.openedDeviceIDs, [nil, 42])
+        XCTAssertEqual(backend.openedUIDs, [nil, FakeAudioDeviceQuery.numberedUID(42)])
         XCTAssertEqual(restarted?.closeCount, 0)
     }
 
@@ -663,6 +705,9 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
 
         waitUntil("failure reported") { !failures.messages.isEmpty }
         XCTAssertEqual(failures.messages, [
+            "Microphone did not start within 1 second. The audio device may not be responding."
+        ])
+        XCTAssertEqual(failures.logMessages, [
             "Input-device restart failed: Microphone did not start within 1 second. " +
                 "The audio device may not be responding."
         ])
@@ -674,7 +719,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
 
         // Idle again: a new start opens the selected device.
         startAndWait(service)
-        XCTAssertEqual(backend.openedDeviceIDs, [nil, 42, 42])
+        XCTAssertEqual(backend.openedUIDs, [nil, FakeAudioDeviceQuery.numberedUID(42), FakeAudioDeviceQuery.numberedUID(42)])
         XCTAssertEqual(backend.maxConcurrentOpens, 1)
         service.stopCapture()
         waitUntil("new handle closed") { backend.handle(2)?.closeCount == 1 }
@@ -723,7 +768,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         XCTAssertNil(first.error)
         waitUntil("restart opened") { backend.handle(0) != nil }
         settle(0.2)
-        XCTAssertEqual(backend.openedDeviceIDs, [42])
+        XCTAssertEqual(backend.openedUIDs, [FakeAudioDeviceQuery.numberedUID(42)])
         backend.handle(0)?.push(Self.makeBuffer())
         XCTAssertEqual(recorder.count, 1)
         XCTAssertEqual(failures.messages, [])
@@ -741,14 +786,14 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         service.selectDevice(5)
         XCTAssertFalse(service.captureActivity().isRestarting)
         settle(0.2)
-        XCTAssertEqual(backend.openedDeviceIDs, [5])
+        XCTAssertEqual(backend.openedUIDs, [FakeAudioDeviceQuery.numberedUID(5)])
         XCTAssertEqual(backend.handle(0)?.closeCount, 0)
 
         service.selectDevice(nil)
         waitUntil("restarted on the system default") { backend.handle(1) != nil }
         service.selectDevice(nil)
         settle(0.2)
-        XCTAssertEqual(backend.openedDeviceIDs, [5, nil])
+        XCTAssertEqual(backend.openedUIDs, [FakeAudioDeviceQuery.numberedUID(5), nil])
         XCTAssertEqual(backend.handle(1)?.closeCount, 0)
     }
 
@@ -788,7 +833,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         // Once connected, the next start opens it under its current ID.
         devices.add(.init(id: 31, uid: "usb-mic", name: "USB Mic", inputChannels: 1))
         startAndWait(service)
-        XCTAssertEqual(backend.openedDeviceIDs, [31])
+        XCTAssertEqual(backend.openedUIDs, ["usb-mic"])
         XCTAssertEqual(devices.mainThreadCalls, 0, "UIDs must be resolved off the main thread")
         service.stopCapture()
     }
@@ -808,13 +853,14 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         XCTAssertLessThan(elapsed, mainThreadBudget)
         startAndWait(service)
 
-        XCTAssertEqual(backend.openedDeviceIDs, [31])
+        XCTAssertEqual(backend.openedUIDs, ["usb-mic"])
         XCTAssertEqual(devices.mainThreadCalls, 0)
     }
 
-    /// A Bluetooth microphone that reconnects comes back under a new ID; the
-    /// configuration-change restart looks the UID up again.
-    func testConfigurationRestartAfterReconnectOpensTheNewID() {
+    /// A Bluetooth microphone that reconnects comes back under a new ID. The
+    /// configuration-change restart finds it connected and opens it by its
+    /// UID again, without a failure.
+    func testConfigurationRestartReopensAMicrophoneThatReconnectedUnderANewID() {
         let devices = FakeAudioDeviceQuery([.init(id: 31, uid: "headset", name: "Headset", inputChannels: 1)])
         let backend = FakeMicBackend()
         backend.configureHandle = { $0.needsRestart = $0.index == 0 }
@@ -829,7 +875,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         backend.handle(0)?.triggerConfigurationChanges()
 
         waitUntil("restarted") { backend.handle(1) != nil }
-        XCTAssertEqual(backend.openedDeviceIDs, [31, 47])
+        XCTAssertEqual(backend.openedUIDs, ["headset", "headset"])
         XCTAssertEqual(failures.messages, [])
         XCTAssertEqual(devices.mainThreadCalls, 0)
     }
@@ -884,6 +930,28 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         )
     }
 
+    /// The backend names the microphone in `inputNotReady` and
+    /// `selectedDeviceNotConnected`, so a restart after a rename passes it
+    /// the new name.
+    func testRestartAfterARenameOpensWithTheNewName() {
+        let devices = FakeAudioDeviceQuery([.init(id: 31, uid: "usb-mic", name: "USB Mic", inputChannels: 1)])
+        let backend = FakeMicBackend()
+        backend.configureHandle = { $0.needsRestart = $0.index == 0 }
+        let service = makeService(backend: backend, devices: devices)
+        defer { service.stopCapture() }
+        let failures = FailureRecorder(service)
+        service.selectDevice(.device(uid: "usb-mic", name: "USB Mic"))
+        startAndWait(service)
+
+        service.selectDevice(.device(uid: "usb-mic", name: "Studio Mic"))
+        backend.handle(0)?.triggerConfigurationChanges()
+
+        waitUntil("restarted") { backend.handle(1) != nil }
+        XCTAssertEqual(backend.openedUIDs, ["usb-mic", "usb-mic"])
+        XCTAssertEqual(backend.openedSelections.map(\.name), ["USB Mic", "Studio Mic"])
+        XCTAssertEqual(failures.messages, [])
+    }
+
     /// AppSettings re-sends the selected microphone when the device list
     /// shows it under a new name. Through the real view model and
     /// orchestrator that keeps capture running; another device restarts it.
@@ -902,7 +970,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         defer { harness.tearDown() }
         harness.viewModel.startSync(currentTime: { 0 }, onSeek: { _ in true }, onRateAdjust: { _ in })
         try await waitOnMain("capture started") { service.captureActivity().captureStartedHostTime != nil }
-        XCTAssertEqual(backend.openedDeviceIDs, [31])
+        XCTAssertEqual(backend.openedUIDs, ["usb-mic"])
 
         inputDevice.send(.device(uid: "usb-mic", name: "Bada's USB Mic"))
         XCTAssertFalse(service.captureActivity().isRestarting)
@@ -913,7 +981,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
 
         inputDevice.send(.device(uid: "studio-mic", name: "Studio Mic"))
         try await waitOnMain("restarted on the other microphone") { backend.handle(1) != nil }
-        XCTAssertEqual(backend.openedDeviceIDs, [31, 32])
+        XCTAssertEqual(backend.openedUIDs, ["usb-mic", "studio-mic"])
         XCTAssertEqual(backend.handle(0)?.closeCount, 1)
     }
 
@@ -1124,8 +1192,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         try await waitOnMain("restart timed out") { harness.viewModel.isFailed }
         XCTAssertEqual(
             harness.viewModel.errorMessage,
-            "Auto Sync failed: Input-device restart failed: Microphone did not start within 1 second. " +
-                "The audio device may not be responding."
+            "Auto Sync failed: Microphone did not start within 1 second. The audio device may not be responding."
         )
     }
 
@@ -1184,9 +1251,9 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
 
     // MARK: - Pending configuration checks (Auto Sync watchdog)
 
-    /// AVAudioEngine stops itself before posting a change, so audio pauses
-    /// from the change until the restart decision; a check stuck in Core
-    /// Audio must not look like a dead microphone.
+    /// A session error or disconnect is posted after audio stopped, so audio
+    /// pauses from the change until the restart decision; a check stuck in
+    /// Core Audio must not look like a dead microphone.
     func testStalledConfigurationCheckIsReportedAsRestarting() throws {
         let backend = FakeMicBackend()
         backend.configureHandle = { handle in
@@ -1481,88 +1548,6 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         waitUntil("handle closed") { backend.handle(0)?.closeCount == 1 }
     }
 
-    func testRestartDecisionAfterConfigurationChange() throws {
-        let tap48 = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        let other48 = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        let at44 = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
-        let at16 = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
-
-        func needsRestart(running: Bool, _ formats: [AVAudioFormat?]) -> Bool {
-            AVAudioEngineMicBackend.needsRestartAfterConfigurationChange(
-                engineRunning: running,
-                tapFormat: tap48,
-                currentFormats: formats
-            )
-        }
-
-        // AVAudioEngine stops itself before posting the change.
-        XCTAssertTrue(needsRestart(running: false, [other48, other48]))
-        XCTAssertFalse(needsRestart(running: true, [other48, other48]))
-        XCTAssertTrue(needsRestart(running: true, [at16, at16]))
-        // A tap installed with the fallback candidate stays valid.
-        XCTAssertFalse(needsRestart(running: true, [at44, other48]))
-        XCTAssertFalse(needsRestart(running: true, [nil, other48]))
-        // No usable format.
-        XCTAssertTrue(needsRestart(running: true, [AVAudioFormat(), nil]))
-    }
-
-    // MARK: - Tap format candidates
-
-    func testTapFormatCandidateOrdering() throws {
-        let output441 = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
-        let mic48 = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        let mic48Copy = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        let mic48Stereo = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
-        let mic48Point4 = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000.4, channels: 1))
-        let mic48Point5 = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000.5, channels: 1))
-        let interface10 = try XCTUnwrap(AudioDeviceProperties.inputFormat(sampleRate: 48_000, channelCount: 10))
-        let unusable = AVAudioFormat()
-
-        func candidates(_ reported: AVAudioFormat?, _ hardware: AVAudioFormat?, selected: Bool) -> [String] {
-            AVAudioEngineMicBackend.tapFormatCandidates(
-                reported: reported,
-                hardware: hardware,
-                deviceSelected: selected
-            ).map { "\($0.source):\($0.format.sampleRate)/\($0.format.channelCount)" }
-        }
-
-        // System default: the node runs at the output's rate through a private aggregate.
-        XCTAssertEqual(candidates(output441, mic48, selected: false), ["reported:44100.0/1", "hardware:48000.0/1"])
-        // Selected device: the reported format can be stale right after switching.
-        XCTAssertEqual(candidates(output441, mic48, selected: true), ["hardware:48000.0/1", "reported:44100.0/1"])
-        // Duplicates collapse within the sample-rate tolerance; channel count makes formats distinct.
-        XCTAssertEqual(candidates(mic48, mic48Copy, selected: false), ["reported:48000.0/1"])
-        XCTAssertEqual(candidates(mic48, mic48Copy, selected: true), ["hardware:48000.0/1"])
-        XCTAssertEqual(candidates(mic48, mic48Point4, selected: false), ["reported:48000.0/1"])
-        XCTAssertEqual(
-            candidates(mic48, mic48Point5, selected: false),
-            ["reported:48000.0/1", "hardware:48000.5/1"]
-        )
-        XCTAssertEqual(candidates(mic48, mic48Stereo, selected: true), ["hardware:48000.0/2", "reported:48000.0/1"])
-        // Unusable or missing formats are skipped.
-        XCTAssertEqual(candidates(unusable, mic48, selected: false), ["hardware:48000.0/1"])
-        XCTAssertEqual(candidates(output441, unusable, selected: true), ["reported:44100.0/1"])
-        XCTAssertEqual(candidates(output441, nil, selected: true), ["reported:44100.0/1"])
-        XCTAssertEqual(candidates(unusable, nil, selected: false), [])
-        // Interfaces with more than two inputs still get a hardware candidate.
-        XCTAssertEqual(candidates(output441, interface10, selected: true), ["hardware:48000.0/10", "reported:44100.0/1"])
-    }
-
-    func testHardwareInputFormatSupportsWideInterfaces() throws {
-        XCTAssertNil(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 10))
-
-        let wide = try XCTUnwrap(AudioDeviceProperties.inputFormat(sampleRate: 48_000, channelCount: 10))
-        XCTAssertEqual(wide.channelCount, 10)
-        XCTAssertEqual(wide.sampleRate, 48_000)
-        XCTAssertEqual(wide.commonFormat, .pcmFormatFloat32)
-        XCTAssertFalse(wide.isInterleaved)
-
-        let mono = try XCTUnwrap(AudioDeviceProperties.inputFormat(sampleRate: 44_100, channelCount: 1))
-        XCTAssertTrue(mono.isStandard)
-        XCTAssertNil(AudioDeviceProperties.inputFormat(sampleRate: 48_000, channelCount: 0))
-        XCTAssertNil(AudioDeviceProperties.inputFormat(sampleRate: 0, channelCount: 1))
-    }
-
     // MARK: - Helpers
 
     /// Releases every waiter once, either explicitly or after its timeout.
@@ -1615,7 +1600,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
             self.eventLog = eventLog
         }
 
-        var deviceID: AudioDeviceID? { request.deviceID }
+        var selection: AudioDeviceSelection { request.selection }
         var generation: UInt64 { request.generation }
         var closeCalls: Int { locked { closeCallsStorage } }
         var closeCount: Int { locked { closes } }
@@ -1680,13 +1665,13 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
             return result
         }
 
-        /// Simulates the tap delivering a buffer.
+        /// Simulates the capture delivering a buffer.
         func push(_ buffer: AVAudioPCMBuffer) {
             request.deliverBuffer(buffer, AVAudioTime(hostTime: mach_absolute_time()))
         }
 
-        /// Simulates AVAudioEngineConfigurationChange posted `count` times in
-        /// a row from one non-main thread.
+        /// Simulates a configuration change posted `count` times in a row
+        /// from one non-main thread.
         func triggerConfigurationChanges(count: Int = 1) {
             let request = self.request
             DispatchQueue.global().async {
@@ -1742,7 +1727,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         private var stallsRemaining: Int
         private var openGates: [Int: Gate] = [:]
         private var handles: [Int: FakeHandle] = [:]
-        private var deviceIDs: [AudioDeviceID?] = []
+        private var requests: [MicCaptureOpenRequest] = []
         private var generations: [UInt64] = []
         private var activeOpensStorage = 0
         private var maxConcurrentOpensStorage = 0
@@ -1750,6 +1735,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         private var checksIsCurrentAfterStallStorage = false
         private var stallsDeviceContextStorage = false
         private var configureHandleStorage: ((FakeHandle) -> Void)?
+        private var teardownBeforeNoAudioFailureStorage: TimeInterval?
 
         /// The first `stalledOpens` opens stall until `releaseStalls()`.
         init(stalledOpens: Int = 0) {
@@ -1773,14 +1759,29 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
             set { locked { checksIsCurrentAfterStallStorage = newValue } }
         }
 
+        /// Like the real backend on a device that sends no audio: the next
+        /// open waits until the backend's give-up time, closes its session
+        /// for this long, then fails with `noAudioAfterStart`.
+        var teardownBeforeNoAudioFailure: TimeInterval? {
+            get { locked { teardownBeforeNoAudioFailureStorage } }
+            set { locked { teardownBeforeNoAudioFailureStorage = newValue } }
+        }
+
         /// Runs on the lifecycle queue before `open` returns the handle.
         var configureHandle: ((FakeHandle) -> Void)? {
             get { locked { configureHandleStorage } }
             set { locked { configureHandleStorage = newValue } }
         }
 
-        var openCount: Int { locked { deviceIDs.count } }
-        var openedDeviceIDs: [AudioDeviceID?] { locked { deviceIDs } }
+        var openCount: Int { locked { requests.count } }
+        /// The selection of each open, in open order. Selections compare by
+        /// UID; `name` is what the backend shows in its errors.
+        var openedSelections: [AudioDeviceSelection] { locked { requests.map(\.selection) } }
+        /// The selected UID of each open, in open order; nil for the system
+        /// default. The backend opens devices by UID.
+        var openedUIDs: [String?] { openedSelections.map(\.uid) }
+        /// The start deadline each open was given.
+        var openedStartDeadlines: [UInt64] { locked { requests.map(\.startDeadline) } }
         /// Capture generation of each open, in open order.
         var openedGenerations: [UInt64] { locked { generations } }
         var activeOpens: Int { locked { activeOpensStorage } }
@@ -1822,10 +1823,10 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         func open(_ request: MicCaptureOpenRequest) throws -> MicCaptureHandle {
             eventLog.record(.openBegan(generation: request.generation))
             defer { eventLog.record(.openEnded(generation: request.generation)) }
-            let (index, stallGate, shouldFail, checksIsCurrent, configure) = locked {
-                () -> (Int, Gate?, Bool, Bool, ((FakeHandle) -> Void)?) in
-                let index = deviceIDs.count
-                deviceIDs.append(request.deviceID)
+            let (index, stallGate, shouldFail, checksIsCurrent, configure, noAudioTeardown) = locked {
+                () -> (Int, Gate?, Bool, Bool, ((FakeHandle) -> Void)?, TimeInterval?) in
+                let index = requests.count
+                requests.append(request)
                 generations.append(request.generation)
                 activeOpensStorage += 1
                 maxConcurrentOpensStorage = max(maxConcurrentOpensStorage, activeOpensStorage)
@@ -1836,7 +1837,12 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
                 }
                 let shouldFail = failNextOpenStorage
                 failNextOpenStorage = false
-                return (index, stallGate, shouldFail, checksIsCurrentAfterStallStorage, configureHandleStorage)
+                let noAudioTeardown = teardownBeforeNoAudioFailureStorage
+                teardownBeforeNoAudioFailureStorage = nil
+                return (
+                    index, stallGate, shouldFail, checksIsCurrentAfterStallStorage, configureHandleStorage,
+                    noAudioTeardown
+                )
             }
             defer { locked { activeOpensStorage -= 1 } }
 
@@ -1847,7 +1853,16 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
                 }
             }
             if shouldFail {
-                throw MicCaptureService.CaptureError.tapInstallFailed("simulated")
+                throw MicCaptureService.CaptureError.captureStartFailed(nil)
+            }
+            if let noAudioTeardown {
+                let giveUp = AVCaptureSessionMicBackend.giveUpTime(startDeadline: request.startDeadline)
+                let now = MicCaptureLog.now()
+                if giveUp > now {
+                    Thread.sleep(forTimeInterval: Double(giveUp - now) / 1_000_000_000)
+                }
+                Thread.sleep(forTimeInterval: noAudioTeardown)
+                throw MicCaptureService.CaptureError.noAudioAfterStart(seconds: 1)
             }
 
             let handle = FakeHandle(index: index, request: request, gate: gate, eventLog: eventLog)
