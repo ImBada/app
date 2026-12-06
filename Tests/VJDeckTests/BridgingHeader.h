@@ -2,8 +2,10 @@
 #define VJDeckTests_BridgingHeader_h
 
 #import "SignalsmithStretchBridge.h"
+#import "AVAudioEngineExceptionGuard.h"
 #import "VJDeckCookieScope.h"
 #import "VJDeckMediaPageIdentity.h"
+#import "VJDeckRaisingAudioEngine.h"
 #import <Syphon/Syphon.h>
 
 #include <libavcodec/avcodec.h>
