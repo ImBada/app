@@ -72,7 +72,14 @@ final class WebBrowserViewModel: ObservableObject {
     let commands = PassthroughSubject<WebBrowserCommand, Never>()
     @Published private(set) var availableDeckNumbers: [Int] = []
     /// Maps each routed Deck number (1...4) to the specific Browser tab ID it is bound to.
-    @Published private(set) var deckTabAssignments: [Int: UUID] = [:]
+    @Published private(set) var deckTabAssignments: [Int: UUID] = [:] {
+        didSet {
+            let routed = routedTabIDs
+            for tab in tabs {
+                tab.setRoutedToDeck(routed.contains(tab.id))
+            }
+        }
+    }
     /// True while a window restored at launch has not been used yet: the page area shows a
     /// placeholder and no tab creates its Chromium browser, so launching VJDeck never starts
     /// Chromium (about 1 GB and its helper processes) on its own.
