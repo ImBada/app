@@ -263,9 +263,10 @@
         }
         // Pausing the active video (Deck Pause/CUE or in-page pause) must not hand output
         // over to a muted background autoplay video, even when the active video is site-muted
-        // or at zero volume. Natural end (`ended`) and recognized ad breaks still hand over.
+        // or at zero volume. Natural end (`ended`) and a recognized ad that is playing still hand
+        // over; an ad video left paused on the page after its break does not.
         if (active.el.paused && !active.el.ended && activeVisibleOrPiP) {
-          if (!best.audible && !best.inPiP && !best.isAd) return idx;
+          if (!best.audible && !best.inPiP && !(best.isAd && best.playing)) return idx;
         }
       }
     }
