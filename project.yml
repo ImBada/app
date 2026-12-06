@@ -355,6 +355,7 @@ targets:
       - path: Sources/Services/MicCaptureService.swift
       - path: Sources/Services/MicCaptureBackend.swift
       - path: Sources/Services/AVCaptureMicBackend.swift
+      - path: Sources/Services/MicInputChooser.swift
       - path: Sources/Utilities/AudioDeviceProperties.swift
       - path: Sources/Utilities/AudioDeviceDirectory.swift
       - path: Sources/Models/AudioDeviceSelection.swift

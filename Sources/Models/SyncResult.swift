@@ -93,6 +93,8 @@ enum AudioSyncEvent: Sendable {
     case match(SyncResult)
     case noMatch
     case failure(AudioSyncFailure)
+    /// The status line about the microphone changed; nil clears it.
+    case inputNotice(MicInputNotice?)
 }
 
 /// Why Auto Sync stopped. `message` is for the one-line status and may name

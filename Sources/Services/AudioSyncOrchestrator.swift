@@ -24,6 +24,7 @@ protocol AudioSyncMicrophoneCapturing: AnyObject {
     func selectDevice(_ selection: AudioDeviceSelection)
     func setAudioBufferHandler(_ handler: MicCaptureService.AudioBufferHandler?)
     func setCaptureFailureHandler(_ handler: MicCaptureService.CaptureFailureHandler?)
+    func setInputNoticeHandler(_ handler: MicCaptureService.InputNoticeHandler?)
     func startContinuousCapture() async throws
     func stopCapture()
     /// Any thread; read by the activity watchdog.
@@ -298,6 +299,10 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
         micCapture.setCaptureFailureHandler { [weak self, weak session] failure in
             guard let self, let session else { return }
             self.emitFailure(failure, for: session)
+        }
+        micCapture.setInputNoticeHandler { [weak self, weak session] notice in
+            guard let self, let session else { return }
+            self.emitInputNotice(notice, for: session)
         }
 
         do {
@@ -896,6 +901,17 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
         continuation?.yield(.failure(failure))
     }
 
+    private func emitInputNotice(_ notice: MicInputNotice?, for session: SHSession) {
+        stateLock.lock()
+        guard activeSession === session else {
+            stateLock.unlock()
+            return
+        }
+        let continuation = eventContinuation
+        stateLock.unlock()
+        continuation?.yield(.inputNotice(notice))
+    }
+
     func activitySnapshot() -> AudioSyncActivitySnapshot? {
         // Read outside stateLock; the capture service has its own lock.
         let capture = micCapture.captureActivity()
@@ -965,6 +981,7 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
 
         micCapture.setAudioBufferHandler(nil)
         micCapture.setCaptureFailureHandler(nil)
+        micCapture.setInputNoticeHandler(nil)
         queryTask?.cancel()
         shazamTask?.cancel()
         micCapture.stopCapture()

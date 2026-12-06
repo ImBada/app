@@ -13,9 +13,18 @@ struct AudioDeviceInfo: Identifiable, Hashable, Sendable {
     /// False when Core Audio gave no name (e.g. while the device is going
     /// away) and `name` is a placeholder; such a name is never saved.
     var isNameKnown = true
+    /// Core Audio's transport type; nil when it cannot be read.
+    var transportType: UInt32?
 
     var hasInput: Bool { inputChannelCount > 0 }
     var hasOutput: Bool { outputChannelCount > 0 }
+    /// Opening a Bluetooth headset's microphone switches the headset to its
+    /// call profile, which lowers its output to call quality.
+    var isBluetooth: Bool { Self.isBluetooth(transportType) }
+
+    static func isBluetooth(_ transportType: UInt32?) -> Bool {
+        transportType == kAudioDeviceTransportTypeBluetooth || transportType == kAudioDeviceTransportTypeBluetoothLE
+    }
 
     var selection: AudioDeviceSelection {
         .device(uid: uid, name: name)
@@ -45,7 +54,13 @@ protocol AudioDeviceQuerying: Sendable {
     func channelCount(of deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) -> Int
     /// nil when no connected device has `uid`.
     func deviceID(forUID uid: String) -> AudioDeviceID?
+    func defaultInputDeviceID() -> AudioDeviceID?
     func defaultOutputDeviceID() -> AudioDeviceID?
+    /// nil when it cannot be read.
+    func transportType(of deviceID: AudioDeviceID) -> UInt32?
+    /// The devices Core Audio groups with this one, such as a headset's
+    /// input and output; empty when they cannot be read.
+    func relatedDeviceIDs(of deviceID: AudioDeviceID) -> [AudioDeviceID]
 }
 
 struct SystemAudioDeviceQuery: AudioDeviceQuerying {
@@ -69,8 +84,20 @@ struct SystemAudioDeviceQuery: AudioDeviceQuerying {
         AudioDeviceProperties.deviceID(forUID: uid)
     }
 
+    func defaultInputDeviceID() -> AudioDeviceID? {
+        AudioDeviceProperties.defaultInputDeviceID()
+    }
+
     func defaultOutputDeviceID() -> AudioDeviceID? {
         AudioDeviceProperties.defaultOutputDeviceID()
+    }
+
+    func transportType(of deviceID: AudioDeviceID) -> UInt32? {
+        AudioDeviceProperties.transportType(for: deviceID)
+    }
+
+    func relatedDeviceIDs(of deviceID: AudioDeviceID) -> [AudioDeviceID] {
+        AudioDeviceProperties.relatedDeviceIDs(for: deviceID)
     }
 }
 
@@ -121,7 +148,8 @@ struct AudioDeviceDirectory: Sendable {
             name: name ?? "Unknown Device",
             inputChannelCount: inputChannels,
             outputChannelCount: outputChannels,
-            isNameKnown: name != nil
+            isNameKnown: name != nil,
+            transportType: query.transportType(of: deviceID)
         )
     }
 

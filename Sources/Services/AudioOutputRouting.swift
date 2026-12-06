@@ -89,6 +89,94 @@ final class AudioOutputRouter {
     }
 }
 
+/// The output each open deck plays to, as selected, readable from any
+/// thread. Auto Sync reads it on its capture queue to avoid the microphone
+/// of a headset a deck plays to (vjdeck/app#16), and checks its microphone
+/// again when observers hear of a change. A deck counts from its creation
+/// until it stops, loaded or not: it can load media while Auto Sync listens.
+final class DeckOutputSelections: @unchecked Sendable {
+    typealias Observer = @Sendable () -> Void
+
+    static let shared = DeckOutputSelections()
+
+    private let lock = NSLock()
+    private var selectionsByDeck: [UInt64: AudioDeviceSelection] = [:]
+    private var lastID: UInt64 = 0
+    private var observers: [UInt64: Observer] = [:]
+    private var lastObserverID: UInt64 = 0
+
+    /// Adds a deck; returns its key.
+    func add(_ selection: AudioDeviceSelection) -> UInt64 {
+        lock.lock()
+        lastID &+= 1
+        let deck = lastID
+        selectionsByDeck[deck] = selection
+        lock.unlock()
+        notifyObservers()
+        return deck
+    }
+
+    /// Does nothing for a deck that was removed.
+    func update(_ deck: UInt64, to selection: AudioDeviceSelection) {
+        lock.lock()
+        guard let previous = selectionsByDeck[deck], previous != selection else {
+            lock.unlock()
+            return
+        }
+        selectionsByDeck[deck] = selection
+        lock.unlock()
+        notifyObservers()
+    }
+
+    func remove(_ deck: UInt64) {
+        lock.lock()
+        let removed = selectionsByDeck.removeValue(forKey: deck) != nil
+        lock.unlock()
+        if removed {
+            notifyObservers()
+        }
+    }
+
+    /// A deck's output device may have changed without a new selection: the
+    /// system default output changed, or the selected device connected or
+    /// disconnected.
+    func routesChanged() {
+        notifyObservers()
+    }
+
+    /// In the order the decks were added.
+    func selections() -> [AudioDeviceSelection] {
+        lock.lock()
+        defer { lock.unlock() }
+        return selectionsByDeck.sorted { $0.key < $1.key }.map(\.value)
+    }
+
+    /// `observer` runs on the changing thread, outside the lock, after every
+    /// change until it is removed. Returns its key.
+    func addObserver(_ observer: @escaping Observer) -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        lastObserverID &+= 1
+        observers[lastObserverID] = observer
+        return lastObserverID
+    }
+
+    func removeObserver(_ key: UInt64) {
+        lock.lock()
+        observers[key] = nil
+        lock.unlock()
+    }
+
+    private func notifyObservers() {
+        lock.lock()
+        let current = observers.sorted { $0.key < $1.key }.map(\.value)
+        lock.unlock()
+        for observer in current {
+            observer()
+        }
+    }
+}
+
 /// Routes one deck's audio engine to the deck's own output choice, or to the
 /// output chosen in Settings when the deck follows it. Choices apply even
 /// when unchanged, so picking the current device again re-applies it; device
@@ -96,6 +184,9 @@ final class AudioOutputRouter {
 @MainActor
 final class DeckAudioOutputController {
     private let router: AudioOutputRouter
+    private let outputs: DeckOutputSelections
+    /// This deck's key in `outputs`.
+    private let outputKey: UInt64
     private var output: DeckAudioOutput = .appDefault
     private var appDefault: AudioDeviceSelection = .systemDefault
     private var snapshot: AudioDeviceSnapshot?
@@ -103,13 +194,17 @@ final class DeckAudioOutputController {
     private var isObserving = false
 
     /// Both publishers must send their current value on subscription, as
-    /// `@Published` does; those values only initialize the controller.
+    /// `@Published` does; those values only initialize the controller. The
+    /// deck's selection is kept in `outputs` until `stop()`.
     init(
         deviceSnapshots: AnyPublisher<AudioDeviceSnapshot?, Never>,
         appDefault: AnyPublisher<AudioDeviceSelection, Never>,
+        outputs: DeckOutputSelections = .shared,
         applyDeviceID: @escaping (AudioDeviceID?) -> Void
     ) {
         router = AudioOutputRouter(applyDeviceID: applyDeviceID)
+        self.outputs = outputs
+        outputKey = outputs.add(.systemDefault)
         deviceSnapshots
             .sink { [weak self] in self?.deviceListChanged($0) }
             .store(in: &subscriptions)
@@ -117,6 +212,11 @@ final class DeckAudioOutputController {
             .sink { [weak self] in self?.appDefaultChanged(to: $0) }
             .store(in: &subscriptions)
         isObserving = true
+        outputs.update(outputKey, to: selection)
+    }
+
+    deinit {
+        outputs.remove(outputKey)
     }
 
     /// What the engine plays to, before resolving against the device list.
@@ -127,6 +227,7 @@ final class DeckAudioOutputController {
     /// The user chose `output` in the deck's menu.
     func select(_ output: DeckAudioOutput) {
         self.output = output
+        outputs.update(outputKey, to: selection)
         router.apply(selection, snapshot: snapshot)
     }
 
@@ -138,18 +239,25 @@ final class DeckAudioOutputController {
     func stop() {
         subscriptions.removeAll()
         isObserving = false
+        outputs.remove(outputKey)
     }
 
     private func deviceListChanged(_ snapshot: AudioDeviceSnapshot?) {
+        let previousDefaultOutput = self.snapshot?.defaultOutputDeviceID
         self.snapshot = snapshot
         guard isObserving else { return }
+        let previousTarget = router.appliedTarget
         router.update(selection, snapshot: snapshot)
+        if router.appliedTarget != previousTarget || snapshot?.defaultOutputDeviceID != previousDefaultOutput {
+            outputs.routesChanged()
+        }
     }
 
     private func appDefaultChanged(to selection: AudioDeviceSelection) {
         let previous = appDefault
         appDefault = selection
         guard isObserving, case .appDefault = output else { return }
+        outputs.update(outputKey, to: selection)
         // AppSettings re-sends the device when it saves a refreshed name;
         // that is not a new choice and must not interrupt playback.
         guard !selection.isRename(of: previous) else { return }

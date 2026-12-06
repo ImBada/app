@@ -70,16 +70,18 @@ final class AVCaptureSessionMicBackend: MicCaptureBackend {
     struct SystemDefaultInput: Equatable {
         /// The device the session captures.
         var openedDeviceUID: String
-        /// Core Audio's default input now; nil if there is none or it
-        /// cannot be read.
+        /// The input the system default leads to now: Core Audio's default
+        /// input, or the one MicInputChooser opens in place of a deck's
+        /// headset microphone; nil if there is none or it cannot be read.
         var currentDefaultUID: String?
     }
 
     /// A stopped, failed or disconnected session needs a restart, and so
-    /// does a system default capture whose device is no longer the default
-    /// input. That covers a default input change since the open and also an
-    /// open that had to fall back to AVFoundation's default because it did
-    /// not list Core Audio's default yet.
+    /// does a system default capture whose device is no longer the input the
+    /// system default leads to. That covers a default input change since the
+    /// open and also an open that had to fall back to AVFoundation's default
+    /// because it did not list Core Audio's default yet. A default input
+    /// that changes to a skipped headset microphone keeps capture.
     static func needsRestart(_ status: SessionStatus) -> Bool {
         guard status.isRunning, !status.hadRuntimeError, status.isDeviceConnected else {
             return true
@@ -88,6 +90,35 @@ final class AVCaptureSessionMicBackend: MicCaptureBackend {
             return systemDefault.currentDefaultUID != systemDefault.openedDeviceUID
         }
         return false
+    }
+
+    enum ConfigurationCheckOutcome: Equatable {
+        case restart
+        /// Capture keeps its input, which now has this notice.
+        case keep(MicInputNotice?)
+    }
+
+    /// The configuration check of an open capture. `choice` is what
+    /// MicInputChooser picks for the capture's selection now: the input a
+    /// system default capture must be on, and the notice for any input that
+    /// stays open, since a deck may have moved to or off its headset.
+    static func configurationCheck(
+        isRunning: Bool,
+        hadRuntimeError: Bool,
+        isDeviceConnected: Bool,
+        openedDeviceUID: String,
+        followsSystemDefault: Bool,
+        choice: MicInputChoice
+    ) -> (status: SessionStatus, outcome: ConfigurationCheckOutcome) {
+        let status = SessionStatus(
+            isRunning: isRunning,
+            hadRuntimeError: hadRuntimeError,
+            isDeviceConnected: isDeviceConnected,
+            systemDefault: followsSystemDefault
+                ? SystemDefaultInput(openedDeviceUID: openedDeviceUID, currentDefaultUID: choice.uid)
+                : nil
+        )
+        return (status, needsRestart(status) ? .restart : .keep(choice.notice))
     }
 
     /// When an open stops waiting: `deadlineMargin` plus `reserve` before
@@ -107,13 +138,13 @@ final class AVCaptureSessionMicBackend: MicCaptureBackend {
 
     /// Why a system default capture needs a restart check right after its
     /// observers are in place; the default input listener only reports
-    /// changes from then on.
+    /// changes from then on. UIDs are inputs the system default leads to.
     enum DefaultInputCheckReason: Equatable {
         /// The default input changed since the lookup.
         case changedWhileOpening
         /// The lookup fell back to AVFoundation's default because AVFoundation
-        /// did not list Core Audio's default, and now it does. This happens
-        /// once: the restart opens the listed device.
+        /// did not list the input the system default leads to, and now it
+        /// does. This happens once: the restart opens the listed device.
         case nowListed
     }
 
@@ -140,6 +171,11 @@ final class AVCaptureSessionMicBackend: MicCaptureBackend {
         let device = choice.device
         let uidHash = AudioDeviceLogDescriptor.shortHash(device.uniqueID)
         logger.notice("[gen \(generation, privacy: .public)] Opening \(choice.followsSystemDefault ? "system default input" : "selected input", privacy: .public) uidHash=\(uidHash, privacy: .public) (\(device.localizedName, privacy: .private))")
+        if let skippedUID = choice.skippedUID {
+            logger.notice("[gen \(generation, privacy: .public)] Skipped default input uidHash=\(AudioDeviceLogDescriptor.shortHash(skippedUID), privacy: .public): a deck plays to its headset")
+        } else if choice.notice == .headsetMicrophoneInUse {
+            logger.notice("[gen \(generation, privacy: .public)] The input belongs to a headset a deck plays to\(choice.followsSystemDefault ? "; no other input can stand in" : "", privacy: .public)")
+        }
         guard request.isCurrent() else { throw CancellationError() }
 
         let setupBegan = MicCaptureLog.now()
@@ -181,6 +217,8 @@ final class AVCaptureSessionMicBackend: MicCaptureBackend {
             delegate: delegate,
             device: device,
             followsSystemDefault: choice.followsSystemDefault,
+            chooseInput: request.chooseInput,
+            inputNotice: choice.notice,
             events: events,
             generation: generation
         )
@@ -195,17 +233,17 @@ final class AVCaptureSessionMicBackend: MicCaptureBackend {
         // is not missed.
         handle.observe(configurationChanged: request.configurationChanged)
         if choice.followsSystemDefault {
-            let currentDefaultUID = AudioDeviceProperties.defaultInputDeviceUID()
+            let currentDefaultUID = request.chooseInput().uid
             let reason = Self.defaultInputCheckReason(
                 lookedUpUID: choice.defaultInputUID,
                 openedUID: device.uniqueID,
                 currentUID: currentDefaultUID,
-                isListed: { CaptureDeviceLookup.system.device($0) != nil }
+                isListed: { CaptureDeviceLookup.listedDevice(uid: $0) != nil }
             )
             if let reason {
                 let current = currentDefaultUID.map { "uidHash=\(AudioDeviceLogDescriptor.shortHash($0))" } ?? "none"
                 let what = reason == .changedWhileOpening ? "changed while opening" : "is listed by AVFoundation now"
-                logger.notice("[gen \(generation, privacy: .public)] Default input \(current, privacy: .public) \(what, privacy: .public); checking input")
+                logger.notice("[gen \(generation, privacy: .public)] System default input \(current, privacy: .public) \(what, privacy: .public); checking input")
                 request.configurationChanged()
             }
         }
@@ -285,22 +323,27 @@ final class AVCaptureSessionMicBackend: MicCaptureBackend {
     private struct DeviceChoice {
         let device: AVCaptureDevice
         let followsSystemDefault: Bool
-        /// Core Audio's default input that the lookup ended with, for system
-        /// default captures.
+        /// The input the system default led to when the lookup ended, for
+        /// system default captures.
         let defaultInputUID: String?
+        /// The default input passed over for a deck's headset.
+        var skippedUID: String?
+        var notice: MicInputNotice?
     }
 
     /// A selected device is looked up by its UID, which AVFoundation shares
-    /// with Core Audio. The system default is Core Audio's default input,
-    /// the device the restart decision compares against; AVFoundation's own
-    /// default is the fallback while AVFoundation does not list that device.
+    /// with Core Audio. The system default is the input MicInputChooser
+    /// picks, usually Core Audio's default input, and the device the restart
+    /// decision compares against; AVFoundation's own default is the fallback
+    /// while AVFoundation does not list that device, unless it is a skipped
+    /// headset microphone.
     private func captureDevice(for request: MicCaptureOpenRequest) throws -> DeviceChoice {
         let generation = request.generation
-        let lookup = CaptureDeviceLookup.system
         switch request.selection {
         case .device(let uid, let name):
-            // The service found the UID in Core Audio just before.
-            let outcome = try lookup.wait(
+            // The service found the UID in Core Audio just before. A
+            // selected device's lookup never reads the system default.
+            let outcome = try CaptureDeviceLookup.system(systemDefaultUID: { nil }).wait(
                 for: .selected(uid: uid),
                 until: Self.giveUpTime(startDeadline: request.startDeadline),
                 generation: generation,
@@ -308,7 +351,12 @@ final class AVCaptureSessionMicBackend: MicCaptureBackend {
             )
             switch outcome {
             case .found(let device, _):
-                return DeviceChoice(device: device, followsSystemDefault: false, defaultInputUID: nil)
+                return DeviceChoice(
+                    device: device,
+                    followsSystemDefault: false,
+                    defaultInputUID: nil,
+                    notice: request.chooseInput().notice
+                )
             case .disconnected:
                 throw MicCaptureService.CaptureError.selectedDeviceNotConnected(name: name)
             case .notListed:
@@ -317,7 +365,13 @@ final class AVCaptureSessionMicBackend: MicCaptureBackend {
             }
 
         case .systemDefault:
-            var defaultUID = AudioDeviceProperties.defaultInputDeviceUID()
+            // The lookup rereads the choice while it waits; this is the last.
+            var choice = request.chooseInput()
+            let lookup = CaptureDeviceLookup.system(systemDefaultUID: {
+                choice = request.chooseInput()
+                return choice.uid
+            })
+            var defaultUID = choice.uid
             if let initialUID = defaultUID {
                 let outcome = try lookup.wait(
                     for: .systemDefault(uid: initialUID),
@@ -327,23 +381,34 @@ final class AVCaptureSessionMicBackend: MicCaptureBackend {
                 )
                 switch outcome {
                 case .found(let device, let uid):
-                    return DeviceChoice(device: device, followsSystemDefault: true, defaultInputUID: uid)
+                    // A choice that differs from `uid` is caught by the check
+                    // after subscribing.
+                    let current = choice.uid == uid ? choice : MicInputChoice(uid: uid)
+                    return DeviceChoice(
+                        device: device,
+                        followsSystemDefault: true,
+                        defaultInputUID: uid,
+                        skippedUID: current.skippedUID,
+                        notice: current.notice
+                    )
                 case .notListed(let uid):
                     defaultUID = uid
                 case .disconnected:
                     break
                 }
             }
-            let coreAudioDefault = defaultUID.map { "uidHash=\(AudioDeviceLogDescriptor.shortHash($0))" } ?? "none"
-            guard let device = AVCaptureDevice.default(for: .audio) else {
-                logger.error("[gen \(generation, privacy: .public)] AVFoundation has no default input; Core Audio's is \(coreAudioDefault, privacy: .public)")
+            let systemDefault = defaultUID.map { "uidHash=\(AudioDeviceLogDescriptor.shortHash($0))" } ?? "none"
+            let avFoundationDefault = AVCaptureDevice.default(for: .audio)
+            guard let device = avFoundationDefault, device.uniqueID != choice.skippedUID else {
+                let problem = avFoundationDefault == nil ? "has no default input" : "defaults to the skipped headset microphone"
+                logger.error("[gen \(generation, privacy: .public)] AVFoundation \(problem, privacy: .public); the system default input is \(systemDefault, privacy: .public)")
                 guard let defaultUID else { throw MicCaptureService.CaptureError.microphoneNotAvailable }
                 let name = AudioDeviceProperties.deviceID(forUID: defaultUID).flatMap {
                     AudioDeviceProperties.stringProperty(kAudioObjectPropertyName, for: $0)
                 }
                 throw MicCaptureService.CaptureError.inputNotReady(name: name)
             }
-            logger.notice("[gen \(generation, privacy: .public)] AVFoundation does not list Core Audio's default input (\(coreAudioDefault, privacy: .public)); using AVFoundation's default")
+            logger.notice("[gen \(generation, privacy: .public)] AVFoundation does not list the system default input (\(systemDefault, privacy: .public)); using AVFoundation's default")
             return DeviceChoice(device: device, followsSystemDefault: true, defaultInputUID: defaultUID)
         }
     }
@@ -401,8 +466,9 @@ struct CaptureDeviceLookup<Device> {
         /// A device selected in Settings. The wait ends early once Core
         /// Audio no longer has it.
         case selected(uid: String)
-        /// Core Audio's default input, which had this UID when the open
-        /// began. The wait follows the default when it moves.
+        /// The input the system default leads to (see `defaultInputUID`),
+        /// which had this UID when the open began. The wait follows it when
+        /// it moves.
         case systemDefault(uid: String)
     }
 
@@ -424,7 +490,8 @@ struct CaptureDeviceLookup<Device> {
 
     /// AVFoundation's connected device with this UID, if it lists one.
     let device: (String) -> Device?
-    /// Core Audio's default input UID.
+    /// The UID of the input the system default leads to: Core Audio's
+    /// default input, or the one MicInputChooser opens in its place.
     let defaultInputUID: () -> String?
     /// Whether Core Audio has a device with this UID.
     let coreAudioHasDevice: (String) -> Bool
@@ -473,7 +540,7 @@ struct CaptureDeviceLookup<Device> {
                 } else if let current = defaultInputUID(), current != uid {
                     // Opening the old default could take a Bluetooth headset
                     // into its call profile for nothing.
-                    logger.notice("[gen \(generation, privacy: .public)] Default input moved to uidHash=\(AudioDeviceLogDescriptor.shortHash(current), privacy: .public) while waiting; looking it up instead")
+                    logger.notice("[gen \(generation, privacy: .public)] System default input moved to uidHash=\(AudioDeviceLogDescriptor.shortHash(current), privacy: .public) while waiting; looking it up instead")
                     uid = current
                     continue
                 }
@@ -500,18 +567,22 @@ struct CaptureDeviceLookup<Device> {
 }
 
 extension CaptureDeviceLookup where Device == AVCaptureDevice {
-    /// AVFoundation and Core Audio, on the real clock.
-    static var system: CaptureDeviceLookup<AVCaptureDevice> {
+    /// AVFoundation and Core Audio, on the real clock. A system default
+    /// lookup follows `systemDefaultUID`.
+    static func system(systemDefaultUID: @escaping () -> String?) -> CaptureDeviceLookup<AVCaptureDevice> {
         CaptureDeviceLookup(
-            device: { uid in
-                guard let device = AVCaptureDevice(uniqueID: uid), device.isConnected else { return nil }
-                return device
-            },
-            defaultInputUID: { AudioDeviceProperties.defaultInputDeviceUID() },
+            device: listedDevice(uid:),
+            defaultInputUID: systemDefaultUID,
             coreAudioHasDevice: { AudioDeviceProperties.deviceID(forUID: $0) != nil },
             now: { MicCaptureLog.now() },
             sleep: { Thread.sleep(forTimeInterval: $0) }
         )
+    }
+
+    /// AVFoundation's connected device with this UID, if it lists one.
+    static func listedDevice(uid: String) -> AVCaptureDevice? {
+        guard let device = AVCaptureDevice(uniqueID: uid), device.isConnected else { return nil }
+        return device
     }
 }
 
@@ -528,10 +599,12 @@ private final class AVCaptureSessionMicCaptureHandle: MicCaptureHandle, @uncheck
     private var delegate: AVCaptureMicSampleBufferDelegate?
     private let device: AVCaptureDevice
     private let followsSystemDefault: Bool
+    private let chooseInput: @Sendable () -> MicInputChoice
     private let events: AVCaptureMicSessionEvents
     private let generation: UInt64
     private var observers: [NSObjectProtocol] = []
     private var defaultInputSubscription: DefaultInputChangeForwarder.Subscription?
+    private(set) var inputNotice: MicInputNotice?
 
     init(
         session: AVCaptureSession,
@@ -539,6 +612,8 @@ private final class AVCaptureSessionMicCaptureHandle: MicCaptureHandle, @uncheck
         delegate: AVCaptureMicSampleBufferDelegate,
         device: AVCaptureDevice,
         followsSystemDefault: Bool,
+        chooseInput: @escaping @Sendable () -> MicInputChoice,
+        inputNotice: MicInputNotice?,
         events: AVCaptureMicSessionEvents,
         generation: UInt64
     ) {
@@ -547,6 +622,8 @@ private final class AVCaptureSessionMicCaptureHandle: MicCaptureHandle, @uncheck
         self.delegate = delegate
         self.device = device
         self.followsSystemDefault = followsSystemDefault
+        self.chooseInput = chooseInput
+        self.inputNotice = inputNotice
         self.events = events
         self.generation = generation
     }
@@ -633,25 +710,28 @@ private final class AVCaptureSessionMicCaptureHandle: MicCaptureHandle, @uncheck
         delegate = nil
     }
 
+    /// A check that keeps capture also updates `inputNotice`: a headset that
+    /// becomes the default input while capture runs is skipped without a
+    /// restart, and a deck that moves to or off the headset of the input
+    /// changes its notice.
     func needsRestartAfterConfigurationChange() -> Bool {
         guard let session else { return false }
         let state = events.state
-        let systemDefault = followsSystemDefault
-            ? AVCaptureSessionMicBackend.SystemDefaultInput(
-                openedDeviceUID: device.uniqueID,
-                currentDefaultUID: AudioDeviceProperties.defaultInputDeviceUID()
-            )
-            : nil
-        let status = AVCaptureSessionMicBackend.SessionStatus(
+        let (status, outcome) = AVCaptureSessionMicBackend.configurationCheck(
             isRunning: session.isRunning,
             hadRuntimeError: state.hadRuntimeError,
             isDeviceConnected: device.isConnected && !state.deviceDisconnected,
-            systemDefault: systemDefault
+            openedDeviceUID: device.uniqueID,
+            followsSystemDefault: followsSystemDefault,
+            choice: chooseInput()
         )
-        let needsRestart = AVCaptureSessionMicBackend.needsRestart(status)
+        let needsRestart = outcome == .restart
+        if case .keep(let notice) = outcome {
+            inputNotice = notice
+        }
 
         let defaultInput: String
-        if let systemDefault {
+        if let systemDefault = status.systemDefault {
             let current = systemDefault.currentDefaultUID.map { "uidHash=\(AudioDeviceLogDescriptor.shortHash($0))" } ?? "none"
             let unchanged = systemDefault.currentDefaultUID == systemDefault.openedDeviceUID
             defaultInput = unchanged ? "still captured" : "now \(current)"

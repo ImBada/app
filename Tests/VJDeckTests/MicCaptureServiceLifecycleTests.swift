@@ -1009,6 +1009,205 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         XCTAssertEqual(backend.openCount, 1, "no other microphone is opened")
     }
 
+    // MARK: - Headset microphones (vjdeck/app#16)
+
+    private static let builtInMic = FakeAudioDeviceQuery.Device(
+        id: 96, uid: "BuiltInMicrophoneDevice", name: "MacBook Air Microphone", inputChannels: 1,
+        transportType: kAudioDeviceTransportTypeBuiltIn
+    )
+    private static let builtInSpeakers = FakeAudioDeviceQuery.Device(
+        id: 101, uid: "BuiltInSpeakerDevice", name: "MacBook Air Speakers", outputChannels: 2,
+        transportType: kAudioDeviceTransportTypeBuiltIn
+    )
+    private static let headsetMic = FakeAudioDeviceQuery.Device(
+        id: 120, uid: "50-1B-6A-3B-4D-71:input", name: "JBL Tour Pro 3", inputChannels: 1,
+        transportType: kAudioDeviceTransportTypeBluetooth
+    )
+    private static let headsetOutput = FakeAudioDeviceQuery.Device(
+        id: 121, uid: "50-1B-6A-3B-4D-71:output", name: "JBL Tour Pro 3", outputChannels: 2,
+        transportType: kAudioDeviceTransportTypeBluetooth
+    )
+
+    /// A connected headset that macOS made the default input and output,
+    /// and one deck playing to the system default.
+    private func headsetSetup() -> (FakeAudioDeviceQuery, DeckOutputSelections) {
+        let devices = FakeAudioDeviceQuery(
+            [Self.builtInMic, Self.builtInSpeakers, Self.headsetMic, Self.headsetOutput],
+            defaultInputDeviceID: Self.headsetMic.id,
+            defaultOutputDeviceID: Self.headsetOutput.id
+        )
+        let decks = DeckOutputSelections()
+        _ = decks.add(.systemDefault)
+        return (devices, decks)
+    }
+
+    func testSystemDefaultOpensTheBuiltInMicrophoneWhileADeckPlaysToTheHeadset() {
+        let (devices, decks) = headsetSetup()
+        let backend = FakeMicBackend()
+        let service = makeService(backend: backend, devices: devices, deckOutputs: decks)
+        defer { service.stopCapture() }
+        let notices = NoticeRecorder(service)
+
+        startAndWait(service)
+
+        XCTAssertEqual(
+            backend.chosenInputs,
+            [MicInputChoice(uid: Self.builtInMic.uid, skippedUID: Self.headsetMic.uid)]
+        )
+        XCTAssertEqual(notices.notices, [.headsetMicrophoneSkipped], "reported before the start returns")
+        XCTAssertEqual(devices.mainThreadCalls, 0, "the choice reads Core Audio off the main thread")
+    }
+
+    /// A headset that connects during capture becomes the default input,
+    /// which makes the capture check its input. While a deck plays to the
+    /// headset, capture stays on the built-in microphone and the status says
+    /// why; once no deck does, the system default opens the headset's.
+    func testHeadsetBecomingTheDefaultInputDuringCaptureIsSkippedWithoutARestart() {
+        let devices = FakeAudioDeviceQuery(
+            [Self.builtInMic, Self.builtInSpeakers],
+            defaultInputDeviceID: Self.builtInMic.id,
+            defaultOutputDeviceID: Self.builtInSpeakers.id
+        )
+        let decks = DeckOutputSelections()
+        let deck = decks.add(.systemDefault)
+        let backend = FakeMicBackend()
+        backend.configureHandle = { $0.followsSystemDefault = true }
+        let service = makeService(backend: backend, devices: devices, deckOutputs: decks)
+        defer { service.stopCapture() }
+        let notices = NoticeRecorder(service)
+        let failures = FailureRecorder(service)
+        startAndWait(service)
+        XCTAssertEqual(backend.chosenInputs, [MicInputChoice(uid: Self.builtInMic.uid)])
+        XCTAssertEqual(notices.notices, [])
+
+        devices.add(Self.headsetMic)
+        devices.add(Self.headsetOutput)
+        devices.setDefaultInputDeviceID(Self.headsetMic.id)
+        devices.setDefaultOutputDeviceID(Self.headsetOutput.id)
+        backend.handle(0)?.triggerConfigurationChanges()
+
+        waitUntil("skip reported") { notices.notices == [.headsetMicrophoneSkipped] }
+        settle(0.3)
+        XCTAssertEqual(backend.openCount, 1, "capture stays on the built-in microphone")
+        XCTAssertEqual(backend.handle(0)?.closeCount, 0)
+        XCTAssertFalse(service.captureActivity().isRestarting)
+
+        // The registry tells capture; nothing else changed.
+        decks.update(deck, to: .device(uid: Self.builtInSpeakers.uid, name: Self.builtInSpeakers.name))
+
+        waitUntil("restarted") { backend.handle(1) != nil }
+        XCTAssertEqual(backend.chosenInputs.map(\.uid), [Self.builtInMic.uid, Self.headsetMic.uid])
+        waitUntil("notice cleared") { notices.notices == [.headsetMicrophoneSkipped, nil] }
+        XCTAssertEqual(failures.messages, [])
+        XCTAssertEqual(devices.mainThreadCalls, 0)
+    }
+
+    /// A deck that moves onto the headset whose microphone System Default
+    /// opened moves capture to the built-in microphone, and closing that
+    /// deck moves it back; no Core Audio change is involved.
+    func testDeckMovingOntoOrOffTheHeadsetMovesSystemDefaultCapture() {
+        let devices = FakeAudioDeviceQuery(
+            [Self.builtInMic, Self.builtInSpeakers, Self.headsetMic, Self.headsetOutput],
+            defaultInputDeviceID: Self.headsetMic.id,
+            defaultOutputDeviceID: Self.headsetOutput.id
+        )
+        let decks = DeckOutputSelections()
+        let speakers = AudioDeviceSelection.device(uid: Self.builtInSpeakers.uid, name: Self.builtInSpeakers.name)
+        let deck = decks.add(speakers)
+        let backend = FakeMicBackend()
+        backend.configureHandle = { $0.followsSystemDefault = true }
+        let service = makeService(backend: backend, devices: devices, deckOutputs: decks)
+        defer { service.stopCapture() }
+        let notices = NoticeRecorder(service)
+        let failures = FailureRecorder(service)
+        startAndWait(service)
+        XCTAssertEqual(backend.chosenInputs, [MicInputChoice(uid: Self.headsetMic.uid)])
+
+        decks.update(deck, to: .systemDefault)
+
+        waitUntil("moved to the built-in microphone") { backend.handle(1) != nil }
+        XCTAssertEqual(backend.chosenInputs.last, MicInputChoice(uid: Self.builtInMic.uid, skippedUID: Self.headsetMic.uid))
+        waitUntil("skip reported") { notices.notices == [.headsetMicrophoneSkipped] }
+
+        decks.remove(deck)
+
+        waitUntil("back on the headset microphone") { backend.handle(2) != nil }
+        XCTAssertEqual(backend.chosenInputs.last, MicInputChoice(uid: Self.headsetMic.uid))
+        waitUntil("notice cleared") { notices.notices == [.headsetMicrophoneSkipped, nil] }
+        XCTAssertEqual(backend.openCount, 3)
+        XCTAssertEqual(failures.messages, [])
+        XCTAssertEqual(devices.mainThreadCalls, 0)
+    }
+
+    /// A selected headset microphone stays open as chosen; its warning
+    /// follows the decks onto and off the headset without a restart.
+    func testSelectedHeadsetMicrophoneWarningFollowsTheDecks() {
+        let devices = FakeAudioDeviceQuery(
+            [Self.builtInMic, Self.builtInSpeakers, Self.headsetMic, Self.headsetOutput],
+            defaultInputDeviceID: Self.builtInMic.id,
+            defaultOutputDeviceID: Self.headsetOutput.id
+        )
+        let decks = DeckOutputSelections()
+        let speakers = AudioDeviceSelection.device(uid: Self.builtInSpeakers.uid, name: Self.builtInSpeakers.name)
+        let deck = decks.add(speakers)
+        let backend = FakeMicBackend()
+        let service = makeService(backend: backend, devices: devices, deckOutputs: decks)
+        defer { service.stopCapture() }
+        let notices = NoticeRecorder(service)
+        service.selectDevice(.device(uid: Self.headsetMic.uid, name: Self.headsetMic.name))
+        startAndWait(service)
+        XCTAssertEqual(backend.chosenInputs.map(\.uid), [Self.headsetMic.uid])
+        XCTAssertEqual(notices.notices, [])
+
+        decks.update(deck, to: .systemDefault)
+        waitUntil("warning reported") { notices.notices == [.headsetMicrophoneInUse] }
+
+        let second = decks.add(speakers)
+        decks.remove(deck)
+        waitUntil("warning cleared") { notices.notices == [.headsetMicrophoneInUse, nil] }
+        decks.remove(second)
+        settle(0.3)
+
+        XCTAssertEqual(notices.notices, [.headsetMicrophoneInUse, nil])
+        XCTAssertEqual(backend.openCount, 1, "the chosen microphone stays open")
+        XCTAssertEqual(backend.handle(0)?.closeCount, 0)
+        XCTAssertFalse(service.captureActivity().isRestarting)
+        XCTAssertEqual(devices.mainThreadCalls, 0)
+    }
+
+    /// Through the real view model and orchestrator: a headset microphone
+    /// chosen in Settings opens as chosen with a warning; System Default
+    /// skips it; stopping clears the status.
+    @MainActor
+    func testAutoSyncStatusShowsHeadsetMicrophoneNotices() async throws {
+        let (devices, decks) = headsetSetup()
+        let backend = FakeMicBackend()
+        let service = makeService(backend: backend, devices: devices, deckOutputs: decks)
+        let inputDevice = CurrentValueSubject<AudioDeviceSelection, Never>(
+            .device(uid: Self.headsetMic.uid, name: Self.headsetMic.name)
+        )
+        let harness = await makeAutoSyncHarness(service: service, inputDevice: inputDevice.eraseToAnyPublisher())
+        defer { harness.tearDown() }
+
+        harness.viewModel.startSync(currentTime: { 0 }, onSeek: { _ in true }, onRateAdjust: { _ in })
+        try await waitOnMain("warning shown") { harness.viewModel.inputNotice != nil }
+        XCTAssertEqual(backend.chosenInputs.map(\.uid), [Self.headsetMic.uid])
+        XCTAssertEqual(harness.viewModel.inputNotice, .headsetMicrophoneInUse)
+        XCTAssertTrue(harness.viewModel.isActive)
+
+        inputDevice.send(.systemDefault)
+        try await waitOnMain("skip shown") { harness.viewModel.inputNotice == .headsetMicrophoneSkipped }
+        XCTAssertEqual(backend.chosenInputs.map(\.uid), [Self.headsetMic.uid, Self.builtInMic.uid])
+        XCTAssertFalse(harness.viewModel.isFailed, "\(harness.viewModel.state)")
+
+        harness.viewModel.stopSync()
+        XCTAssertNil(harness.viewModel.inputNotice)
+        // A deck change after the stop must not bring a notice back.
+        decks.remove(1)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(harness.viewModel.inputNotice)
+    }
+
     // MARK: - Restarts after configuration changes
 
     func testStopDuringStalledConfigurationRestartReportsNothing() {
@@ -1578,6 +1777,8 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
 
     final class FakeHandle: MicCaptureHandle, @unchecked Sendable {
         let index: Int
+        /// What the open chose to capture.
+        let choice: MicInputChoice
         private let request: MicCaptureOpenRequest
         private let gate: Gate
         private let eventLog: EventLog
@@ -1592,12 +1793,23 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         private var stallsCheckStorage = false
         private var onCheckStorage: (() -> Void)?
         private var onCloseStorage: (() -> Void)?
+        private var inputNoticeStorage: MicInputNotice?
+        private var followsSystemDefaultStorage = false
 
-        fileprivate init(index: Int, request: MicCaptureOpenRequest, gate: Gate, eventLog: EventLog) {
+        /// `choice` is what the open chose; its notice is the handle's.
+        fileprivate init(
+            index: Int,
+            request: MicCaptureOpenRequest,
+            choice: MicInputChoice,
+            gate: Gate,
+            eventLog: EventLog
+        ) {
             self.index = index
             self.request = request
+            self.choice = choice
             self.gate = gate
             self.eventLog = eventLog
+            inputNoticeStorage = choice.notice
         }
 
         var selection: AudioDeviceSelection { request.selection }
@@ -1636,6 +1848,18 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
             set { locked { onCloseStorage = newValue } }
         }
 
+        var inputNotice: MicInputNotice? {
+            get { locked { inputNoticeStorage } }
+            set { locked { inputNoticeStorage = newValue } }
+        }
+
+        /// Like the real system default capture: the restart check also
+        /// restarts when the choice moved off the opened input.
+        var followsSystemDefault: Bool {
+            get { locked { followsSystemDefaultStorage } }
+            set { locked { followsSystemDefaultStorage = newValue } }
+        }
+
         func close() {
             eventLog.record(.closeBegan(generation: generation))
             let (stalls, hook) = locked { () -> (Bool, (() -> Void)?) in
@@ -1651,18 +1875,31 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         }
 
         func needsRestartAfterConfigurationChange() -> Bool {
-            let (stalls, hook, result) = locked { () -> (Bool, (() -> Void)?, Bool) in
+            let (stalls, hook, preset, follows) = locked { () -> (Bool, (() -> Void)?, Bool, Bool) in
                 checks += 1
                 activeChecks += 1
                 maxConcurrentChecksStorage = max(maxConcurrentChecksStorage, activeChecks)
-                return (stallsCheckStorage, onCheckStorage, needsRestartStorage)
+                return (stallsCheckStorage, onCheckStorage, needsRestartStorage, followsSystemDefaultStorage)
             }
             if stalls {
                 gate.wait(upTo: MicCaptureServiceLifecycleTests.stallAutoRelease)
             }
             hook?()
+            // The real check, with `needsRestart` standing for a session
+            // that stopped or lost its device.
+            let outcome = AVCaptureSessionMicBackend.configurationCheck(
+                isRunning: true,
+                hadRuntimeError: false,
+                isDeviceConnected: !preset,
+                openedDeviceUID: choice.uid ?? "",
+                followsSystemDefault: follows,
+                choice: request.chooseInput()
+            ).outcome
+            if case .keep(let notice) = outcome {
+                inputNotice = notice
+            }
             locked { activeChecks -= 1 }
-            return result
+            return outcome == .restart
         }
 
         /// Simulates the capture delivering a buffer.
@@ -1728,6 +1965,7 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         private var openGates: [Int: Gate] = [:]
         private var handles: [Int: FakeHandle] = [:]
         private var requests: [MicCaptureOpenRequest] = []
+        private var choices: [MicInputChoice] = []
         private var generations: [UInt64] = []
         private var activeOpensStorage = 0
         private var maxConcurrentOpensStorage = 0
@@ -1774,6 +2012,8 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         }
 
         var openCount: Int { locked { requests.count } }
+        /// What each open chose to capture, in open order.
+        var chosenInputs: [MicInputChoice] { locked { choices } }
         /// The selection of each open, in open order. Selections compare by
         /// UID; `name` is what the backend shows in its errors.
         var openedSelections: [AudioDeviceSelection] { locked { requests.map(\.selection) } }
@@ -1865,7 +2105,10 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
                 throw MicCaptureService.CaptureError.noAudioAfterStart(seconds: 1)
             }
 
-            let handle = FakeHandle(index: index, request: request, gate: gate, eventLog: eventLog)
+            // As the real backend does once it found the device.
+            let choice = request.chooseInput()
+            locked { choices.append(choice) }
+            let handle = FakeHandle(index: index, request: request, choice: choice, gate: gate, eventLog: eventLog)
             configure?(handle)
             locked { handles[index] = handle }
             return handle
@@ -2007,6 +2250,29 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         }
     }
 
+    private final class NoticeRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var noticesStorage: [MicInputNotice?] = []
+
+        init(_ service: MicCaptureService) {
+            service.setInputNoticeHandler { [weak self] notice in
+                self?.record(notice)
+            }
+        }
+
+        var notices: [MicInputNotice?] {
+            lock.lock()
+            defer { lock.unlock() }
+            return noticesStorage
+        }
+
+        private func record(_ notice: MicInputNotice?) {
+            lock.lock()
+            noticesStorage.append(notice)
+            lock.unlock()
+        }
+    }
+
     private final class StartOutcome: @unchecked Sendable {
         let finished = XCTestExpectation(description: "start finished")
         private let lock = NSLock()
@@ -2059,16 +2325,19 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
     private struct WaitTimeout: Error {}
 
     /// By default every UID from `selectDevice(_ deviceID:)` resolves to
-    /// its number, so tests pick device numbers freely.
+    /// its number, so tests pick device numbers freely, and no deck plays.
     private func makeService(
         backend: FakeMicBackend,
         devices: FakeAudioDeviceQuery = FakeAudioDeviceQuery(resolvesNumberedUIDs: true),
+        deckOutputs: DeckOutputSelections = DeckOutputSelections(),
         startTimeout: TimeInterval = 10,
         permission: PermissionCounter = PermissionCounter()
     ) -> MicCaptureService {
         MicCaptureService(
             backend: backend,
             deviceDirectory: AudioDeviceDirectory(query: devices),
+            deckOutputs: deckOutputs,
+            builtInMicrophoneIsOff: { false },
             permissionCheck: { await permission.check() },
             startTimeout: startTimeout
         )

@@ -27,6 +27,10 @@ struct MicCaptureOpenRequest {
     let generation: UInt64
     /// The input this open captures, as selected in Settings.
     let selection: AudioDeviceSelection
+    /// The input to open for `selection` now; see MicInputChooser. For the
+    /// system default this is what the capture follows. Reads Core Audio,
+    /// so the backend calls it on its own queues only.
+    let chooseInput: @Sendable () -> MicInputChoice
     /// When the service gives up on this start with `startTimedOut`, in
     /// `MicCaptureLog.now()` nanoseconds. An open that cannot succeed should
     /// fail a little earlier with its own error.
@@ -51,6 +55,10 @@ protocol MicCaptureHandle: AnyObject, Sendable {
     /// Called after a configuration change notification: whether capture
     /// must be reopened to keep delivering audio.
     func needsRestartAfterConfigurationChange() -> Bool
+    /// What the Auto Sync status says about the microphone. Read after the
+    /// open and after each restart check that keeps capture, which may
+    /// update it.
+    var inputNotice: MicInputNotice? { get }
 }
 
 /// Opens microphone captures. `open` is only called on MicCaptureService's

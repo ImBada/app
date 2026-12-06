@@ -27,6 +27,8 @@ final class SyncViewModel: ObservableObject {
 
     @Published var state: SyncState = .idle
     @Published var syncedPositionSeconds: Double?
+    /// About the microphone Auto Sync listens with, while it runs.
+    @Published private(set) var inputNotice: MicInputNotice?
 
     private let orchestrator: AudioSyncOrchestrating
     private let now: () -> TimeInterval
@@ -140,6 +142,7 @@ final class SyncViewModel: ObservableObject {
         seekFailureTracker.reset()
         lastCommandedRate = nil
         rateAdjustCallback = onRateAdjust
+        inputNotice = nil
         state = .listening(0)
 
         let orchestrator = self.orchestrator
@@ -238,6 +241,9 @@ final class SyncViewModel: ObservableObject {
 
                     case .failure(let failure):
                         throw AudioSyncRuntimeError.matchingFailed(failure)
+
+                    case .inputNotice(let notice):
+                        viewModel.inputNotice = notice
                     }
                 }
             } catch is CancellationError {
@@ -388,6 +394,7 @@ final class SyncViewModel: ObservableObject {
         seekFailureTracker.reset()
         clockTracker.reset()
         syncedPositionSeconds = nil
+        inputNotice = nil
         state = .idle
     }
 
@@ -400,6 +407,7 @@ final class SyncViewModel: ObservableObject {
         seekFailureTracker.reset()
         clockTracker.reset()
         syncedPositionSeconds = nil
+        inputNotice = nil
         if state != .idle {
             state = .idle
         }

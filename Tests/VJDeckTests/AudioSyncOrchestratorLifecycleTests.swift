@@ -6,6 +6,7 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
     private final class FakeCapture: AudioSyncMicrophoneCapturing {
         var bufferHandler: MicCaptureService.AudioBufferHandler?
         var failureHandler: MicCaptureService.CaptureFailureHandler?
+        var noticeHandler: MicCaptureService.InputNoticeHandler?
         var oldBufferHandlers: [MicCaptureService.AudioBufferHandler] = []
         var oldFailureHandlers: [MicCaptureService.CaptureFailureHandler] = []
         var selectedDevice: AudioDeviceSelection?
@@ -23,6 +24,9 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
         func setCaptureFailureHandler(_ handler: MicCaptureService.CaptureFailureHandler?) {
             failureHandler = handler
             if let handler { oldFailureHandlers.append(handler) }
+        }
+        func setInputNoticeHandler(_ handler: MicCaptureService.InputNoticeHandler?) {
+            noticeHandler = handler
         }
         func startContinuousCapture() async throws {
             starts += 1
@@ -158,6 +162,7 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
         XCTAssertNil(orchestrator.activitySnapshot())
         XCTAssertNil(capture.bufferHandler)
         XCTAssertNil(capture.failureHandler)
+        XCTAssertNil(capture.noticeHandler)
         XCTAssertFalse(capture.isCapturing)
         XCTAssertEqual(capture.stops, 1)
 

@@ -15,6 +15,8 @@ final class FakeAudioDeviceQuery: AudioDeviceQuerying, @unchecked Sendable {
         /// the hidden devices Core Audio keeps behind aggregate and loopback
         /// drivers.
         var isHidden = false
+        var transportType: UInt32?
+        var relatedDeviceIDs: [AudioDeviceID] = []
     }
 
     private static let numberedUIDPrefix = "numbered-device-"
@@ -23,6 +25,7 @@ final class FakeAudioDeviceQuery: AudioDeviceQuerying, @unchecked Sendable {
     private let resolvesNumberedUIDs: Bool
     private var devicesStorage: [Device]
     private var removedUIDs: Set<String> = []
+    private var defaultInputStorage: AudioDeviceID?
     private var defaultOutputStorage: AudioDeviceID?
     private var lookupsStorage = 0
     private var mainThreadCallsStorage = 0
@@ -31,10 +34,12 @@ final class FakeAudioDeviceQuery: AudioDeviceQuerying, @unchecked Sendable {
     /// listed resolves to its number until `remove(uid:)`.
     init(
         _ devices: [Device] = [],
+        defaultInputDeviceID: AudioDeviceID? = nil,
         defaultOutputDeviceID: AudioDeviceID? = nil,
         resolvesNumberedUIDs: Bool = false
     ) {
         devicesStorage = devices
+        defaultInputStorage = defaultInputDeviceID
         defaultOutputStorage = defaultOutputDeviceID
         self.resolvesNumberedUIDs = resolvesNumberedUIDs
     }
@@ -62,6 +67,10 @@ final class FakeAudioDeviceQuery: AudioDeviceQuerying, @unchecked Sendable {
             devicesStorage.removeAll { $0.uid == uid }
             removedUIDs.insert(uid)
         }
+    }
+
+    func setDefaultInputDeviceID(_ deviceID: AudioDeviceID?) {
+        locked { defaultInputStorage = deviceID }
     }
 
     func setDefaultOutputDeviceID(_ deviceID: AudioDeviceID?) {
@@ -108,9 +117,24 @@ final class FakeAudioDeviceQuery: AudioDeviceQuerying, @unchecked Sendable {
         }
     }
 
+    func defaultInputDeviceID() -> AudioDeviceID? {
+        recordCall()
+        return locked { defaultInputStorage }
+    }
+
     func defaultOutputDeviceID() -> AudioDeviceID? {
         recordCall()
         return locked { defaultOutputStorage }
+    }
+
+    func transportType(of deviceID: AudioDeviceID) -> UInt32? {
+        recordCall()
+        return locked { device(withID: deviceID)?.transportType }
+    }
+
+    func relatedDeviceIDs(of deviceID: AudioDeviceID) -> [AudioDeviceID] {
+        recordCall()
+        return locked { device(withID: deviceID)?.relatedDeviceIDs ?? [] }
     }
 
     // MARK: - Private

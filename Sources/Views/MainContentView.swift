@@ -198,6 +198,9 @@ struct MainContentView: View {
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                     Spacer()
+                                } else if let notice = statusInputNotice, notice.isWarning {
+                                    inputNoticeText(notice)
+                                    Spacer()
                                 } else if let range = playerViewModel.playbackRangeFormatted {
                                     Text(range)
                                         .foregroundColor(.white.opacity(0.6))
@@ -220,6 +223,9 @@ struct MainContentView: View {
                                             .truncationMode(.tail)
                                     }
                                     .foregroundColor(.white.opacity(0.5))
+                                    Spacer()
+                                } else if let notice = statusInputNotice {
+                                    inputNoticeText(notice)
                                     Spacer()
                                 } else {
                                     #if DEBUG
@@ -365,6 +371,27 @@ struct MainContentView: View {
             panelHeight: $hotCuePanelHeight,
             minimumHeight: $hotCueMinimumHeight
         ))
+    }
+
+    /// Auto Sync's note about the microphone it listens with, in Debug
+    /// builds only: the status line has little room. Release builds keep
+    /// the note in the logs.
+    private var statusInputNotice: MicInputNotice? {
+        #if DEBUG
+        return syncViewModel.inputNotice
+        #else
+        return nil
+        #endif
+    }
+
+    /// A warning outranks the playback range in the status line; the other
+    /// notes show only when nothing else does.
+    private func inputNoticeText(_ notice: MicInputNotice) -> some View {
+        Text(notice.message)
+            .foregroundColor(notice.isWarning ? .orange.opacity(0.9) : .white.opacity(0.6))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help(notice.detail)
     }
 
     private var hotCueDisclosureButton: some View {

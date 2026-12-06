@@ -199,6 +199,7 @@ private final class MicrophoneCaptureProcessor: @unchecked Sendable {
 final class MicCaptureService: @unchecked Sendable {
     typealias AudioBufferHandler = (AVAudioPCMBuffer, AVAudioTime?) -> Void
     typealias CaptureFailureHandler = (AudioSyncFailure) -> Void
+    typealias InputNoticeHandler = (MicInputNotice?) -> Void
 
     /// What the Auto Sync watchdog needs to know about capture.
     struct CaptureActivity: Equatable, Sendable {
@@ -335,6 +336,9 @@ final class MicCaptureService: @unchecked Sendable {
 
     private let backend: MicCaptureBackend
     private let deviceDirectory: AudioDeviceDirectory
+    private let inputChooser: MicInputChooser
+    private let deckOutputs: DeckOutputSelections
+    private var deckOutputsObserver: UInt64 = 0
     private let permissionCheck: @Sendable () async -> Bool
     private let startTimeout: TimeInterval
     private let lifecycleQueue = DispatchQueue(label: "VJDeck.MicCapture.lifecycle", qos: .userInitiated)
@@ -346,6 +350,7 @@ final class MicCaptureService: @unchecked Sendable {
     private let handlerLock = NSLock()
     private var audioBufferHandler: AudioBufferHandler?
     private var captureFailureHandler: CaptureFailureHandler?
+    private var inputNoticeHandler: InputNoticeHandler?
 
     private let captureLock = NSLock()
     private var captureState: CaptureState = .idle
@@ -374,23 +379,40 @@ final class MicCaptureService: @unchecked Sendable {
     private var configurationCheckedSequence: UInt64 = 0
     /// Uptime of recent configuration-change restarts in this capture session.
     private var configurationRestartTimes: [UInt64] = []
+    /// The input notice last reported in this capture session.
+    private var reportedInputNotice: MicInputNotice?
 
     /// `startTimeout` bounds the time from the open request (after the
     /// permission check) until the backend open completes, including any
-    /// wait behind earlier work on the lifecycle queue.
+    /// wait behind earlier work on the lifecycle queue. `deckOutputs` lists
+    /// the outputs the decks play to, so the system default can pass over
+    /// the microphone of a headset a deck plays to (see MicInputChooser);
+    /// its changes make capture check its input again.
     init(
         backend: MicCaptureBackend = AVCaptureSessionMicBackend(),
         deviceDirectory: AudioDeviceDirectory = .system,
+        deckOutputs: DeckOutputSelections = .shared,
+        builtInMicrophoneIsOff: @escaping @Sendable () -> Bool = { MicInputChooser.isLidClosed() },
         permissionCheck: @escaping @Sendable () async -> Bool = { await MicCaptureService.checkPermission() },
         startTimeout: TimeInterval = 10
     ) {
         self.backend = backend
         self.deviceDirectory = deviceDirectory
+        self.inputChooser = MicInputChooser(
+            directory: deviceDirectory,
+            deckOutputs: { deckOutputs.selections() },
+            builtInMicrophoneIsOff: builtInMicrophoneIsOff
+        )
+        self.deckOutputs = deckOutputs
         self.permissionCheck = permissionCheck
         self.startTimeout = startTimeout
+        deckOutputsObserver = deckOutputs.addObserver { [weak self] in
+            self?.deckOutputsChanged()
+        }
     }
 
     deinit {
+        deckOutputs.removeObserver(deckOutputsObserver)
         if case .capturing(let active) = captureState {
             let handle = active.handle
             lifecycleQueue.async { handle.close() }
@@ -829,6 +851,7 @@ final class MicCaptureService: @unchecked Sendable {
         let request = MicCaptureOpenRequest(
             generation: generation,
             selection: selection,
+            chooseInput: { [inputChooser] in inputChooser.choose(selection) },
             startDeadline: deadline,
             isCurrent: { [weak self] in
                 self?.isStartCurrent(attempt) ?? false
@@ -866,6 +889,8 @@ final class MicCaptureService: @unchecked Sendable {
             if completion.configurationChanged {
                 logger.notice("[gen \(generation, privacy: .public)] Audio configuration changed while starting; checking input")
             }
+            // Before the start returns, so the notice comes first.
+            reportInputNotice(handle.inputNotice, generation: generation)
             attempt.resolve(.success(()))
         } else {
             logger.notice("[gen \(generation, privacy: .public)] Open finished after \(elapsed, format: .fixed(precision: 1), privacy: .public) ms but the start was abandoned; closing")
@@ -921,6 +946,15 @@ final class MicCaptureService: @unchecked Sendable {
         handlerLock.unlock()
     }
 
+    /// The handler hears when the notice about the capturing microphone
+    /// changes, on the lifecycle queue. A new capture session starts with
+    /// no notice.
+    func setInputNoticeHandler(_ handler: InputNoticeHandler?) {
+        handlerLock.lock()
+        inputNoticeHandler = handler
+        handlerLock.unlock()
+    }
+
     /// Buffer delivery queue. Drops buffers from captures that were stopped,
     /// replaced, or are still starting.
     private func acceptsBuffer(for generation: UInt64) -> Bool {
@@ -966,6 +1000,24 @@ final class MicCaptureService: @unchecked Sendable {
         handler?(failure)
     }
 
+    /// Lifecycle queue. Reports `notice` if `generation` is still capturing
+    /// and the notice changed since the last report.
+    private func reportInputNotice(_ notice: MicInputNotice?, generation: UInt64) {
+        captureLock.lock()
+        guard capturingLocked(generation) != nil, notice != reportedInputNotice else {
+            captureLock.unlock()
+            return
+        }
+        reportedInputNotice = notice
+        handlerLock.lock()
+        let handler = inputNoticeHandler
+        handlerLock.unlock()
+        captureLock.unlock()
+
+        logger.notice("[gen \(generation, privacy: .public)] Input notice: \(notice.map { "\($0)" } ?? "none", privacy: .public)")
+        handler?(notice)
+    }
+
     /// Returns immediately; any open capture is closed later on the lifecycle
     /// queue. Ends the capture session, including pending restarts.
     func stopCapture() {
@@ -974,6 +1026,7 @@ final class MicCaptureService: @unchecked Sendable {
         captureSession &+= 1
         pendingRestartID = nil
         configurationRestartTimes.removeAll()
+        reportedInputNotice = nil
         captureLock.unlock()
         finish(teardown, reason: "Stop requested")
     }
@@ -982,20 +1035,39 @@ final class MicCaptureService: @unchecked Sendable {
 
     /// Any thread. Only schedules the debounced check; a change during the
     /// same generation's start is remembered and checked once it completes.
-    private func handleConfigurationChange(generation: UInt64) {
+    private func handleConfigurationChange(generation: UInt64, cause: String = "Audio configuration changed") {
         captureLock.lock()
         switch captureState {
         case .capturing(let active) where active.generation == generation:
             scheduleConfigurationCheckLocked(generation: generation)
             captureLock.unlock()
-            logger.notice("[gen \(generation, privacy: .public)] Audio configuration changed; checking input")
+            logger.notice("[gen \(generation, privacy: .public)] \(cause, privacy: .public); checking input")
         case .starting(let attempt) where attempt.generation == generation:
             attempt.configurationChangedWhileStarting = true
             captureLock.unlock()
-            logger.notice("[gen \(generation, privacy: .public)] Audio configuration changed while starting")
+            logger.notice("[gen \(generation, privacy: .public)] \(cause, privacy: .public) while starting")
         default:
             captureLock.unlock()
         }
+    }
+
+    /// Any thread. Where a deck plays decides whether the system default
+    /// passes over a headset microphone, and what the input notice says, so
+    /// a capture or start checks its input as after a configuration change.
+    private func deckOutputsChanged() {
+        captureLock.lock()
+        let generation: UInt64?
+        switch captureState {
+        case .capturing(let active):
+            generation = active.generation
+        case .starting(let attempt):
+            generation = attempt.generation
+        default:
+            generation = nil
+        }
+        captureLock.unlock()
+        guard let generation else { return }
+        handleConfigurationChange(generation: generation, cause: "Deck output changed")
     }
 
     /// captureLock must be held. Older pending checks see a newer sequence
@@ -1084,7 +1156,8 @@ final class MicCaptureService: @unchecked Sendable {
     }
 
     /// The handle's check reads Core Audio, so it runs on the lifecycle
-    /// queue; nil if the capture was stopped before the check could run.
+    /// queue; nil if the capture was stopped before the check could run. A
+    /// check that keeps capture reports the handle's input notice.
     private func needsRestartAfterConfigurationChange(generation: UInt64) async -> Bool? {
         await withCheckedContinuation { (continuation: CheckedContinuation<Bool?, Never>) in
             lifecycleQueue.async { [self] in
@@ -1092,7 +1165,11 @@ final class MicCaptureService: @unchecked Sendable {
                     continuation.resume(returning: nil)
                     return
                 }
-                continuation.resume(returning: handle.needsRestartAfterConfigurationChange())
+                let needsRestart = handle.needsRestartAfterConfigurationChange()
+                if !needsRestart {
+                    reportInputNotice(handle.inputNotice, generation: generation)
+                }
+                continuation.resume(returning: needsRestart)
             }
         }
     }
