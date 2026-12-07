@@ -1193,8 +1193,10 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         let second = decks.add(speakers)
         decks.remove(deck)
         waitUntil("warning cleared") { notices.notices == [.headsetMicrophoneInUse, nil] }
+        // The removal schedules a debounced check that reports restarting
+        // until it finishes; a fixed wait was too short on a slow CI runner.
         decks.remove(second)
-        settle(0.3)
+        waitUntil("last check finished") { !service.captureActivity().isRestarting }
 
         XCTAssertEqual(notices.notices, [.headsetMicrophoneInUse, nil])
         XCTAssertEqual(backend.openCount, 1, "the chosen microphone stays open")
