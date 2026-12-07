@@ -10,7 +10,7 @@ extension WebBrowserWaveformService {
         manifestURL: URL,
         browserDuration: Double,
         fetcher: @escaping WebBrowserInMemoryFetcher
-    ) async -> WaveformData? {
+    ) async -> WebBrowserAnalyzedAudio? {
         guard !Task.isCancelled, !plan.segments.isEmpty else { return nil }
 
         if let declared = plan.declaredDuration {
@@ -168,11 +168,7 @@ extension WebBrowserWaveformService {
         guard Self.isDurationCompatible(decoded: decoded.duration, browser: browserDuration) else {
             return nil
         }
-        return WaveformExtractor().generateWaveform(
-            from: decoded.samples,
-            duration: decoded.duration,
-            targetSampleCount: targetSampleCount
-        )
+        return analyzedAudio(from: decoded)
     }
 
     /// Fetches one segment (or init section) and applies AES-128-CBC when it is encrypted.

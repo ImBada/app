@@ -584,6 +584,7 @@ final class WebBrowserViewModel: ObservableObject {
             if tab.detectedMedia != nil {
                 tab.detectedMedia = nil
             }
+            tab.clearPlaybackClockSample()
             tab.resetWaveformState()
             if tab.isPreviewAtlasActive || !tab.detectedSources.isEmpty {
                 tab.stopDetectedSourcePreview(captureService: captureService)
@@ -608,6 +609,18 @@ final class WebBrowserViewModel: ObservableObject {
         let nowNs = DispatchTime.now().uptimeNanoseconds
         let resolvedTime = mode == .video ? tab.resolvedTelemetryCurrentTime(rawCurrentTime, nowNs: nowNs) : 0
         let previousMedia = tab.detectedMedia
+        if mode != .video {
+            tab.clearPlaybackClockSample()
+        } else if let sample = Self.playbackClockSample(from: dict, rate: playbackRate) {
+            tab.recordPlaybackClockSample(
+                sample,
+                seekSerial: (dict["seekSerial"] as? NSNumber)?.intValue,
+                nowNs: nowNs
+            )
+        }
+        // A video report without exact times (a candidate the page holds on to) keeps the last
+        // ones, which stop extrapolating after a moment, rather than falling back to the
+        // smoothed clock.
 
         let info = WebBrowserDetectedMedia(
             sourceMode: mode,
@@ -666,6 +679,21 @@ final class WebBrowserViewModel: ObservableObject {
                 corsBlocked: corsBlocked
             )
         }
+    }
+
+    /// The exact time a video report carries (see `WebBrowserPlaybackClockSample`).
+    static func playbackClockSample(from dict: [String: Any], rate: Double) -> WebBrowserPlaybackClockSample? {
+        guard let time = (dict["preciseTime"] as? NSNumber)?.doubleValue,
+              let wallMs = (dict["clockWallMs"] as? NSNumber)?.doubleValue,
+              time.isFinite, time >= 0, wallMs.isFinite, wallMs > 0 else {
+            return nil
+        }
+        return WebBrowserPlaybackClockSample(
+            mediaTime: time,
+            wallTime: wallMs / 1000,
+            rate: rate,
+            isAdvancing: (dict["clockAdvancing"] as? Bool) ?? false
+        )
     }
 
     private func handleSourceSnapshotsMessage(_ dict: [String: Any], for tab: WebBrowserTab) {

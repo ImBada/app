@@ -163,6 +163,10 @@ final class PlayerViewModel: ObservableObject {
     /// In-memory waveform for a routed <=10-minute web video (never saved to disk).
     @Published private(set) var browserWaveformData: WaveformData?
     @Published private(set) var isBrowserWaveformLoading = false
+    /// The routed video's decoded audio, registered with `AudioUtils` under this synthetic URL so
+    /// Auto Sync prepares it like a file's. Nil until the tab has decoded it.
+    @Published private(set) var browserSyncAudioURL: URL?
+    private var browserReferenceAudio: WebBrowserReferenceAudio?
     #if DEBUG
     @Published private(set) var browserWaveformDebugSource: String?
     #endif
@@ -1288,7 +1292,8 @@ final class PlayerViewModel: ObservableObject {
             // The tab keeps a held nudge in control and applies this rate on release.
             // Float → Double would send 1.0499999523 for 1.05.
             tab.setPlaybackRate((Double(rate) * 10_000).rounded() / 10_000)
-            if !isNudging { currentRate = rate }
+            // While Auto Sync drives the video, the shown rate is its rate (see applyLinkedBrowserState).
+            if !isNudging, tab.autoSyncRate == nil { currentRate = rate }
             return
         }
 
@@ -1309,6 +1314,11 @@ final class PlayerViewModel: ObservableObject {
     func beginSyncRateControl() {
         guard autoSyncPlaybackRate == nil else { return }
         autoSyncPlaybackRate = 1.0
+        if let tab = linkedBrowserTab {
+            // The tab keeps a held nudge in control and applies this rate on release.
+            tab.setAutoSyncRate(1.0)
+            return
+        }
         guard !isNudging else { return }
         currentRate = 1.0
         guard isVideoLoaded,
@@ -1324,6 +1334,10 @@ final class PlayerViewModel: ObservableObject {
               rate.isFinite,
               rate > 0 else { return }
         autoSyncPlaybackRate = rate
+        if let tab = linkedBrowserTab {
+            tab.setAutoSyncRate(Double(rate))
+            return
+        }
 
         guard !isNudging else { return }
         currentRate = rate
@@ -1338,6 +1352,10 @@ final class PlayerViewModel: ObservableObject {
     func endSyncRateControl() {
         guard autoSyncPlaybackRate != nil else { return }
         autoSyncPlaybackRate = nil
+        if let tab = linkedBrowserTab {
+            tab.setAutoSyncRate(nil)
+            return
+        }
         guard !isNudging else { return }
         currentRate = basePlaybackRate
         guard isVideoLoaded,
@@ -1691,6 +1709,9 @@ final class PlayerViewModel: ObservableObject {
         guard browserLink?.tab !== tab else { return }
         if browserLink == nil {
             deckSettingsBeforeBrowserLink = (isLooping, basePlaybackRate, volume, isMuted)
+            // A file's Auto Sync stops on the next view update; until then its rate and seek
+            // callbacks must not reach this tab (another Deck may be syncing it).
+            autoSyncPlaybackRate = nil
         } else {
             endBrowserLink()
         }
@@ -1728,6 +1749,12 @@ final class PlayerViewModel: ObservableObject {
                 link.stopNudgeScrub()
             }
         }
+        // Auto Sync's rate would otherwise stay on a tab no Deck syncs any more.
+        if autoSyncPlaybackRate != nil {
+            link.tab?.setAutoSyncRate(nil)
+            autoSyncPlaybackRate = nil
+        }
+        updateBrowserReferenceAudio(nil)
         link.invalidate()
         browserLink = nil
         isNudging = false
@@ -1785,7 +1812,7 @@ final class PlayerViewModel: ObservableObject {
         if !isNudging {
             let nudge = state.nudgeRate.map { Float($0) }
             if activeNudgeRate != nudge { activeNudgeRate = nudge }
-            let rate = nudge ?? Float(state.playbackRate)
+            let rate = nudge ?? state.autoSyncRate.map { Float($0) } ?? Float(state.playbackRate)
             if abs(currentRate - rate) > 0.0001 { currentRate = rate }
         }
         let tabVolume = Float(state.volume)
@@ -1833,12 +1860,63 @@ final class PlayerViewModel: ObservableObject {
         if isBrowserWaveformLoading != state.isLoadingWaveform {
             isBrowserWaveformLoading = state.isLoadingWaveform
         }
+        updateBrowserReferenceAudio(state.referenceAudio)
         #if DEBUG
         if browserWaveformDebugSource != state.waveformDebugSource {
             browserWaveformDebugSource = state.waveformDebugSource
         }
         #endif
         advanceBrowserClock()
+    }
+
+    /// Registers the routed video's audio for Auto Sync under a fresh synthetic URL, dropping the
+    /// previous one's PCM. Several Decks showing one tab share the samples' storage.
+    private func updateBrowserReferenceAudio(_ audio: WebBrowserReferenceAudio?) {
+        guard audio !== browserReferenceAudio else { return }
+        browserReferenceAudio = audio
+        if let previous = browserSyncAudioURL {
+            AudioUtils.clearPCMCache(for: previous)
+        }
+        guard let audio else {
+            browserSyncAudioURL = nil
+            return
+        }
+        let url = URL(string: "vjdeck-audio:///browser-\(UUID().uuidString)")!
+        AudioUtils.putCachedPCM(audio.samples, for: url)
+        browserSyncAudioURL = url
+    }
+
+    // MARK: - Auto Sync
+
+    /// Auto Sync can run: on a file's audio, or on a routed web video whose audio was decoded.
+    var canAutoSync: Bool {
+        if browserInputActive {
+            return browserSyncAudioURL != nil && hasSeekableTimeline
+        }
+        return !isStillImage
+    }
+
+    /// The playback time Auto Sync measures drift against. A routed tab's comes from the page's
+    /// exact time; the Deck clock smooths its 0.1 s reports and runs behind.
+    var autoSyncPlaybackTime: Double {
+        if let link = browserLink {
+            return link.precisePlaybackTime() ?? currentTimeSeconds
+        }
+        return currentTimeSeconds
+    }
+
+    /// Auto Sync's hard seek.
+    func autoSyncSeek(to time: CMTime) -> Bool {
+        if let link = browserLink {
+            let seconds = CMTimeGetSeconds(time)
+            // Only a sync run that began on this tab (see beginSyncRateControl) may move it.
+            guard autoSyncPlaybackRate != nil, hasSeekableTimeline, seconds.isFinite else { return false }
+            let target = max(0, min(durationSeconds, seconds))
+            updateVisiblePosition(toNormalized: target / durationSeconds)
+            link.seek(toSeconds: target)
+            return true
+        }
+        return playerService.seek(to: time)
     }
 
     private static func normalizedWaveform(_ data: WaveformData) -> WaveformData {
@@ -1890,7 +1968,7 @@ final class PlayerViewModel: ObservableObject {
             isNudging = false
             wasPlayingBeforeNudge = false
             activeNudgeRate = nil
-            currentRate = Float(tab.playbackRate)
+            currentRate = Float(tab.effectivePlaybackRate)
         }
     }
 

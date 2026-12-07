@@ -21,6 +21,8 @@ final class WebBrowserDeckLink {
         var playbackRate: Double = 1
         /// A held Slow/Fast nudge on the tab, if any.
         var nudgeRate: Double?
+        /// The rate Auto Sync runs the video at, while it does.
+        var autoSyncRate: Double?
         var volume: Double = 1
         var isMuted = false
         var cuePoint: Double = 0
@@ -31,6 +33,8 @@ final class WebBrowserDeckLink {
         var waveformData: WaveformData?
         var waveformRevision: Int = 0
         var isLoadingWaveform = false
+        /// The decoded audio behind `waveformData`, for Auto Sync.
+        var referenceAudio: WebBrowserReferenceAudio?
         #if DEBUG
         var waveformDebugSource: String?
         #endif
@@ -44,6 +48,7 @@ final class WebBrowserDeckLink {
                 lhs.isLooping == rhs.isLooping &&
                 lhs.playbackRate == rhs.playbackRate &&
                 lhs.nudgeRate == rhs.nudgeRate &&
+                lhs.autoSyncRate == rhs.autoSyncRate &&
                 lhs.volume == rhs.volume &&
                 lhs.isMuted == rhs.isMuted &&
                 lhs.cuePoint == rhs.cuePoint &&
@@ -52,7 +57,8 @@ final class WebBrowserDeckLink {
                 lhs.markers == rhs.markers &&
                 lhs.playbackRange == rhs.playbackRange &&
                 lhs.waveformRevision == rhs.waveformRevision &&
-                lhs.isLoadingWaveform == rhs.isLoadingWaveform
+                lhs.isLoadingWaveform == rhs.isLoadingWaveform &&
+                lhs.referenceAudio === rhs.referenceAudio
             #if DEBUG
             return coreEqual && lhs.waveformDebugSource == rhs.waveformDebugSource
             #else
@@ -71,6 +77,9 @@ final class WebBrowserDeckLink {
     /// long without a report the clock holds instead of running ahead of the stalled video (long
     /// enough for 0.25× playback, whose 0.1 s report steps take 0.4 s).
     private static let maxExtrapolation: CFTimeInterval = 0.8
+    /// The page reports about every 180 ms while its rounded time moves; past this the precise
+    /// clock holds too.
+    private static let maxPreciseExtrapolation: Double = 0.6
 
     private(set) weak var tab: WebBrowserTab?
     private(set) var state = State()
@@ -139,6 +148,7 @@ final class WebBrowserDeckLink {
         next.isLooping = tab.isLooping
         next.playbackRate = tab.playbackRate
         next.nudgeRate = tab.isSpeedNudging ? tab.effectivePlaybackRate : nil
+        next.autoSyncRate = tab.autoSyncRate
         next.volume = tab.volume
         next.isMuted = tab.isPageMuted
         next.cuePoint = tab.cuePointSeconds
@@ -149,6 +159,7 @@ final class WebBrowserDeckLink {
         next.waveformData = hasVideo ? tab.waveformData : nil
         next.waveformRevision = hasVideo ? tab.waveformRevision : 0
         next.isLoadingWaveform = hasVideo && tab.isLoadingWaveform
+        next.referenceAudio = hasVideo ? tab.referenceAudio : nil
         #if DEBUG
         next.waveformDebugSource = hasVideo ? tab.waveformDebugSource : nil
         #endif
@@ -217,6 +228,21 @@ final class WebBrowserDeckLink {
         }
         lastShownTime = time
         return time
+    }
+
+    /// The tab's playback time to the millisecond, for Auto Sync: the page's exact time carried
+    /// forward from when it was read. `currentTime(at:)` smooths for display and lags behind.
+    func precisePlaybackTime(atWallTime now: Double = Date().timeIntervalSince1970) -> Double? {
+        guard state.hasVideo, let sample = tab?.playbackClockSample else { return nil }
+        let time = max(0, sample.mediaTime(atWallTime: now, maxExtrapolation: Self.maxPreciseExtrapolation))
+        guard state.duration > 0 else { return time }
+        var limit = state.duration
+        // The page loops at the range end; like `currentTime(at:)`, do not run past it.
+        if let range = state.playbackRange {
+            let end = range.end * state.duration
+            if sample.mediaTime <= end + 0.05 { limit = end }
+        }
+        return min(time, limit)
     }
 
     private func jumpClock(to seconds: Double) {

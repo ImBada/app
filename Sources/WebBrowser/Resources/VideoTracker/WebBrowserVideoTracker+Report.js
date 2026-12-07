@@ -39,6 +39,8 @@
   function report(force) {
     const picked = pickCandidate();
     let payload;
+    // The exact time behind a fresh (non-holding) video report, for Auto Sync.
+    let clockVideo = null;
     canvasTarget = (picked.candidate && sourceMode === 'canvas') ? picked.candidate.el : null;
     if (!picked.candidate) {
       detachVideoCallback();
@@ -66,7 +68,10 @@
             duration: isLive ? 0 : Math.round(dur * 10) / 10,
             isLive
           };
-          if (!c.holding) activeTiming = timing;
+          if (!c.holding) {
+            activeTiming = timing;
+            clockVideo = v;
+          }
         }
         payload = {
           found: true,
@@ -86,7 +91,9 @@
           activeIndex: picked.index,
           activeSourceId: getSourceId(c.el),
           corsBlocked: lastCORSBlocked,
-          mediaSrc: mediaURLWithoutHash(v)
+          mediaSrc: mediaURLWithoutHash(v),
+          // Time moves (not paused, seeking or starved), so the exact time below can be extrapolated.
+          clockAdvancing: c.playing && !v.seeking && v.readyState >= 3
         };
       } else {
         detachVideoCallback();
@@ -121,10 +128,25 @@
     payload.audibleIfUnmuted = audio.audibleIfUnmuted;
     payload.editingText = isEditingText();
     const sig = JSON.stringify(payload);
-    if (!force && sig === lastSignature) return;
+    const nowMs = Date.now();
+    const hasClock = !!clockVideo && Number.isFinite(clockVideo.currentTime) && clockVideo.currentTime >= 0;
+    // While the time moves, exact times go out at least this often even if the rounded report is
+    // unchanged (slow rates move the rounded time less often than VJDeck extrapolates).
+    const clockDue = hasClock && payload.clockAdvancing && nowMs - lastClockSentMs >= 150;
+    if (!force && sig === lastSignature && !clockDue) return;
     lastSignature = sig;
+    let message = sig;
+    // Left out of the signature: they change on every call. Date.now() lets VJDeck place the
+    // sample regardless of delivery lag.
+    if (hasClock) {
+      payload.preciseTime = clockVideo.currentTime;
+      payload.clockWallMs = nowMs;
+      payload.seekSerial = lastSeekSerial;
+      lastClockSentMs = nowMs;
+      message = JSON.stringify(payload);
+    }
     try {
-      console.debug('__VJDECK_MSG__:' + sig);
+      console.debug('__VJDECK_MSG__:' + message);
     } catch (_) {}
   }
 

@@ -169,12 +169,49 @@ struct WebBrowserWaveformAnalysisResult: Sendable {
     }
 
     let waveform: WaveformData
+    /// The decoded audio, for Auto Sync. Nil for a cached waveform whose audio was evicted.
+    let referenceAudio: WebBrowserReferenceAudio?
     let source: Source
     let elapsedSeconds: Double
 
-    init(waveform: WaveformData, source: Source, elapsedSeconds: Double = 0) {
+    init(
+        waveform: WaveformData,
+        referenceAudio: WebBrowserReferenceAudio? = nil,
+        source: Source,
+        elapsedSeconds: Double = 0
+    ) {
         self.waveform = waveform
+        self.referenceAudio = referenceAudio
         self.source = source
         self.elapsedSeconds = elapsedSeconds
     }
+
+    init(analyzed: WebBrowserAnalyzedAudio, source: Source, elapsedSeconds: Double = 0) {
+        self.init(
+            waveform: analyzed.waveform,
+            referenceAudio: analyzed.referenceAudio,
+            source: source,
+            elapsedSeconds: elapsedSeconds
+        )
+    }
+}
+
+/// A web video's whole audio track decoded in RAM (44.1 kHz mono, the format Auto Sync matches
+/// against). Compared by identity: each decode is a new reference. Never written to disk.
+final class WebBrowserReferenceAudio: Sendable {
+    let samples: [Float]
+
+    init(samples: [Float]) {
+        self.samples = samples
+    }
+
+    var duration: Double {
+        Double(samples.count) / Double(InMemoryAudioDecoder.outputSampleRate)
+    }
+}
+
+/// What one successful decode yields: the waveform to draw and the audio it was drawn from.
+struct WebBrowserAnalyzedAudio: Sendable {
+    let waveform: WaveformData
+    let referenceAudio: WebBrowserReferenceAudio
 }

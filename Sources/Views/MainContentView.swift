@@ -315,16 +315,7 @@ struct MainContentView: View {
                                 isActive: syncViewModel.isActive || syncViewModel.isFailed,
                                 activeBorderColor: AutoSyncButtonLabel.accentColor(for: syncViewModel.state)
                             ) {
-                                if syncViewModel.isActive {
-                                    syncViewModel.stopSync()
-                                } else {
-                                    syncViewModel.startSync(
-                                        currentTime: { playerViewModel.currentTimeSeconds },
-                                        playbackRange: { playerViewModel.playbackRangeSeconds },
-                                        onSeek: { playerViewModel.playerService.seek(to: $0) },
-                                        onRateAdjust: { playerViewModel.setSyncPlaybackRate($0) }
-                                    )
-                                }
+                                Self.toggleAutoSync(player: playerViewModel, sync: syncViewModel)
                             } label: {
                                 AutoSyncButtonLabel(state: syncViewModel.state)
                             }
@@ -333,8 +324,10 @@ struct MainContentView: View {
                                     ? "Auto Sync: the audio is outside the playback range, which keeps looping until the audio returns"
                                     : "Auto Sync"
                             )
-                            // Auto Sync matches against the loaded file's audio; a web page has none.
-                            .disabled(playerViewModel.isStillImage || playerViewModel.browserInputActive)
+                            // Auto Sync matches against the loaded file's audio, or a routed web
+                            // video's once its waveform has been analyzed.
+                            // A running sync can always be stopped.
+                            .disabled(!syncViewModel.isActive && !playerViewModel.canAutoSync)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -448,16 +441,8 @@ struct MainContentView: View {
                     if !pvm.isStillImage { pvm.isMuted.toggle() }
                 case .openFile: pvm.openFile()
                 case .autoSync:
-                    guard !pvm.isStillImage, !pvm.browserInputActive else { return }
-                    if svm.isActive { svm.stopSync() }
-                    else {
-                        svm.startSync(
-                            currentTime: { pvm.currentTimeSeconds },
-                            playbackRange: { pvm.playbackRangeSeconds },
-                            onSeek: { pvm.playerService.seek(to: $0) },
-                            onRateAdjust: { pvm.setSyncPlaybackRate($0) }
-                        )
-                    }
+                    guard svm.isActive || pvm.canAutoSync else { return }
+                    Self.toggleAutoSync(player: pvm, sync: svm)
                 case .nudgeSlow:
                     holdState.pressNudge(.nudgeSlow, on: pvm)
                 case .jogWheel, .jogRing:
@@ -593,6 +578,16 @@ struct MainContentView: View {
         .onChange(of: playerViewModel.loadedVideoURL) { _, url in
             syncViewModel.stopSync()
             if url == nil {
+                resetFileSyncAudio()
+            }
+        }
+        .onChange(of: playerViewModel.browserSyncAudioURL) { _, url in
+            // Another video in the routed tab, or the tab is gone.
+            syncViewModel.stopSync()
+            if let url {
+                syncViewModel.prepareAudio(url: url)
+            } else if playerViewModel.earlyAudioURL == nil,
+                      playerViewModel.fallbackAudioSourceURL == nil {
                 syncViewModel.resetPreparedAudio()
             }
         }
@@ -609,7 +604,7 @@ struct MainContentView: View {
         }
         .onChange(of: playerViewModel.fallbackAudioSourceURL) { _, url in
             guard let url else {
-                syncViewModel.resetPreparedAudio()
+                resetFileSyncAudio()
                 return
             }
             if playerViewModel.earlyAudioURL != nil { return }
@@ -619,7 +614,7 @@ struct MainContentView: View {
         }
         .onChange(of: playerViewModel.earlyAudioURL) { _, url in
             guard let url else {
-                syncViewModel.resetPreparedAudio()
+                resetFileSyncAudio()
                 return
             }
             let originalURL = playerViewModel.markerSourceURL ?? url
@@ -661,6 +656,26 @@ struct MainContentView: View {
             }
             return true
         }
+    }
+
+    /// Starts or stops Auto Sync on this Deck's file or routed web video.
+    private static func toggleAutoSync(player: PlayerViewModel, sync: SyncViewModel) {
+        if sync.isActive {
+            sync.stopSync()
+            return
+        }
+        sync.startSync(
+            currentTime: { [weak player] in player?.autoSyncPlaybackTime ?? 0 },
+            playbackRange: { [weak player] in player?.playbackRangeSeconds },
+            onSeek: { [weak player] time in player?.autoSyncSeek(to: time) ?? false },
+            onRateAdjust: { [weak player] rate in player?.setSyncPlaybackRate(rate) }
+        )
+    }
+
+    /// A file's audio went away. A routed web video's stays prepared.
+    private func resetFileSyncAudio() {
+        guard playerViewModel.browserSyncAudioURL == nil else { return }
+        syncViewModel.resetPreparedAudio()
     }
 
     private func syncMIDIStateFeedback() {
