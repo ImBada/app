@@ -1115,10 +1115,10 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         backend.handle(0)?.triggerConfigurationChanges()
 
         waitUntil("skip reported") { notices.notices == [.headsetMicrophoneSkipped] }
-        settle(0.3)
+        // The notice arrives during the check; restarting clears when it finishes.
+        waitUntil("check finished") { !service.captureActivity().isRestarting }
         XCTAssertEqual(backend.openCount, 1, "capture stays on the built-in microphone")
         XCTAssertEqual(backend.handle(0)?.closeCount, 0)
-        XCTAssertFalse(service.captureActivity().isRestarting)
 
         // The registry tells capture; nothing else changed.
         decks.update(deck, to: .device(uid: Self.builtInSpeakers.uid, name: Self.builtInSpeakers.name))
@@ -1193,13 +1193,14 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
         let second = decks.add(speakers)
         decks.remove(deck)
         waitUntil("warning cleared") { notices.notices == [.headsetMicrophoneInUse, nil] }
+        // The removal schedules a debounced check that reports restarting
+        // until it finishes; a fixed wait was too short on a slow CI runner.
         decks.remove(second)
-        settle(0.3)
+        waitUntil("last check finished") { !service.captureActivity().isRestarting }
 
         XCTAssertEqual(notices.notices, [.headsetMicrophoneInUse, nil])
         XCTAssertEqual(backend.openCount, 1, "the chosen microphone stays open")
         XCTAssertEqual(backend.handle(0)?.closeCount, 0)
-        XCTAssertFalse(service.captureActivity().isRestarting)
         XCTAssertEqual(devices.mainThreadCalls, 0)
     }
 
