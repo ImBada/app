@@ -372,6 +372,10 @@ targets:
       - path: Sources/Services/MasterMixerRenderer.swift
       - path: Sources/Utilities/MetalShaders.metal
       - path: Sources/ViewModels/MediaLoadPreflight.swift
+      - path: Sources/Services/WebVideoCommandBuilder.swift
+      - path: Sources/Services/WebVideoOutputParsers.swift
+      - path: Sources/Services/WebVideoProcessRunner.swift
+      - path: Sources/Services/WebVideoCache.swift
       - path: Sources/Services/WebVideoDownloadService.swift
       - path: Sources/WebBrowser/Services/WebBrowserCaptureService.swift
       - path: Sources/WebBrowser/ViewModels/WebBrowserViewModel.swift
