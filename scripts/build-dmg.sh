@@ -41,6 +41,20 @@ fi
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT
 
+# Web Browser helpers enter the Chromium sandbox through this library and exit without it, and
+# Chromium then aborts the app. Re-signing would seal a bundle without it, so check before signing.
+CEF_SANDBOX_LIB="$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
+if [ ! -f "$CEF_SANDBOX_LIB" ]; then
+  echo "Error: missing ${CEF_SANDBOX_LIB#"$APP_PATH"/}" >&2
+  exit 1
+fi
+# The re-sign below seals this dylib as a resource (its hash only) without checking it is loadable
+# code, so check its own signature: an unsigned or damaged copy fails dlopen in every helper.
+if ! codesign --verify --strict "$CEF_SANDBOX_LIB"; then
+  echo "Error: invalid code signature: ${CEF_SANDBOX_LIB#"$APP_PATH"/}" >&2
+  exit 1
+fi
+
 echo "Re-signing bundle (ad-hoc)..."
 codesign --force --deep --sign - "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH"

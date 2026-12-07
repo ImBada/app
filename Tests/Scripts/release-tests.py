@@ -71,10 +71,14 @@ while [ "$#" -gt 0 ]; do
   if [ "$1" = -derivedDataPath ]; then derived=$2; shift; fi
   shift
 done
-mkdir -p "$derived/Build/Products/Release/VJDeck.app/Contents"
+mkdir -p "$derived/Build/Products/Release/VJDeck.app/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries"
+touch "$derived/Build/Products/Release/VJDeck.app/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
 cp Resources/Info.plist "$derived/Build/Products/Release/VJDeck.app/Contents/Info.plist"
 ''')
-        self.stub("codesign", r'''printf 'codesign %s\n' "$*" >> "$TEST_LOG"''')
+        self.stub("codesign", r'''
+printf 'codesign %s\n' "$*" >> "$TEST_LOG"
+case "$*" in *libcef_sandbox.dylib) [ "${TEST_BAD_SANDBOX_LIB:-0}" != 1 ] ;; esac
+''')
         self.stub("hdiutil", r'''
 printf 'hdiutil %s\n' "$*" >> "$TEST_LOG"
 for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esac; done
@@ -193,6 +197,33 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         subprocess.run(["/usr/bin/ditto", "-x", "-k", str(self.repo / "build/release/VJDeck-1.5.5.zip"), str(extracted)], check=True)
         version = plistlib.loads((extracted / "VJDeck.app/Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
         self.assertEqual(version, "1.5.5")
+
+    def test_packaging_an_app_without_the_cef_sandbox_library_fails_before_signing(self):
+        app = self.root / "Supplied/VJDeck.app"
+        (app / "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries").mkdir(parents=True)
+        result = subprocess.run(["bash", "scripts/build-dmg.sh", "--app", str(app), "--output", str(self.root / "out.dmg")],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("libcef_sandbox.dylib", result.stderr)
+        log = self.log.read_text() if self.log.exists() else ""
+        self.assertNotIn("codesign", log)
+        self.assertNotIn("hdiutil", log)
+        self.assertFalse((self.root / "out.dmg").exists())
+
+    def test_packaging_an_app_with_an_invalid_cef_sandbox_library_fails_before_signing(self):
+        app = self.root / "Supplied/VJDeck.app"
+        libraries = app / "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries"
+        libraries.mkdir(parents=True)
+        (libraries / "libcef_sandbox.dylib").write_text("not code")
+        result = subprocess.run(["bash", "scripts/build-dmg.sh", "--app", str(app), "--output", str(self.root / "out.dmg")],
+                                cwd=self.repo, env=dict(self.env, TEST_BAD_SANDBOX_LIB="1"),
+                                capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid code signature", result.stderr)
+        log = self.log.read_text()
+        self.assertNotIn("codesign --force", log)
+        self.assertNotIn("hdiutil", log)
+        self.assertFalse((self.root / "out.dmg").exists())
 
 
 if __name__ == "__main__":

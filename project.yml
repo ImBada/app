@@ -199,9 +199,16 @@ targets:
           HELPER_BIN="$BUILT_PRODUCTS_DIR/VJDeckCEFHelper"
           mkdir -p "$FW_DST"
 
-          # Incremental sync so Debug rebuilds stay fast
-          if [ ! -f "$CEF_DST/Chromium Embedded Framework" ] || [ "$CEF_SRC/Chromium Embedded Framework" -nt "$CEF_DST/Chromium Embedded Framework" ]; then
+          # Incremental sync so Debug rebuilds stay fast; also resync a copy that lost the sandbox library
+          if [ ! -f "$CEF_DST/Chromium Embedded Framework" ] || [ ! -f "$CEF_DST/Libraries/libcef_sandbox.dylib" ] \
+            || [ "$CEF_SRC/Chromium Embedded Framework" -nt "$CEF_DST/Chromium Embedded Framework" ]; then
             rsync -a --delete "$CEF_SRC/" "$CEF_DST/"
+          fi
+          # Every helper enters the Chromium sandbox through this library and exits without it. With
+          # no helper able to start, Chromium aborts the whole app, so never ship a bundle without it.
+          if [ ! -f "$CEF_DST/Libraries/libcef_sandbox.dylib" ]; then
+            echo "error: $CEF_DST/Libraries/libcef_sandbox.dylib is missing; run scripts/fetch-cef.sh" >&2
+            exit 1
           fi
 
           # Create the 5 macOS CEF subprocess Helper app bundles
