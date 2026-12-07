@@ -65,24 +65,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 }
 
-struct SettingsButton: View {
-    @ObservedObject private var updater = AppUpdater.shared
-
-    var body: some View {
-        DarkButton(icon: "gearshape") {
-            SettingsWindowController.shared.showWindow()
-        }
-        .overlay(alignment: .topTrailing) {
-            if updater.availableVersion != nil {
-                Circle()
-                    .fill(.red)
-                    .frame(width: 7, height: 7)
-                    .offset(x: 2, y: -2)
-            }
-        }
-    }
-}
-
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general = "General"
     case playback = "Playback"
@@ -280,13 +262,6 @@ struct SettingsView: View {
 
     private var generalSection: some View {
         Form {
-            Section("Interface") {
-                Toggle(isOn: $settings.hideToolbarButtons) {
-                    Text("Compact Toolbar")
-                    Text("Hide secondary toolbar actions")
-                }
-            }
-
             Section("Help") {
                 LabeledContent {
                     Button("Show Tutorial") {

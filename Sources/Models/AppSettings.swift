@@ -91,13 +91,6 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(masterTempo, forKey: "masterTempo") }
     }
 
-    @Published var hideToolbarButtons: Bool = {
-        let ud = UserDefaults.standard
-        return ud.object(forKey: "hideToolbarButtons") != nil ? ud.bool(forKey: "hideToolbarButtons") : false
-    }() {
-        didSet { UserDefaults.standard.set(hideToolbarButtons, forKey: "hideToolbarButtons") }
-    }
-
     @Published var slowRate: Float = {
         let ud = UserDefaults.standard
         return ud.object(forKey: "slowRate") != nil ? ud.float(forKey: "slowRate") : 0.8

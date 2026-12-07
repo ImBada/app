@@ -7,7 +7,6 @@ struct MainContentView: View {
     @StateObject private var syncViewModel = SyncViewModel()
     @StateObject private var midiViewModel = MIDIViewModel(deck: 1)
     @StateObject private var midiHoldState = DeckMIDIHoldState()
-    @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var syphonBrowser = SyphonServerBrowser.shared
     @State private var isWebVideoImportPresented = false
     @State private var webVideoURLText = ""
@@ -71,36 +70,7 @@ struct MainContentView: View {
 
                     DeckWebBrowserButton(playerViewModel: playerViewModel)
 
-                    if !settings.hideToolbarButtons {
-                        ToolbarMenu {
-                            Button {
-                                openNewWindow()
-                            } label: {
-                                Label("New Deck", systemImage: "plus.rectangle")
-                            }
-
-                            Button {
-                                PlaylistWindowController.shared.showWindow()
-                            } label: {
-                                Label("Playlist", systemImage: "list.bullet")
-                            }
-
-                            Button {
-                                MasterOutputWindowController.shared.showWindow()
-                            } label: {
-                                Label("Master Output", systemImage: "tv")
-                            }
-
-                            Button {
-                                WebBrowserWindowController.shared.showWindow()
-                            } label: {
-                                Label("Web Browser", systemImage: "globe")
-                            }
-                        }
-                    }
-
-                    SettingsButton()
-                        .controlSize(.mini)
+                    DeckToolbarMenu(onNewDeck: openNewWindow)
 
                     WindowCloseButton()
                 }
