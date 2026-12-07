@@ -317,8 +317,8 @@ targets:
         excludes:
           - PlaylistSearchView.swift
           - PlaylistSearchLibraryView.swift
-      - path: Sources/Views/PlaylistItemsTable.swift
-      - path: Sources/Views/PlaylistViewportTracker.swift
+      - path: Sources/Views/Playlist/PlaylistItemsTable.swift
+      - path: Sources/Views/Playlist/PlaylistViewportTracker.swift
       - path: Sources/ThirdParty/signalsmith
         excludes:
           - "*.txt"
