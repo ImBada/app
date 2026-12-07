@@ -110,6 +110,20 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testAutoSyncNeedsLoadedMedia() async throws {
+        let model = PlayerViewModel()
+        defer { model.cleanup() }
+        XCTAssertFalse(model.canAutoSync, "an empty Deck has nothing to match against")
+
+        XCTAssertTrue(model.loadVideo(url: fixture("core-red-silent.mp4"), displayTitle: "Red"))
+        try await waitUntil { model.isVideoLoaded }
+        XCTAssertTrue(model.canAutoSync)
+
+        XCTAssertTrue(model.unloadVideo())
+        XCTAssertFalse(model.canAutoSync)
+    }
+
+    @MainActor
     func testPlaybackRangeLimitsSeeksAndKeepsMinimumLength() async throws {
         let model = PlayerViewModel()
         defer { model.cleanup() }

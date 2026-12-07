@@ -1888,12 +1888,13 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Auto Sync
 
-    /// Auto Sync can run: on a file's audio, or on a routed web video whose audio was decoded.
+    /// The Deck holds media Auto Sync can run on: a loaded video or audio file, or a routed web
+    /// video whose audio was decoded. Its reference audio must still be prepared (SyncViewModel).
     var canAutoSync: Bool {
         if browserInputActive {
             return browserSyncAudioURL != nil && hasSeekableTimeline
         }
-        return !isStillImage
+        return isVideoLoaded && !isStillImage && !syphonInputActive
     }
 
     /// The playback time Auto Sync measures drift against. A routed tab's comes from the page's

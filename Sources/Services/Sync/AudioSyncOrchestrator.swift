@@ -8,7 +8,9 @@ import os
 /// The microphone/matcher boundary used by the sync session controller.
 protocol AudioSyncOrchestrating: AnyObject {
     var latencyCompensation: Double { get set }
-    func prepareVideoAudio(url: URL) async
+    /// Whether `url` is the prepared reference when this returns. A superseded or failed preparation returns false.
+    @discardableResult
+    func prepareVideoAudio(url: URL) async -> Bool
     func resetPreparedVideoAudio()
     func setInputDevice(_ selection: AudioDeviceSelection)
     func startListening() async throws -> AsyncStream<AudioSyncEvent>
@@ -134,21 +136,27 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
 
     // MARK: - Reference preparation
 
-    func prepareVideoAudio(url: URL) async {
-        guard !Task.isCancelled else { return }
-        guard let generation = beginPreparation(for: url) else { return }
+    @discardableResult
+    func prepareVideoAudio(url: URL) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let generation: Int
+        switch beginPreparation(for: url) {
+        case .cancelled: return false
+        case .alreadyPrepared: return true
+        case .started(let started): generation = started
+        }
 
         Self.logger.notice("Preparing Auto Sync reference: \(url.lastPathComponent)")
         guard let samples = await AudioUtils.extractPCM(from: url) else {
             if !Task.isCancelled && isCurrentPreparation(generation) {
                 Self.logger.error("Failed to extract reference audio")
             }
-            return
+            return false
         }
 
         guard !Task.isCancelled, isCurrentPreparation(generation) else {
             Self.logger.notice("Discarded stale reference audio: \(url.lastPathComponent)")
-            return
+            return false
         }
 
         let signature: SHSignature
@@ -174,7 +182,7 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
                 let nsError = error as NSError
                 Self.logger.error("Auto Sync preparation failed (\(nsError.domain, privacy: .public) \(nsError.code, privacy: .public)): \(nsError.localizedDescription, privacy: .private)")
             }
-            return
+            return false
         }
 
         guard !Task.isCancelled,
@@ -186,21 +194,28 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
                 tempoMatcher: tempoMatcher
               ) else {
             Self.logger.notice("Discarded stale Auto Sync reference: \(url.lastPathComponent)")
-            return
+            return false
         }
 
         Self.logger.notice(
             "Auto Sync reference ready: \(samples.count, privacy: .public) samples, \(signature.dataRepresentation.count, privacy: .public) signature bytes"
         )
+        return true
     }
 
-    private func beginPreparation(for url: URL) -> Int? {
+    private enum PreparationStart {
+        case started(Int)
+        case alreadyPrepared
+        case cancelled
+    }
+
+    private func beginPreparation(for url: URL) -> PreparationStart {
         preparationLock.lock()
         defer { preparationLock.unlock() }
 
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { return .cancelled }
         if cachedURL == url, preparedSignature != nil {
-            return nil
+            return .alreadyPrepared
         }
 
         preparationGeneration += 1
@@ -208,7 +223,7 @@ final class AudioSyncOrchestrator: AudioSyncOrchestrating, @unchecked Sendable {
         preparedSignature = nil
         preparedLocalRefiner = nil
         preparedTempoMatcher = nil
-        return preparationGeneration
+        return .started(preparationGeneration)
     }
 
     private func isCurrentPreparation(_ generation: Int) -> Bool {

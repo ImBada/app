@@ -21,6 +21,15 @@ enum SyncState: Equatable {
     }
 }
 
+/// The audio Auto Sync matches the microphone against.
+enum SyncReferenceAudioState: Equatable {
+    case none
+    case preparing
+    case ready
+    /// The media has no audio track, or its audio could not be analyzed.
+    case failed
+}
+
 @MainActor
 final class SyncViewModel: ObservableObject {
     private static let logger = Logger(subsystem: "VJDeck", category: "AudioSync")
@@ -29,6 +38,7 @@ final class SyncViewModel: ObservableObject {
     @Published var syncedPositionSeconds: Double?
     /// About the microphone Auto Sync listens with, while it runs.
     @Published private(set) var inputNotice: MicInputNotice?
+    @Published private(set) var referenceAudio: SyncReferenceAudioState = .none
 
     private let orchestrator: AudioSyncOrchestrating
     private let now: () -> TimeInterval
@@ -36,6 +46,9 @@ final class SyncViewModel: ObservableObject {
     private var clockTracker = AudioSyncClockTracker()
     private var seekFailureTracker = PlaybackSeekFailureTracker()
     private var prepareAudioTask: Task<Void, Never>?
+    private var preparationGeneration: UInt64 = 0
+    /// The URL `referenceAudio` is `.ready` for.
+    private var readyReferenceURL: URL?
     private var syncTask: Task<Void, Never>?
     private var settingsObservers: [AnyCancellable] = []
     private var runGeneration: UInt64 = 0
@@ -75,16 +88,33 @@ final class SyncViewModel: ObservableObject {
         }.store(in: &settingsObservers)
     }
 
+    var isReferenceReady: Bool {
+        referenceAudio == .ready
+    }
+
     func prepareAudio(url: URL) {
         prepareAudioTask?.cancel()
-        prepareAudioTask = Task { [orchestrator] in
-            await orchestrator.prepareVideoAudio(url: url)
+        preparationGeneration &+= 1
+        let generation = preparationGeneration
+        // The orchestrator still holds this URL's reference, so it stays usable.
+        if url != readyReferenceURL {
+            readyReferenceURL = nil
+            referenceAudio = .preparing
+        }
+        prepareAudioTask = Task { [weak self, orchestrator] in
+            let ready = await orchestrator.prepareVideoAudio(url: url)
+            guard let self, self.preparationGeneration == generation else { return }
+            self.readyReferenceURL = ready ? url : nil
+            self.referenceAudio = ready ? .ready : .failed
         }
     }
 
     func resetPreparedAudio() {
         prepareAudioTask?.cancel()
         prepareAudioTask = nil
+        preparationGeneration &+= 1
+        readyReferenceURL = nil
+        referenceAudio = .none
         orchestrator.resetPreparedVideoAudio()
         clockTracker.reset()
         seekFailureTracker.reset()

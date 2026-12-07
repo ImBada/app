@@ -319,15 +319,8 @@ struct MainContentView: View {
                             } label: {
                                 AutoSyncButtonLabel(state: syncViewModel.state)
                             }
-                            .help(
-                                syncViewModel.isOutsideRange
-                                    ? "Auto Sync: the audio is outside the playback range, which keeps looping until the audio returns"
-                                    : "Auto Sync"
-                            )
-                            // Auto Sync matches against the loaded file's audio, or a routed web
-                            // video's once its waveform has been analyzed.
-                            // A running sync can always be stopped.
-                            .disabled(!syncViewModel.isActive && !playerViewModel.canAutoSync)
+                            .help(Self.autoSyncHelp(player: playerViewModel, sync: syncViewModel))
+                            .disabled(!Self.canToggleAutoSync(player: playerViewModel, sync: syncViewModel))
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -441,7 +434,7 @@ struct MainContentView: View {
                     if !pvm.isStillImage { pvm.isMuted.toggle() }
                 case .openFile: pvm.openFile()
                 case .autoSync:
-                    guard svm.isActive || pvm.canAutoSync else { return }
+                    guard Self.canToggleAutoSync(player: pvm, sync: svm) else { return }
                     Self.toggleAutoSync(player: pvm, sync: svm)
                 case .nudgeSlow:
                     holdState.pressNudge(.nudgeSlow, on: pvm)
@@ -656,6 +649,23 @@ struct MainContentView: View {
             }
             return true
         }
+    }
+
+    /// Auto Sync matches against the loaded file's audio, or a routed web video's once its
+    /// waveform has been analyzed, after that audio is prepared. A running sync can always be stopped.
+    private static func canToggleAutoSync(player: PlayerViewModel, sync: SyncViewModel) -> Bool {
+        sync.isActive || (player.canAutoSync && sync.isReferenceReady)
+    }
+
+    private static func autoSyncHelp(player: PlayerViewModel, sync: SyncViewModel) -> String {
+        if sync.isOutsideRange {
+            return "Auto Sync: the audio is outside the playback range, which keeps looping until the audio returns"
+        }
+        guard !canToggleAutoSync(player: player, sync: sync) else { return "Auto Sync" }
+        if player.canAutoSync, sync.referenceAudio == .preparing {
+            return "Auto Sync: preparing the audio to match against"
+        }
+        return "Auto Sync: no audio to match against"
     }
 
     /// Starts or stops Auto Sync on this Deck's file or routed web video.

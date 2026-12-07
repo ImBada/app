@@ -300,7 +300,8 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
         await fulfillment(of: [gate.entered], timeout: 2)
         orchestrator.resetPreparedVideoAudio()
         gate.release()
-        await preparation.value
+        let staleReady = await preparation.value
+        XCTAssertFalse(staleReady, "a preparation a reset overtook is not ready")
         do {
             _ = try await orchestrator.startListening()
             XCTFail("Reset must reject the stale preparation")
@@ -310,7 +311,10 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
         XCTAssertEqual(capture.starts, 0)
 
         AudioUtils.putCachedPCM(samples, for: freshURL)
-        await orchestrator.prepareVideoAudio(url: freshURL)
+        let freshReady = await orchestrator.prepareVideoAudio(url: freshURL)
+        XCTAssertTrue(freshReady)
+        let cachedReady = await orchestrator.prepareVideoAudio(url: freshURL)
+        XCTAssertTrue(cachedReady, "the URL's reference is already prepared")
         let stream = try await orchestrator.startListening()
         let ended = expectation(description: "fresh stream finished")
         let recorder = EventRecorder(finished: ended)
@@ -327,5 +331,10 @@ final class AudioSyncOrchestratorLifecycleTests: XCTestCase {
         } catch AudioSyncOrchestrator.SyncError.noVideoAudio {
             // The real prepared-reference guard is exercised.
         }
+
+        let missingReady = await orchestrator.prepareVideoAudio(
+            url: URL(fileURLWithPath: "/nonexistent/no-audio.mov")
+        )
+        XCTAssertFalse(missingReady, "media without extractable audio is not ready")
     }
 }
