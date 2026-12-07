@@ -199,8 +199,9 @@ targets:
           HELPER_BIN="$BUILT_PRODUCTS_DIR/VJDeckCEFHelper"
           mkdir -p "$FW_DST"
 
-          # Incremental sync so Debug rebuilds stay fast
-          if [ ! -f "$CEF_DST/Chromium Embedded Framework" ] || [ "$CEF_SRC/Chromium Embedded Framework" -nt "$CEF_DST/Chromium Embedded Framework" ]; then
+          # Incremental sync so Debug rebuilds stay fast; also resync a copy that lost the sandbox library
+          if [ ! -f "$CEF_DST/Chromium Embedded Framework" ] || [ ! -f "$CEF_DST/Libraries/libcef_sandbox.dylib" ] \
+            || [ "$CEF_SRC/Chromium Embedded Framework" -nt "$CEF_DST/Chromium Embedded Framework" ]; then
             rsync -a --delete "$CEF_SRC/" "$CEF_DST/"
           fi
           # Every helper enters the Chromium sandbox through this library and exits without it. With
