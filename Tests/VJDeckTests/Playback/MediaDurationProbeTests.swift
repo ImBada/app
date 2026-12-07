@@ -52,7 +52,6 @@ final class MediaDurationProbeTests: XCTestCase {
     }
 
     private func fixture(_ name: String) -> URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Fixtures").appendingPathComponent(name)
+        TestPaths.fixture(name)
     }
 }

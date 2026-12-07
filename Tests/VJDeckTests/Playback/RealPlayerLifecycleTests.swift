@@ -38,8 +38,7 @@ final class RealPlayerLifecycleTests: XCTestCase {
     )
 
     private func fixture(_ name: String) -> URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Fixtures/\(name)")
+        TestPaths.fixture(name)
     }
 
     @MainActor
