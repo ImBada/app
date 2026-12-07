@@ -71,6 +71,7 @@ struct DeckToolbarMenu: View {
         }
         .onHover { isHovering = $0 }
         .help("More")
+        .accessibilityLabel(updater.availableVersion != nil ? "More, update available" : "More")
     }
 
     /// Mirrors the Settings window's Software Update row.
@@ -81,6 +82,9 @@ struct DeckToolbarMenu: View {
                 updater.restartToUpdate()
             } label: {
                 Label("Restart to Update (\(version))", systemImage: "arrow.down.circle")
+            }
+            Button("Skip This Version") {
+                updater.skipPendingUpdate()
             }
         } else if updater.isDownloading {
             // The download installs itself; nothing to do until it finishes.
@@ -93,6 +97,10 @@ struct DeckToolbarMenu: View {
                 updater.openDownloadPage()
             } label: {
                 Label("Download \(version)…", systemImage: "arrow.down.circle")
+            }
+            // Why it isn't installing itself, e.g. VJDeck is not in Applications.
+            if let message = updater.updateMessage {
+                Text(message)
             }
         }
     }
