@@ -212,7 +212,7 @@ extension WebBrowserWaveformService {
                         sawDRM = true
                     }
                 case .audioTrack(let plan):
-                    if let waveform = await executeStreamPlan(
+                    if let analyzed = await executeStreamPlan(
                         plan,
                         headers: manifest.headers,
                         manifestURL: manifest.url,
@@ -220,7 +220,7 @@ extension WebBrowserWaveformService {
                         fetcher: fetcher
                     ) {
                         return .success(WebBrowserWaveformAnalysisResult(
-                            waveform: waveform,
+                            analyzed: analyzed,
                             source: .browserManifestDASH
                         ))
                     }
@@ -308,7 +308,7 @@ extension WebBrowserWaveformService {
                             initSegment: mediaPlan.initSegment,
                             segments: mediaPlan.segments
                         )
-                        if let waveform = await executeStreamPlan(
+                        if let analyzed = await executeStreamPlan(
                             resolvedPlan,
                             headers: subBaseHeaders,
                             manifestURL: subOriginURL,
@@ -316,7 +316,7 @@ extension WebBrowserWaveformService {
                             fetcher: fetcher
                         ) {
                             return .success(WebBrowserWaveformAnalysisResult(
-                                waveform: waveform,
+                                analyzed: analyzed,
                                 source: .browserManifestHLS
                             ))
                         }
@@ -330,7 +330,7 @@ extension WebBrowserWaveformService {
                 if attemptedObservedMediaURLs.contains(mediaKey) {
                     continue
                 }
-                if let waveform = await executeStreamPlan(
+                if let analyzed = await executeStreamPlan(
                     plan,
                     headers: manifest.headers,
                     manifestURL: manifest.url,
@@ -338,7 +338,7 @@ extension WebBrowserWaveformService {
                     fetcher: fetcher
                 ) {
                     return .success(WebBrowserWaveformAnalysisResult(
-                        waveform: waveform,
+                        analyzed: analyzed,
                         source: .browserManifestHLS
                     ))
                 }
@@ -370,7 +370,7 @@ extension WebBrowserWaveformService {
         referer: URL,
         browserDuration: Double,
         fetcher: WebBrowserInMemoryFetcher
-    ) async -> WaveformData? {
+    ) async -> WebBrowserAnalyzedAudio? {
         guard !Task.isCancelled else { return nil }
         let headers = ["Referer": referer.absoluteString]
         guard let response = await fetcher(url, headers, Self.maxDirectMediaPayloadBytes),
@@ -400,7 +400,7 @@ extension WebBrowserWaveformService {
         pageURL: URL,
         browserDuration: Double,
         fetcher: WebBrowserInMemoryFetcher
-    ) async -> WaveformData? {
+    ) async -> WebBrowserAnalyzedAudio? {
         guard BilibiliPlayInfoParser.isBilibiliHost(pageURL.host) else { return nil }
         let candidates = playInfos
             .compactMap { info in info.match(for: pageURL).map { (info: info, match: $0) } }
@@ -434,8 +434,8 @@ extension WebBrowserWaveformService {
                       !Task.isCancelled else {
                     continue
                 }
-                if let waveform = decodeAndBuildWaveform(from: response.data, browserDuration: browserDuration) {
-                    return waveform
+                if let analyzed = decodeAndBuildWaveform(from: response.data, browserDuration: browserDuration) {
+                    return analyzed
                 }
                 // The mirrors serve the same file: one that does not decode to this video rules out the track.
                 break

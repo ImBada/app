@@ -40,6 +40,10 @@
   let rangeStart = null;
   let rangeEnd = null;
   let lastSignature = '';
+  // The serial of VJDeck's latest seek, echoed with exact times so a report sent before the seek
+  // is not mistaken for one after it; and when the last exact time went out.
+  let lastSeekSerial = 0;
+  let lastClockSentMs = 0;
   let lastCORSBlocked = false;
 
   const PREVIEW_ATLAS_ID = '__vjdeck_gpu_preview_atlas';

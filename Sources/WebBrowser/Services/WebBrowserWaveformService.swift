@@ -18,6 +18,8 @@ final class WebBrowserWaveformService: @unchecked Sendable {
     static let maxConcurrentSegmentFetches: Int = 3
     static let targetSampleCount: Int = 5_000
     static let maxSessionCacheEntries: Int = 32
+    /// Decoded audio is ~10 MB a minute, so only the most recent videos keep theirs.
+    static let maxReferenceAudioCacheEntries: Int = 2
 
     /// Posted (on the clearing thread, object = the service) after `clearSessionCache()` so open
     /// tabs and Decks drop waveforms that were derived from the cleared session.
@@ -42,6 +44,8 @@ final class WebBrowserWaveformService: @unchecked Sendable {
     private let cacheLock = NSLock()
     private var cache: [CacheKey: WaveformData] = [:]
     private var cacheOrder: [CacheKey] = []
+    private var referenceAudioCache: [CacheKey: WebBrowserReferenceAudio] = [:]
+    private var referenceAudioCacheOrder: [CacheKey] = []
     /// Bumped by `clearSessionCache()`; analyses that started before a clear never store results.
     private var cacheGeneration: UInt64 = 0
 
@@ -101,10 +105,30 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         return lookupCache(key)
     }
 
+    /// The decoded audio of a cached waveform, while it is still kept (see
+    /// `maxReferenceAudioCacheEntries`).
+    func cachedReferenceAudio(
+        pageURL: URL,
+        mediaSrc: String?,
+        duration: Double,
+        activeSourceID: Int = 0
+    ) -> WebBrowserReferenceAudio? {
+        guard duration.isFinite, duration > 0 else { return nil }
+        let key = makeCacheKey(
+            pageURL: pageURL,
+            mediaSrc: mediaSrc,
+            duration: duration,
+            activeSourceID: activeSourceID
+        )
+        return lookupReferenceAudio(key)
+    }
+
     func clearSessionCache() {
         cacheLock.lock()
         cache.removeAll()
         cacheOrder.removeAll()
+        referenceAudioCache.removeAll()
+        referenceAudioCacheOrder.removeAll()
         cacheGeneration &+= 1
         cacheLock.unlock()
         NotificationCenter.default.post(name: Self.cacheDidClearNotification, object: self)
@@ -126,9 +150,11 @@ final class WebBrowserWaveformService: @unchecked Sendable {
             duration: request.browserDuration,
             activeSourceID: request.activeSourceID
         )
-        if let cached = lookupCache(key) {
+        // A waveform whose audio was evicted is analyzed again, for Auto Sync.
+        if let cached = lookupCache(key), let audio = lookupReferenceAudio(key) {
             return WebBrowserWaveformAnalysisResult(
                 waveform: cached,
+                referenceAudio: audio,
                 source: .cache,
                 elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
             )
@@ -145,9 +171,10 @@ final class WebBrowserWaveformService: @unchecked Sendable {
             )
             switch outcome {
             case .success(let result):
-                storeCache(result.waveform, for: key, generation: generation)
+                storeCache(result.waveform, audio: result.referenceAudio, for: key, generation: generation)
                 return WebBrowserWaveformAnalysisResult(
                     waveform: result.waveform,
+                    referenceAudio: result.referenceAudio,
                     source: result.source,
                     elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
                 )
@@ -163,15 +190,15 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         // Still try direct media even if an observed manifest reported DRM (e.g., unrelated ad/preview).
         if let fetcher = request.fetcher,
            let directURL = Self.directHTTPMediaURL(from: request.mediaSrc) {
-            if let waveform = await tryDirectMedia(
+            if let analyzed = await tryDirectMedia(
                 url: directURL,
                 referer: request.pageURL,
                 browserDuration: request.browserDuration,
                 fetcher: fetcher
             ) {
-                storeCache(waveform, for: key, generation: generation)
+                storeCache(analyzed, for: key, generation: generation)
                 return WebBrowserWaveformAnalysisResult(
-                    waveform: waveform,
+                    analyzed: analyzed,
                     source: .browserDirectMedia,
                     elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
                 )
@@ -181,15 +208,15 @@ final class WebBrowserWaveformService: @unchecked Sendable {
 
         // Strategy B-3: Bilibili play-info JSON (`window.__playinfo__` / captured `playurl` API).
         if let fetcher = request.fetcher, !request.observedPlayInfos.isEmpty,
-           let waveform = await tryBilibiliPlayInfo(
+           let analyzed = await tryBilibiliPlayInfo(
                request.observedPlayInfos,
                pageURL: request.pageURL,
                browserDuration: request.browserDuration,
                fetcher: fetcher
            ) {
-            storeCache(waveform, for: key, generation: generation)
+            storeCache(analyzed, for: key, generation: generation)
             return WebBrowserWaveformAnalysisResult(
-                waveform: waveform,
+                analyzed: analyzed,
                 source: .browserBilibili,
                 elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
             )
@@ -206,13 +233,13 @@ final class WebBrowserWaveformService: @unchecked Sendable {
            scheme == "https" || scheme == "http",
            let audioData = await ytDLPFetcher(request.pageURL, Self.maxAudioPayloadBytes),
            !Task.isCancelled {
-            if let waveform = decodeAndBuildWaveform(
+            if let analyzed = decodeAndBuildWaveform(
                 from: audioData,
                 browserDuration: request.browserDuration
             ) {
-                storeCache(waveform, for: key, generation: generation)
+                storeCache(analyzed, for: key, generation: generation)
                 return WebBrowserWaveformAnalysisResult(
-                    waveform: waveform,
+                    analyzed: analyzed,
                     source: .ytDLPFallback,
                     elapsedSeconds: CFAbsoluteTimeGetCurrent() - startTime
                 )
@@ -224,17 +251,28 @@ final class WebBrowserWaveformService: @unchecked Sendable {
 
     // MARK: - Decoding & Waveform Extraction
 
-    func decodeAndBuildWaveform(from data: Data, browserDuration: Double) -> WaveformData? {
+    func decodeAndBuildWaveform(from data: Data, browserDuration: Double) -> WebBrowserAnalyzedAudio? {
         guard !Task.isCancelled,
               let decoded = try? InMemoryAudioDecoder.decodeMonoPCM(from: data),
               !Task.isCancelled,
               Self.isDurationCompatible(decoded: decoded.duration, browser: browserDuration) else {
             return nil
         }
-        return WaveformExtractor().generateWaveform(
+        return analyzedAudio(from: decoded)
+    }
+
+    /// Keeps the decoded samples next to the waveform drawn from them.
+    func analyzedAudio(from decoded: InMemoryAudioDecoder.DecodedAudio) -> WebBrowserAnalyzedAudio? {
+        guard let waveform = WaveformExtractor().generateWaveform(
             from: decoded.samples,
             duration: decoded.duration,
             targetSampleCount: targetSampleCount
+        ) else {
+            return nil
+        }
+        return WebBrowserAnalyzedAudio(
+            waveform: waveform,
+            referenceAudio: WebBrowserReferenceAudio(samples: decoded.samples)
         )
     }
 
@@ -299,7 +337,27 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         return cacheGeneration
     }
 
-    private func storeCache(_ waveform: WaveformData, for key: CacheKey, generation: UInt64) {
+    private func lookupReferenceAudio(_ key: CacheKey) -> WebBrowserReferenceAudio? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard let value = referenceAudioCache[key] else { return nil }
+        if let idx = referenceAudioCacheOrder.firstIndex(of: key) {
+            referenceAudioCacheOrder.remove(at: idx)
+            referenceAudioCacheOrder.append(key)
+        }
+        return value
+    }
+
+    private func storeCache(_ analyzed: WebBrowserAnalyzedAudio, for key: CacheKey, generation: UInt64) {
+        storeCache(analyzed.waveform, audio: analyzed.referenceAudio, for: key, generation: generation)
+    }
+
+    private func storeCache(
+        _ waveform: WaveformData,
+        audio: WebBrowserReferenceAudio?,
+        for key: CacheKey,
+        generation: UInt64
+    ) {
         cacheLock.lock()
         defer { cacheLock.unlock() }
         // A clear happened while this analysis ran: its result belongs to the cleared session.
@@ -312,6 +370,18 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         while cacheOrder.count > Self.maxSessionCacheEntries {
             let evicted = cacheOrder.removeFirst()
             cache.removeValue(forKey: evicted)
+            referenceAudioCache.removeValue(forKey: evicted)
+            referenceAudioCacheOrder.removeAll { $0 == evicted }
+        }
+
+        guard let audio else { return }
+        referenceAudioCache[key] = audio
+        if let idx = referenceAudioCacheOrder.firstIndex(of: key) {
+            referenceAudioCacheOrder.remove(at: idx)
+        }
+        referenceAudioCacheOrder.append(key)
+        while referenceAudioCacheOrder.count > Self.maxReferenceAudioCacheEntries {
+            referenceAudioCache.removeValue(forKey: referenceAudioCacheOrder.removeFirst())
         }
     }
 }

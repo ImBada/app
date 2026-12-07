@@ -29,10 +29,11 @@
     setTimeout(() => report(true), 60);
   };
 
-  window.__vjdeckSeek = function(seconds) {
+  window.__vjdeckSeek = function(seconds, serial) {
     const v = activeTargetVideo();
     if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
     const target = Math.max(0, Math.min(v.duration, Number(seconds) || 0));
+    if (Number.isFinite(serial)) lastSeekSerial = serial;
     try { v.currentTime = target; } catch (_) {}
     report(true);
   };

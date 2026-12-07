@@ -76,6 +76,12 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     @Published var isLooping = true
     @Published var playbackRate: Double = 1.0
     @Published private(set) var activeNudgeRate: Double?
+    /// Set by Auto Sync on a Deck routed here while it runs. It drives the video instead of the
+    /// fader's `playbackRate`, which is kept for when sync stops; a held nudge still wins.
+    @Published private(set) var autoSyncRate: Double?
+    /// The page's latest exact time (see `WebBrowserPlaybackClockSample`). Not published: the
+    /// rounded `detectedMedia.currentTime` already reports progress.
+    private(set) var playbackClockSample: WebBrowserPlaybackClockSample?
     @Published var cuePointSeconds: Double = 0
     @Published var isCueHeld = false
     @Published var sourceMode: WebBrowserSourceMode = .video
@@ -95,6 +101,9 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
     @Published private(set) var waveformRevision: Int = 0
     @Published var isLoadingWaveform: Bool = false
+    /// The decoded audio `waveformData` was drawn from, for a routed Deck's Auto Sync. In RAM only;
+    /// nil until it is decoded (a cached waveform can show first) or when it could not be.
+    @Published private(set) var referenceAudio: WebBrowserReferenceAudio?
     #if DEBUG
     @Published var waveformDebugSource: String?
     #endif
@@ -111,6 +120,10 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     var isEditingText = false
     private var lastSeekTargetTime: Double?
     private var lastSeekUptimeNs: UInt64 = 0
+    /// Numbers each seek sent to the page, which echoes the latest one with its exact times.
+    private var seekSerial = 0
+    /// A seek whose exact times have not come back yet; older ones are set aside until then.
+    private var pendingClockSeek: (serial: Int, uptimeNs: UInt64)?
     private var lastRateEditUptimeNs: UInt64 = 0
     private var lastVolumeEditUptimeNs: UInt64 = 0
     private var lastCaptureGeometry: (width: Int, height: Int, hasSource: Bool, corsBlocked: Bool)?
@@ -134,6 +147,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private static let waveformDurationMatchTolerance: Double = 2.0
 
     private static let localEditGraceNs: UInt64 = 350_000_000
+    private static let clockSeekGraceNs: UInt64 = 1_500_000_000
 
     weak var pageController: (any WebBrowserPageController)?
 
@@ -141,9 +155,10 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         detectedMedia?.sourceMode == .video
     }
 
-    /// The live rate currently applied to the video (temporary hold nudge if active, otherwise sustained fader rate).
+    /// The live rate currently applied to the video: a held nudge, else Auto Sync's rate, else the
+    /// sustained fader rate.
     var effectivePlaybackRate: Double {
-        activeNudgeRate ?? playbackRate
+        activeNudgeRate ?? autoSyncRate ?? playbackRate
     }
 
     var isSpeedNudging: Bool {
@@ -242,8 +257,17 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         let clamped = max(0, min(media.duration, seconds))
         lastSeekTargetTime = clamped
         lastSeekUptimeNs = DispatchTime.now().uptimeNanoseconds
+        seekSerial &+= 1
+        pendingClockSeek = (seekSerial, lastSeekUptimeNs)
         detectedMedia = media.withCurrentTime(clamped)
-        pageController?.evaluateJavaScript("window.__vjdeckSeek && window.__vjdeckSeek(\(clamped));")
+        // Held at the target until the page reports it playing from there.
+        playbackClockSample = WebBrowserPlaybackClockSample(
+            mediaTime: clamped,
+            wallTime: Date().timeIntervalSince1970,
+            rate: effectivePlaybackRate,
+            isAdvancing: false
+        )
+        pageController?.evaluateJavaScript("window.__vjdeckSeek && window.__vjdeckSeek(\(clamped), \(seekSerial));")
     }
 
     func seek(toNormalized normalized: Double) {
@@ -386,8 +410,21 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         guard abs(clamped - playbackRate) >= 0.001 else { return }
         playbackRate = clamped
         lastRateEditUptimeNs = DispatchTime.now().uptimeNanoseconds
-        guard activeNudgeRate == nil else { return }
+        guard activeNudgeRate == nil, autoSyncRate == nil else { return }
         applyPlaybackRateToWebView(clamped)
+    }
+
+    /// Hands the video's rate to Auto Sync (nil hands it back to the fader's `playbackRate`).
+    func setAutoSyncRate(_ rate: Double?) {
+        let next = rate.flatMap { rate -> Double? in
+            guard rate.isFinite, rate > 0 else { return nil }
+            return max(Self.minPlaybackRate, min(Self.maxPlaybackRate, rate))
+        }
+        guard next != autoSyncRate else { return }
+        autoSyncRate = next
+        lastRateEditUptimeNs = DispatchTime.now().uptimeNanoseconds
+        guard activeNudgeRate == nil else { return }
+        applyPlaybackRateToWebView(next ?? playbackRate)
     }
 
     func resetPlaybackRate() {
@@ -407,7 +444,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         guard activeNudgeRate != nil else { return }
         activeNudgeRate = nil
         lastRateEditUptimeNs = DispatchTime.now().uptimeNanoseconds
-        applyPlaybackRateToWebView(playbackRate)
+        applyPlaybackRateToWebView(autoSyncRate ?? playbackRate)
     }
 
     func clearActiveSpeedNudge() {
@@ -428,12 +465,35 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     func shouldAcceptTelemetryRate(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
-        guard !isSpeedNudging else { return false }
+        // The video then runs at a rate that is not the fader's.
+        guard !isSpeedNudging, autoSyncRate == nil else { return false }
         return nowNs < lastRateEditUptimeNs || (nowNs - lastRateEditUptimeNs) >= Self.localEditGraceNs
     }
 
     func shouldAcceptTelemetryVolume(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
         nowNs < lastVolumeEditUptimeNs || (nowNs - lastVolumeEditUptimeNs) >= Self.localEditGraceNs
+    }
+
+    /// Keeps the page's exact time, unless it predates the latest seek made here: the page echoes
+    /// the serial of the last seek it ran (`seekSerial`). A seek the page never ran (no video, an
+    /// old script, a reload) stops holding samples back after `clockSeekGraceNs`.
+    func recordPlaybackClockSample(
+        _ sample: WebBrowserPlaybackClockSample,
+        seekSerial reportedSerial: Int?,
+        nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+    ) {
+        if let pending = pendingClockSeek {
+            let echoed = reportedSerial.map { $0 >= pending.serial } ?? false
+            let expired = nowNs >= pending.uptimeNs && nowNs - pending.uptimeNs >= Self.clockSeekGraceNs
+            guard echoed || expired else { return }
+            pendingClockSeek = nil
+        }
+        playbackClockSample = sample
+    }
+
+    /// The page no longer shows a video.
+    func clearPlaybackClockSample() {
+        playbackClockSample = nil
     }
 
     func resolvedTelemetryCurrentTime(_ reportedTime: Double, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Double {
@@ -631,10 +691,10 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     /// running without any (the slow yt-dlp fallback) so it can use the browser path.
     private func noteNewBrowserObservation() {
         manifestVersion &+= 1
-        if waveformData == nil && !isLoadingWaveform {
+        if referenceAudio == nil && waveformTask == nil {
             lastAttemptedWaveformBaseKey = nil
             lastAttemptedWaveformDuration = 0
-        } else if isLoadingWaveform && activeRequestManifestVersion == 0 {
+        } else if waveformTask != nil && activeRequestManifestVersion == 0 {
             cancelWaveformAnalysis()
         }
     }
@@ -659,6 +719,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         waveformTask?.cancel()
         waveformTask = nil
         if waveformData != nil { waveformData = nil }
+        if referenceAudio != nil { referenceAudio = nil }
         if isLoadingWaveform { isLoadingWaveform = false }
         #if DEBUG
         if waveformDebugSource != nil { waveformDebugSource = nil }
@@ -690,6 +751,15 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             if isLoadingWaveform || waveformTask != nil {
                 cancelWaveformAnalysis()
             }
+            // Only a routed Deck syncs to it, and the service cache keeps recent videos' audio.
+            // Routing the tab again looks the video up anew.
+            if referenceAudio != nil {
+                referenceAudio = nil
+                activeWaveformBaseKey = nil
+                activeWaveformDuration = 0
+                lastAttemptedWaveformBaseKey = nil
+                lastAttemptedWaveformDuration = 0
+            }
             return
         }
 
@@ -718,7 +788,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             duration: media.duration,
             targetBaseKey: activeWaveformBaseKey,
             targetDuration: activeWaveformDuration
-        ) && (waveformData != nil || isLoadingWaveform) {
+        ) && (referenceAudio != nil || waveformTask != nil) {
             return
         }
         if Self.isSameWaveformVideo(
@@ -730,12 +800,19 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             return
         }
 
-        if let cached = service.cachedWaveform(
+        let cachedWaveform = service.cachedWaveform(
             pageURL: pageURL,
             mediaSrc: media.mediaSrc,
             duration: media.duration,
             activeSourceID: media.activeSourceID
-        ) {
+        )
+        if let cachedWaveform,
+           let cachedAudio = service.cachedReferenceAudio(
+            pageURL: pageURL,
+            mediaSrc: media.mediaSrc,
+            duration: media.duration,
+            activeSourceID: media.activeSourceID
+           ) {
             waveformGeneration &+= 1
             waveformTask?.cancel()
             waveformTask = nil
@@ -745,7 +822,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             lastAttemptedWaveformBaseKey = baseKey
             lastAttemptedWaveformDuration = media.duration
             if isLoadingWaveform { isLoadingWaveform = false }
-            waveformData = cached
+            waveformData = cachedWaveform
+            referenceAudio = cachedAudio
             #if DEBUG
             waveformDebugSource = "WF: Cache"
             #endif
@@ -761,11 +839,18 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         let launchManifestVersion = observedManifests.isEmpty && playInfos.isEmpty ? 0 : manifestVersion
         waveformTask?.cancel()
         waveformTask = nil
-        if waveformData != nil { waveformData = nil }
+        if referenceAudio != nil { referenceAudio = nil }
+        // A cached waveform whose audio was evicted shows at once while the audio is fetched again.
+        let keepsCachedWaveform = cachedWaveform != nil
+        if let cachedWaveform {
+            waveformData = cachedWaveform
+        } else if waveformData != nil {
+            waveformData = nil
+        }
         #if DEBUG
-        if waveformDebugSource != nil { waveformDebugSource = nil }
+        waveformDebugSource = keepsCachedWaveform ? "WF: Cache" : nil
         #endif
-        isLoadingWaveform = true
+        isLoadingWaveform = !keepsCachedWaveform
         activeWaveformBaseKey = baseKey
         activeWaveformDuration = launchDuration
         lastAttemptedWaveformBaseKey = baseKey
@@ -837,9 +922,10 @@ final class WebBrowserTab: Identifiable, ObservableObject {
                     }
                 }
 
-                if let nextWaveform = result?.waveform {
-                    self.waveformData = nextWaveform
-                } else if self.waveformData != nil {
+                if let result {
+                    self.waveformData = result.waveform
+                    self.referenceAudio = result.referenceAudio
+                } else if !keepsCachedWaveform && self.waveformData != nil {
                     self.waveformData = nil
                 }
                 #if DEBUG
@@ -851,6 +937,9 @@ final class WebBrowserTab: Identifiable, ObservableObject {
                         result.elapsedSeconds
                     )
                     print("[BrowserWaveform] Loaded via \(result.source.debugLabel) in \(String(format: "%.2fs", result.elapsedSeconds)) for \(logHost)")
+                } else if keepsCachedWaveform {
+                    self.waveformDebugSource = "WF: Cache (no audio)"
+                    print("[BrowserWaveform] Audio unavailable for cached waveform on \(logHost)")
                 } else {
                     self.waveformDebugSource = "WF: Failed"
                     print("[BrowserWaveform] Unavailable for \(logHost)")
