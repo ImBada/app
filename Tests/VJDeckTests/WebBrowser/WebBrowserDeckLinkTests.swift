@@ -164,11 +164,16 @@ final class WebBrowserDeckLinkTests: XCTestCase {
     private func setRateRange(_ percent: Int) {
         let settings = AppSettings.shared
         let key = DeckPlaybackRate.rangeDefaultsKey
-        let wasStored = UserDefaults.standard.object(forKey: key) != nil
+        // The raw stored value, which may be one `AppSettings` reads as the default.
+        let stored = UserDefaults.standard.object(forKey: key) as? Int
         let previous = settings.playbackRateRangePercent
         addTeardownBlock { @MainActor in
             settings.playbackRateRangePercent = previous
-            if !wasStored { UserDefaults.standard.removeObject(forKey: key) }
+            if let stored {
+                UserDefaults.standard.set(stored, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
         }
         settings.playbackRateRangePercent = percent
     }
