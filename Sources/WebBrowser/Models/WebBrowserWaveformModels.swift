@@ -127,6 +127,8 @@ struct WebBrowserWaveformRequest: Sendable {
     let observedPlayInfos: [WebBrowserObservedPlayInfo]
     let fetcher: WebBrowserInMemoryFetcher?
     let activeSourceID: Int
+    /// Videos the page reports; with several, a blob source is not saved (`WebBrowserVideoIdentity`).
+    let sourceCount: Int
 
     init(
         pageURL: URL,
@@ -135,7 +137,8 @@ struct WebBrowserWaveformRequest: Sendable {
         observedManifests: [WebBrowserObservedManifest],
         observedPlayInfos: [WebBrowserObservedPlayInfo] = [],
         fetcher: WebBrowserInMemoryFetcher?,
-        activeSourceID: Int = 0
+        activeSourceID: Int = 0,
+        sourceCount: Int = 1
     ) {
         self.pageURL = pageURL
         self.mediaSrc = mediaSrc
@@ -144,6 +147,7 @@ struct WebBrowserWaveformRequest: Sendable {
         self.observedPlayInfos = observedPlayInfos
         self.fetcher = fetcher
         self.activeSourceID = activeSourceID
+        self.sourceCount = sourceCount
     }
 }
 

@@ -1,6 +1,8 @@
 import Foundation
 
-/// Analyzes waveforms for <=10-minute web browser videos purely in RAM (zero disk files).
+/// Analyzes waveforms for <=10-minute web browser videos in RAM. Only the finished waveform is
+/// saved to disk (`diskStore`), so a video opened again after a relaunch shows it at once; the
+/// fetched media and decoded audio never touch the disk.
 ///
 /// Strategy order:
 /// 1. Browser-first (CEF observed HLS/DASH manifests, direct `<video src>`, Bilibili play-info
@@ -9,7 +11,12 @@ import Foundation
 /// 2. Bundled `yt-dlp` + `deno` low-bitrate audio-only stdout pipe fallback for proprietary
 ///    streaming platforms (e.g. YouTube SABR) or oversized direct MP4s.
 final class WebBrowserWaveformService: @unchecked Sendable {
+    #if VJDECK_TESTING
+    /// Tests that save pass their own store, so suites never restore each other's cues.
     static let shared = WebBrowserWaveformService()
+    #else
+    static let shared = WebBrowserWaveformService(diskStore: .shared)
+    #endif
 
     static let maxDurationSeconds: Double = 600.0
     static let maxAudioPayloadBytes: Int = 50 * 1024 * 1024
@@ -22,7 +29,7 @@ final class WebBrowserWaveformService: @unchecked Sendable {
     static let maxReferenceAudioCacheEntries: Int = 2
 
     /// Posted (on the clearing thread, object = the service) after `clearSessionCache()` so open
-    /// tabs and Decks drop waveforms that were derived from the cleared session.
+    /// tabs and Decks drop waveforms that were derived from the cleared session or disk.
     static let cacheDidClearNotification = Notification.Name("WebBrowserWaveformService.cacheDidClear")
 
     /// Wall-clock budget for one in-memory fetch: a base allowance plus ~2 MiB/s for the payload cap,
@@ -51,15 +58,19 @@ final class WebBrowserWaveformService: @unchecked Sendable {
 
     private let ytDLPFetcher: YTDLPAudioFetcher
     let targetSampleCount: Int
+    /// Where waveforms (and the tabs' cue state) are saved; nil keeps everything in RAM.
+    let diskStore: WebBrowserVideoStore?
 
     init(
         ytDLPFetcher: YTDLPAudioFetcher? = nil,
-        targetSampleCount: Int = WebBrowserWaveformService.targetSampleCount
+        targetSampleCount: Int = WebBrowserWaveformService.targetSampleCount,
+        diskStore: WebBrowserVideoStore? = nil
     ) {
         self.ytDLPFetcher = ytDLPFetcher ?? { pageURL, maxBytes in
             await Self.defaultYTDLPFetcher(pageURL: pageURL, maxBytes: maxBytes)
         }
         self.targetSampleCount = targetSampleCount
+        self.diskStore = diskStore
     }
 
     static func isEligible(duration: Double, isLive: Bool, isAdPlaying: Bool, isVideo: Bool) -> Bool {
@@ -105,6 +116,42 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         return lookupCache(key)
     }
 
+    /// The waveform saved on disk in an earlier session (or this one), also kept in RAM from then
+    /// on. Reads the disk: call it off the main thread.
+    func storedWaveform(
+        pageURL: URL,
+        mediaSrc: String?,
+        duration: Double,
+        activeSourceID: Int = 0,
+        sourceCount: Int = 1
+    ) -> WaveformData? {
+        guard let diskStore,
+              let identity = WebBrowserVideoIdentity(
+                pageURL: pageURL,
+                mediaSrc: mediaSrc,
+                duration: duration,
+                sourceCount: sourceCount
+              ) else {
+            return nil
+        }
+        let generation = currentCacheGeneration()
+        guard let waveform = diskStore.waveform(forKeys: identity.lookupKeys, duration: duration) else { return nil }
+        let key = makeCacheKey(
+            pageURL: pageURL,
+            mediaSrc: mediaSrc,
+            duration: duration,
+            activeSourceID: activeSourceID
+        )
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        // Read before a clear finished removing it.
+        guard generation == cacheGeneration else { return nil }
+        if cache[key] == nil {
+            insertWaveformLocked(waveform, for: key)
+        }
+        return waveform
+    }
+
     /// The decoded audio of a cached waveform, while it is still kept (see
     /// `maxReferenceAudioCacheEntries`).
     func cachedReferenceAudio(
@@ -130,6 +177,8 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         referenceAudioCache.removeAll()
         referenceAudioCacheOrder.removeAll()
         cacheGeneration &+= 1
+        // Under the lock: a waveform stored just before the clear is queued ahead of the removal.
+        diskStore?.removeAll()
         cacheLock.unlock()
         NotificationCenter.default.post(name: Self.cacheDidClearNotification, object: self)
     }
@@ -150,6 +199,17 @@ final class WebBrowserWaveformService: @unchecked Sendable {
             duration: request.browserDuration,
             activeSourceID: request.activeSourceID
         )
+        // Where the analyzed waveform is saved (see `WebBrowserVideoIdentity`).
+        let diskKey = diskStore == nil ? nil : WebBrowserVideoIdentity(
+            pageURL: request.pageURL,
+            mediaSrc: request.mediaSrc,
+            duration: request.browserDuration,
+            sourceCount: request.sourceCount
+        )?.storageKey
+        // Manifests, play-info and yt-dlp describe the page, not one of its videos: with several
+        // on it, the audio may be another video's (a muted preview of the same length), so only
+        // the selected video's own file is saved.
+        let pageAudioDiskKey = request.sourceCount > 1 ? nil : diskKey
         // A waveform whose audio was evicted is analyzed again, for Auto Sync.
         if let cached = lookupCache(key), let audio = lookupReferenceAudio(key) {
             return WebBrowserWaveformAnalysisResult(
@@ -171,7 +231,7 @@ final class WebBrowserWaveformService: @unchecked Sendable {
             )
             switch outcome {
             case .success(let result):
-                storeCache(result.waveform, audio: result.referenceAudio, for: key, generation: generation)
+                storeCache(result.waveform, audio: result.referenceAudio, for: key, diskKey: pageAudioDiskKey, generation: generation)
                 return WebBrowserWaveformAnalysisResult(
                     waveform: result.waveform,
                     referenceAudio: result.referenceAudio,
@@ -196,7 +256,7 @@ final class WebBrowserWaveformService: @unchecked Sendable {
                 browserDuration: request.browserDuration,
                 fetcher: fetcher
             ) {
-                storeCache(analyzed, for: key, generation: generation)
+                storeCache(analyzed, for: key, diskKey: diskKey, generation: generation)
                 return WebBrowserWaveformAnalysisResult(
                     analyzed: analyzed,
                     source: .browserDirectMedia,
@@ -214,7 +274,7 @@ final class WebBrowserWaveformService: @unchecked Sendable {
                browserDuration: request.browserDuration,
                fetcher: fetcher
            ) {
-            storeCache(analyzed, for: key, generation: generation)
+            storeCache(analyzed, for: key, diskKey: pageAudioDiskKey, generation: generation)
             return WebBrowserWaveformAnalysisResult(
                 analyzed: analyzed,
                 source: .browserBilibili,
@@ -237,7 +297,7 @@ final class WebBrowserWaveformService: @unchecked Sendable {
                 from: audioData,
                 browserDuration: request.browserDuration
             ) {
-                storeCache(analyzed, for: key, generation: generation)
+                storeCache(analyzed, for: key, diskKey: pageAudioDiskKey, generation: generation)
                 return WebBrowserWaveformAnalysisResult(
                     analyzed: analyzed,
                     source: .ytDLPFallback,
@@ -276,7 +336,7 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         )
     }
 
-    // MARK: - In-Memory Session Cache (Zero Disk Persistence)
+    // MARK: - Session Cache
 
     static func stripFragment(from url: URL) -> URL {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
@@ -348,20 +408,8 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         return value
     }
 
-    private func storeCache(_ analyzed: WebBrowserAnalyzedAudio, for key: CacheKey, generation: UInt64) {
-        storeCache(analyzed.waveform, audio: analyzed.referenceAudio, for: key, generation: generation)
-    }
-
-    private func storeCache(
-        _ waveform: WaveformData,
-        audio: WebBrowserReferenceAudio?,
-        for key: CacheKey,
-        generation: UInt64
-    ) {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        // A clear happened while this analysis ran: its result belongs to the cleared session.
-        guard generation == cacheGeneration else { return }
+    /// Caller holds `cacheLock`.
+    private func insertWaveformLocked(_ waveform: WaveformData, for key: CacheKey) {
         cache[key] = waveform
         if let idx = cacheOrder.firstIndex(of: key) {
             cacheOrder.remove(at: idx)
@@ -372,6 +420,32 @@ final class WebBrowserWaveformService: @unchecked Sendable {
             cache.removeValue(forKey: evicted)
             referenceAudioCache.removeValue(forKey: evicted)
             referenceAudioCacheOrder.removeAll { $0 == evicted }
+        }
+    }
+
+    private func storeCache(
+        _ analyzed: WebBrowserAnalyzedAudio,
+        for key: CacheKey,
+        diskKey: String?,
+        generation: UInt64
+    ) {
+        storeCache(analyzed.waveform, audio: analyzed.referenceAudio, for: key, diskKey: diskKey, generation: generation)
+    }
+
+    private func storeCache(
+        _ waveform: WaveformData,
+        audio: WebBrowserReferenceAudio?,
+        for key: CacheKey,
+        diskKey: String?,
+        generation: UInt64
+    ) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        // A clear happened while this analysis ran: its result belongs to the cleared session.
+        guard generation == cacheGeneration else { return }
+        insertWaveformLocked(waveform, for: key)
+        if let diskKey {
+            diskStore?.saveWaveform(waveform, forKey: diskKey)
         }
 
         guard let audio else { return }
