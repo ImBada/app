@@ -279,9 +279,6 @@ struct SettingsView: View {
                     LabeledContent {
                         HStack(spacing: 8) {
                             if updater.readyVersion != nil {
-                                Button("Skip This Version") {
-                                    updater.skipPendingUpdate()
-                                }
                                 Button("Restart to Update") {
                                     updater.restartToUpdate()
                                 }

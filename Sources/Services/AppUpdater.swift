@@ -11,8 +11,7 @@ final class AppUpdater: ObservableObject {
     nonisolated static let repository = "vjdeck/app"
     /// Release asset name prefix and bundle name inside the zip (`VJDeck-<version>.zip` → `VJDeck.app`).
     nonisolated static let appName = "VJDeck"
-    private static let skippedVersionKey = "AppUpdater.skippedVersion"
-    /// Enables Debug checks and skipped versions; never bypasses the install location check.
+    /// Enables Debug checks; never bypasses the install location check.
     private static let forceCheckKey = "forceUpdateCheck"
     #if DEBUG
     private static let enabledByDefault = false
@@ -133,8 +132,7 @@ final class AppUpdater: ObservableObject {
             guard Self.enabledByDefault || forced else { return }
             do {
                 guard let release = try await Self.fetchLatestRelease(), !release.prerelease, !release.draft,
-                      Self.isVersion(release.version, newerThan: currentVersion),
-                      forced || defaults.string(forKey: Self.skippedVersionKey) != release.version else { return }
+                      Self.isVersion(release.version, newerThan: currentVersion) else { return }
                 availableRelease = release
                 updateMessage = nil
                 guard canReplaceInstalledApp else {
@@ -176,15 +174,6 @@ final class AppUpdater: ObservableObject {
         NSApp.terminate(nil)
         // terminate returned, so the quit was cancelled. Install on the next quit without relaunching.
         relaunchAfterInstall = false
-    }
-
-    func skipPendingUpdate() {
-        guard let pending else { return }
-        UserDefaults.standard.set(pending.version, forKey: Self.skippedVersionKey)
-        try? FileManager.default.removeItem(at: pending.workDirectory)
-        self.pending = nil
-        availableRelease = nil
-        updateMessage = nil
     }
 
     /// Start after quit confirmation, before allowing termination. The helper

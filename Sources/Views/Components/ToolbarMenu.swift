@@ -83,9 +83,6 @@ struct DeckToolbarMenu: View {
             } label: {
                 Label("Restart to Update (\(version))", systemImage: "arrow.down.circle")
             }
-            Button("Skip This Version") {
-                updater.skipPendingUpdate()
-            }
         } else if updater.isDownloading {
             // The download installs itself; nothing to do until it finishes.
             Button {} label: {
