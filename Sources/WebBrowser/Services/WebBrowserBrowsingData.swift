@@ -25,7 +25,8 @@ final class WebBrowserBrowsingData: ObservableObject {
     /// The data being cleared right now.
     @Published private(set) var clearingKind: BrowsingDataKind?
     @Published private(set) var resultMessage: String?
-    /// Bytes on disk used by Chromium's HTTP and code caches; nil until measured.
+    /// Bytes on disk used by Chromium's HTTP and code caches and by saved web video waveforms and
+    /// cues (`WebBrowserVideoStore`); nil until measured.
     @Published private(set) var diskCacheBytes: Int64?
 
     var isBusy: Bool { clearingKind != nil }
@@ -38,10 +39,15 @@ final class WebBrowserBrowsingData: ObservableObject {
             WebBrowserWaveformService.shared.clearSessionCache()
         }
         Task {
-            let succeeded = await withCheckedContinuation { continuation in
+            let chromiumCleared = await withCheckedContinuation { continuation in
                 VJDeckCEFRuntime.clearBrowsingData(kind.cefData) { success in
                     continuation.resume(returning: success)
                 }
+            }
+            var succeeded = chromiumCleared
+            if kind.cefData.contains(.cache), let videoStore = WebBrowserWaveformService.shared.diskStore {
+                let videosCleared = await Task.detached(priority: .utility) { videoStore.didRemoveAll() }.value
+                succeeded = succeeded && videosCleared
             }
             await refreshDiskCacheSize()
             clearingKind = nil
@@ -55,12 +61,11 @@ final class WebBrowserBrowsingData: ObservableObject {
     }
 
     func refreshDiskCacheSize() async {
-        guard let directory = VJDeckCEFRuntime.diskCacheDirectoryURL() else {
-            diskCacheBytes = 0
-            return
-        }
+        let directory = VJDeckCEFRuntime.diskCacheDirectoryURL()
+        let videoStore = WebBrowserWaveformService.shared.diskStore
         diskCacheBytes = await Task.detached(priority: .utility) {
-            Self.allocatedSize(ofDirectory: directory)
+            let chromium = directory.map(Self.allocatedSize(ofDirectory:)) ?? 0
+            return chromium + (videoStore?.allocatedSize() ?? 0)
         }.value
     }
 

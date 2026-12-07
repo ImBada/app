@@ -84,7 +84,7 @@ struct SettingsBrowserSectionView: View {
             return "You will be signed out of most websites in the Web Browser. Sites that keep sign-in data elsewhere may stay signed in. Reload open pages to see the change."
         case .cache:
             let size = browsingData.diskCacheBytes.map { " (\(Self.byteCount($0)))" } ?? ""
-            return "Cached images and files\(size) will be removed. Pages may load more slowly the next time you visit them."
+            return "Cached images and files\(size) will be removed, along with the saved waveforms, CUE points, hot cues, markers and playback ranges of web videos. Pages may load more slowly the next time you visit them."
         }
     }
 

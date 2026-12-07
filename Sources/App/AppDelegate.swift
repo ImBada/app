@@ -101,6 +101,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
         PlaylistStore.flushPendingWrites()
+        WebBrowserWaveformService.shared.diskStore?.flushPendingCues()
         FFmpegDecoder.cleanupTempFiles()
         OSCService.shared.stop()
         #if !VJDECK_TESTING

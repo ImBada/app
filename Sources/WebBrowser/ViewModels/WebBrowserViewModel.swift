@@ -489,6 +489,7 @@ final class WebBrowserViewModel: ObservableObject {
         // already fetched the new video's manifests) is still the same video: keep its manifests.
         if let previous = tab.currentURL, !Self.isSameMediaPage(previous, url) {
             tab.resetCueState()
+            tab.holdCueIdentity(whileReporting: tab.detectedMedia)
             tab.clearObservedManifests()
             tab.resetWaveformState()
         }
@@ -645,6 +646,10 @@ final class WebBrowserViewModel: ObservableObject {
         if tab.detectedMedia != info {
             tab.detectedMedia = info
         }
+        tab.identifyVideoForCues(
+            pageURL: tab.currentURL ?? WebBrowserURLResolver.resolve(tab.committedAddress),
+            store: waveformService.diskStore
+        )
         refreshWaveformAnalysis(for: tab)
         if info.sourceCount <= 1 && (tab.isPreviewAtlasActive || !tab.detectedSources.isEmpty) {
             tab.stopDetectedSourcePreview(captureService: captureService)
@@ -661,7 +666,8 @@ final class WebBrowserViewModel: ObservableObject {
             if previousMedia?.sourceMode != .video || info.isLooping != tab.isLooping {
                 tab.applyLoopOverrideIfNeeded()
             }
-            if info.duration > 0 && tab.cuePointSeconds > info.duration {
+            // An ad's length says nothing about the video's CUE point.
+            if !info.isAdPlaying && info.duration > 0 && tab.cuePointSeconds > info.duration {
                 tab.cuePointSeconds = 0
             }
         }
@@ -849,6 +855,7 @@ final class WebBrowserViewModel: ObservableObject {
     private func resetAllTabWaveforms() {
         for tab in tabs {
             tab.resetWaveformState()
+            tab.discardSavedCueState()
         }
     }
 

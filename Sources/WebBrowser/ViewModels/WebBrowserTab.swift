@@ -82,16 +82,22 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     /// The page's latest exact time (see `WebBrowserPlaybackClockSample`). Not published: the
     /// rounded `detectedMedia.currentTime` already reports progress.
     private(set) var playbackClockSample: WebBrowserPlaybackClockSample?
-    @Published var cuePointSeconds: Double = 0
+    @Published var cuePointSeconds: Double = 0 {
+        didSet { if cuePointSeconds != oldValue { saveCueState() } }
+    }
     @Published var isCueHeld = false
     @Published var sourceMode: WebBrowserSourceMode = .video
     /// Hot cues, markers and playback range a Deck routed to this tab sets on its video
     /// (normalized 0–1). Kept on the tab so every Deck showing it shares them; cleared when the
-    /// tab moves to another video.
-    @Published var hotCues: [Double?] = HotCueSlots.empty
-    @Published var markers: [Double] = []
+    /// tab moves to another video. Saved with the cue point per video (`identifyVideoForCues`).
+    @Published var hotCues: [Double?] = HotCueSlots.empty {
+        didSet { if hotCues != oldValue { saveCueState() } }
+    }
+    @Published var markers: [Double] = [] {
+        didSet { if markers != oldValue { saveCueState() } }
+    }
     @Published private(set) var playbackRange: PlaybackRange?
-    /// In-memory-only waveform analyzed for <=10-minute routed web videos (never persisted to disk).
+    /// Waveform analyzed for <=10-minute routed web videos. The service also saves it to disk.
     @Published var waveformData: WaveformData? {
         didSet {
             if oldValue != nil || waveformData != nil {
@@ -141,6 +147,21 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private var activeWaveformDuration: Double = 0
     private var lastAttemptedWaveformBaseKey: String?
     private var lastAttemptedWaveformDuration: Double = 0
+    /// Where the cue state is saved. `cueIdentity` is the video the tab's cue state belongs to
+    /// (nil until one is identified); `cueStoreKey` is nil while edits are not saved.
+    private var cueStore: WebBrowserVideoStore?
+    private var cueIdentity: WebBrowserVideoIdentity?
+    private var cueStoreKey: String?
+    private var isRestoringCueState = false
+    /// Edits made while none could be saved (an ad, several videos the tab cannot tell apart, the
+    /// outgoing video after an address change, or before a video was named). They are not the
+    /// named video's, so naming a video replaces them with its saved state.
+    private var hasUnsavedCueEdits = false
+    /// The video shown when the address moved to another one. A SPA player keeps reporting it
+    /// for a moment, paired with the new address, so those reports name nothing and start no
+    /// waveform analysis.
+    private var outgoingMedia: (mediaSrc: String, duration: Double, untilNs: UInt64)?
+    private static let outgoingMediaHoldNs: UInt64 = 3_000_000_000
 
     private static let maxObservedManifests = 16
     private static let maxObservedPlayInfos = 12
@@ -245,6 +266,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         guard range != playbackRange else { return }
         playbackRange = range
         applyPlaybackRange()
+        saveCueState()
     }
 
     private func applyPlaybackRange() {
@@ -452,17 +474,134 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     /// The tab moved to another video: its cue, hot cues, markers and range belonged to the old one.
+    /// They stay saved for it; the next video's are restored once it is identified.
     func resetCueState() {
-        cuePointSeconds = 0
+        cueIdentity = nil
+        cueStoreKey = nil
+        outgoingMedia = nil
         isCueHeld = false
         isCuePreviewing = false
         lastSeekTargetTime = nil
         lastSeekUptimeNs = 0
         clearPlaybackClockSample()
+        clearCuePositionsWithoutSaving()
+    }
+
+    /// The saved cues were cleared (Settings › Browser): the tab's copy goes too, so the next edit
+    /// does not write them back. The video stays named, so that edit is saved.
+    func discardSavedCueState() {
+        clearCuePositionsWithoutSaving()
+    }
+
+    /// After `resetCueState()` for an address change: reports of `media` (same source and length)
+    /// still describe the outgoing video for up to a few seconds.
+    func holdCueIdentity(whileReporting media: WebBrowserDetectedMedia?,
+                         nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        guard let media, media.isSeekable else { return }
+        outgoingMedia = (media.mediaSrc, media.duration, nowNs + Self.outgoingMediaHoldNs)
+    }
+
+    /// Whether `media` is still the outgoing video of the last address change (see `outgoingMedia`).
+    private func isOutgoingMedia(_ media: WebBrowserDetectedMedia, nowNs: UInt64) -> Bool {
+        guard let outgoing = outgoingMedia else { return false }
+        if media.mediaSrc == outgoing.mediaSrc, abs(media.duration - outgoing.duration) < 0.5,
+           nowNs < outgoing.untilNs {
+            return true
+        }
+        outgoingMedia = nil
+        return false
+    }
+
+    private func clearCuePositionsWithoutSaving() {
+        isRestoringCueState = true
+        clearCuePositions()
+        isRestoringCueState = false
+        hasUnsavedCueEdits = false
+    }
+
+    private func clearCuePositions() {
+        cuePointSeconds = 0
         if hotCues.contains(where: { $0 != nil }) { hotCues = HotCueSlots.empty }
         if !markers.isEmpty { markers = [] }
         // A same-document (SPA) navigation keeps the page script, so clear its range too.
         setPlaybackRange(nil)
+    }
+
+    /// Names the video now playing for its saved cue state (`WebBrowserVideoIdentity`); edits are
+    /// saved from then on. A newly named video gets its saved cue point, hot cues, markers and
+    /// range, or starts empty: the tab's cues belonged to another video (and stay saved there) or
+    /// were edited while none could be saved (`hasUnsavedCueEdits`). A page whose videos cannot be
+    /// told apart stops saving, but the cues still belong to the video named last.
+    func identifyVideoForCues(
+        pageURL: URL?,
+        store: WebBrowserVideoStore?,
+        nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+    ) {
+        guard let store, let pageURL, let media = detectedMedia, media.isSeekable, !media.isAdPlaying else {
+            return
+        }
+        if isOutgoingMedia(media, nowNs: nowNs) { return }
+        guard let identity = WebBrowserVideoIdentity(
+            pageURL: pageURL,
+            mediaSrc: media.mediaSrc,
+            duration: media.duration,
+            sourceCount: media.sourceCount
+        ) else {
+            cueStoreKey = nil
+            return
+        }
+        if store === cueStore, let current = cueIdentity, identity.isSameVideo(as: current) {
+            // Named again after an ad or a stretch it could not be named: save again, and drop
+            // the edits made meanwhile, which were not this video's.
+            guard cueStoreKey == nil || hasUnsavedCueEdits else { return }
+            let saved = store.cues(forKeys: identity.lookupKeys, duration: media.duration)
+            cueStoreKey = saved?.key ?? cueStoreKey ?? identity.storageKey
+            if hasUnsavedCueEdits { applySavedCues(saved?.cues, duration: media.duration) }
+            return
+        }
+        let replacesNamedVideo = cueIdentity != nil
+        cueStore = store
+        cueIdentity = identity
+        let saved = store.cues(forKeys: identity.lookupKeys, duration: media.duration)
+        cueStoreKey = saved?.key ?? identity.storageKey
+        guard saved != nil || replacesNamedVideo || hasUnsavedCueEdits else { return }
+        applySavedCues(saved?.cues, duration: media.duration)
+    }
+
+    /// Replaces the tab's cue state with `saved`, or clears it, without saving it again.
+    private func applySavedCues(_ saved: WebBrowserVideoStore.Cues?, duration: Double) {
+        isRestoringCueState = true
+        defer {
+            isRestoringCueState = false
+            hasUnsavedCueEdits = false
+        }
+        guard let saved else {
+            clearCuePositions()
+            return
+        }
+        cuePointSeconds = max(0, min(duration, saved.cuePointSeconds))
+        hotCues = saved.hotCues
+        markers = saved.markers
+        setPlaybackRange(saved.playbackRange)
+    }
+
+    private func saveCueState() {
+        guard !isRestoringCueState else { return }
+        // During an ad the video's time and length are the ad's.
+        guard detectedMedia?.isAdPlaying != true, let cueStore, let cueStoreKey, let cueIdentity else {
+            hasUnsavedCueEdits = true
+            return
+        }
+        cueStore.saveCues(
+            WebBrowserVideoStore.Cues(
+                duration: cueIdentity.duration,
+                cuePointSeconds: cuePointSeconds,
+                hotCues: hotCues,
+                markers: markers,
+                playbackRange: playbackRange
+            ),
+            forKey: cueStoreKey
+        )
     }
 
     func shouldAcceptTelemetryRate(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
@@ -624,7 +763,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         pageController?.evaluateJavaScript("window.__vjdeckForceReport && window.__vjdeckForceReport();")
     }
 
-    // MARK: - In-Memory Waveform Analysis
+    // MARK: - Waveform Analysis
 
     private static func strippedFragmentURLString(_ url: URL) -> String {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
@@ -766,6 +905,10 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             return
         }
 
+        // The outgoing video of an address change, paired with the new address: wait for the new one.
+        if let media = detectedMedia, isOutgoingMedia(media, nowNs: DispatchTime.now().uptimeNanoseconds) {
+            return
+        }
         guard let media = detectedMedia,
               WebBrowserWaveformService.isEligible(
                 duration: media.duration,
@@ -880,10 +1023,33 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             observedManifests: observedManifests,
             observedPlayInfos: playInfos,
             fetcher: fetcher,
-            activeSourceID: media.activeSourceID
+            activeSourceID: media.activeSourceID,
+            sourceCount: media.sourceCount
         )
 
         waveformTask = Task.detached(priority: .utility) { [weak self] in
+            // A waveform saved in an earlier session shows while the audio is fetched again.
+            let showsStoredWaveform: Bool
+            if !keepsCachedWaveform, let stored = service.storedWaveform(
+                pageURL: pageURL,
+                mediaSrc: request.mediaSrc,
+                duration: launchDuration,
+                activeSourceID: request.activeSourceID,
+                sourceCount: request.sourceCount
+            ) {
+                showsStoredWaveform = await MainActor.run { [weak self] in
+                    guard let self, !Task.isCancelled, self.waveformGeneration == generation else { return false }
+                    self.waveformData = stored
+                    self.isLoadingWaveform = false
+                    #if DEBUG
+                    self.waveformDebugSource = "WF: Disk"
+                    #endif
+                    return true
+                }
+            } else {
+                showsStoredWaveform = false
+            }
+            let keepsShownWaveform = keepsCachedWaveform || showsStoredWaveform
             let result = await service.analyze(request)
             await MainActor.run { [weak self] in
                 guard let self,
@@ -928,7 +1094,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
                 if let result {
                     self.waveformData = result.waveform
                     self.referenceAudio = result.referenceAudio
-                } else if !keepsCachedWaveform && self.waveformData != nil {
+                } else if !keepsShownWaveform && self.waveformData != nil {
                     self.waveformData = nil
                 }
                 #if DEBUG
@@ -940,8 +1106,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
                         result.elapsedSeconds
                     )
                     print("[BrowserWaveform] Loaded via \(result.source.debugLabel) in \(String(format: "%.2fs", result.elapsedSeconds)) for \(logHost)")
-                } else if keepsCachedWaveform {
-                    self.waveformDebugSource = "WF: Cache (no audio)"
+                } else if keepsShownWaveform {
+                    self.waveformDebugSource = showsStoredWaveform ? "WF: Disk (no audio)" : "WF: Cache (no audio)"
                     print("[BrowserWaveform] Audio unavailable for cached waveform on \(logHost)")
                 } else {
                     self.waveformDebugSource = "WF: Failed"
