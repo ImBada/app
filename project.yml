@@ -338,7 +338,10 @@ targets:
       - path: Sources/Services/FFmpegDecoder.swift
       - path: Sources/Services/WaveformExtractor.swift
       - path: Sources/Services/InMemoryAudioDecoder.swift
-      - path: Sources/WebBrowser/Services/WebBrowserManifestParser.swift
+      - path: Sources/WebBrowser/Services/WebBrowserManifestModels.swift
+      - path: Sources/WebBrowser/Services/HLSManifestParser.swift
+      - path: Sources/WebBrowser/Services/DASHManifestParser.swift
+      - path: Sources/WebBrowser/Services/BilibiliPlayInfoParser.swift
       - path: Sources/WebBrowser/CEF/VJDeckCookieScope.m
       - path: Sources/WebBrowser/CEF/VJDeckMediaPageIdentity.m
       - path: Resources/PublicSuffix/effective_tld_names.dat
