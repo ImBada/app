@@ -38,7 +38,7 @@ gh auth status
 
 현재 계정과 인증 토큰에는 이 저장소의 `origin`에 `main`과 태그를 푸시할 권한, 배포 저장소 `vjdeck/app`에 릴리스를 만들고 파일을 올릴 권한이 필요합니다. `main`의 보호 규칙이 직접 푸시를 막으면 스크립트의 버전 커밋 푸시도 실패합니다.
 
-빌드 준비와 [TESTING.md](../TESTING.md)의 검증을 마친 뒤 배포하세요. 최초 빌드 준비 명령은 다음과 같습니다.
+빌드 준비와 [testing.md](testing.md)의 검증을 마친 뒤 배포하세요. 최초 빌드 준비 명령은 다음과 같습니다.
 
 ```bash
 ./scripts/bootstrap.sh

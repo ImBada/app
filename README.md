@@ -4,7 +4,7 @@
 
 영상·이미지·PDF, Syphon 입력, 웹에서 재생 중인 영상을 덱에 올리고, 여러 덱의 화면을 Master Output에서 섞어 출력할 수 있습니다. 음악에 맞춰 직접 재생 속도를 조절하거나, 영상에 포함된 오디오와 마이크로 듣는 같은 음악의 재생 위치를 자동 동기화할 수도 있습니다.
 
-![VJDeck 덱 화면](image/main.png)
+![VJDeck 덱 화면](docs/images/main.png)
 
 > **[최신 버전 다운로드](https://github.com/vjdeck/app/releases/latest/download/VJDeck.dmg)** · Apple Silicon Mac · macOS 15.4 이상
 
@@ -58,7 +58,7 @@
 
 `⌘P`로 **Playlist** 창을 엽니다. 사이드바에서 플레이리스트와 그룹을 만들고, 파일을 추가한 뒤 항목 옆 덱 번호 버튼으로 원하는 덱에 로드할 수 있습니다. M3U 가져오기·내보내기와 최근 로드 기록도 제공합니다.
 
-![Playlist 화면](image/playlist.png)
+![Playlist 화면](docs/images/playlist.png)
 
 파일이 많은 경우 사이드바의 **FastFind**를 선택하세요.
 
@@ -67,7 +67,7 @@
 3. 결과의 덱 버튼으로 바로 로드하거나, 파일을 선택해 **Add to Playlist**로 보냅니다. 우클릭 메뉴에서는 Quick Look, Finder에서 보기, 경로 복사도 사용할 수 있습니다.
 4. 책 모양 **Search Library**에서 폴더를 즐겨찾기하고 최근 검색을 다시 열거나 현재 검색 조건을 이름 붙여 저장할 수 있습니다.
 
-![FastFind 검색 화면](image/search.png)
+![FastFind 검색 화면](docs/images/search.png)
 
 ## 라이브 퍼포먼스
 
@@ -138,7 +138,7 @@ xcodebuild -project VJDeck.xcodeproj -scheme VJDeck -configuration Debug \
 
 `bootstrap.sh`는 저장소에 포함된 FFmpeg·Syphon 파일과 라이선스 고지문을 확인하고, 고정 버전의 yt-dlp·Deno 및 고지문을 `.web-tools/`에 내려받아 검증합니다. Web Browser용 CEF도 이때 `.cef/`에 내려받아 검증하며 용량은 약 400 MB입니다. 준비 상태만 다시 확인하려면 `./scripts/bootstrap.sh --verify-only`를 실행하세요. `xcodegen generate`는 bootstrap 다음에 실행해야 합니다. 일반 빌드에 Homebrew FFmpeg나 `.ffmpeg-build/`는 필요하지 않습니다.
 
-테스트와 기여 절차는 [TESTING.md](TESTING.md)와 [CONTRIBUTING.md](CONTRIBUTING.md), URL 호출 방식은 [URL_SCHEME.md](URL_SCHEME.md), FFmpeg 재빌드는 [docs/ffmpeg-rebuild.md](docs/ffmpeg-rebuild.md)를 참고하세요.
+테스트와 기여 절차는 [docs/testing.md](docs/testing.md)와 [CONTRIBUTING.md](CONTRIBUTING.md), URL 호출 방식은 [docs/url-scheme.md](docs/url-scheme.md), FFmpeg 재빌드는 [docs/ffmpeg-rebuild.md](docs/ffmpeg-rebuild.md)를 참고하세요.
 
 버전을 올리고 자동 업데이트용 릴리스를 배포하는 절차는 [버전 올리기와 릴리스 배포 가이드](docs/release-guide.ko.md)를 참고하세요.
 

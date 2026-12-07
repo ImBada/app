@@ -2,13 +2,13 @@
 
 Use an Apple Silicon Mac with macOS 15.4 or later, Xcode 16.3 or later, and
 XcodeGen 2.40 or later. Follow the bootstrap, generation, Debug and Release test,
-and Release app build commands in [TESTING.md](TESTING.md). The first bootstrap
+and Release app build commands in [docs/testing.md](docs/testing.md). The first bootstrap
 downloads pinned yt-dlp and Deno binaries and their licenses; the downloaded
 files stay in ignored `.web-tools/`. The FFmpeg and Syphon binaries are already
 tracked in `Frameworks/`. A normal build does not run `scripts/build-ffmpeg.sh`
 or require `.ffmpeg-build/`.
 
-Before proposing a change, run the checks in [TESTING.md](TESTING.md). If you
+Before proposing a change, run the checks in [docs/testing.md](docs/testing.md). If you
 edit `project.yml`, run `xcodegen generate` and include the generated
 `VJDeck.xcodeproj` changes in the same commit. Do not commit `.web-tools/`,
 `.ffmpeg-build/`, `.build/`, or other local build products.
