@@ -33,9 +33,7 @@ final class MediaLoadPreflightTests: XCTestCase {
     }
 
     func testDelayedVideoCannotBypassWarningWithShorterStreamDurations() async {
-        let fixture = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/delayed-video-thirty-minutes.mp4")
+        let fixture = TestPaths.fixture("delayed-video-thirty-minutes.mp4")
         let preflight = MediaLoadPreflight()
         var loads = 0
         preflight.check(url: fixture, title: "30:01 video", onLoad: { loads += 1 }, onCancel: {})

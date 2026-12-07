@@ -49,8 +49,7 @@ final class PlaylistSearchFeaturesTests: XCTestCase {
     }
 
     func testApplicationDeclaresSearchDragType() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
+        let root = TestPaths.repositoryRoot
         let data = try Data(contentsOf: root.appendingPathComponent("Resources/Info.plist"))
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
         let declarations = try XCTUnwrap(plist["UTExportedTypeDeclarations"] as? [[String: Any]])

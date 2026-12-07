@@ -5,7 +5,7 @@
 #import "AVAudioEngineExceptionGuard.h"
 #import "VJDeckCookieScope.h"
 #import "VJDeckMediaPageIdentity.h"
-#import "VJDeckRaisingAudioEngine.h"
+#import "Support/VJDeckRaisingAudioEngine.h"
 #import <Syphon/Syphon.h>
 
 #include <libavcodec/avcodec.h>
