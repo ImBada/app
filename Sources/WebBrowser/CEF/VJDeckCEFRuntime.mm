@@ -312,7 +312,7 @@ void WakeMessagePumpHeartbeat() {
     CefSettings settings;
     settings.windowless_rendering_enabled = true;
     settings.external_message_pump = true;
-    settings.no_sandbox = true;
+    settings.no_sandbox = false;
     settings.log_severity = LOGSEVERITY_ERROR;
 
     NSURL *profileDir = VJDeckProfileDirectoryURL();
