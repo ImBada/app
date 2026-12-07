@@ -301,6 +301,7 @@ targets:
           - REGRESSION_MATRIX.md
       - path: Sources/Models
       - path: Sources/Services
+      - path: Sources/Rendering
       - path: Sources/Utilities
       - path: Sources/ViewModels
         excludes:
@@ -319,9 +320,7 @@ targets:
         excludes:
           - WebBrowserBrowsingData.swift
       - path: Sources/WebBrowser/ViewModels
-        excludes:
-          - VideoTracker
-      - path: Sources/WebBrowser/ViewModels/VideoTracker
+      - path: Sources/WebBrowser/Resources/VideoTracker
         buildPhase: resources
       - path: Sources/WebBrowser/CEF
         excludes:

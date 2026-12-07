@@ -7,7 +7,8 @@ import Foundation
 /// delivers native-resolution zero-copy `IOSurfaceRef` frames via `OnAcceleratedPaint`
 /// without any webpage UI or ScreenCaptureKit.
 ///
-/// The script lives in `VideoTracker/WebBrowserVideoTracker+<Part>.js`, bundled as resources.
+/// The script lives in `WebBrowser/Resources/VideoTracker/WebBrowserVideoTracker+<Part>.js`,
+/// bundled as resources.
 /// Each part is a piece of one function body: they share its variables, so they are joined
 /// in `parts` order and wrapped in a single function. Function declarations may sit in any
 /// part, but a part's top-level statements run in that order, and `Start` runs last.
