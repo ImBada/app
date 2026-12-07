@@ -75,7 +75,10 @@ mkdir -p "$derived/Build/Products/Release/VJDeck.app/Contents/Frameworks/Chromiu
 touch "$derived/Build/Products/Release/VJDeck.app/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
 cp Resources/Info.plist "$derived/Build/Products/Release/VJDeck.app/Contents/Info.plist"
 ''')
-        self.stub("codesign", r'''printf 'codesign %s\n' "$*" >> "$TEST_LOG"''')
+        self.stub("codesign", r'''
+printf 'codesign %s\n' "$*" >> "$TEST_LOG"
+case "$*" in *libcef_sandbox.dylib) [ "${TEST_BAD_SANDBOX_LIB:-0}" != 1 ] ;; esac
+''')
         self.stub("hdiutil", r'''
 printf 'hdiutil %s\n' "$*" >> "$TEST_LOG"
 for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esac; done
@@ -204,6 +207,21 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertIn("libcef_sandbox.dylib", result.stderr)
         log = self.log.read_text() if self.log.exists() else ""
         self.assertNotIn("codesign", log)
+        self.assertNotIn("hdiutil", log)
+        self.assertFalse((self.root / "out.dmg").exists())
+
+    def test_packaging_an_app_with_an_invalid_cef_sandbox_library_fails_before_signing(self):
+        app = self.root / "Supplied/VJDeck.app"
+        libraries = app / "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries"
+        libraries.mkdir(parents=True)
+        (libraries / "libcef_sandbox.dylib").write_text("not code")
+        result = subprocess.run(["bash", "scripts/build-dmg.sh", "--app", str(app), "--output", str(self.root / "out.dmg")],
+                                cwd=self.repo, env=dict(self.env, TEST_BAD_SANDBOX_LIB="1"),
+                                capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid code signature", result.stderr)
+        log = self.log.read_text()
+        self.assertNotIn("codesign --force", log)
         self.assertNotIn("hdiutil", log)
         self.assertFalse((self.root / "out.dmg").exists())
 

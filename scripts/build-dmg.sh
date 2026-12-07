@@ -48,6 +48,12 @@ if [ ! -f "$CEF_SANDBOX_LIB" ]; then
   echo "Error: missing ${CEF_SANDBOX_LIB#"$APP_PATH"/}" >&2
   exit 1
 fi
+# The re-sign below seals this dylib as a resource (its hash only) without checking it is loadable
+# code, so check its own signature: an unsigned or damaged copy fails dlopen in every helper.
+if ! codesign --verify --strict "$CEF_SANDBOX_LIB"; then
+  echo "Error: invalid code signature: ${CEF_SANDBOX_LIB#"$APP_PATH"/}" >&2
+  exit 1
+fi
 
 echo "Re-signing bundle (ad-hoc)..."
 codesign --force --deep --sign - "$APP_PATH"
