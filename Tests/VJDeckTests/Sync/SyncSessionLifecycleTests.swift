@@ -17,6 +17,9 @@ final class SyncSessionLifecycleTests: XCTestCase {
         var preparedURLs: [URL] = []
         private var heldPreparations: [(url: URL, continuation: CheckedContinuation<Void, Never>)] = []
 
+        /// On the main actor, like the tests that read and resume it; a held preparation is
+        /// recorded in the same step as its URL.
+        @MainActor
         func prepareVideoAudio(url: URL) async -> Bool {
             preparedURLs.append(url)
             if holdsPreparations {
@@ -24,6 +27,7 @@ final class SyncSessionLifecycleTests: XCTestCase {
             }
             return !failingURLs.contains(url)
         }
+        @MainActor
         func finishPreparation(of url: URL) {
             let held = heldPreparations.filter { $0.url == url }
             heldPreparations.removeAll { $0.url == url }

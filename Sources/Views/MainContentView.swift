@@ -662,10 +662,15 @@ struct MainContentView: View {
             return "Auto Sync: the audio is outside the playback range, which keeps looping until the audio returns"
         }
         guard !canToggleAutoSync(player: player, sync: sync) else { return "Auto Sync" }
-        if player.canAutoSync, sync.referenceAudio == .preparing {
+        switch sync.referenceAudio {
+        case .preparing:
             return "Auto Sync: preparing the audio to match against"
+        case .ready:
+            // Only a routed web video can have its audio ready without a timeline to seek.
+            return "Auto Sync: this video can't seek"
+        case .none, .failed:
+            return "Auto Sync: no audio to match against"
         }
-        return "Auto Sync: no audio to match against"
     }
 
     /// Starts or stops Auto Sync on this Deck's file or routed web video.
