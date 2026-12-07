@@ -432,7 +432,10 @@ struct MainContentView: View {
                     pvm.volume = value
                 case .playbackRate:
                     pvm.setBasePlaybackRate(
-                        DeckPlaybackRate.rate(forNormalizedPosition: value)
+                        DeckPlaybackRate.rate(
+                            forNormalizedPosition: value,
+                            in: AppSettings.shared.playbackRateRange
+                        )
                     )
                 default:
                     break

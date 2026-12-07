@@ -14,30 +14,76 @@ func defaultTimelinePreviewCacheMB(forFrameCacheMB frameCacheMB: Int) -> Int {
 }
 
 enum DeckPlaybackRate {
-    static let minimum: Float = 0.90
-    static let maximum: Float = 1.10
     static let defaultRate: Float = 1.00
 
-    static func clamped(_ rate: Float) -> Float {
-        min(maximum, max(minimum, rate))
+    /// Fader ranges offered in Settings, in percent either side of 1×.
+    static let rangeOptions: [Int] = [6, 10, 16, 25, 50, 100]
+    static let defaultRangePercent = 10
+    static let rangeDefaultsKey = "playbackRateRangePercent"
+    /// The fader never goes below 0.5× (the Slow setting's floor); ±100% runs 0.5×–2×.
+    static let lowestRate: Float = 0.5
+
+    struct Range: Equatable, Sendable {
+        let percent: Int
+        let minimum: Float
+        let maximum: Float
+
+        init(percent: Int) {
+            let percent = DeckPlaybackRate.normalizedRangePercent(percent)
+            self.percent = percent
+            let span = Float(percent) / 100
+            minimum = max(DeckPlaybackRate.lowestRate, DeckPlaybackRate.defaultRate - span)
+            maximum = DeckPlaybackRate.defaultRate + span
+        }
+
+        static let standard = Range(percent: DeckPlaybackRate.defaultRangePercent)
     }
 
-    static func rate(forNormalizedPosition position: Float) -> Float {
+    static func normalizedRangePercent(_ percent: Int) -> Int {
+        rangeOptions.contains(percent) ? percent : defaultRangePercent
+    }
+
+    /// "±10%", or "+100% / −50%" when the slow end stops at `lowestRate`.
+    static func reachLabel(for range: Range) -> String {
+        let fast = Int(((range.maximum - defaultRate) * 100).rounded())
+        let slow = Int(((defaultRate - range.minimum) * 100).rounded())
+        return fast == slow ? "±\(fast)%" : "+\(fast)% / −\(slow)%"
+    }
+
+    static func clamped(_ rate: Float, in range: Range) -> Float {
+        min(range.maximum, max(range.minimum, rate))
+    }
+
+    /// Positions this close to the centre play at 1×. A 7-bit MIDI fader's centre
+    /// detent sends 63 or 64 (never exactly 0.5), which at ±100% would be +0.8%.
+    static let centreDetent: Float = 1 / 127
+
+    /// The fader's centre is always 1×; each half spans its own side, so a range
+    /// that is cut off at 0.5× still keeps 0% in the middle.
+    static func rate(forNormalizedPosition position: Float, in range: Range) -> Float {
         let position = min(1, max(0, position))
-        return minimum + position * (maximum - minimum)
+        if abs(position - 0.5) <= centreDetent { return defaultRate }
+        if position <= 0.5 {
+            return range.minimum + position * 2 * (defaultRate - range.minimum)
+        }
+        return defaultRate + (position - 0.5) * 2 * (range.maximum - defaultRate)
     }
 
-    static func normalizedPosition(for rate: Float) -> Float {
-        (clamped(rate) - minimum) / (maximum - minimum)
+    static func normalizedPosition(for rate: Float, in range: Range) -> Float {
+        let rate = clamped(rate, in: range)
+        if rate <= defaultRate {
+            return 0.5 * (rate - range.minimum) / (defaultRate - range.minimum)
+        }
+        return 0.5 + 0.5 * (rate - defaultRate) / (range.maximum - defaultRate)
     }
 
     /// Auto Sync owns the actual rate while active. The operator's fader value
     /// remains stored and becomes effective again when sync releases control.
-    static func resolvedRate(base: Float, autoSyncRate: Float?) -> Float {
+    static func resolvedRate(base: Float, autoSyncRate: Float?, in range: Range) -> Float {
         guard let autoSyncRate,
               autoSyncRate.isFinite,
               autoSyncRate > 0 else {
-            return clamped(base)
+            return clamped(base, in: range)
         }
         return autoSyncRate
     }
@@ -103,6 +149,22 @@ final class AppSettings: ObservableObject {
     }() {
         didSet { UserDefaults.standard.set(fastRate, forKey: "fastRate") }
     }
+    /// How far the Deck rate fader reaches either side of 1×, in percent.
+    @Published var playbackRateRangePercent: Int = {
+        DeckPlaybackRate.normalizedRangePercent(
+            UserDefaults.standard.object(forKey: DeckPlaybackRate.rangeDefaultsKey) as? Int
+                ?? DeckPlaybackRate.defaultRangePercent
+        )
+    }() {
+        didSet {
+            UserDefaults.standard.set(playbackRateRangePercent, forKey: DeckPlaybackRate.rangeDefaultsKey)
+        }
+    }
+
+    var playbackRateRange: DeckPlaybackRate.Range {
+        DeckPlaybackRate.Range(percent: playbackRateRangePercent)
+    }
+
     @Published var markerMagnetic: Bool = {
         let ud = UserDefaults.standard
         return ud.object(forKey: "markerMagnetic") != nil ? ud.bool(forKey: "markerMagnetic") : true

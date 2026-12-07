@@ -3,6 +3,7 @@ import SwiftUI
 struct PlaybackRateFader: View {
     @ObservedObject var playerViewModel: PlayerViewModel
     @ObservedObject var midi: MIDIViewModel
+    @ObservedObject private var settings = AppSettings.shared
 
     @State private var isHovering = false
     @State private var showTutorialHint = false
@@ -30,6 +31,7 @@ struct PlaybackRateFader: View {
             MappableFader(action: .playbackRate, midi: midi) {
                 PlaybackRateTrack(
                     rate: playerViewModel.basePlaybackRate,
+                    range: settings.playbackRateRange,
                     isHovering: isHovering,
                     onRateChange: playerViewModel.setBasePlaybackRate,
                     onEditingChanged: {
@@ -110,13 +112,18 @@ struct PlaybackRateFader: View {
                 showTutorialHint = false
             }
         }
-        .help("Playback rate ±10% · Right-click to reset to 0%")
+        .help(helpText)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Playback rate")
         .accessibilityValue(String(format: "%+.1f percent", pitchPercent))
         .accessibilityAdjustableAction { direction in
             adjustRate(direction)
         }
+    }
+
+    private var helpText: String {
+        let reach = DeckPlaybackRate.reachLabel(for: settings.playbackRateRange)
+        return "Playback rate \(reach) · Right-click to reset to 0%"
     }
 
     private func adjustRate(_ direction: AccessibilityAdjustmentDirection) {
@@ -199,6 +206,7 @@ private struct PlaybackRateResetMappingTarget: View {
 
 private struct PlaybackRateTrack: View {
     let rate: Float
+    let range: DeckPlaybackRate.Range
     let isHovering: Bool
     let onRateChange: (Float) -> Void
     var onEditingChanged: (Bool) -> Void = { _ in }
@@ -206,7 +214,7 @@ private struct PlaybackRateTrack: View {
     @State private var isEditing = false
 
     private var normalizedPosition: Float {
-        DeckPlaybackRate.normalizedPosition(for: rate)
+        DeckPlaybackRate.normalizedPosition(for: rate, in: range)
     }
 
     var body: some View {
@@ -235,7 +243,7 @@ private struct PlaybackRateTrack: View {
                 let usableHeight = max(height - 6, 1)
                 let y = min(usableHeight, max(0, value.location.y - 3))
                 let position = Float(y / usableHeight)
-                onRateChange(DeckPlaybackRate.rate(forNormalizedPosition: position))
+                onRateChange(DeckPlaybackRate.rate(forNormalizedPosition: position, in: range))
             }
             .onEnded { _ in
                 isEditing = false

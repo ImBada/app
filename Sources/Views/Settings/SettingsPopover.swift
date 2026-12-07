@@ -311,6 +311,17 @@ struct SettingsView: View {
 
     private var playbackSection: some View {
         Form {
+            Section("Rate Fader") {
+                Picker(selection: $settings.playbackRateRangePercent) {
+                    ForEach(DeckPlaybackRate.rangeOptions, id: \.self) { percent in
+                        Text(Self.rateRangeLabel(percent)).tag(percent)
+                    }
+                } label: {
+                    Text("Range")
+                    Text("How far the Deck rate fader reaches from 0%")
+                }
+            }
+
             Section("Speed Control") {
                 LabeledContent("Slow") {
                     HStack(spacing: 10) {
@@ -517,6 +528,12 @@ struct SettingsView: View {
         let ms = (settings.latencyOffset * 1000).rounded()
         if ms == 0 { return "0 ms" }
         return String(format: "%+.0f ms", ms)
+    }
+
+    private static func rateRangeLabel(_ percent: Int) -> String {
+        let range = DeckPlaybackRate.Range(percent: percent)
+        let rates = String(format: "%.2f× – %.2f×", range.minimum, range.maximum)
+        return "\(DeckPlaybackRate.reachLabel(for: range))  (\(rates))"
     }
 
     private var slowRateBinding: Binding<Float> {
