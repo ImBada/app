@@ -1,7 +1,7 @@
 # Testing
 
 Start in a clean checkout on Apple Silicon with the requirements in
-[README.md](README.md#빌드). Run:
+[README.md](../README.md#빌드). Run from the repository root:
 
 ```bash
 ./scripts/bootstrap.sh
@@ -26,8 +26,8 @@ These are the same preparation, test, and build checks used in CI. Use a separat
 need a saved test result. The full suite runs in both Debug and Release; the
 Release build also checks the app target. The FFmpeg source test verifies pinned
 downloads and checksum failure handling without replacing the bundled binaries.
-See [the regression matrix](Tests/REGRESSION_MATRIX.md) for playback and sync
-coverage and [the rebuild guide](docs/ffmpeg-rebuild.md) for an isolated FFmpeg
+See [the regression matrix](../Tests/REGRESSION_MATRIX.md) for playback and sync
+coverage and [the rebuild guide](ffmpeg-rebuild.md) for an isolated FFmpeg
 and dav1d build.
 
 `AppUpdaterTests` uses isolated signed fixtures to cover download validation,
