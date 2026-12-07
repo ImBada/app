@@ -160,6 +160,51 @@ final class WebBrowserDeckLinkTests: XCTestCase {
         XCTAssertNil(deck.playbackRange)
     }
 
+    /// Sets the Deck rate fader range for this test and puts the user's setting back afterwards.
+    private func setRateRange(_ percent: Int) {
+        let settings = AppSettings.shared
+        let key = DeckPlaybackRate.rangeDefaultsKey
+        let wasStored = UserDefaults.standard.object(forKey: key) != nil
+        let previous = settings.playbackRateRangePercent
+        addTeardownBlock { @MainActor in
+            settings.playbackRateRangePercent = previous
+            if !wasStored { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        settings.playbackRateRangePercent = percent
+    }
+
+    func testNarrowingRateRangePullsDeckRateIn() {
+        setRateRange(50)
+        deck.setBasePlaybackRate(1.4)
+        XCTAssertEqual(deck.basePlaybackRate, 1.4, accuracy: 0.001)
+
+        setRateRange(10)
+        XCTAssertEqual(deck.basePlaybackRate, 1.1, accuracy: 0.001)
+        XCTAssertEqual(deck.currentRate, 1.1, accuracy: 0.001)
+
+        setRateRange(100)
+        deck.setBasePlaybackRate(3)
+        XCTAssertEqual(deck.basePlaybackRate, 2.0, accuracy: 0.001)
+    }
+
+    func testRateRangeChangeShowsLinkedTabRateWithoutChangingIt() {
+        setRateRange(10)
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        report(playing: false, time: 10, rate: 1.5)
+        XCTAssertEqual(tab.playbackRate, 1.5, accuracy: 0.001)
+        XCTAssertEqual(deck.basePlaybackRate, 1.1, accuracy: 0.001)
+        page.scripts.removeAll()
+
+        // A paused tab sends no new state; the fader still follows the wider range.
+        setRateRange(50)
+        XCTAssertEqual(deck.basePlaybackRate, 1.5, accuracy: 0.001)
+
+        setRateRange(6)
+        XCTAssertEqual(deck.basePlaybackRate, 1.06, accuracy: 0.001)
+        XCTAssertEqual(tab.playbackRate, 1.5, accuracy: 0.001)
+        XCTAssertTrue(scripts(containing: "__vjdeckSetPlaybackRate").isEmpty)
+    }
+
     func testDisconnectRestoresDeckSettings() {
         deck.isLooping = false
         deck.volume = 0.8

@@ -91,6 +91,7 @@ final class PlayerViewModel: ObservableObject {
     @Published var syphonInstanceNumber: Int = 1
     private var syphonNameObserver: AnyCancellable?
     private var frameCacheObserver: AnyCancellable?
+    private var playbackRateRangeObserver: AnyCancellable?
     private var timelinePreviewCacheObserver: AnyCancellable?
     private var hotCueCacheObserver: AnyCancellable?
     private var hotCueSourceIdentifier: String?
@@ -252,6 +253,23 @@ final class PlayerViewModel: ObservableObject {
         // Settings: a missing device falls back to the system default and a
         // reconnected one comes back.
         _ = outputController
+        // A narrower fader range pulls a rate that is now out of reach back to its end.
+        // `@Published` delivers before `AppSettings` stores the value, so pass the new range on.
+        playbackRateRangeObserver = AppSettings.shared.$playbackRateRangePercent
+            .dropFirst()
+            .sink { [weak self] percent in
+                guard let self else { return }
+                let range = DeckPlaybackRate.Range(percent: percent)
+                if let state = self.browserLink?.state {
+                    // A linked tab keeps its own rate; the fader only shows it within the new range.
+                    self.applyLinkedBrowserState(state, rateRange: range)
+                    return
+                }
+                let base = self.basePlaybackRate
+                if DeckPlaybackRate.clamped(base, in: range) != base {
+                    self.setBasePlaybackRate(base, in: range)
+                }
+            }
         frameCacheObserver = AppSettings.shared.$frameCacheMB
             .dropFirst()
             .sink { [weak self] budgetMB in
@@ -1188,6 +1206,8 @@ final class PlayerViewModel: ObservableObject {
         syphonNameObserver = nil
         frameCacheObserver?.cancel()
         frameCacheObserver = nil
+        playbackRateRangeObserver?.cancel()
+        playbackRateRangeObserver = nil
         hotCueCacheObserver?.cancel()
         hotCueCacheObserver = nil
         outputController.stop()
@@ -1271,7 +1291,8 @@ final class PlayerViewModel: ObservableObject {
     private var sustainedPlaybackRate: Float {
         DeckPlaybackRate.resolvedRate(
             base: basePlaybackRate,
-            autoSyncRate: autoSyncPlaybackRate
+            autoSyncRate: autoSyncPlaybackRate,
+            in: AppSettings.shared.playbackRateRange
         )
     }
 
@@ -1284,7 +1305,11 @@ final class PlayerViewModel: ObservableObject {
     /// Changes the deck's sustained playback rate without entering the temporary
     /// nudge/scrub mode used by the waveform edges and mapped slow/fast controls.
     func setBasePlaybackRate(_ rate: Float) {
-        let rate = DeckPlaybackRate.clamped(rate)
+        setBasePlaybackRate(rate, in: AppSettings.shared.playbackRateRange)
+    }
+
+    private func setBasePlaybackRate(_ rate: Float, in range: DeckPlaybackRate.Range) {
+        let rate = DeckPlaybackRate.clamped(rate, in: range)
         basePlaybackRate = rate
 
         if let tab = linkedBrowserTab {
@@ -1730,7 +1755,7 @@ final class PlayerViewModel: ObservableObject {
         if let saved = deckSettingsBeforeBrowserLink {
             deckSettingsBeforeBrowserLink = nil
             isLooping = saved.isLooping
-            basePlaybackRate = saved.baseRate
+            basePlaybackRate = DeckPlaybackRate.clamped(saved.baseRate, in: AppSettings.shared.playbackRateRange)
             volume = saved.volume
             isMuted = saved.isMuted
         }
@@ -1791,7 +1816,10 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func applyLinkedBrowserState(_ state: WebBrowserDeckLink.State) {
+    private func applyLinkedBrowserState(
+        _ state: WebBrowserDeckLink.State,
+        rateRange: DeckPlaybackRate.Range? = nil
+    ) {
         guard browserLink != nil else { return }
         isApplyingBrowserState = true
         defer { isApplyingBrowserState = false }
@@ -1806,7 +1834,10 @@ final class PlayerViewModel: ObservableObject {
         }
 
         if isLooping != state.isLooping { isLooping = state.isLooping }
-        let baseRate = DeckPlaybackRate.clamped(Float(state.playbackRate))
+        let baseRate = DeckPlaybackRate.clamped(
+            Float(state.playbackRate),
+            in: rateRange ?? AppSettings.shared.playbackRateRange
+        )
         if basePlaybackRate != baseRate { basePlaybackRate = baseRate }
         // The Deck's own nudge or paused scrub owns the shown rate until it is released.
         if !isNudging {
