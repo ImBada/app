@@ -338,7 +338,10 @@ targets:
       - path: Sources/Services/FFmpegDecoder.swift
       - path: Sources/Services/WaveformExtractor.swift
       - path: Sources/Services/InMemoryAudioDecoder.swift
-      - path: Sources/WebBrowser/Services/WebBrowserManifestParser.swift
+      - path: Sources/WebBrowser/Services/WebBrowserManifestModels.swift
+      - path: Sources/WebBrowser/Services/HLSManifestParser.swift
+      - path: Sources/WebBrowser/Services/DASHManifestParser.swift
+      - path: Sources/WebBrowser/Services/BilibiliPlayInfoParser.swift
       - path: Sources/WebBrowser/CEF/VJDeckCookieScope.m
       - path: Sources/WebBrowser/CEF/VJDeckMediaPageIdentity.m
       - path: Resources/PublicSuffix/effective_tld_names.dat
@@ -372,6 +375,10 @@ targets:
       - path: Sources/Services/MasterMixerRenderer.swift
       - path: Sources/Utilities/MetalShaders.metal
       - path: Sources/ViewModels/MediaLoadPreflight.swift
+      - path: Sources/Services/WebVideoCommandBuilder.swift
+      - path: Sources/Services/WebVideoOutputParsers.swift
+      - path: Sources/Services/WebVideoProcessRunner.swift
+      - path: Sources/Services/WebVideoCache.swift
       - path: Sources/Services/WebVideoDownloadService.swift
       - path: Sources/WebBrowser/Services/WebBrowserCaptureService.swift
       - path: Sources/WebBrowser/ViewModels/WebBrowserViewModel.swift
