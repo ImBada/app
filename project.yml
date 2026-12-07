@@ -288,116 +288,46 @@ targets:
   VJDeckTests:
     type: bundle.unit-test
     platform: macOS
-    # Sources are compiled into this target, including the test-only MIDI/cache hooks.
-    # Inherit DEBUG in Debug; Release only adds VJDECK_TESTING.
+    # App sources are compiled into this target (no host app), including the test-only
+    # MIDI/cache hooks. Inherit DEBUG in Debug; Release only adds VJDECK_TESTING.
+    # Whole layers are pulled in by folder so new non-UI files are picked up automatically.
+    # Left out: app entry points (App/), views and view-only state (Views/ except the two
+    # playlist table files, WaveformViewModel, FastFind's SwiftUI views, WebBrowser/Views), and
+    # anything that calls into CEF (WebBrowser/CEF/*.mm, WebBrowserBrowsingData), since the test
+    # bundle does not link libcef. A new file in an included folder must build without those.
     sources:
       - path: Tests
         excludes:
           - REGRESSION_MATRIX.md
-      - path: Sources/FastFind/PlaylistSearchEngine.swift
-      - path: Sources/FastFind/PlaylistSearchRowData.swift
-      - path: Sources/FastFind/PlaylistSearchPreferences.swift
-      - path: Sources/FastFind/PlaylistSearchViewModel.swift
-      - path: Sources/FastFind/PlaylistSearchDrag.swift
-      - path: Sources/FastFind/PlaylistSearchHighlight.swift
-      - path: Sources/FastFind/PlaylistSearchMIDI.swift
-      - path: Sources/FastFind/PlaylistSearchIntegration.swift
-      - path: Sources/FastFind/PlaylistSearchResultsTable.swift
-      - path: Sources/FastFind/PlaylistSearchTagLayout.swift
-      - path: Sources/Models/AppSettings.swift
-      - path: Sources/Models/WaveformData.swift
-      - path: Sources/Models/SyncResult.swift
-      - path: Sources/Models/MIDIMapping.swift
-      - path: Sources/Models/M3UPlaylistParser.swift
-      - path: Sources/Models/Playlist.swift
-      - path: Sources/Models/PlaylistItemLocationCache.swift
-      - path: Sources/Models/PlaylistSessionState.swift
-      - path: Sources/Views/PlaylistViewportTracker.swift
-      - path: Sources/Models/PlaylistStore.swift
+      - path: Sources/Models
+      - path: Sources/Services
+      - path: Sources/Utilities
+      - path: Sources/ViewModels
+        excludes:
+          - WaveformViewModel.swift
+      - path: Sources/FastFind
+        excludes:
+          - PlaylistSearchView.swift
+          - PlaylistSearchLibraryView.swift
       - path: Sources/Views/PlaylistItemsTable.swift
-      - path: Sources/Models/VideoItem.swift
-      - path: Sources/Models/WebVideoDownload.swift
-      - path: Sources/Utilities/AppNotifications.swift
-      - path: Sources/Utilities/DeckWindowGeometry.swift
-      - path: Sources/Utilities/TimeFormatter.swift
-      - path: Sources/Utilities/StandardEditMenu.swift
-      - path: Sources/Utilities/XcodeDebugMode.swift
-      - path: Sources/Services/MetalRenderer.swift
-      - path: Sources/Services/FrameQueue.swift
-      - path: Sources/Models/VideoFrameSource.swift
-      - path: Sources/Services/MIDIService.swift
-      - path: Sources/Models/OSCMessage.swift
-      - path: Sources/Services/OSCService.swift
-      - path: Sources/Services/AudioSyncClockTracker.swift
-      - path: Sources/Services/AudioQueryWindowAccumulator.swift
-      - path: Sources/Services/PCMAudioEngine.swift
-      - path: Sources/Services/ShazamSignatureBuilder.swift
-      - path: Sources/ThirdParty/signalsmith/SignalsmithStretchBridge.mm
-      - path: Sources/Services/StillImageDecoder.swift
-      - path: Sources/Services/MediaDurationProbe.swift
-      - path: Sources/Services/FFmpegDecoder.swift
-      - path: Sources/Services/WaveformExtractor.swift
-      - path: Sources/Services/InMemoryAudioDecoder.swift
-      - path: Sources/WebBrowser/Services/WebBrowserManifestModels.swift
-      - path: Sources/WebBrowser/Services/HLSManifestParser.swift
-      - path: Sources/WebBrowser/Services/DASHManifestParser.swift
-      - path: Sources/WebBrowser/Services/BilibiliPlayInfoParser.swift
-      - path: Sources/WebBrowser/CEF/VJDeckCookieScope.m
-      - path: Sources/WebBrowser/CEF/VJDeckMediaPageIdentity.m
-      - path: Resources/PublicSuffix/effective_tld_names.dat
-        buildPhase: resources
-      - path: Sources/WebBrowser/Services/WebBrowserWaveformService.swift
-      - path: Sources/WebBrowser/Services/WebBrowserWaveformService+ObservedManifests.swift
-      - path: Sources/WebBrowser/Services/WebBrowserWaveformService+SegmentFetch.swift
-      - path: Sources/WebBrowser/Services/WebBrowserWaveformService+YTDLP.swift
-      - path: Sources/WebBrowser/Services/WebBrowserWaveformModels.swift
-      - path: Sources/Utilities/AudioUtils.swift
-      - path: Sources/Services/FFmpegInProcessPlayer.swift
-      - path: Sources/Services/VideoPlayerService.swift
-      - path: Sources/Services/AppDisplayLinkDriver.swift
-      - path: Sources/Services/MicCaptureService.swift
-      - path: Sources/Services/MicCaptureBackend.swift
-      - path: Sources/Services/AVCaptureMicBackend.swift
-      - path: Sources/Services/MicInputChooser.swift
-      - path: Sources/Utilities/AudioDeviceProperties.swift
-      - path: Sources/Utilities/AudioDeviceDirectory.swift
-      - path: Sources/Models/AudioDeviceSelection.swift
-      - path: Sources/Services/AudioDeviceMonitor.swift
-      - path: Sources/Services/AudioOutputRouting.swift
-      - path: Sources/Utilities/AVAudioEngineExceptionGuard.m
-      - path: Sources/Services/AudioSyncOrchestrator.swift
-      - path: Sources/ViewModels/SyncViewModel.swift
-      - path: Sources/ViewModels/PlayerViewModel.swift
-      - path: Sources/ViewModels/MasterOutputViewModel.swift
-      - path: Sources/ViewModels/PlaylistViewModel.swift
-      - path: Sources/Services/SyphonOutputService.swift
-      - path: Sources/Services/SyphonServerBrowser.swift
-      - path: Sources/Services/MasterMixerRenderer.swift
-      - path: Sources/Utilities/MetalShaders.metal
-      - path: Sources/ViewModels/MediaLoadPreflight.swift
-      - path: Sources/Services/WebVideoCommandBuilder.swift
-      - path: Sources/Services/WebVideoOutputParsers.swift
-      - path: Sources/Services/WebVideoProcessRunner.swift
-      - path: Sources/Services/WebVideoCache.swift
-      - path: Sources/Services/WebVideoDownloadService.swift
-      - path: Sources/WebBrowser/Services/WebBrowserCaptureService.swift
-      - path: Sources/WebBrowser/ViewModels/WebBrowserViewModel.swift
-      - path: Sources/WebBrowser/ViewModels/WebBrowserViewModel+Bookmarks.swift
-      - path: Sources/WebBrowser/ViewModels/WebBrowserTab.swift
-      - path: Sources/WebBrowser/Models/WebBrowserDetectedMedia.swift
-      - path: Sources/WebBrowser/ViewModels/WebBrowserDeckLink.swift
-      - path: Sources/WebBrowser/ViewModels/WebBrowserURLResolver.swift
-      - path: Sources/WebBrowser/ViewModels/WebBrowserVideoTrackerScript.swift
+      - path: Sources/Views/PlaylistViewportTracker.swift
+      - path: Sources/ThirdParty/signalsmith
+        excludes:
+          - "*.txt"
+      - path: Sources/WebBrowser/Models
+      - path: Sources/WebBrowser/Services
+        excludes:
+          - WebBrowserBrowsingData.swift
+      - path: Sources/WebBrowser/ViewModels
+        excludes:
+          - VideoTracker
       - path: Sources/WebBrowser/ViewModels/VideoTracker
         buildPhase: resources
-      - path: Sources/WebBrowser/ViewModels/WebBrowserCommand.swift
-      - path: Sources/WebBrowser/Models/WebBrowserBookmark.swift
-      - path: Sources/WebBrowser/Services/WebBrowserFaviconStore.swift
-      - path: Sources/Utilities/FileDropURLLoader.swift
-      - path: Sources/ViewModels/MIDIViewModel.swift
-      - path: Sources/ViewModels/KeyboardInputService.swift
-      - path: Sources/WebBrowser/ViewModels/WebBrowserMIDIController.swift
-      - path: Sources/Services/AppUpdater.swift
+      - path: Sources/WebBrowser/CEF
+        excludes:
+          - "*.mm"
+      - path: Resources/PublicSuffix/effective_tld_names.dat
+        buildPhase: resources
     dependencies:
       - target: VJDeckUpdateSwap
         embed: true
