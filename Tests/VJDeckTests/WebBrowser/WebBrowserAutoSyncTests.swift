@@ -58,6 +58,23 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
     }
 
+    /// The exact clock runs on from `wallTime` while the test reads it; checking against the
+    /// wall time on both sides of the read keeps this independent of how slow the machine is.
+    private func assertAutoSyncTime(
+        _ mediaTime: Double,
+        sampledAt wallTime: Double,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let before = Date().timeIntervalSince1970
+        let value = deck.autoSyncPlaybackTime
+        let after = Date().timeIntervalSince1970
+        let low = mediaTime + min(max(0, before - wallTime), 0.6)
+        let high = mediaTime + min(max(0, after - wallTime), 0.6)
+        XCTAssertGreaterThanOrEqual(value, low - 0.001, file: file, line: line)
+        XCTAssertLessThanOrEqual(value, high + 0.001, file: file, line: line)
+    }
+
     private func rateScripts() -> [String] {
         page.scripts.filter { $0.contains("__vjdeckSetPlaybackRate") }
     }
@@ -243,7 +260,7 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         let now = Date().timeIntervalSince1970
         // The rounded report says 30.0; the page read 30.042 a tenth of a second ago.
         report(playing: true, time: 30.0, precise: (30.042, now - 0.1, true))
-        XCTAssertEqual(deck.autoSyncPlaybackTime, 30.142, accuracy: 0.03)
+        assertAutoSyncTime(30.042, sampledAt: now - 0.1)
 
         // Paused (or seeking, or starved): the exact time holds.
         report(playing: false, time: 31.0, precise: (31.007, now - 0.3, false))
@@ -255,6 +272,7 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         report(playing: true, time: 30.0, precise: (30.0, Date().timeIntervalSince1970, true))
         page.scripts.removeAll()
+        deck.beginSyncRateControl()
 
         XCTAssertTrue(deck.autoSyncSeek(to: CMTime(seconds: 75.25, preferredTimescale: 600)))
         XCTAssertEqual(page.scripts.last, "window.__vjdeckSeek && window.__vjdeckSeek(75.25, 1);")
@@ -267,7 +285,7 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         // The page playing from the target takes over.
         let now = Date().timeIntervalSince1970
         report(playing: true, time: 75.3, precise: (75.31, now, true), seekSerial: 1)
-        XCTAssertEqual(deck.autoSyncPlaybackTime, 75.31, accuracy: 0.03)
+        assertAutoSyncTime(75.31, sampledAt: now)
     }
 
     func testReportFromBeforeANearbySeekIsSetAside() {
@@ -275,6 +293,7 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         // rounded time's check (within 1.2 s) would let through.
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         report(playing: true, time: 10.0, precise: (10.0, Date().timeIntervalSince1970, true))
+        deck.beginSyncRateControl()
         XCTAssertTrue(deck.autoSyncSeek(to: CMTime(seconds: 10.8, preferredTimescale: 600)))
 
         report(playing: true, time: 10.1, precise: (10.05, Date().timeIntervalSince1970, true))
@@ -299,6 +318,76 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertEqual(tab.playbackClockSample?.mediaTime, 5.2)
     }
 
+    func testNavigationDropsTheExactTimeAndAnySeekWaitingForIt() {
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        report(playing: true, time: 120, precise: (120, Date().timeIntervalSince1970, true))
+        deck.beginSyncRateControl()
+        XCTAssertTrue(deck.autoSyncSeek(to: CMTime(seconds: 150, preferredTimescale: 600)))
+
+        // The tab moves to another video; its new script starts its seek serial at 0.
+        tab.resetCueState()
+        XCTAssertNil(tab.playbackClockSample)
+        report(playing: false, time: 0.5, duration: 30, precise: (0.5, Date().timeIntervalSince1970, false))
+        XCTAssertEqual(deck.autoSyncPlaybackTime, 0.5, accuracy: 0.0001)
+    }
+
+    func testFileSyncStillStoppingCannotDriveANewlyRoutedTab() {
+        // Auto Sync was running on a file when the tab is routed here; the view stops it on its
+        // next update, which still sends rate 1.0 and ends rate control.
+        deck.beginSyncRateControl()
+        tab.setPlaybackRate(1.25)
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        report(playing: true, time: 30, rate: 1.25)
+        page.scripts.removeAll()
+
+        deck.setSyncPlaybackRate(1.0)
+        XCTAssertFalse(deck.autoSyncSeek(to: CMTime(seconds: 60, preferredTimescale: 600)))
+        deck.endSyncRateControl()
+
+        XCTAssertNil(tab.autoSyncRate)
+        XCTAssertTrue(rateScripts().isEmpty)
+        XCTAssertTrue(page.scripts.filter { $0.contains("__vjdeckSeek") }.isEmpty)
+    }
+
+    func testFaderResetDuringSyncKeepsShowingTheSyncRate() {
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        report(playing: true, time: 30)
+        deck.beginSyncRateControl()
+        deck.setSyncPlaybackRate(1.03)
+        settle()
+
+        deck.setBasePlaybackRate(1.0)  // unchanged fader value: the tab does not refresh the Deck
+        settle()
+        XCTAssertEqual(deck.currentRate, 1.03, accuracy: 0.0001)
+        XCTAssertEqual(tab.effectivePlaybackRate, 1.03, accuracy: 0.0001)
+    }
+
+    func testTrackerReportsTheExactTimeWithTheLastSeekSerial() throws {
+        let harness = try TrackerScriptHarness()
+        harness.eval("""
+            const main = __makeVideo('main', { rectW: 1280, rectH: 720, paused: false, currentTime: 12.345 });
+            __setVideos([main]);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["currentTime"] as? Double, 12.3)
+        XCTAssertEqual(harness.lastPayload?["preciseTime"] as? Double, 12.345)
+        XCTAssertNotNil(harness.lastPayload?["clockWallMs"] as? Double)
+        XCTAssertEqual(harness.lastPayload?["clockAdvancing"] as? Bool, true)
+        XCTAssertEqual(harness.lastPayload?["seekSerial"] as? Int, 0)
+
+        harness.eval("window.__vjdeckSeek(42.5, 7);")
+        XCTAssertEqual(harness.lastPayload?["preciseTime"] as? Double, 42.5)
+        XCTAssertEqual(harness.lastPayload?["seekSerial"] as? Int, 7)
+
+        // A seek without a serial (older callers) leaves the last one.
+        harness.eval("window.__vjdeckSeek(50);")
+        XCTAssertEqual(harness.lastPayload?["seekSerial"] as? Int, 7)
+
+        // Starved: the time does not move.
+        harness.eval("main.readyState = 2; window.__vjdeckForceReport();")
+        XCTAssertEqual(harness.lastPayload?["clockAdvancing"] as? Bool, false)
+    }
+
     func testExactClockDoesNotRunPastThePlaybackRangeEnd() {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         tab.setPlaybackRange(PlaybackRange(start: 0.1, end: 0.2))  // 18–36 s
@@ -320,6 +409,7 @@ final class WebBrowserAutoSyncTests: XCTestCase {
     func testAutoSyncSeekNeedsASeekableVideo() {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         report(playing: true, time: 3, duration: 0)
+        deck.beginSyncRateControl()
         XCTAssertFalse(deck.autoSyncSeek(to: CMTime(seconds: 1, preferredTimescale: 600)))
         XCTAssertFalse(deck.canAutoSync)
     }

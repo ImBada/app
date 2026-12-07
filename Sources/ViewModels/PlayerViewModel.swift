@@ -1292,7 +1292,8 @@ final class PlayerViewModel: ObservableObject {
             // The tab keeps a held nudge in control and applies this rate on release.
             // Float → Double would send 1.0499999523 for 1.05.
             tab.setPlaybackRate((Double(rate) * 10_000).rounded() / 10_000)
-            if !isNudging { currentRate = rate }
+            // While Auto Sync drives the video, the shown rate is its rate (see applyLinkedBrowserState).
+            if !isNudging, tab.autoSyncRate == nil { currentRate = rate }
             return
         }
 
@@ -1708,6 +1709,9 @@ final class PlayerViewModel: ObservableObject {
         guard browserLink?.tab !== tab else { return }
         if browserLink == nil {
             deckSettingsBeforeBrowserLink = (isLooping, basePlaybackRate, volume, isMuted)
+            // A file's Auto Sync stops on the next view update; until then its rate and seek
+            // callbacks must not reach this tab (another Deck may be syncing it).
+            autoSyncPlaybackRate = nil
         } else {
             endBrowserLink()
         }
@@ -1905,7 +1909,8 @@ final class PlayerViewModel: ObservableObject {
     func autoSyncSeek(to time: CMTime) -> Bool {
         if let link = browserLink {
             let seconds = CMTimeGetSeconds(time)
-            guard hasSeekableTimeline, seconds.isFinite else { return false }
+            // Only a sync run that began on this tab (see beginSyncRateControl) may move it.
+            guard autoSyncPlaybackRate != nil, hasSeekableTimeline, seconds.isFinite else { return false }
             let target = max(0, min(durationSeconds, seconds))
             updateVisiblePosition(toNormalized: target / durationSeconds)
             link.seek(toSeconds: target)

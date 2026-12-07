@@ -458,6 +458,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         isCuePreviewing = false
         lastSeekTargetTime = nil
         lastSeekUptimeNs = 0
+        clearPlaybackClockSample()
         if hotCues.contains(where: { $0 != nil }) { hotCues = HotCueSlots.empty }
         if !markers.isEmpty { markers = [] }
         // A same-document (SPA) navigation keeps the page script, so clear its range too.
@@ -491,9 +492,11 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         playbackClockSample = sample
     }
 
-    /// The page no longer shows a video.
+    /// The page no longer shows that video (or none): its exact time and any seek still waiting
+    /// for one belong to it. A new document's script also restarts its seek serial at 0.
     func clearPlaybackClockSample() {
         playbackClockSample = nil
+        pendingClockSeek = nil
     }
 
     func resolvedTelemetryCurrentTime(_ reportedTime: Double, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Double {
