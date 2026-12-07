@@ -395,6 +395,7 @@ targets:
       - path: Sources/WebBrowser/Services/WebBrowserFaviconStore.swift
       - path: Sources/Utilities/FileDropURLLoader.swift
       - path: Sources/ViewModels/MIDIViewModel.swift
+      - path: Sources/ViewModels/KeyboardInputService.swift
       - path: Sources/WebBrowser/ViewModels/WebBrowserMIDIController.swift
       - path: Sources/Services/AppUpdater.swift
     dependencies:
