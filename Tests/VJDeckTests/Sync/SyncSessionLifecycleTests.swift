@@ -11,7 +11,28 @@ final class SyncSessionLifecycleTests: XCTestCase {
         var snapshot: AudioSyncActivitySnapshot?
         var streams: [AsyncStream<AudioSyncEvent>.Continuation] = []
 
-        func prepareVideoAudio(url: URL) async {}
+        var failingURLs: Set<URL> = []
+        /// While set, preparations wait until `finishPreparation(of:)`.
+        var holdsPreparations = false
+        var preparedURLs: [URL] = []
+        private var heldPreparations: [(url: URL, continuation: CheckedContinuation<Void, Never>)] = []
+
+        /// On the main actor, like the tests that read and resume it; a held preparation is
+        /// recorded in the same step as its URL.
+        @MainActor
+        func prepareVideoAudio(url: URL) async -> Bool {
+            preparedURLs.append(url)
+            if holdsPreparations {
+                await withCheckedContinuation { heldPreparations.append((url, $0)) }
+            }
+            return !failingURLs.contains(url)
+        }
+        @MainActor
+        func finishPreparation(of url: URL) {
+            let held = heldPreparations.filter { $0.url == url }
+            heldPreparations.removeAll { $0.url == url }
+            held.forEach { $0.continuation.resume() }
+        }
         func resetPreparedVideoAudio() {}
         func setInputDevice(_ selection: AudioDeviceSelection) {}
         func startListening() async throws -> AsyncStream<AudioSyncEvent> {
@@ -68,6 +89,70 @@ final class SyncSessionLifecycleTests: XCTestCase {
         viewModel.stopSync()
         XCTAssertEqual(rates, [1.0, 1.0])
         XCTAssertFalse(viewModel.isActive)
+    }
+
+    @MainActor
+    func testReferenceAudioIsReadyOnlyAfterItsPreparationSucceeds() async throws {
+        let fake = FakeOrchestrator()
+        fake.holdsPreparations = true
+        let viewModel = SyncViewModel(orchestrator: fake)
+        XCTAssertEqual(viewModel.referenceAudio, .none)
+
+        let url = URL(fileURLWithPath: "/tmp/reference.mov")
+        viewModel.prepareAudio(url: url)
+        XCTAssertEqual(viewModel.referenceAudio, .preparing)
+        try await waitUntil { fake.preparedURLs.count == 1 }
+        XCTAssertFalse(viewModel.isReferenceReady)
+
+        fake.finishPreparation(of: url)
+        try await waitUntil { viewModel.isReferenceReady }
+
+        // The orchestrator keeps this URL's reference; preparing it again keeps Auto Sync usable.
+        viewModel.prepareAudio(url: url)
+        XCTAssertTrue(viewModel.isReferenceReady)
+        try await waitUntil { fake.preparedURLs.count == 2 }
+        fake.finishPreparation(of: url)
+
+        viewModel.resetPreparedAudio()
+        XCTAssertEqual(viewModel.referenceAudio, .none)
+    }
+
+    @MainActor
+    func testFailedReferencePreparationIsReported() async throws {
+        let fake = FakeOrchestrator()
+        let url = URL(fileURLWithPath: "/tmp/silent.mov")
+        fake.failingURLs = [url]
+        let viewModel = SyncViewModel(orchestrator: fake)
+        viewModel.prepareAudio(url: url)
+        try await waitUntil { viewModel.referenceAudio == .failed }
+        XCTAssertFalse(viewModel.isReferenceReady)
+    }
+
+    @MainActor
+    func testSupersededPreparationsDoNotChangeTheReferenceState() async throws {
+        let fake = FakeOrchestrator()
+        fake.holdsPreparations = true
+        let viewModel = SyncViewModel(orchestrator: fake)
+        let old = URL(fileURLWithPath: "/tmp/old.mov")
+        let current = URL(fileURLWithPath: "/tmp/current.mov")
+        fake.failingURLs = [current]
+
+        viewModel.prepareAudio(url: old)
+        try await waitUntil { fake.preparedURLs.count == 1 }
+        viewModel.resetPreparedAudio()
+        fake.finishPreparation(of: old)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(viewModel.referenceAudio, .none, "a reset discards the old preparation")
+
+        viewModel.prepareAudio(url: old)
+        try await waitUntil { fake.preparedURLs.count == 2 }
+        viewModel.prepareAudio(url: current)
+        try await waitUntil { fake.preparedURLs.count == 3 }
+        fake.finishPreparation(of: current)
+        try await waitUntil { viewModel.referenceAudio == .failed }
+        fake.finishPreparation(of: old)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(viewModel.referenceAudio, .failed, "the old URL's success arrives too late")
     }
 
     @MainActor
