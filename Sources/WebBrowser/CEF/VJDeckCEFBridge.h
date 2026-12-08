@@ -9,13 +9,23 @@ NS_ASSUME_NONNULL_BEGIN
 didUpdateLoading:(BOOL)isLoading
      canGoBack:(BOOL)canGoBack
   canGoForward:(BOOL)canGoForward;
-- (void)cefTab:(NSUUID *)tabID didUpdateURL:(NSString *)urlString;
+/// The main frame's address changed. `documentLoad` is YES when a new document committed (CEF's
+/// `OnLoadStart` ran for it just before) and `transitionType` is then that load's
+/// `cef_transition_type_t` (see VJDeckCEFTransitionType.h). NO means the page changed its address
+/// itself: a fragment, `pushState` or `replaceState`.
+- (void)cefTab:(NSUUID *)tabID
+  didUpdateURL:(NSString *)urlString
+  documentLoad:(BOOL)documentLoad
+transitionType:(uint32_t)transitionType;
 - (void)cefTab:(NSUUID *)tabID didUpdateTitle:(NSString *)title;
 - (void)cefTab:(NSUUID *)tabID didUpdateFaviconURLs:(NSArray<NSString *> *)urls;
 - (void)cefTab:(NSUUID *)tabID didUpdateProgress:(double)progress;
 - (void)cefTabDidStartNavigation:(NSUUID *)tabID;
 - (void)cefTabDidFinishNavigation:(NSUUID *)tabID;
-- (void)cefTab:(NSUUID *)tabID didFailNavigationWithError:(NSString *)errorDescription;
+/// A main-frame load failed (other than `ERR_ABORTED`). `failedURL` is the address that failed.
+- (void)cefTab:(NSUUID *)tabID
+didFailNavigationWithError:(NSString *)errorDescription
+     failedURL:(NSString *)failedURL;
 - (void)cefTab:(NSUUID *)tabID didReceiveTrackerPayload:(NSDictionary<NSString *, id> *)payload;
 - (void)cefTab:(NSUUID *)tabID didRequestOpenPopupURL:(NSString *)urlString;
 /// Called synchronously on the main thread for a ⌘ key event the page did not handle. Return YES
