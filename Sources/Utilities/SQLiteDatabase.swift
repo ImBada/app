@@ -115,6 +115,8 @@ final class SQLiteStatement {
 /// serial queue.
 final class SQLiteDatabase {
     private let handle: OpaquePointer
+    /// See `waitWhileBusy(until:)`.
+    private var busyDeadline: TimeInterval = 0
 
     /// Opens or creates the database at `path` (`":memory:"` for a private in-memory database).
     /// Opening does not read the file; a file that is not a database fails on the first statement.
@@ -221,6 +223,21 @@ final class SQLiteDatabase {
                 try execute("PRAGMA user_version = \(version + 1)")
             }
         }
+    }
+
+    /// Makes every wait on a locked database end at `deadline`, a `ProcessInfo.systemUptime` value
+    /// (it never goes back like the wall clock), however many statements wait, in place of
+    /// `busy_timeout`'s fresh wait per statement. Setting `PRAGMA busy_timeout` replaces it.
+    func waitWhileBusy(until deadline: TimeInterval) {
+        busyDeadline = deadline
+        sqlite3_busy_handler(handle, { context, _ in
+            guard let context else { return 0 }
+            let database = Unmanaged<SQLiteDatabase>.fromOpaque(context).takeUnretainedValue()
+            let remaining = database.busyDeadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { return 0 }
+            usleep(useconds_t(min(remaining, 0.005) * 1_000_000))
+            return 1
+        }, Unmanaged.passUnretained(self).toOpaque())
     }
 
     /// Switches to write-ahead logging, so readers never wait for the writer. Returns false when

@@ -1,4 +1,5 @@
 import XCTest
+import SQLite3
 
 final class WebBrowserHistoryStoreTests: XCTestCase {
     private let day: TimeInterval = 24 * 60 * 60
@@ -407,12 +408,26 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         ].enumerated() {
             store.recordVisit(visit(address, at: time.addingTimeInterval(Double(offset))))
         }
-        let removed = await store.deleteSite("www.YouTube.com")
+        let removed = await store.deleteSite(of: URL(string: "https://www.YouTube.com/feed")!)
         XCTAssertEqual(removed, 4)
         XCTAssertEqual(try pages(fileURL).map(\.url), [
             "https://music.youtube.com/watch?v=BBB", "https://notyoutube.com/", "https://youtube.community/",
         ])
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 3)
+    }
+
+    @MainActor
+    func testDeletingASiteWithAnIPv6OrInternationalHost() async throws {
+        let fileURL = try makeFileURL()
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        store.recordVisit(visit("http://[2001:db8::1]:8080/x", at: now))
+        store.recordVisit(visit("https://xn--bcher-kva.example/books", at: now))
+        store.recordVisit(visit("https://example.com/", at: now))
+
+        let ipv6 = await store.deleteSite(of: URL(string: "http://[2001:DB8::1]/")!)
+        let international = await store.deleteSite(of: URL(string: "https://www.xn--bcher-kva.example/other")!)
+        XCTAssertEqual([ipv6, international], [1, 1])
+        XCTAssertEqual(try pages(fileURL).map(\.url), ["https://example.com/"])
     }
 
     @MainActor
@@ -569,6 +584,25 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertEqual(try scalar(backup, "SELECT x FROM other"), 7)
         XCTAssertEqual(try scalar(fileURL, "PRAGMA user_version"), Int64(WebBrowserHistoryDatabase.migrations.count))
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 1)
+    }
+
+    func testBusyWaitsEndAtOneDeadline() throws {
+        let fileURL = try makeFileURL()
+        let holder = try SQLiteDatabase(path: fileURL.path)
+        try holder.execute("CREATE TABLE t (x); BEGIN IMMEDIATE")
+        defer { try? holder.execute("ROLLBACK") }
+        let waiter = try SQLiteDatabase(path: fileURL.path)
+        let start = ProcessInfo.processInfo.systemUptime
+        waiter.waitWhileBusy(until: start + 0.2)
+        XCTAssertThrowsError(try waiter.execute("BEGIN IMMEDIATE")) { error in
+            XCTAssertEqual((error as? SQLiteError)?.code, SQLITE_BUSY)
+        }
+        // A second statement does not get a wait of its own.
+        let second = ProcessInfo.processInfo.systemUptime
+        XCTAssertThrowsError(try waiter.execute("BEGIN IMMEDIATE"))
+        let end = ProcessInfo.processInfo.systemUptime
+        XCTAssertGreaterThanOrEqual(second - start, 0.15)
+        XCTAssertLessThan(end - start, 0.5)
     }
 
     func testMigratingANegativeSchemaVersionThrows() throws {

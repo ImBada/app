@@ -83,7 +83,7 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     private static let openBudget: TimeInterval = 2
 
     private func openFile(_ url: URL) {
-        let deadline = Date().addingTimeInterval(Self.openBudget)
+        let deadline = ProcessInfo.processInfo.systemUptime + Self.openBudget
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         } catch {
@@ -141,19 +141,21 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
     }
 
-    /// An exclusive `flock` on `<file>.lock`, or nil when another process holds it past `deadline`.
-    private static func lockOpening(_ url: URL, until deadline: Date) -> Int32? {
+    /// An exclusive `flock` on `<file>.lock`, or nil when another process holds it past `deadline`
+    /// (a `ProcessInfo.systemUptime` value).
+    private static func lockOpening(_ url: URL, until deadline: TimeInterval) -> Int32? {
         let descriptor = Darwin.open(url.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
         guard descriptor >= 0 else {
             logger.error("History open lock could not be created (errno \(errno, privacy: .public))")
             return nil
         }
         while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
-            guard errno == EWOULDBLOCK || errno == EINTR, Date() < deadline else {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard errno == EWOULDBLOCK || errno == EINTR, remaining > 0 else {
                 close(descriptor)
                 return nil
             }
-            Thread.sleep(forTimeInterval: 0.02)
+            Thread.sleep(forTimeInterval: min(0.02, remaining))
         }
         return descriptor
     }
@@ -162,22 +164,23 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     /// creates the schema gets `SQLITE_BUSY` at once. Such an open is tried again until `deadline`,
     /// and SQLite's own waits are kept inside it too, before history falls back to memory. Runs on
     /// the database queue, never the main thread.
-    private static func openPreparedWaitingIfBusy(_ url: URL, until deadline: Date) throws -> SQLiteDatabase {
+    private static func openPreparedWaitingIfBusy(_ url: URL, until deadline: TimeInterval) throws -> SQLiteDatabase {
         while true {
-            let remaining = deadline.timeIntervalSinceNow
             do {
-                let database = try openPrepared(url, busyTimeoutMilliseconds: max(1, Int(remaining * 1000)))
+                let database = try openPrepared(url, until: deadline)
                 try database.execute("PRAGMA busy_timeout = 2000")
                 return database
-            } catch let error as SQLiteError where error.code == SQLITE_BUSY && deadline.timeIntervalSinceNow > 0 {
-                Thread.sleep(forTimeInterval: min(0.05, deadline.timeIntervalSinceNow))
+            } catch let error as SQLiteError where error.code == SQLITE_BUSY {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                guard remaining > 0 else { throw error }
+                Thread.sleep(forTimeInterval: min(0.05, remaining))
             }
         }
     }
 
-    private static func openPrepared(_ url: URL, busyTimeoutMilliseconds: Int) throws -> SQLiteDatabase {
+    private static func openPrepared(_ url: URL, until deadline: TimeInterval) throws -> SQLiteDatabase {
         let database = try SQLiteDatabase(path: url.path)
-        try database.execute("PRAGMA busy_timeout = \(busyTimeoutMilliseconds)")
+        database.waitWhileBusy(until: deadline)
         if !(try database.enableWriteAheadLog()) {
             logger.error("History database is not in WAL mode")
         }
@@ -423,10 +426,12 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         )
     }
 
-    /// Deletes every page on `host` (with or without `www.`, any scheme or port) and its visits.
+    /// Deletes every page on the site of `url` (its host with or without `www.`, any scheme or
+    /// port) and their visits. The host is read as `matchKey` reads it, so the keys it is compared
+    /// with start the same way, an IPv6 address or an international name included.
     @discardableResult
-    func deleteSite(_ host: String) -> Int {
-        var bare = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    func deleteSite(of url: URL) -> Int {
+        guard var bare = WebBrowserBookmark.matchKeyHost(for: url) else { return 0 }
         if bare.hasPrefix("www.") { bare.removeFirst(4) }
         guard !bare.isEmpty else { return 0 }
         // match_key starts with the lowercased host, then ":port", "/path", "?query", or nothing.

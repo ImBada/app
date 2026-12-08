@@ -161,11 +161,12 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         return await deleteVisits(ofPage: entry.pageID, from: entry.day, to: end)
     }
 
-    /// Deletes every page on `host` and its visits. `www.` is ignored on both sides, so
-    /// `youtube.com` and `www.youtube.com` are the same site; other subdomains are not.
+    /// Deletes every page on the site of `url` (an entry's address) and its visits. `www.` is
+    /// ignored on both sides, so `youtube.com` and `www.youtube.com` are the same site; other
+    /// subdomains are not.
     @discardableResult
-    func deleteSite(_ host: String) async -> Int {
-        await changing { $0.deleteSite(host) }
+    func deleteSite(of url: URL) async -> Int {
+        await changing { $0.deleteSite(of: url) }
     }
 
     /// Deletes visits in `[start, end)` and the pages left without visits.
