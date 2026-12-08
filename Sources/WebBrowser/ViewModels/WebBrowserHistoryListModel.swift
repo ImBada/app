@@ -51,8 +51,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
     /// The first day of `days` when they were read without a search; nil after a search.
     /// Reading further back then reads only the days before it.
     private var shownStart: Date?
-    /// Set when the panel closes: nothing is read after that.
+    /// Set while the panel is closed or closing: nothing is read then.
     private var isClosed = false
+    /// A change arrived while a read was running. That read is not discarded for it (a slow read
+    /// would never finish under steady changes); the list reads again once it returns.
+    private var isRereadPending = false
     private var subscriptions: [AnyCancellable] = []
 
     init(
@@ -72,7 +75,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, !self.isQueryReloadPending,
                           self.store.changeCount != self.readChangeCount else { return }
-                    self.reload()
+                    if self.isLoading {
+                        self.isRereadPending = true
+                    } else {
+                        self.reload()
+                    }
                 }
             }
             .store(in: &subscriptions)
@@ -119,6 +126,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
     /// Reads the list again. An earlier read still running is discarded when it returns.
     func reload() {
         guard !isClosed else { return }
+        isRereadPending = false
         loadGeneration &+= 1
         let generation = loadGeneration
         let searchText = searchText
@@ -156,6 +164,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
         let generation = loadGeneration
         let start = windowStart(now: now())
         isLoading = true
+        isRereadPending = false
         loadTask?.cancel()
         loadTask = Task { [weak self, store, calendar] in
             // Nil when those days have no visits.
@@ -179,6 +188,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
             if hasOlderDays != self.hasOlderDays { self.hasOlderDays = hasOlderDays }
         }
         isLoading = false
+        if isRereadPending, store.changeCount != readChangeCount {
+            reload()
+            return
+        }
+        isRereadPending = false
         // After SwiftUI has laid out the new rows, which may have pushed the end out of view.
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
@@ -190,9 +204,17 @@ final class WebBrowserHistoryListModel: ObservableObject {
     /// The panel is closing: a read the store has not started is skipped, and nothing more is
     /// read. Called as it starts to close, before its closing animation ends and the model goes.
     func close() {
+        guard !isClosed else { return }
         isClosed = true
-        subscriptions.removeAll()
+        isRereadPending = false
         discardRunningLoad()
+    }
+
+    /// The panel is shown again before its closing animation ended, and kept this model.
+    func reopen() {
+        guard isClosed else { return }
+        isClosed = false
+        reload()
     }
 
     /// Waits for the read in progress. For tests.
@@ -258,7 +280,10 @@ final class WebBrowserHistoryListModel: ObservableObject {
 
     private func windowStart(now: Date) -> Date {
         let today = calendar.startOfDay(for: now)
-        return calendar.date(byAdding: .day, value: -(dayCount - 1), to: today) ?? .distantPast
+        guard let day = calendar.date(byAdding: .day, value: -(dayCount - 1), to: today) else { return .distantPast }
+        // Again: when today begins later than midnight (a clock change), so would that day, and
+        // its first hour would be read with the days before it.
+        return calendar.startOfDay(for: day)
     }
 
     private func retentionCutoff(now: Date) -> Date {

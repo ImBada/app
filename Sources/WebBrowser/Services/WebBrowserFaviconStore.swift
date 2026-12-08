@@ -28,6 +28,9 @@ final class WebBrowserFaviconStore {
     /// Hosts with no cached icon, found by a request that may not download one. Such requests
     /// do not read the disk for them again.
     private var uncached: Set<String> = []
+    /// Hosts whose disk read was started by a request that may not download, and later asked
+    /// for by one that may: a miss then downloads.
+    private var downloadsAfterDiskRead: Set<String> = []
     private let directory: URL?
     private let session: URLSession
 
@@ -63,8 +66,12 @@ final class WebBrowserFaviconStore {
     /// the history list does not contact the sites in it just because they are shown.
     func loadIcon(for pageURL: URL?, allowsDownload: Bool = true) {
         guard let pageURL, let key = Self.key(for: pageURL), icons[key] == nil,
-              !inFlight.contains(key), !unavailable.contains(key),
-              allowsDownload || !uncached.contains(key) else { return }
+              !unavailable.contains(key) else { return }
+        if inFlight.contains(key) {
+            if allowsDownload { downloadsAfterDiskRead.insert(key) }
+            return
+        }
+        guard allowsDownload || !uncached.contains(key) else { return }
         inFlight.insert(key)
         let file = fileURL(for: key)
         let reportedBefore = knownIconURLs[key]
@@ -84,6 +91,7 @@ final class WebBrowserFaviconStore {
 
     private func finishDiskLoad(key: String, pageURL: URL, image: NSImage?, reportedBefore: URL?, allowsDownload: Bool) {
         inFlight.remove(key)
+        let allowsDownload = downloadsAfterDiskRead.remove(key) != nil || allowsDownload
         if let image, icons[key] == nil { setIcon(image, for: key) }
         let reported = knownIconURLs[key]
         // A page reported its icon while the file was read; it replaces the cached one, as it
@@ -154,6 +162,8 @@ final class WebBrowserFaviconStore {
 
     private func finishFetch(_ iconURL: URL, key: String, png: Data?) {
         inFlight.remove(key)
+        // Asked for while this download ran, which covered it.
+        downloadsAfterDiskRead.remove(key)
         let isPageReported = knownIconURLs[key] == iconURL
         if let png, let image = NSImage(data: png) {
             setIcon(image, for: key)

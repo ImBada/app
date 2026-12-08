@@ -33,7 +33,7 @@ struct WebBrowserHistorySidebar: View {
             if !model.hasLoaded { model.reload() }
         }
         .onReceive(isShown) { shown in
-            if !shown { model.close() }
+            if shown { model.reopen() } else { model.close() }
         }
         .confirmationDialog(
             pendingClear.map(Self.clearQuestion) ?? "",

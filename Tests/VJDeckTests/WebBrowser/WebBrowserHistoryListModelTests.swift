@@ -332,6 +332,48 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertTrue(model.days.isEmpty)
     }
 
+    func testAPanelShownAgainWhileClosingReadsAgain() async {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set")
+        let model = makeModel(store, reloadDelay: .milliseconds(10))
+        await load(model)
+        model.close()
+        record(store, "https://vimeo.com/2", daysAgo: 0, title: "Concert")
+        model.reopen()
+        await model.waitForLoad()
+        XCTAssertEqual(titles(model), ["Concert", "Live Set"])
+
+        // It reads for keystrokes again.
+        let filtered = expectation(description: "search reread")
+        let subscription = model.$days
+            .first { $0.flatMap(\.entries).map(\.title) == ["Live Set"] }
+            .sink { _ in filtered.fulfill() }
+        model.query = "live"
+        await fulfillment(of: [filtered], timeout: 5)
+        subscription.cancel()
+    }
+
+    func testAChangeDuringAReadIsReadAfterIt() async throws {
+        let queue = DispatchQueue(label: "history-list-test")
+        let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "One")
+        let model = makeModel(store, reloadDelay: .milliseconds(10))
+        await load(model)
+
+        queue.suspend()
+        model.reload()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        // Recorded behind the running read; its change notice comes while the read still runs.
+        record(store, "https://vimeo.com/2", daysAgo: 0, title: "Two")
+        try await Task.sleep(nanoseconds: 60_000_000)
+        queue.resume()
+        await model.waitForLoad()
+        // The running read was not discarded for it: what it read is shown,
+        XCTAssertEqual(titles(model), ["One"])
+        // and the list reads again after it.
+        await waitForTitles(model, ["Two", "One"])
+    }
+
     func testASupersededReadSkipsItsScan() async throws {
         let queue = DispatchQueue(label: "history-list-test")
         let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
