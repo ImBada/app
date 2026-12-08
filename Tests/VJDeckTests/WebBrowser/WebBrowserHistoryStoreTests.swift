@@ -54,7 +54,7 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         let fileURL = try makeFileURL()
         let store = WebBrowserHistoryStore(fileURL: fileURL)
         let time = now
-        let id = try XCTUnwrap(store.recordVisit(visit("https://vimeo.com/123", .typed, at: time, title: "Clip")))
+        XCTAssertNotNil(store.recordVisit(visit("https://vimeo.com/123", .typed, at: time, title: "Clip")))
         await store.flush()
 
         let status = await store.storageStatus()
@@ -68,8 +68,7 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertTrue(names.isSuperset(of: [
             "pages", "visits", "visits_visit_time", "visits_page_id", "pages_last_visit_time",
         ]))
-        XCTAssertEqual(try scalar(fileURL, "SELECT transition FROM visits WHERE id = ?1", [.integer(id)]),
-                       Int64(WebBrowserHistoryTransition.typed.rawValue))
+        XCTAssertEqual(try scalar(fileURL, "SELECT transition FROM visits"), Int64(WebBrowserHistoryTransition.typed.rawValue))
 
         let reopened = WebBrowserHistoryStore(fileURL: fileURL)
         let days = await reopened.historyDays(calendar: utc)
@@ -118,7 +117,11 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         let typed = try XCTUnwrap(store.recordVisit(visit(page, .typed, at: time.addingTimeInterval(3), from: back)))
         await store.flush()
         XCTAssertEqual(try pages(fileURL).map(\.visitCount), [2])
-        XCTAssertEqual(try scalar(fileURL, "SELECT from_visit_id FROM visits WHERE id = ?1", [.integer(typed)]), back)
+        // Each visit links to the row of the one before it, whatever the tokens are.
+        let chain = try SQLiteDatabase(path: fileURL.path).query(
+            "SELECT id, from_visit_id FROM visits ORDER BY visit_time"
+        ) { (id: $0.int64(0), from: $0.optionalInt64(1)) }
+        XCTAssertEqual(chain.map(\.from), [nil] + chain.dropLast().map(\.id))
 
         store.updateTransition(.spa, forVisit: reload)
         await store.flush()
@@ -173,19 +176,117 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testVisitIDsContinueAfterReopenWithoutReusingDeletedIDs() async throws {
+    func testRecordingReturnsAtOnceWhileTheDatabaseIsStillOpening() async throws {
+        let fileURL = try makeFileURL()
+        let queue = DispatchQueue(label: "WebBrowserHistoryStoreTests.blocked")
+        let release = DispatchSemaphore(value: 0)
+        queue.async { release.wait() }
+        let store = WebBrowserHistoryStore(fileURL: fileURL, queue: queue)
+        let time = now
+
+        let first = try XCTUnwrap(store.recordVisit(visit("https://example.com/a", .typed, at: time)))
+        let second = try XCTUnwrap(store.recordVisit(visit("https://example.com/b", at: time.addingTimeInterval(1), from: first)))
+        let removed = try XCTUnwrap(store.recordVisit(visit("https://example.com/c", at: time.addingTimeInterval(2), from: second)))
+        store.updateTitle("A", forVisit: first)
+        store.updateTransition(.redirect, forVisit: second)
+        store.removeVisit(removed)
+        XCTAssertEqual(Set([first, second, removed]).count, 3)
+        // Still held up, so nothing above has reached the database.
+        XCTAssertFalse(store.flushPendingWrites(timeout: .milliseconds(50)))
+
+        release.signal()
+        XCTAssertTrue(store.flushPendingWrites())
+        let rows = try pages(fileURL)
+        XCTAssertEqual(rows.map(\.url), ["https://example.com/a", "https://example.com/b"])
+        XCTAssertEqual(rows.map(\.title), ["A", ""])
+        XCTAssertEqual(rows.map(\.visitCount), [1, 0])
+        XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 2)
+        XCTAssertEqual(
+            try scalar(fileURL, "SELECT COUNT(*) FROM visits b JOIN visits a ON b.from_visit_id = a.id"), 1
+        )
+    }
+
+    @MainActor
+    /// Tokens restart each session; a token from this one never reaches a row an earlier session
+    /// wrote with the same number, and deleted row ids are not reused.
+    func testVisitTokensBelongToOneSession() async throws {
         let fileURL = try makeFileURL()
         let store = WebBrowserHistoryStore(fileURL: fileURL)
         let time = now
-        let ids = (0..<3).compactMap { store.recordVisit(visit("https://example.com/\($0)", at: time.addingTimeInterval(Double($0)))) }
-        XCTAssertEqual(ids, [1, 2, 3])
-        store.removeVisit(3)
+        let tokens = (0..<3).compactMap { store.recordVisit(visit("https://example.com/\($0)", at: time.addingTimeInterval(Double($0)))) }
+        XCTAssertEqual(tokens.count, 3)
+        store.updateTitle("Zero", forVisit: tokens[0])
+        store.removeVisit(tokens[2])
         await store.flush()
 
         let reopened = WebBrowserHistoryStore(fileURL: fileURL)
-        XCTAssertEqual(reopened.recordVisit(visit("https://example.com/next", at: time)), 4)
+        let next = try XCTUnwrap(reopened.recordVisit(visit("https://example.com/next", at: time.addingTimeInterval(3))))
+        XCTAssertEqual(next, tokens[0])
+        reopened.updateTitle("Next", forVisit: next)
+        reopened.updateTitle("Stale", forVisit: tokens[1]) // never handed out by this store
+        reopened.removeVisit(tokens[1])
         await reopened.flush()
+
+        XCTAssertEqual(try pages(fileURL).map(\.title), ["Zero", "", "Next"])
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 3)
+        XCTAssertEqual(try scalar(fileURL, "SELECT MAX(id) FROM visits"), 4)
+    }
+
+    @MainActor
+    func testAVisitWhoseInsertFailedIsIgnoredByLaterCalls() async throws {
+        let fileURL = try makeFileURL()
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        let time = now
+        let first = try XCTUnwrap(store.recordVisit(visit("https://example.com/first", at: time)))
+        await store.flush()
+        try SQLiteDatabase(path: fileURL.path).execute("""
+            CREATE TRIGGER refuse BEFORE INSERT ON pages WHEN NEW.url LIKE '%/refused' BEGIN
+                SELECT RAISE(ABORT, 'refused');
+            END
+            """)
+
+        let refused = try XCTUnwrap(store.recordVisit(visit("https://example.com/refused", at: time.addingTimeInterval(1), from: first)))
+        // Rolled back, so SQLite gives this visit the row id the refused one would have had.
+        let after = try XCTUnwrap(store.recordVisit(visit("https://example.com/after", at: time.addingTimeInterval(2), from: refused)))
+        store.updateTitle("After", forVisit: after)
+        store.updateTitle("Wrong", forVisit: refused)
+        store.updateTransition(.reload, forVisit: refused)
+        store.removeVisit(refused)
+        await store.flush()
+
+        let rows = try pages(fileURL)
+        XCTAssertEqual(rows.map(\.url), ["https://example.com/first", "https://example.com/after"])
+        XCTAssertEqual(rows.map(\.title), ["", "After"])
+        XCTAssertEqual(rows.map(\.visitCount), [1, 1])
+        XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 2)
+        XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits WHERE from_visit_id IS NOT NULL"), 0)
+    }
+
+    @MainActor
+    /// Two app instances writing one file each get their row ids from SQLite, so neither
+    /// overwrites nor refuses the other's visits.
+    func testTwoStoresOnOneFileKeepEachOthersVisits() async throws {
+        let fileURL = try makeFileURL()
+        let one = WebBrowserHistoryStore(fileURL: fileURL)
+        let two = WebBrowserHistoryStore(fileURL: fileURL)
+        await one.flush()
+        await two.flush()
+        let time = now
+        var pairs: [(store: WebBrowserHistoryStore, token: Int64)] = []
+        for index in 0..<4 {
+            let store = index.isMultiple(of: 2) ? one : two
+            let token = try XCTUnwrap(store.recordVisit(visit("https://example.com/\(index)", at: time.addingTimeInterval(Double(index)))))
+            pairs.append((store, token))
+            await store.flush()
+        }
+        for (index, pair) in pairs.enumerated() {
+            pair.store.updateTitle("Page \(index)", forVisit: pair.token)
+        }
+        await one.flush()
+        await two.flush()
+
+        XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 4)
+        XCTAssertEqual(try pages(fileURL).map(\.title), ["Page 0", "Page 1", "Page 2", "Page 3"])
     }
 
     @MainActor
@@ -388,6 +489,37 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: backup), garbage)
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: backup.path + "-wal")), Data("stale log".utf8))
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 1)
+    }
+
+    @MainActor
+    func testNegativeSchemaVersionIsKeptAsideAndReplaced() async throws {
+        let fileURL = try makeFileURL()
+        do {
+            let foreign = try SQLiteDatabase(path: fileURL.path)
+            try foreign.execute("CREATE TABLE other (x); INSERT INTO other VALUES (7); PRAGMA user_version = -1")
+        }
+
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        XCTAssertNotNil(store.recordVisit(visit("https://example.com/", at: now)))
+        await store.flush()
+        let status = await store.storageStatus()
+        XCTAssertTrue(status.isPersistent)
+        let backup = try XCTUnwrap(status.unreadableBackupURL)
+        XCTAssertEqual(try scalar(backup, "PRAGMA user_version"), -1)
+        XCTAssertEqual(try scalar(backup, "SELECT x FROM other"), 7)
+        XCTAssertEqual(try scalar(fileURL, "PRAGMA user_version"), Int64(WebBrowserHistoryDatabase.migrations.count))
+        XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 1)
+    }
+
+    func testMigratingANegativeSchemaVersionThrows() throws {
+        let database = try SQLiteDatabase(path: ":memory:")
+        try database.execute("PRAGMA user_version = -3")
+        XCTAssertThrowsError(try database.migrate(WebBrowserHistoryDatabase.migrations)) { error in
+            guard case SQLiteError.invalidSchemaVersion(-3)? = error as? SQLiteError else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(try database.userVersion(), -3)
     }
 
     @MainActor

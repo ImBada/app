@@ -49,8 +49,6 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     private var connection: SQLiteDatabase?
     /// False when the file could not be used and history lives in memory for this session.
     private(set) var isPersistent = false
-    /// The id after the largest visit id the database has used, read when it opens.
-    private(set) var nextVisitID: Int64 = 1
     /// Where an unusable file was moved when this database opened.
     private(set) var unreadableBackupURL: URL?
 
@@ -71,13 +69,6 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
         if connection == nil {
             openInMemory()
-        }
-        if let connection {
-            do {
-                nextVisitID = try Self.largestVisitID(connection) + 1
-            } catch {
-                Self.logger.error("Could not read the last visit id: \(error.localizedDescription, privacy: .public)")
-            }
         }
     }
 
@@ -137,7 +128,7 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             throw KeptFileError(underlying: error)
         }
         // Touch both tables so a damaged file fails here rather than on the first write.
-        _ = try largestVisitID(database)
+        _ = try database.scalarInt64("SELECT MAX(id) FROM visits")
         _ = try database.scalarInt64("SELECT MAX(id) FROM pages")
         return database
     }
@@ -152,10 +143,12 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     }
 
     /// A file this build cannot use as history, as opposed to one it cannot reach right now.
-    /// `SQLITE_ERROR` here means the schema is not ours (a missing or clashing table); errors from
-    /// migrating our own versioned file arrive as `KeptFileError` instead.
+    /// `SQLITE_ERROR` here means the schema is not ours (a missing or clashing table), and so does
+    /// a negative `user_version`, which no build of ours writes; errors from migrating our own
+    /// versioned file arrive as `KeptFileError` instead.
     private static func shouldSetAside(_ error: SQLiteError) -> Bool {
-        error.isCorruption || error.code == SQLITE_ERROR
+        if case .invalidSchemaVersion = error { return true }
+        return error.isCorruption || error.code == SQLITE_ERROR
     }
 
     /// Our own history file that this build cannot use; it stays where it is.
@@ -202,20 +195,17 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         return moved.isEmpty ? nil : backup
     }
 
-    private static func largestVisitID(_ database: SQLiteDatabase) throws -> Int64 {
-        // sqlite_sequence remembers ids of visits that were deleted since, so they are not reused.
-        let largestStored = try database.scalarInt64("SELECT MAX(id) FROM visits") ?? 0
-        let largestUsed = try database.scalarInt64("SELECT seq FROM sqlite_sequence WHERE name = 'visits'") ?? 0
-        return max(largestStored, largestUsed)
-    }
-
     // MARK: - Recording
 
-    func recordVisit(id: Int64, url: URL, title: String?, time: Date, transition: WebBrowserHistoryTransition, fromVisitID: Int64?) {
+    /// Records a visit and returns the `visits.id` SQLite gave it, or nil when it was not written.
+    /// The id comes from AUTOINCREMENT, so it is never one a deleted visit or another instance
+    /// writing the same file has used.
+    @discardableResult
+    func recordVisit(url: URL, title: String?, time: Date, transition: WebBrowserHistoryTransition, fromVisitID: Int64?) -> Int64? {
         let matchKey = WebBrowserBookmark.matchKey(for: url)
         let usableTitle = title.flatMap { Self.isBlank($0) ? nil : $0 } ?? ""
         let milliseconds = Self.milliseconds(time)
-        write("record a visit") { database in
+        return write("record a visit", default: nil) { database -> Int64? in
             try database.run("""
                 INSERT INTO pages (url, match_key, title, visit_count, last_visit_time)
                 VALUES (?1, ?2, ?3, ?4, ?5)
@@ -229,15 +219,16 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
                     .int(transition.countsTowardVisitCount ? 1 : 0), .integer(milliseconds),
                 ])
             guard let pageID = try database.scalarInt64("SELECT id FROM pages WHERE match_key = ?1", [.text(matchKey)]) else {
-                return
+                return nil
             }
             try database.run("""
-                INSERT INTO visits (id, page_id, visit_time, transition, from_visit_id)
-                VALUES (?1, ?2, ?3, ?4, ?5)
+                INSERT INTO visits (page_id, visit_time, transition, from_visit_id)
+                VALUES (?1, ?2, ?3, ?4)
                 """, [
-                    .integer(id), .integer(pageID), .integer(milliseconds),
+                    .integer(pageID), .integer(milliseconds),
                     .int(transition.rawValue), .optionalInteger(fromVisitID),
                 ])
+            return database.lastInsertRowID
         }
     }
 

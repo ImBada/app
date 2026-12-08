@@ -4,19 +4,29 @@ import os
 
 /// Web Browser visit history, kept in `BrowserHistory.sqlite` in Application Support.
 ///
-/// Every database call runs in call order on a private serial queue. Recording calls return at
-/// once: the store hands out visit ids itself, continuing from the largest id in the file. The
-/// only wait on the calling thread is the first `recordVisit`, which waits for the file to open
-/// if it has not yet (opening starts when the store is created).
+/// Every database call runs in call order on a private serial queue, and nothing waits for it on
+/// the calling thread: the file may be slow to open (locked by another instance, WAL recovery),
+/// and a browser must not stall or drop visits for that. So `recordVisit` hands back a visit token
+/// at once, counted per app session, and SQLite picks the row's `visits.id` when the insert runs.
+/// Calls that name a visit translate its token on the queue.
 @MainActor
 final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording {
-    static let shared = WebBrowserHistoryStore(fileURL: defaultFileURL)
+    static let shared: WebBrowserHistoryStore = {
+        isSharedCreated = true
+        return WebBrowserHistoryStore(fileURL: defaultFileURL)
+    }()
+    /// Lets quitting skip the drain when the browser never touched history this session, rather
+    /// than open the file only to wait for nothing.
+    private static var isSharedCreated = false
 
     nonisolated static let fileName = "BrowserHistory.sqlite"
     private static let logger = Logger(subsystem: "VJDeck", category: "WebBrowserHistory")
     nonisolated static let defaultRetentionDays = 90
     /// Expired visits are pruned when the store opens and then at most this often.
     nonisolated static let pruneInterval: TimeInterval = 24 * 60 * 60
+    /// How long quitting waits for queued writes. A file stuck behind another process's lock
+    /// must not hang quit; what has not reached it by then is lost.
+    nonisolated static let terminationFlushTimeout: DispatchTimeInterval = .seconds(2)
 
     nonisolated static let defaultFileURL: URL? = {
         #if VJDECK_TESTING
@@ -43,27 +53,26 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
     var retentionDays: Int
 
     private let database: WebBrowserHistoryDatabase
-    private let queue = DispatchQueue(label: "com.bada.VJDeck.web-browser-history", qos: .utility)
-    /// Left once the file is open and the visit id seed is known.
-    private let openGroup = DispatchGroup()
-    private var nextVisitID: Int64?
+    private let queue: DispatchQueue
+    private let visitRows = VisitRows()
+    private var nextVisitToken: Int64 = 1
     private var lastPruneTime: Date
 
     /// Opens the history at `fileURL`, or keeps it in memory when `fileURL` is nil. Opening and
-    /// the first prune run on the store's queue.
-    init(fileURL: URL?, retentionDays: Int = WebBrowserHistoryStore.defaultRetentionDays, now: Date = Date()) {
+    /// the first prune run on `queue`, which must be serial; tests pass one they can hold up.
+    init(
+        fileURL: URL?,
+        retentionDays: Int = WebBrowserHistoryStore.defaultRetentionDays,
+        now: Date = Date(),
+        queue: DispatchQueue = DispatchQueue(label: "com.bada.VJDeck.web-browser-history", qos: .utility)
+    ) {
         database = WebBrowserHistoryDatabase(fileURL: fileURL)
+        self.queue = queue
         self.retentionDays = retentionDays
         lastPruneTime = now
         let cutoff = Self.cutoff(now: now, retentionDays: retentionDays)
-        openGroup.enter()
-        // The first `recordVisit` may wait for this on the main thread, so it runs at the main
-        // thread's priority. Pruning after it does not.
-        queue.async(qos: .userInteractive, flags: .enforceQoS) { [database, openGroup] in
-            database.open()
-            openGroup.leave()
-        }
         queue.async { [database, weak self] in
+            database.open()
             if database.pruneVisits(before: cutoff) > 0 {
                 Task { @MainActor in self?.noteChange() }
             }
@@ -72,51 +81,51 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
 
     // MARK: - Recording
 
+    /// Returns the visit's token for this session, not its row id; the row may not exist yet.
     @discardableResult
     func recordVisit(_ visit: WebBrowserHistoryVisit) -> Int64? {
-        guard isRecordingEnabled, WebBrowserHistory.isRecordable(visit.url),
-              let id = allocateVisitID() else { return nil }
+        guard isRecordingEnabled, WebBrowserHistory.isRecordable(visit.url) else { return nil }
+        let token = nextVisitToken
+        nextVisitToken += 1
         let url = WebBrowserHistory.urlWithoutFragment(visit.url)
-        queue.async { [database] in
-            database.recordVisit(
-                id: id, url: url, title: visit.title, time: visit.time,
-                transition: visit.transition, fromVisitID: visit.fromVisitID
-            )
+        queue.async { [database, visitRows] in
+            // A previous visit whose insert failed leaves the link empty rather than wrong.
+            let fromRowID = visit.fromVisitID.flatMap { visitRows.rowIDs[$0] }
+            if let rowID = database.recordVisit(
+                url: url, title: visit.title, time: visit.time,
+                transition: visit.transition, fromVisitID: fromRowID
+            ) {
+                visitRows.rowIDs[token] = rowID
+            }
         }
         noteChange()
         pruneIfDue()
-        return id
+        return token
     }
 
     func updateTitle(_ title: String, forVisit visitID: Int64) {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        queue.async { [database] in database.updateTitle(title, forVisit: visitID) }
+        queue.async { [database, visitRows] in
+            guard let rowID = visitRows.rowIDs[visitID] else { return }
+            database.updateTitle(title, forVisit: rowID)
+        }
         noteChange()
     }
 
     func updateTransition(_ transition: WebBrowserHistoryTransition, forVisit visitID: Int64) {
-        queue.async { [database] in database.updateTransition(transition, forVisit: visitID) }
+        queue.async { [database, visitRows] in
+            guard let rowID = visitRows.rowIDs[visitID] else { return }
+            database.updateTransition(transition, forVisit: rowID)
+        }
         noteChange()
     }
 
     func removeVisit(_ visitID: Int64) {
-        queue.async { [database] in database.removeVisit(visitID) }
-        noteChange()
-    }
-
-    /// Nil while the database is still opening after a short wait (a locked file or WAL recovery);
-    /// that visit is not recorded rather than holding the main thread for SQLite's busy timeout.
-    private func allocateVisitID() -> Int64? {
-        if nextVisitID == nil {
-            guard openGroup.wait(timeout: .now() + .milliseconds(300)) == .success else {
-                Self.logger.error("History database is still opening; a visit was not recorded")
-                return nil
-            }
-            nextVisitID = database.nextVisitID
+        queue.async { [database, visitRows] in
+            guard let rowID = visitRows.rowIDs.removeValue(forKey: visitID) else { return }
+            database.removeVisit(rowID)
         }
-        let id = nextVisitID ?? 1
-        nextVisitID = id + 1
-        return id
+        noteChange()
     }
 
     // MARK: - Reading
@@ -204,6 +213,27 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         await onQueue { _ in }
     }
 
+    /// Blocks until every call made before it has reached the database, or `timeout` passes.
+    /// Returns false on timeout. For quitting, when nothing async will run again.
+    @discardableResult
+    func flushPendingWrites(timeout: DispatchTimeInterval = WebBrowserHistoryStore.terminationFlushTimeout) -> Bool {
+        let drained = DispatchSemaphore(value: 0)
+        // A semaphore lends the waiting main thread's priority to nothing, so the marker block
+        // raises the queue's work ahead of it instead.
+        queue.async(qos: .userInitiated, flags: .enforceQoS) { drained.signal() }
+        guard drained.wait(timeout: .now() + timeout) == .success else {
+            Self.logger.error("History writes were still queued at quit; the latest may be lost")
+            return false
+        }
+        return true
+    }
+
+    /// Drains the shared store's queue at quit, if this session created it.
+    static func flushSharedPendingWrites() {
+        guard isSharedCreated else { return }
+        shared.flushPendingWrites()
+    }
+
     /// Whether history is kept in the file (false when it could not be opened and lives in
     /// memory), and where an unusable file was moved when the store opened.
     func storageStatus() async -> (isPersistent: Bool, unreadableBackupURL: URL?) {
@@ -228,4 +258,10 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
             }
         }
     }
+}
+
+/// Each session token's `visits.id`. Read and written only on the store's queue, so it is not
+/// locked. A token is missing until its insert has run, and for good when the insert failed.
+private final class VisitRows: @unchecked Sendable {
+    var rowIDs: [Int64: Int64] = [:]
 }
