@@ -30,7 +30,8 @@ struct WebBrowserHistoryVisit: Equatable, Sendable {
     var title: String?
     var time: Date
     var transition: WebBrowserHistoryTransition
-    /// The previous visit in the same tab, when there is one.
+    /// The previous visit in the same tab, when there is one: an id `recordVisit` returned
+    /// this session.
     var fromVisitID: Int64?
 
     init(url: URL, title: String? = nil, time: Date = Date(), transition: WebBrowserHistoryTransition, fromVisitID: Int64? = nil) {
@@ -61,12 +62,13 @@ enum WebBrowserHistory {
 
 /// Receives visits from the Web Browser. `WebBrowserHistoryStore` implements it; tests use a fake.
 ///
-/// Calls return at once: the store hands out visit ids itself and writes to its database in
-/// call order off the main thread, so a caller can use a returned id immediately.
+/// Calls return at once: the store hands out a visit id itself and writes to its database in
+/// call order off the main thread, so a caller can use a returned id immediately. The id is a
+/// token for this app session, not the visit's row in the database; it means nothing after quit.
 @MainActor
 protocol WebBrowserHistoryRecording: AnyObject {
-    /// Records a visit and returns its id, or nil when nothing was recorded (an unrecordable
-    /// URL, or recording is turned off).
+    /// Records a visit and returns its id for this session, or nil when nothing was recorded (an
+    /// unrecordable URL, or recording is turned off).
     func recordVisit(_ visit: WebBrowserHistoryVisit) -> Int64?
     /// Sets the title of the page that visit belongs to. An empty or whitespace title is ignored.
     func updateTitle(_ title: String, forVisit visitID: Int64)

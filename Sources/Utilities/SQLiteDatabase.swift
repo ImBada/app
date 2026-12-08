@@ -7,6 +7,8 @@ enum SQLiteError: LocalizedError, CustomStringConvertible {
     case sqlite(code: Int32, message: String)
     /// The file's `user_version` is newer than the migrations this build knows.
     case newerSchema(found: Int, supported: Int)
+    /// The file's `user_version` is negative, which no migration produces: it is not our file.
+    case invalidSchemaVersion(Int)
 
     var code: Int32? {
         if case .sqlite(let code, _) = self { return code }
@@ -22,6 +24,7 @@ enum SQLiteError: LocalizedError, CustomStringConvertible {
         switch self {
         case .sqlite(let code, let message): return "SQLite error \(code): \(message)"
         case .newerSchema(let found, let supported): return "Schema version \(found) is newer than \(supported)"
+        case .invalidSchemaVersion(let found): return "Schema version \(found) is not valid"
         }
     }
 
@@ -201,9 +204,12 @@ final class SQLiteDatabase {
 
     /// Brings the schema up to `migrations.count`: migration `n` (0-based) moves `user_version`
     /// from `n` to `n + 1` in its own transaction. Throws `newerSchema` for a file written by a
-    /// newer build, without changing it.
+    /// newer build, and `invalidSchemaVersion` for a negative version, without changing either.
     func migrate(_ migrations: [(SQLiteDatabase) throws -> Void]) throws {
         let current = try userVersion()
+        guard current >= 0 else {
+            throw SQLiteError.invalidSchemaVersion(current)
+        }
         guard current <= migrations.count else {
             throw SQLiteError.newerSchema(found: current, supported: migrations.count)
         }
