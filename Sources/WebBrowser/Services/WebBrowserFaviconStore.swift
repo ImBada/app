@@ -29,8 +29,8 @@ final class WebBrowserFaviconStore {
     /// do not read the disk for them again.
     private var uncached: Set<String> = []
     /// Hosts whose disk read was started by a request that may not download, and later asked
-    /// for by one that may: a miss then downloads.
-    private var downloadsAfterDiskRead: Set<String> = []
+    /// for by one that may, with that request's page: a miss then downloads for that page.
+    private var downloadsAfterDiskRead: [String: URL] = [:]
     /// Hosts whose cached file was read this session.
     private var diskChecked: Set<String> = []
     private let directory: URL?
@@ -70,7 +70,7 @@ final class WebBrowserFaviconStore {
         guard let pageURL, let key = Self.key(for: pageURL), icons[key] == nil,
               !unavailable.contains(key) else { return }
         if inFlight.contains(key) {
-            if allowsDownload { downloadsAfterDiskRead.insert(key) }
+            if allowsDownload { downloadsAfterDiskRead[key] = pageURL }
             return
         }
         if uncached.contains(key) {
@@ -105,7 +105,9 @@ final class WebBrowserFaviconStore {
     private func finishDiskLoad(key: String, pageURL: URL, image: NSImage?, reportedBefore: URL?, allowsDownload: Bool) {
         inFlight.remove(key)
         diskChecked.insert(key)
-        let allowsDownload = downloadsAfterDiskRead.remove(key) != nil || allowsDownload
+        // The page of a request that may download: a history row's own address is not asked.
+        let downloadPage = allowsDownload ? pageURL : downloadsAfterDiskRead[key]
+        downloadsAfterDiskRead.removeValue(forKey: key)
         if let image, icons[key] == nil { setIcon(image, for: key) }
         let reported = knownIconURLs[key]
         // A page reported its icon while the file was read; it replaces the cached one, as it
@@ -119,11 +121,11 @@ final class WebBrowserFaviconStore {
             startFetch(reported, key: key)
             return
         }
-        guard let fallback = Self.fallbackIconURL(for: pageURL) else {
+        guard Self.fallbackIconURL(for: pageURL) != nil else {
             unavailable.insert(key)
             return
         }
-        guard allowsDownload else {
+        guard let downloadPage, let fallback = Self.fallbackIconURL(for: downloadPage) else {
             uncached.insert(key)
             return
         }
@@ -177,7 +179,7 @@ final class WebBrowserFaviconStore {
     private func finishFetch(_ iconURL: URL, key: String, png: Data?) {
         inFlight.remove(key)
         // Asked for while this download ran, which covered it.
-        downloadsAfterDiskRead.remove(key)
+        downloadsAfterDiskRead.removeValue(forKey: key)
         let isPageReported = knownIconURLs[key] == iconURL
         if let png, let image = NSImage(data: png) {
             setIcon(image, for: key)
@@ -205,7 +207,7 @@ final class WebBrowserFaviconStore {
 
     private func finishCachedReadAfterFailedFetch(_ failedURL: URL, key: String, image: NSImage?) {
         inFlight.remove(key)
-        downloadsAfterDiskRead.remove(key)
+        downloadsAfterDiskRead.removeValue(forKey: key)
         if let image, icons[key] == nil { setIcon(image, for: key) }
         // A page reported another address while the file was read.
         if let reported = knownIconURLs[key], reported != failedURL, !pageReportedHosts.contains(key) {

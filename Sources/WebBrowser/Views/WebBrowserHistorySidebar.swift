@@ -18,7 +18,7 @@ struct WebBrowserHistorySidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            WebBrowserSidebarSearchField(placeholder: "Search history", text: $model.query)
+            HistorySearchField(model: model)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
             Divider().overlay(Color.white.opacity(0.06))
@@ -191,6 +191,17 @@ struct WebBrowserHistorySidebar: View {
             .foregroundColor(.white.opacity(0.3))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
+    }
+}
+
+/// Owns the typed text, so a keystroke redraws only the field; the model is told, not observed.
+private struct HistorySearchField: View {
+    let model: WebBrowserHistoryListModel
+    @State private var text = ""
+
+    var body: some View {
+        WebBrowserSidebarSearchField(placeholder: "Search history", text: $text)
+            .onChange(of: text) { _, text in model.query = text }
     }
 }
 

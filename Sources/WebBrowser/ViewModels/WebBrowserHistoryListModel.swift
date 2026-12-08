@@ -30,7 +30,13 @@ final class WebBrowserHistoryListModel: ObservableObject {
     private(set) var isLoading = false
     /// Days read without a search, counting back from today.
     private(set) var dayCount = WebBrowserHistoryListModel.initialDayCount
-    @Published var query = ""
+    /// The search field's text. Not published: the search field shows it, and the list redraws
+    /// for what a search does (waiting, results), not for each keystroke.
+    var query: String {
+        get { querySubject.value }
+        set { querySubject.send(newValue) }
+    }
+    private let querySubject = CurrentValueSubject<String, Never>("")
     /// Set by the list while its end is in view: each read that ends then reads further back,
     /// until the kept history has been read.
     var isEndVisible = false {
@@ -109,7 +115,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
             }
             .store(in: &subscriptions)
         // Trimmed first: a space typed before the next word reads nothing.
-        $query.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.removeDuplicates().dropFirst()
+        querySubject.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.removeDuplicates().dropFirst()
             .handleEvents(receiveOutput: { [weak self] _ in
                 // Results for the previous text no longer count, and the list waits for the
                 // new ones before reading further back.
