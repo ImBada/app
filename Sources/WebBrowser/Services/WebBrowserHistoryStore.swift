@@ -103,22 +103,25 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         return token
     }
 
+    /// Notes a change only when the title changed: a page whose title keeps changing after its
+    /// visit was deleted, or repeats the same title, does not make an open list read again.
     func updateTitle(_ title: String, forVisit visitID: Int64) {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        queue.async { [database, visitRows] in
-            guard let rowID = visitRows.rowIDs[visitID] else { return }
-            database.updateTitle(title, forVisit: rowID)
+        queue.async { [database, visitRows, weak self] in
+            guard let rowID = visitRows.rowIDs[visitID],
+                  database.updateTitle(title, forVisit: rowID) else { return }
+            Task { @MainActor in self?.noteChange() }
         }
-        noteChange()
     }
 
     func removeVisit(_ visitID: Int64) {
-        queue.async { [database, visitRows] in
-            guard let rowID = visitRows.rowIDs.removeValue(forKey: visitID) else { return }
-            database.removeVisit(rowID)
+        queue.async { [database, visitRows, weak self] in
+            guard let rowID = visitRows.rowIDs.removeValue(forKey: visitID),
+                  database.removeVisit(rowID) else { return }
+            Task { @MainActor in self?.noteChange() }
         }
-        noteChange()
     }
+
 
     // MARK: - Reading
 

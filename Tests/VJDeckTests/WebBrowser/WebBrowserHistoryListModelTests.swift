@@ -374,6 +374,26 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         await waitForTitles(model, ["Two", "One"])
     }
 
+    func testPagingAfterManyDaysOpenReadsEverythingAgain() async {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Today")
+        record(store, "https://vimeo.com/2", daysAgo: 40, title: "Old")
+        var clock = now.addingTimeInterval(-35 * day)
+        let model = WebBrowserHistoryListModel(store: store, calendar: utc, now: { clock }, reloadDelay: .seconds(60))
+        // Opened 35 days ago (its window then began 41 days back), and left open.
+        await load(model)
+        XCTAssertEqual(titles(model), ["Today", "Old"])
+        // The added days now end later than the shown ones began: all 37 are read again.
+        clock = now
+        model.loadOlder()
+        await model.waitForLoad()
+        XCTAssertEqual(titles(model), ["Today"])
+        model.loadOlder()
+        await model.waitForLoad()
+        XCTAssertEqual(titles(model), ["Today", "Old"])
+        XCTAssertEqual(Set(model.days.map(\.day)).count, model.days.count)
+    }
+
     func testASupersededReadSkipsItsScan() async throws {
         let queue = DispatchQueue(label: "history-list-test")
         let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)

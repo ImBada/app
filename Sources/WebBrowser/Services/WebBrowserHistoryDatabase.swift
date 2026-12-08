@@ -309,24 +309,33 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
     }
 
-    func updateTitle(_ title: String, forVisit visitID: Int64) {
-        guard !Self.isBlank(title) else { return }
-        write("update a title") { database in
+    /// Returns whether the title changed: false for a visit deleted since, or the same title.
+    @discardableResult
+    func updateTitle(_ title: String, forVisit visitID: Int64) -> Bool {
+        guard !Self.isBlank(title) else { return false }
+        return write("update a title", default: false) { database in
             guard let pageID = try database.scalarInt64("SELECT page_id FROM visits WHERE id = ?1", [.integer(visitID)]) else {
-                return
+                return false
             }
-            try database.run("UPDATE visits SET title = ?1 WHERE id = ?2", [.text(title), .integer(visitID)])
+            try database.run(
+                "UPDATE visits SET title = ?1 WHERE id = ?2 AND title IS NOT ?1", [.text(title), .integer(visitID)]
+            )
+            guard database.changes > 0 else { return false }
             try Self.refreshPageDetails(pageID, in: database)
+            return true
         }
     }
 
-    func removeVisit(_ visitID: Int64) {
-        write("remove a visit") { database in
+    /// Returns whether the visit was there to remove.
+    @discardableResult
+    func removeVisit(_ visitID: Int64) -> Bool {
+        write("remove a visit", default: false) { database in
             guard let pageID = try database.scalarInt64("SELECT page_id FROM visits WHERE id = ?1", [.integer(visitID)]) else {
-                return
+                return false
             }
             try database.run("DELETE FROM visits WHERE id = ?1", [.integer(visitID)])
             try Self.refreshPages([pageID], in: database)
+            return true
         }
     }
 

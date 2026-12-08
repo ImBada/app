@@ -156,13 +156,15 @@ final class WebBrowserHistoryListModel: ObservableObject {
         guard !isClosed, canLoadOlder, !isLoading else { return }
         let shownStart = shownStart
         dayCount += Self.olderDayCount
-        guard let shownStart, store.changeCount == readChangeCount, !isQueryReloadPending else {
+        let start = windowStart(now: now())
+        // Days have passed since the shown ones were read, more than are added: read them all.
+        guard let shownStart, start < shownStart,
+              store.changeCount == readChangeCount, !isQueryReloadPending else {
             reload()
             return
         }
         loadGeneration &+= 1
         let generation = loadGeneration
-        let start = windowStart(now: now())
         isLoading = true
         isRereadPending = false
         loadTask?.cancel()
@@ -189,6 +191,9 @@ final class WebBrowserHistoryListModel: ObservableObject {
         }
         isLoading = false
         if isRereadPending, store.changeCount != readChangeCount {
+            // The reread also reaches further back when the end is in view, so steady changes
+            // cannot hold the list at its first days.
+            if isEndVisible, canLoadOlder { dayCount += Self.olderDayCount }
             reload()
             return
         }
