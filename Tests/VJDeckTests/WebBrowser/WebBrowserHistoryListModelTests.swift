@@ -428,6 +428,14 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertTrue(matching)
         XCTAssertEqual(titles(model), ["Live in 0:08", "Live Set"])
 
+        // Cleared, then typed again before the cleared list was read: no loader for older days
+        // meanwhile, as the list may not redraw before the new results.
+        model.query = ""
+        XCTAssertFalse(model.showsOlderDaysLoader)
+        model.query = "live"
+        XCTAssertFalse(model.showsOlderDaysLoader)
+        await load(model)
+
         // A trailing space reads nothing either.
         model.query = "live "
         XCTAssertFalse(model.isAwaitingResults)

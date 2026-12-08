@@ -152,8 +152,10 @@ final class WebBrowserHistoryListModel: ObservableObject {
         !isSearching && windowStart(now: now()) > retentionCutoff(now: now())
     }
 
-    /// Whether the list ends with the loader that reads further back.
-    var showsOlderDaysLoader: Bool { !isSearching && hasOlderDays }
+    /// Whether the list ends with the loader that reads further back. Not while typed text is
+    /// awaited: the list does not redraw for each keystroke, so the text it would show for may
+    /// already be another search.
+    var showsOlderDaysLoader: Bool { !isSearching && hasOlderDays && !isAwaitingResults }
 
     /// Reads the list again. An earlier read still running is discarded when it returns.
     func reload() {
