@@ -271,9 +271,9 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         let milliseconds = Self.milliseconds(time)
         return write("record a visit", default: nil) { database -> Int64? in
             // The page takes the visit's address and title only when the visit is its newest, so a
-            // visit recorded with an earlier time (the clock set back) never renames it. This keeps
-            // the page as `pageRefreshSQL` would rebuild it, without another statement per visit.
-            try database.run("""
+            // visit recorded with an earlier time (the clock set back) never renames it. RETURNING
+            // gives the page's id and newest time without another lookup.
+            let page = try database.query("""
                 INSERT INTO pages (url, match_key, title, visit_count, last_visit_time)
                 VALUES (?1, ?2, ?3, ?4, ?5)
                 ON CONFLICT (match_key) DO UPDATE SET
@@ -284,13 +284,12 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
                         THEN excluded.title ELSE pages.title END,
                     visit_count = pages.visit_count + excluded.visit_count,
                     last_visit_time = MAX(pages.last_visit_time, excluded.last_visit_time)
+                RETURNING id, last_visit_time
                 """, [
                     .text(url.absoluteString), .text(matchKey), .text(usableTitle),
                     .int(transition.countsTowardVisitCount ? 1 : 0), .integer(milliseconds),
-                ])
-            guard let pageID = try database.scalarInt64("SELECT id FROM pages WHERE match_key = ?1", [.text(matchKey)]) else {
-                return nil
-            }
+                ]) { (id: $0.int64(0), lastVisitTime: $0.int64(1)) }.first
+            guard let pageID = page?.id else { return nil }
             // A previous visit deleted since (history cleared, pruned) leaves the link empty.
             try database.run("""
                 INSERT INTO visits (page_id, visit_time, transition, from_visit_id, url, title)
@@ -300,7 +299,13 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
                     .int(transition.rawValue), .optionalInteger(fromVisitID),
                     .text(url.absoluteString), .text(usableTitle),
                 ])
-            return database.lastInsertRowID
+            let visitID = database.lastInsertRowID
+            // Only with the clock set back: a titled visit older than the page's newest may still
+            // be the newest one with a title.
+            if let page, page.lastVisitTime > milliseconds, !usableTitle.isEmpty {
+                try Self.refreshPageDetails(pageID, in: database)
+            }
+            return visitID
         }
     }
 

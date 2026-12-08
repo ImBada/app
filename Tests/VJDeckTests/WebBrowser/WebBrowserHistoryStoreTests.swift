@@ -524,6 +524,17 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOlderTitledVisitRecordedLaterNamesThePageWhenItIsTheNewestTitle() async throws {
+        let fileURL = try makeFileURL()
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        store.recordVisit(visit("https://example.com/a", at: now.addingTimeInterval(-2 * day), title: "Old"))
+        store.recordVisit(visit("https://example.com/a", at: now))
+        store.recordVisit(visit("https://example.com/a", at: now.addingTimeInterval(-day), title: "Middle"))
+        await store.flush()
+        XCTAssertEqual(try pages(fileURL).map(\.title), ["Middle"])
+    }
+
+    @MainActor
     func testDeletingAnEntryOnADayThatStartsLateKeepsTheNextDay() async throws {
         // Havana moved its clocks from 00:00 to 01:00 on 2026-03-08, so that day began at 01:00.
         var havana = Calendar(identifier: .gregorian)
