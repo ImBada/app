@@ -136,13 +136,24 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
 
     /// `historyDays`, or nil when it equals `shown`. The comparison runs on the queue too, so an
     /// open list whose rows did not change does no work on the main thread.
+    ///
+    /// Also nil when the calling task is cancelled before the queue reaches the read: a list that
+    /// has moved on (another keystroke) skips the scan instead of waiting behind it.
     func historyDays(
         from start: Date = .distantPast,
         matching query: String = "",
         calendar: Calendar = .current,
         unlessEqualTo shown: [WebBrowserHistoryDay]
     ) async -> [WebBrowserHistoryDay]? {
-        await readDays(from: start, to: .distantFuture, matching: query, calendar: calendar, unlessEqualTo: shown)
+        let isCancelled = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await readDays(
+                from: start, to: .distantFuture, matching: query, calendar: calendar,
+                unlessEqualTo: shown, skipIf: { isCancelled.withLock { $0 } }
+            )
+        } onCancel: {
+            isCancelled.withLock { $0 = true }
+        }
     }
 
     private func readDays(
@@ -150,7 +161,8 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         to end: Date,
         matching query: String,
         calendar: Calendar,
-        unlessEqualTo shown: [WebBrowserHistoryDay]?
+        unlessEqualTo shown: [WebBrowserHistoryDay]?,
+        skipIf isSkipped: @escaping @Sendable () -> Bool = { false }
     ) async -> [WebBrowserHistoryDay]? {
         pruneIfDue()
         // Expired visits are left out even before the prune that removes them has run, and so
@@ -158,6 +170,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         let cutoff = Self.cutoff(now: Date(), retentionDays: retentionDays)
         let from = max(start, cutoff)
         return await onQueue {
+            if isSkipped() { return nil }
             let days = $0.historyDays(from: from, to: end, matching: query, retainedSince: cutoff, calendar: calendar)
             return days == shown ? nil : days
         }

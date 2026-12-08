@@ -18,14 +18,18 @@ final class WebBrowserHistoryListModel: ObservableObject {
     @Published private(set) var days: [WebBrowserHistoryDay] = []
     /// False until the first read returns, so the list does not flash "No History" as it opens.
     @Published private(set) var hasLoaded = false
-    /// True from a keystroke, or from reading further back, until that read returns, so an empty
-    /// list does not claim "no matches" or "no history" before it knows.
+    /// True from a keystroke until a read of the typed text returns, so an empty list does not
+    /// claim "no matches" for text not read yet.
     @Published private(set) var isAwaitingResults = false
-    /// Not published: the list redraws for what a read returns, not for each read. A visit
-    /// recorded while the list is open is read again, and usually changes nothing shown.
+    /// Whether history older than the last read without a search is kept. Set when such a read
+    /// returns, so the loader at the end stays until the last step back has returned.
+    @Published private(set) var hasOlderDays = true
+    /// Not published, like `dayCount`: the list redraws for what a read returns, not for each
+    /// read. A visit recorded while the list is open, or a step back to days without visits, is
+    /// read and usually changes nothing shown.
     private(set) var isLoading = false
     /// Days read without a search, counting back from today.
-    @Published private(set) var dayCount = WebBrowserHistoryListModel.initialDayCount
+    private(set) var dayCount = WebBrowserHistoryListModel.initialDayCount
     @Published var query = ""
     /// Set by the list while its end is in view: each read that ends then reads further back,
     /// until the kept history has been read.
@@ -99,6 +103,9 @@ final class WebBrowserHistoryListModel: ObservableObject {
         !isSearching && windowStart(now: now()) > retentionCutoff(now: now())
     }
 
+    /// Whether the list ends with the loader that reads further back.
+    var showsOlderDaysLoader: Bool { !isSearching && hasOlderDays }
+
     /// Reads the list again. An earlier read still running is discarded when it returns.
     func reload() {
         loadGeneration &+= 1
@@ -120,9 +127,12 @@ final class WebBrowserHistoryListModel: ObservableObject {
             guard let self, generation == self.loadGeneration else { return }
             if let changed { self.days = changed }
             if !self.hasLoaded { self.hasLoaded = true }
-            // A keystroke or a step back discards reads started before it, so this read is the
-            // one awaited.
+            // A keystroke discards reads started before it, so this read is the one awaited.
             if self.isAwaitingResults { self.isAwaitingResults = false }
+            if searchText.isEmpty {
+                let hasOlderDays = start > self.retentionCutoff(now: self.now())
+                if hasOlderDays != self.hasOlderDays { self.hasOlderDays = hasOlderDays }
+            }
             self.isLoading = false
             // After SwiftUI has laid out the new rows, which may have pushed the end out of view.
             DispatchQueue.main.async { [weak self] in
@@ -137,7 +147,6 @@ final class WebBrowserHistoryListModel: ObservableObject {
     func loadOlder() {
         guard canLoadOlder, !isLoading else { return }
         dayCount += Self.olderDayCount
-        isAwaitingResults = true
         reload()
     }
 
@@ -146,22 +155,31 @@ final class WebBrowserHistoryListModel: ObservableObject {
         await loadTask?.value
     }
 
-    /// A read still running returns what was there before; it is not shown. The next read clears
-    /// `isLoading`.
+    /// A read still running returns what was there before; it is not shown, and if the store has
+    /// not started it yet, it is skipped. The next read clears `isLoading`.
     private func discardRunningLoad() {
         loadGeneration &+= 1
+        loadTask?.cancel()
     }
 
     // MARK: - Deleting
 
+    /// The row leaves at once; only its own day is rebuilt.
     func delete(_ entry: WebBrowserHistoryEntry) {
-        removeLocally { $0.id == entry.id }
+        if let index = days.firstIndex(where: { $0.day == entry.day }) {
+            let entries = days[index].entries.filter { $0.id != entry.id }
+            if entries.isEmpty {
+                days.remove(at: index)
+            } else {
+                days[index] = WebBrowserHistoryDay(day: entry.day, entries: entries)
+            }
+        }
         delete { [calendar] in await $0.deleteEntry(entry, calendar: calendar) }
     }
 
+    /// The site's rows can be on any day; finding them all would scan the whole list on the main
+    /// thread, so they leave with the reread that follows the deletion.
     func deleteSite(of entry: WebBrowserHistoryEntry) {
-        let host = entry.displayHost
-        removeLocally { $0.displayHost == host }
         delete { await $0.deleteSite(of: entry.url) }
     }
 
@@ -170,7 +188,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
         case .all: days = []
         case .today:
             let today = calendar.startOfDay(for: now())
-            removeLocally { $0.day >= today }
+            days.removeAll { $0.day >= today }
         case .lastHour:
             // A row may keep visits from earlier that day; the reread list shows what is left.
             break
@@ -186,14 +204,6 @@ final class WebBrowserHistoryListModel: ObservableObject {
         Task { [weak self, store] in
             _ = await work(store)
             self?.reload()
-        }
-    }
-
-    /// Drops rows at once, before the store's change brings the reread list.
-    private func removeLocally(where shouldRemove: (WebBrowserHistoryEntry) -> Bool) {
-        days = days.compactMap { day in
-            let entries = day.entries.filter { !shouldRemove($0) }
-            return entries.isEmpty ? nil : WebBrowserHistoryDay(day: day.day, entries: entries)
         }
     }
 

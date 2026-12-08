@@ -39,6 +39,15 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         model.days.flatMap(\.entries).map(\.title)
     }
 
+    /// Waits for reads the model starts by itself, such as the one after a deletion.
+    private func waitForTitles(_ model: WebBrowserHistoryListModel, _ expected: [String]) async {
+        for _ in 0..<200 where titles(model) != expected || model.isLoading {
+            await model.waitForLoad()
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(titles(model), expected)
+    }
+
     func testReadsRecentDaysFirstAndOlderDaysOnRequest() async {
         let store = WebBrowserHistoryStore(fileURL: nil)
         record(store, "https://vimeo.com/1", daysAgo: 0, title: "Today")
@@ -90,14 +99,25 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         let model = makeModel(store)
         await load(model)
         XCTAssertTrue(model.days.isEmpty)
+        XCTAssertTrue(model.showsOlderDaysLoader)
+
+        // A step back to days without visits does not redraw the list.
+        var changes = 0
+        let subscription = model.objectWillChange.sink { changes += 1 }
+        model.loadOlder()
+        await model.waitForLoad()
+        XCTAssertTrue(model.days.isEmpty)
+        XCTAssertEqual(changes, 0)
+        subscription.cancel()
 
         while model.canLoadOlder {
             model.loadOlder()
-            // Each step is awaited, also the last one, after which no older days remain.
-            XCTAssertTrue(model.isAwaitingResults)
+            // The loader stays until the last step back has returned, so the list does not say
+            // "No History" before then.
+            XCTAssertTrue(model.showsOlderDaysLoader)
             await model.waitForLoad()
         }
-        XCTAssertFalse(model.isAwaitingResults)
+        XCTAssertFalse(model.showsOlderDaysLoader)
         XCTAssertEqual(titles(model), ["Old"])
     }
 
@@ -189,9 +209,9 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         await load(model)
         XCTAssertEqual(titles(model), ["Tube A", "Band", "Tube B", "Cloud"])
 
-        // `www.` does not make another site.
+        // `www.` does not make another site. Its rows leave with the reread after the deletion.
         model.deleteSite(of: model.days[0].entries[0])
-        XCTAssertEqual(titles(model), ["Band", "Cloud"])
+        await waitForTitles(model, ["Band", "Cloud"])
         await store.flush()
         await load(model)
         XCTAssertEqual(titles(model), ["Band", "Cloud"])
@@ -264,6 +284,24 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertEqual(titles(model), ["Concert"])
         XCTAssertFalse(model.isLoading)
         XCTAssertFalse(model.isAwaitingResults)
+    }
+
+    func testASupersededReadSkipsItsScan() async throws {
+        let queue = DispatchQueue(label: "history-list-test")
+        let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set")
+        await store.flush()
+
+        queue.suspend()
+        let read = Task { [utc] in await store.historyDays(calendar: utc, unlessEqualTo: []) }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        read.cancel()
+        queue.resume()
+        // Read, it would differ from the empty list given.
+        let skipped = await read.value
+        XCTAssertNil(skipped)
+        let read2 = await store.historyDays(calendar: utc, unlessEqualTo: [])
+        XCTAssertEqual(read2?.flatMap(\.entries).map(\.title), ["Live Set"])
     }
 
     func testNamesDaysRelativeToToday() throws {

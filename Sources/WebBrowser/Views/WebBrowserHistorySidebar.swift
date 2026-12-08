@@ -97,9 +97,9 @@ struct WebBrowserHistorySidebar: View {
     private var content: some View {
         if !model.hasLoaded {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if model.days.isEmpty && !model.canLoadOlder {
+        } else if model.days.isEmpty && !model.showsOlderDaysLoader {
             if model.isAwaitingResults {
-                // Typed text or older days not read yet: what they hold is unknown.
+                // Typed text not read yet: its matches are unknown.
                 ProgressView()
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -129,7 +129,7 @@ struct WebBrowserHistorySidebar: View {
                             dayHeader(day)
                         }
                     }
-                    if model.canLoadOlder {
+                    if model.showsOlderDaysLoader {
                         olderDaysLoader
                     }
                 }
