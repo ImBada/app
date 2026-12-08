@@ -106,7 +106,7 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testVisitCountFollowsTransitionsUpdatesAndRemovals() async throws {
+    func testVisitCountFollowsTransitionsAndRemovals() async throws {
         let fileURL = try makeFileURL()
         let store = WebBrowserHistoryStore(fileURL: fileURL)
         let time = now
@@ -123,14 +123,6 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         ) { (id: $0.int64(0), from: $0.optionalInt64(1)) }
         XCTAssertEqual(chain.map(\.from), [nil] + chain.dropLast().map(\.id))
 
-        store.updateTransition(.spa, forVisit: reload)
-        await store.flush()
-        XCTAssertEqual(try pages(fileURL).map(\.visitCount), [3])
-
-        store.updateTransition(.redirect, forVisit: link)
-        await store.flush()
-        XCTAssertEqual(try pages(fileURL).map(\.visitCount), [2])
-
         // Removing the latest visit moves the page's last visit time back.
         store.removeVisit(typed)
         await store.flush()
@@ -142,7 +134,7 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         store.removeVisit(link)
         await store.flush()
         row = try XCTUnwrap(try pages(fileURL).first)
-        XCTAssertEqual(row.visitCount, 1)
+        XCTAssertEqual(row.visitCount, 0, "a reload is not counted")
         XCTAssertEqual(row.lastVisitTime, milliseconds(time.addingTimeInterval(1)))
 
         store.removeVisit(reload)
@@ -188,7 +180,6 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         let second = try XCTUnwrap(store.recordVisit(visit("https://example.com/b", at: time.addingTimeInterval(1), from: first)))
         let removed = try XCTUnwrap(store.recordVisit(visit("https://example.com/c", at: time.addingTimeInterval(2), from: second)))
         store.updateTitle("A", forVisit: first)
-        store.updateTransition(.redirect, forVisit: second)
         store.removeVisit(removed)
         XCTAssertEqual(Set([first, second, removed]).count, 3)
         // Still held up, so nothing above has reached the database.
@@ -199,7 +190,7 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         let rows = try pages(fileURL)
         XCTAssertEqual(rows.map(\.url), ["https://example.com/a", "https://example.com/b"])
         XCTAssertEqual(rows.map(\.title), ["A", ""])
-        XCTAssertEqual(rows.map(\.visitCount), [1, 0])
+        XCTAssertEqual(rows.map(\.visitCount), [1, 1])
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 2)
         XCTAssertEqual(
             try scalar(fileURL, "SELECT COUNT(*) FROM visits b JOIN visits a ON b.from_visit_id = a.id"), 1
@@ -250,7 +241,6 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         let after = try XCTUnwrap(store.recordVisit(visit("https://example.com/after", at: time.addingTimeInterval(2), from: refused)))
         store.updateTitle("After", forVisit: after)
         store.updateTitle("Wrong", forVisit: refused)
-        store.updateTransition(.reload, forVisit: refused)
         store.removeVisit(refused)
         await store.flush()
 

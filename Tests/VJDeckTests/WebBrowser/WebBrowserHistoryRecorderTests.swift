@@ -14,7 +14,6 @@ private final class FakeHistoryRecording: WebBrowserHistoryRecording {
     private(set) var visits: [Recorded] = []
     private(set) var titles: [(visitID: Int64, title: String)] = []
     private(set) var removed: [Int64] = []
-    private(set) var transitionUpdates: [(visitID: Int64, transition: WebBrowserHistoryTransition)] = []
     private var nextID: Int64 = 1
 
     var urls: [String] { visits.map(\.url) }
@@ -36,10 +35,6 @@ private final class FakeHistoryRecording: WebBrowserHistoryRecording {
 
     func updateTitle(_ title: String, forVisit visitID: Int64) {
         titles.append((visitID, title))
-    }
-
-    func updateTransition(_ transition: WebBrowserHistoryTransition, forVisit visitID: Int64) {
-        transitionUpdates.append((visitID, transition))
     }
 
     func removeVisit(_ visitID: Int64) {
@@ -119,7 +114,6 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         load(recorder, "https://example.com/b", .link)
         XCTAssertEqual(store.urls, ["https://example.com/a", "https://example.com/b"])
         XCTAssertEqual(store.transitions, [.typed, .link])
-        XCTAssertTrue(store.transitionUpdates.isEmpty)
     }
 
     func testPushStateIsSPAVisit() {
@@ -171,6 +165,17 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         recorder.addressChanged(to: url("https://www.nicovideo.jp/watch/sm47119286?rf=nvpc"), documentLoad: nil)
         recorder.addressChanged(to: url("https://www.nicovideo.jp/watch/sm47119286"), documentLoad: nil, historyMove: true)
         XCTAssertEqual(store.transitions, [.typed, .spa, .backForward])
+    }
+
+    func testSPABackDoesNotGiveTheDestinationTheTitleOfThePageLeft() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://www.youtube.com/watch?v=AAA", .typed)
+        recorder.titleChanged("Video A")
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=BBB"), documentLoad: nil)
+        recorder.titleChanged("Video B")
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=AAA"), documentLoad: nil, historyMove: true)
+        XCTAssertEqual(store.transitions, [.typed, .spa, .backForward])
+        XCTAssertEqual(store.visits.last?.title, nil, "the tab still shows Video B")
     }
 
     func testRedirectToTheSamePageAddsNoVisitAndKeepsTheEarlierOne() {

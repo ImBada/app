@@ -312,16 +312,6 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
     }
 
-    func updateTransition(_ transition: WebBrowserHistoryTransition, forVisit visitID: Int64) {
-        write("update a transition") { database in
-            guard let pageID = try database.scalarInt64("SELECT page_id FROM visits WHERE id = ?1", [.integer(visitID)]) else {
-                return
-            }
-            try database.run("UPDATE visits SET transition = ?1 WHERE id = ?2", [.int(transition.rawValue), .integer(visitID)])
-            try Self.refreshPages([pageID], in: database)
-        }
-    }
-
     func removeVisit(_ visitID: Int64) {
         write("remove a visit") { database in
             guard let pageID = try database.scalarInt64("SELECT page_id FROM visits WHERE id = ?1", [.integer(visitID)]) else {
@@ -381,15 +371,20 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             return []
         }
 
-        // Rows come newest first, so an entry's first row gives its address and last visit time.
+        // Rows come newest first, so an entry's first row gives its address and last visit time,
+        // and one day's rows come together: its interval is looked up once, not per row.
         var groups: [(day: Date, entries: [Entry])] = []
         var positions: [Int64: Int] = [:]
+        var currentDay: DateInterval?
         for row in rows {
-            let day = calendar.startOfDay(for: row.time)
-            if groups.last?.day != day {
-                groups.append((day, []))
+            if currentDay.map({ row.time >= $0.start && row.time < $0.end }) != true {
+                let start = calendar.startOfDay(for: row.time)
+                currentDay = calendar.dateInterval(of: .day, for: row.time)
+                    ?? DateInterval(start: start, duration: 24 * 60 * 60)
+                groups.append((start, []))
                 positions = [:]
             }
+            let day = groups[groups.count - 1].day
             let dayIndex = groups.count - 1
             if let position = positions[row.pageID] {
                 groups[dayIndex].entries[position].visitCount += 1
@@ -501,16 +496,11 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
     }
 
-    /// Deletes visits older than `cutoff` and every page left without visits.
+    /// Deletes visits older than `cutoff` and the pages left without visits. With nothing expired
+    /// it is one index probe and no write.
     @discardableResult
     func pruneVisits(before cutoff: Date) -> Int {
-        let removed = deleteVisits(
-            where: "visit_time < ?1", [.integer(Self.milliseconds(cutoff))], action: "prune expired visits"
-        )
-        write("remove orphan pages") { database in
-            try database.run("DELETE FROM pages WHERE NOT EXISTS (SELECT 1 FROM visits WHERE visits.page_id = pages.id)")
-        }
-        return removed
+        deleteVisits(where: "visit_time < ?1", [.integer(Self.milliseconds(cutoff))], action: "prune expired visits")
     }
 
     private func deleteVisits(where condition: String, _ values: [SQLiteValue], action: String) -> Int {
@@ -525,40 +515,46 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
 
     // MARK: - Helpers
 
-    /// Recounts each page's visit count and last visit time from its visits, and deletes pages
-    /// left with none.
+    /// Deletes each page left without visits, and rebuilds the others from their visits. One
+    /// prepared statement of each kind serves every page.
     private static func refreshPages(_ pageIDs: [Int64], in database: SQLiteDatabase) throws {
-        let update = try database.prepare("""
-            UPDATE pages SET
-                visit_count = (SELECT COUNT(*) FROM visits WHERE page_id = ?1 AND transition IN (\(countedTransitions))),
-                last_visit_time = COALESCE((SELECT MAX(visit_time) FROM visits WHERE page_id = ?1), last_visit_time)
-            WHERE id = ?1
-            """)
         let deleteOrphan = try database.prepare(
             "DELETE FROM pages WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM visits WHERE page_id = ?1)"
         )
+        let update = try database.prepare(pageRefreshSQL)
         for pageID in pageIDs {
-            try update.bind([.integer(pageID)])
-            while try update.step() {}
             try deleteOrphan.bind([.integer(pageID)])
             while try deleteOrphan.step() {}
-            try refreshPageDetails(pageID, in: database)
+            if database.changes > 0 { continue }
+            try update.bind([.integer(pageID)])
+            while try update.step() {}
         }
     }
 
-    /// Sets the page's address to its latest visit's, and its title to the latest title one of its
-    /// visits saw, so deleting visits takes their address and title away too.
+    /// Sets the page's address and title from its visits after one was recorded or retitled: two
+    /// probes of the newest end of `visits_page_id`, never a count of the page's visits.
     private static func refreshPageDetails(_ pageID: Int64, in database: SQLiteDatabase) throws {
-        try database.run("""
-            UPDATE pages SET
-                url = COALESCE(
-                    (SELECT url FROM visits WHERE page_id = ?1 ORDER BY visit_time DESC, id DESC LIMIT 1), url),
-                title = COALESCE(
-                    (SELECT title FROM visits WHERE page_id = ?1 AND title <> ''
-                     ORDER BY visit_time DESC, id DESC LIMIT 1), '')
-            WHERE id = ?1
-            """, [.integer(pageID)])
+        try database.run("UPDATE pages SET \(pageDetailsSQL) WHERE id = ?1", [.integer(pageID)])
     }
+
+    /// The latest visit's address, and the latest title one of the page's visits saw, so deleting
+    /// visits takes their address and title away too.
+    private static let pageDetailsSQL = """
+        url = COALESCE(
+            (SELECT url FROM visits WHERE page_id = ?1 ORDER BY visit_time DESC, id DESC LIMIT 1), url),
+        title = COALESCE(
+            (SELECT title FROM visits WHERE page_id = ?1 AND title <> ''
+             ORDER BY visit_time DESC, id DESC LIMIT 1), '')
+        """
+
+    /// Rebuilds page `?1` from its visits after some were deleted.
+    private static let pageRefreshSQL = """
+        UPDATE pages SET
+            visit_count = (SELECT COUNT(*) FROM visits WHERE page_id = ?1 AND transition IN (\(countedTransitions))),
+            last_visit_time = COALESCE((SELECT MAX(visit_time) FROM visits WHERE page_id = ?1), last_visit_time),
+            \(pageDetailsSQL)
+        WHERE id = ?1
+        """
 
     private func write(_ action: String, _ body: (SQLiteDatabase) throws -> Void) {
         write(action, default: ()) { try body($0) }

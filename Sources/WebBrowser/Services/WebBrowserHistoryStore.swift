@@ -112,14 +112,6 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         noteChange()
     }
 
-    func updateTransition(_ transition: WebBrowserHistoryTransition, forVisit visitID: Int64) {
-        queue.async { [database, visitRows] in
-            guard let rowID = visitRows.rowIDs[visitID] else { return }
-            database.updateTransition(transition, forVisit: rowID)
-        }
-        noteChange()
-    }
-
     func removeVisit(_ visitID: Int64) {
         queue.async { [database, visitRows] in
             guard let rowID = visitRows.rowIDs.removeValue(forKey: visitID) else { return }
@@ -267,6 +259,26 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
                 continuation.resume(returning: work(database))
             }
         }
+    }
+}
+
+/// Passes visits to `WebBrowserHistoryStore.shared`, creating it only when a page first records
+/// one. The browser controller exists from launch, but a session that never loads a page then
+/// opens no history file and has nothing to drain at quit.
+@MainActor
+final class WebBrowserSharedHistoryRecording: WebBrowserHistoryRecording {
+    func recordVisit(_ visit: WebBrowserHistoryVisit) -> Int64? {
+        guard WebBrowserHistory.isRecordable(visit.url) else { return nil }
+        return WebBrowserHistoryStore.shared.recordVisit(visit)
+    }
+
+    // A visit id comes from `recordVisit`, so the store already exists for these.
+    func updateTitle(_ title: String, forVisit visitID: Int64) {
+        WebBrowserHistoryStore.shared.updateTitle(title, forVisit: visitID)
+    }
+
+    func removeVisit(_ visitID: Int64) {
+        WebBrowserHistoryStore.shared.removeVisit(visitID)
     }
 }
 

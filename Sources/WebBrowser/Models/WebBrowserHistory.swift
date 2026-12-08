@@ -72,9 +72,6 @@ protocol WebBrowserHistoryRecording: AnyObject {
     func recordVisit(_ visit: WebBrowserHistoryVisit) -> Int64?
     /// Sets the title of the page that visit belongs to. An empty or whitespace title is ignored.
     func updateTitle(_ title: String, forVisit visitID: Int64)
-    /// Changes how a recorded visit began, for when the reason arrives after the address.
-    /// Keeps the page's visit count in step with `countsTowardVisitCount`.
-    func updateTransition(_ transition: WebBrowserHistoryTransition, forVisit visitID: Int64)
     /// Removes one visit, e.g. a load that failed. A page left with no visits is removed too.
     func removeVisit(_ visitID: Int64)
 }

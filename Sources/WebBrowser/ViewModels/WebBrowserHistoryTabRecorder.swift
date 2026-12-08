@@ -169,7 +169,9 @@ final class WebBrowserHistoryTabRecorder {
         guard WebBrowserHistory.isRecordable(url),
               let id = recording.recordVisit(WebBrowserHistoryVisit(
                 url: WebBrowserHistory.urlWithoutFragment(url),
-                title: documentLoad == nil ? tabTitle : nil,
+                // Only a new SPA page starts with the tab's title. Back or Forward returns to a
+                // page whose earlier visit has its title; the tab still shows the page being left.
+                title: transition == .spa ? tabTitle : nil,
                 transition: transition,
                 fromVisitID: lastVisitID
               )) else {
