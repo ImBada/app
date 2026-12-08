@@ -22,13 +22,18 @@ final class WebBrowserHistoryListModel: ObservableObject {
     /// Days read without a search, counting back from today.
     @Published private(set) var dayCount = WebBrowserHistoryListModel.initialDayCount
     @Published var query = ""
+    /// Set by the list while its end is in view: each read that ends then reads further back,
+    /// until the kept history has been read.
+    var isEndVisible = false {
+        didSet { if isEndVisible { loadOlder() } }
+    }
 
     let store: WebBrowserHistoryStore
     private let calendar: Calendar
     private let now: () -> Date
     private var loadGeneration = 0
     private var loadTask: Task<Void, Never>?
-    private var subscription: AnyCancellable?
+    private var subscriptions: [AnyCancellable] = []
 
     init(
         store: WebBrowserHistoryStore,
@@ -39,14 +44,28 @@ final class WebBrowserHistoryListModel: ObservableObject {
         self.store = store
         self.calendar = calendar
         self.now = now
-        subscription = Publishers.Merge(
-            store.$changeCount.dropFirst().map { _ in () },
-            $query.removeDuplicates().dropFirst().map { _ in () }
-        )
-        .debounce(for: reloadDelay, scheduler: DispatchQueue.main)
-        .sink { [weak self] in
-            MainActor.assumeIsolated { self?.reload() }
-        }
+        // Separate, so visits arriving steadily (a title that keeps changing) cannot hold a
+        // search back.
+        store.$changeCount.dropFirst()
+            .debounce(for: reloadDelay, scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.reload() }
+            }
+            .store(in: &subscriptions)
+        $query.removeDuplicates().dropFirst()
+            .handleEvents(receiveOutput: { [weak self] _ in
+                // Results for the previous text no longer count, and the list waits for the
+                // new ones before reading further back.
+                MainActor.assumeIsolated {
+                    self?.discardRunningLoad()
+                    self?.isLoading = true
+                }
+            })
+            .debounce(for: reloadDelay, scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.reload() }
+            }
+            .store(in: &subscriptions)
     }
 
     var searchText: String {
@@ -75,6 +94,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
             if days != self.days { self.days = days }
             self.hasLoaded = true
             self.isLoading = false
+            if self.isEndVisible { self.loadOlder() }
         }
     }
 
@@ -90,17 +110,23 @@ final class WebBrowserHistoryListModel: ObservableObject {
         await loadTask?.value
     }
 
+    /// A read still running returns what was there before; it is not shown. The next read clears
+    /// `isLoading`.
+    private func discardRunningLoad() {
+        loadGeneration &+= 1
+    }
+
     // MARK: - Deleting
 
     func delete(_ entry: WebBrowserHistoryEntry) {
         removeLocally { $0.id == entry.id }
-        Task { [store, calendar] in await store.deleteEntry(entry, calendar: calendar) }
+        delete { [calendar] in await $0.deleteEntry(entry, calendar: calendar) }
     }
 
     func deleteSite(of entry: WebBrowserHistoryEntry) {
         let host = entry.displayHost
         removeLocally { $0.displayHost == host }
-        Task { [store] in await store.deleteSite(of: entry.url) }
+        delete { await $0.deleteSite(of: entry.url) }
     }
 
     func clear(_ range: WebBrowserHistoryClearRange) {
@@ -113,7 +139,16 @@ final class WebBrowserHistoryListModel: ObservableObject {
             // A row may keep visits from earlier that day; the reread list shows what is left.
             break
         }
-        Task { [store, calendar] in await store.clear(range, calendar: calendar) }
+        delete { [calendar] in await $0.clear(range, calendar: calendar) }
+    }
+
+    /// Runs a deletion. Its change notice brings the reread list; when it removed nothing (already
+    /// gone, or the write failed) there is no notice, so the list is read again here.
+    private func delete(_ work: @escaping (WebBrowserHistoryStore) async -> Int) {
+        discardRunningLoad()
+        Task { [weak self, store] in
+            if await work(store) == 0 { self?.reload() }
+        }
     }
 
     /// Drops rows at once, before the store's change brings the reread list.

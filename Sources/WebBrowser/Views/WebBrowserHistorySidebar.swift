@@ -144,16 +144,15 @@ struct WebBrowserHistorySidebar: View {
             .background(WebBrowserSidebarPalette.background)
     }
 
-    /// Reads further back when scrolled into view, and again each time a read ends while it is
-    /// still in view, until the kept history has been read.
+    /// Shown at the end of the list while older days can still be read. The model reads further
+    /// back while it is in view.
     private var olderDaysLoader: some View {
         ProgressView()
             .controlSize(.small)
             .frame(maxWidth: .infinity)
             .frame(height: 28)
-            .task(id: model.isLoading ? -1 : model.dayCount) {
-                if !model.isLoading { model.loadOlder() }
-            }
+            .onAppear { model.isEndVisible = true }
+            .onDisappear { model.isEndVisible = false }
     }
 
     private func emptyMessage(icon: String, title: String?, text: String) -> some View {

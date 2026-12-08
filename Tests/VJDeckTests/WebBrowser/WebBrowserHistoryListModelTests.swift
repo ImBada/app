@@ -65,6 +65,23 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertEqual(titles(model), ["Today", "Recent", "Older"])
     }
 
+    func testKeepsReadingFurtherBackWhileTheEndOfTheListIsInView() async {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Today")
+        record(store, "https://vimeo.com/2", daysAgo: 80, title: "Old")
+        let model = makeModel(store)
+        await load(model)
+        XCTAssertEqual(titles(model), ["Today"])
+
+        model.isEndVisible = true
+        for _ in 0..<10 where model.isLoading {
+            await model.waitForLoad()
+        }
+        XCTAssertFalse(model.isLoading)
+        XCTAssertFalse(model.canLoadOlder)
+        XCTAssertEqual(titles(model), ["Today", "Old"])
+    }
+
     func testSearchCoversAllKeptHistory() async {
         let store = WebBrowserHistoryStore(fileURL: nil)
         record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set")
@@ -149,6 +166,52 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         await store.flush()
         await load(model)
         XCTAssertTrue(model.days.isEmpty)
+    }
+
+    func testARowDeletedWhileAReadIsRunningStaysGone() async {
+        let queue = DispatchQueue(label: "history-list-test")
+        let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Keep")
+        record(store, "https://vimeo.com/2", daysAgo: 0, title: "Delete")
+        let model = makeModel(store)
+        await load(model)
+        XCTAssertEqual(titles(model), ["Delete", "Keep"])
+
+        // A read queued before the deletion returns the row that is being deleted.
+        queue.suspend()
+        model.reload()
+        model.delete(model.days[0].entries[0])
+        XCTAssertEqual(titles(model), ["Keep"])
+        queue.resume()
+        await model.waitForLoad()
+        XCTAssertEqual(titles(model), ["Keep"])
+        await store.flush()
+        await load(model)
+        XCTAssertEqual(titles(model), ["Keep"])
+    }
+
+    func testResultsForAnEarlierSearchAreNotShown() async {
+        let queue = DispatchQueue(label: "history-list-test")
+        let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set")
+        record(store, "https://vimeo.com/2", daysAgo: 0, title: "Concert")
+        let model = makeModel(store)
+        await load(model)
+
+        queue.suspend()
+        model.query = "live"
+        model.reload()
+        // Typed on while "live" is still being read.
+        model.query = "concert"
+        XCTAssertTrue(model.isLoading)
+        queue.resume()
+        await model.waitForLoad()
+        XCTAssertEqual(titles(model), ["Concert", "Live Set"])
+        XCTAssertTrue(model.isLoading)
+
+        await load(model)
+        XCTAssertEqual(titles(model), ["Concert"])
+        XCTAssertFalse(model.isLoading)
     }
 
     func testNamesDaysRelativeToToday() throws {

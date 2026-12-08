@@ -48,15 +48,32 @@ final class WebBrowserFaviconStore: ObservableObject {
     }
 
     /// Loads the site icon for `pageURL` from disk, or starts downloading it. The download belongs
-    /// to the store, so it finishes even if the view that asked goes away.
+    /// to the store, so it finishes even if the view that asked goes away. The file is read off the
+    /// main actor: a list of many sites asks for many icons as it scrolls.
     func loadIcon(for pageURL: URL?) {
         guard let pageURL, let key = Self.key(for: pageURL), icons[key] == nil,
               !inFlight.contains(key), !unavailable.contains(key) else { return }
-        if let image = loadFromDisk(key: key) {
-            icons[key] = image
+        inFlight.insert(key)
+        let file = fileURL(for: key)
+        let reportedBefore = knownIconURLs[key]
+        Task { [weak self] in
+            let png = await Self.readIcon(at: file)
+            self?.finishDiskLoad(key: key, pageURL: pageURL, image: png.flatMap(NSImage.init(data:)), reportedBefore: reportedBefore)
+        }
+    }
+
+    private func finishDiskLoad(key: String, pageURL: URL, image: NSImage?, reportedBefore: URL?) {
+        inFlight.remove(key)
+        if let image, icons[key] == nil { icons[key] = image }
+        let reported = knownIconURLs[key]
+        // A page reported its icon while the file was read; it replaces the cached one, as it
+        // does when reported at any other time.
+        if let reported, reported != reportedBefore, !pageReportedHosts.contains(key) {
+            startFetch(reported, key: key)
             return
         }
-        guard let source = knownIconURLs[key] ?? Self.fallbackIconURL(for: pageURL) else {
+        guard icons[key] == nil else { return }
+        guard let source = reported ?? Self.fallbackIconURL(for: pageURL) else {
             unavailable.insert(key)
             return
         }
@@ -99,8 +116,10 @@ final class WebBrowserFaviconStore: ObservableObject {
         }
         inFlight.insert(key)
         let session = session
+        let file = fileURL(for: key)
         Task { [weak self] in
             let png = await Self.downloadIconPNG(from: iconURL, session: session)
+            if let png, let file { await Self.writeIcon(png, to: file) }
             self?.finishFetch(iconURL, key: key, png: png)
         }
     }
@@ -111,7 +130,6 @@ final class WebBrowserFaviconStore: ObservableObject {
         if let png, let image = NSImage(data: png) {
             icons[key] = image
             if isPageReported { pageReportedHosts.insert(key) }
-            saveToDisk(png, key: key)
         } else if icons[key] == nil {
             unavailable.insert(key)
         }
@@ -188,14 +206,15 @@ final class WebBrowserFaviconStore: ObservableObject {
         return directory?.appendingPathComponent(safe).appendingPathExtension("png")
     }
 
-    private func loadFromDisk(key: String) -> NSImage? {
-        guard let url = fileURL(for: key), let data = try? Data(contentsOf: url) else { return nil }
-        return NSImage(data: data)
+    /// Off the main actor.
+    private nonisolated static func readIcon(at url: URL?) async -> Data? {
+        guard let url else { return nil }
+        return try? Data(contentsOf: url)
     }
 
-    private func saveToDisk(_ png: Data, key: String) {
-        guard let directory, let url = fileURL(for: key) else { return }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    /// Off the main actor.
+    private nonisolated static func writeIcon(_ png: Data, to url: URL) async {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? png.write(to: url, options: .atomic)
     }
 }
