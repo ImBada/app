@@ -77,4 +77,10 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         PlaylistViewModel.shared.midiViewModel.cancelMapping()
     }
+
+    /// Input learning stays armed app-wide, so a minimized Playlist would keep
+    /// capturing keys and MIDI/OSC for a mapping the user can no longer see.
+    func windowWillMiniaturize(_ notification: Notification) {
+        PlaylistViewModel.shared.midiViewModel.cancelMapping()
+    }
 }
