@@ -1,0 +1,348 @@
+import XCTest
+
+/// Records what the recorder asks of the history store; ids count up from 1.
+@MainActor
+private final class FakeHistoryRecording: WebBrowserHistoryRecording {
+    struct Recorded: Equatable {
+        let id: Int64
+        let url: String
+        let transition: WebBrowserHistoryTransition
+        let fromVisitID: Int64?
+    }
+
+    private(set) var visits: [Recorded] = []
+    private(set) var titles: [(visitID: Int64, title: String)] = []
+    private(set) var removed: [Int64] = []
+    private(set) var transitionUpdates: [(visitID: Int64, transition: WebBrowserHistoryTransition)] = []
+    private var nextID: Int64 = 1
+
+    var urls: [String] { visits.map(\.url) }
+    var transitions: [WebBrowserHistoryTransition] { visits.map(\.transition) }
+
+    func recordVisit(_ visit: WebBrowserHistoryVisit) -> Int64? {
+        guard WebBrowserHistory.isRecordable(visit.url) else { return nil }
+        let id = nextID
+        nextID += 1
+        visits.append(Recorded(
+            id: id,
+            url: visit.url.absoluteString,
+            transition: visit.transition,
+            fromVisitID: visit.fromVisitID
+        ))
+        return id
+    }
+
+    func updateTitle(_ title: String, forVisit visitID: Int64) {
+        titles.append((visitID, title))
+    }
+
+    func updateTransition(_ transition: WebBrowserHistoryTransition, forVisit visitID: Int64) {
+        transitionUpdates.append((visitID, transition))
+    }
+
+    func removeVisit(_ visitID: Int64) {
+        removed.append(visitID)
+    }
+}
+
+@MainActor
+final class WebBrowserHistoryRecorderTests: XCTestCase {
+    private func url(_ string: String) -> URL { URL(string: string)! }
+
+    private func makeRecorder(
+        _ opening: WebBrowserHistoryTabRecorder.Opening = .user
+    ) -> (WebBrowserHistoryTabRecorder, FakeHistoryRecording) {
+        let store = FakeHistoryRecording()
+        return (WebBrowserHistoryTabRecorder(recording: store, opening: opening), store)
+    }
+
+    /// One committed document load as CEF reports it: loading starts, the address commits with the
+    /// load's transition, loading ends.
+    private func load(
+        _ recorder: WebBrowserHistoryTabRecorder,
+        _ address: String,
+        _ transition: WebBrowserHistoryTransition = .link
+    ) {
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url(address), documentLoad: transition)
+        recorder.loadingStateChanged(isLoading: false)
+    }
+
+    // MARK: - CEF transition types
+
+    func testCEFTransitionSources() {
+        typealias T = WebBrowserHistoryTransition
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionLink), .link)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionFormSubmit), .link)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionExplicit), .typed)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionAutoBookmark), .typed)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionGenerated), .typed)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionAutoToplevel), .typed)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionKeyword), .typed)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionKeywordGenerated), .typed)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionReload), .reload)
+        // Subframe sources never reach main-frame history; anything unknown counts as a link.
+        XCTAssertEqual(T(cefTransitionType: 3), .link)
+        XCTAssertEqual(T(cefTransitionType: 0x7F), .link)
+    }
+
+    func testCEFTransitionQualifiers() {
+        typealias T = WebBrowserHistoryTransition
+        // CefFrame::LoadURL and CreateBrowser: TT_EXPLICIT | TT_DIRECT_LOAD_FLAG.
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionExplicit | VJDeckCEFTransitionDirectLoadFlag), .typed)
+        // Back/forward keeps the original load's source and wins over everything else.
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionLink | VJDeckCEFTransitionForwardBackFlag), .backForward)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionExplicit | VJDeckCEFTransitionForwardBackFlag), .backForward)
+        XCTAssertEqual(
+            T(cefTransitionType: VJDeckCEFTransitionLink | VJDeckCEFTransitionForwardBackFlag
+                | VJDeckCEFTransitionClientRedirectFlag),
+            .backForward
+        )
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionReload | VJDeckCEFTransitionServerRedirectFlag), .reload)
+        // Script and meta-refresh redirects.
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionLink | VJDeckCEFTransitionClientRedirectFlag), .redirect)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionExplicit | VJDeckCEFTransitionClientRedirectFlag), .redirect)
+        // A server redirect's end stands for the navigation itself (http → https of a typed address).
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionExplicit | VJDeckCEFTransitionServerRedirectFlag), .typed)
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionLink | VJDeckCEFTransitionServerRedirectFlag), .link)
+        // Chain flags (TT_CHAIN_START_FLAG, TT_CHAIN_END_FLAG) do not change the type.
+        XCTAssertEqual(T(cefTransitionType: VJDeckCEFTransitionLink | 0x10000000 | 0x20000000), .link)
+    }
+
+    // MARK: - Recording
+
+    func testFullLoadGetsItsTransition() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://example.com/a", .typed)
+        load(recorder, "https://example.com/b", .link)
+        XCTAssertEqual(store.urls, ["https://example.com/a", "https://example.com/b"])
+        XCTAssertEqual(store.transitions, [.typed, .link])
+        XCTAssertTrue(store.transitionUpdates.isEmpty)
+    }
+
+    func testPushStateIsSPAVisit() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://www.youtube.com/watch?v=AAA", .typed)
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=BBB"), documentLoad: nil)
+        XCTAssertEqual(store.urls, ["https://www.youtube.com/watch?v=AAA", "https://www.youtube.com/watch?v=BBB"])
+        XCTAssertEqual(store.transitions, [.typed, .spa])
+    }
+
+    func testFragmentOnlyChangeIsNotAVisit() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://example.com/page#top", .link)
+        recorder.addressChanged(to: url("https://example.com/page#comments"), documentLoad: nil)
+        recorder.addressChanged(to: url("https://example.com/page"), documentLoad: nil)
+        XCTAssertEqual(store.urls, ["https://example.com/page"], "recorded without its fragment")
+    }
+
+    func testSamePageWithinOneLoadIsOneVisit() {
+        let (recorder, store) = makeRecorder()
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(
+            to: url("https://www.nicovideo.jp/watch/sm47119286?rf=nvpc&ra=related_content"),
+            documentLoad: .link
+        )
+        // Niconico's replaceState dropping its tracking parameters.
+        recorder.addressChanged(to: url("https://www.nicovideo.jp/watch/sm47119286"), documentLoad: nil)
+        // A trailing slash keeps the match key.
+        recorder.addressChanged(to: url("https://www.nicovideo.jp/watch/sm47119286/"), documentLoad: nil)
+        // A meta refresh back to the same page.
+        recorder.addressChanged(to: url("https://www.nicovideo.jp/watch/sm47119286"), documentLoad: .redirect)
+        recorder.loadingStateChanged(isLoading: false)
+        XCTAssertEqual(store.visits.count, 1)
+        XCTAssertEqual(store.transitions, [.link])
+    }
+
+    func testClientRedirectToAnotherPageIsARedirectVisit() {
+        let (recorder, store) = makeRecorder()
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url("https://short.example/x"), documentLoad: .link)
+        recorder.addressChanged(to: url("https://example.com/article"), documentLoad: .redirect)
+        recorder.loadingStateChanged(isLoading: false)
+        XCTAssertEqual(store.transitions, [.link, .redirect])
+        XCTAssertEqual(store.visits[1].fromVisitID, store.visits[0].id)
+    }
+
+    func testLateTitleNamesTheCurrentVisit() {
+        let (recorder, store) = makeRecorder()
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=AAA"), documentLoad: .typed)
+        // Chromium shows the address until the page has a title.
+        recorder.titleChanged("https://www.youtube.com/watch?v=AAA")
+        recorder.titleChanged("  First video - YouTube ")
+        recorder.loadingStateChanged(isLoading: false)
+        recorder.titleChanged("First video - YouTube") // repeated when loading stops
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=BBB"), documentLoad: nil)
+        recorder.titleChanged("Second video - YouTube")
+
+        XCTAssertEqual(store.titles.map(\.visitID), [1, 2])
+        XCTAssertEqual(store.titles.map(\.title), ["First video - YouTube", "Second video - YouTube"])
+    }
+
+    func testFromVisitIDChainsTheTabsVisits() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://example.com/a", .typed)
+        load(recorder, "https://example.com/b", .link)
+        recorder.addressChanged(to: url("https://example.com/c"), documentLoad: nil)
+        load(recorder, "https://example.com/b", .backForward)
+        XCTAssertEqual(store.visits.map(\.fromVisitID), [nil, 1, 2, 3])
+    }
+
+    func testLoadFailingAfterCommitRemovesItsVisit() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://example.com/a", .typed)
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url("https://example.com/broken"), documentLoad: .link)
+        recorder.titleChanged("Broken")
+        recorder.loadFailed(url: url("https://example.com/broken"))
+        recorder.titleChanged("Error page")
+        recorder.loadingStateChanged(isLoading: false)
+
+        XCTAssertEqual(store.removed, [2])
+        XCTAssertEqual(store.titles.map(\.title), ["Broken"], "a later title does not name the failed page")
+        load(recorder, "https://example.com/next", .link)
+        XCTAssertEqual(store.visits.last?.fromVisitID, 1, "the chain skips the removed visit")
+    }
+
+    func testFailureOfAnotherLoadKeepsTheVisit() {
+        let (recorder, store) = makeRecorder()
+        // A link that fails before commit while the page still loads: no address change for it.
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url("https://example.com/a"), documentLoad: .typed)
+        recorder.loadFailed(url: url("https://unreachable.example/"))
+        recorder.loadingStateChanged(isLoading: false)
+        // A reload of a page that loaded earlier, failing before commit (offline).
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.loadFailed(url: url("https://example.com/a"))
+        recorder.loadingStateChanged(isLoading: false)
+        recorder.loadFailed(url: nil)
+
+        XCTAssertEqual(store.visits.count, 1)
+        XCTAssertTrue(store.removed.isEmpty)
+    }
+
+    func testUnrecordableAddressesAreSkipped() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://example.com/a", .typed)
+        load(recorder, "about:blank", .link)
+        recorder.titleChanged("Blank")
+        recorder.addressChanged(to: url("data:text/html,hello"), documentLoad: .link)
+        recorder.addressChanged(to: url("blob:https://example.com/123"), documentLoad: nil)
+        load(recorder, "https://example.com/b", .link)
+
+        XCTAssertEqual(store.urls, ["https://example.com/a", "https://example.com/b"])
+        XCTAssertTrue(store.titles.isEmpty, "the blank page's title does not rename the previous page")
+        XCTAssertEqual(store.visits.last?.fromVisitID, 1)
+    }
+
+    func testBackForwardAndReloadAreRecorded() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://example.com/a", .typed)
+        load(recorder, "https://example.com/b", .link)
+        load(recorder, "https://example.com/a", .backForward)
+        load(recorder, "https://example.com/a", .reload)
+        XCTAssertEqual(store.transitions, [.typed, .link, .backForward, .reload])
+    }
+
+    func testPageOpenedTabRecordsItsFirstLoadAsLink() {
+        let (recorder, store) = makeRecorder(.page)
+        load(recorder, "https://example.com/popup", .typed)
+        load(recorder, "https://example.com/next", .typed)
+        XCTAssertEqual(store.transitions, [.link, .typed])
+    }
+
+    // MARK: - Restored tabs
+
+    func testRestoredTabsFirstPageIsNotAVisit() {
+        let (recorder, store) = makeRecorder(.restore)
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url("http://example.com/a"), documentLoad: .typed)
+        // While the restored page still loads: its address tidying and a client redirect.
+        recorder.addressChanged(to: url("https://example.com/a?lang=en"), documentLoad: nil)
+        recorder.addressChanged(to: url("https://example.com/home"), documentLoad: .redirect)
+        recorder.titleChanged("Home")
+        recorder.loadingStateChanged(isLoading: false)
+        XCTAssertTrue(store.visits.isEmpty)
+        XCTAssertTrue(store.titles.isEmpty)
+
+        recorder.addressChanged(to: url("https://example.com/next"), documentLoad: nil)
+        XCTAssertEqual(store.transitions, [.spa])
+        XCTAssertEqual(store.visits.first?.fromVisitID, nil)
+    }
+
+    func testLinkWhileRestoredPageLoadsIsRecorded() {
+        let (recorder, store) = makeRecorder(.restore)
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url("https://example.com/a"), documentLoad: .typed)
+        recorder.addressChanged(to: url("https://example.com/b"), documentLoad: .link)
+        recorder.loadingStateChanged(isLoading: false)
+        XCTAssertEqual(store.urls, ["https://example.com/b"])
+    }
+
+    func testRestoredLoadThatFailsDoesNotSwallowTheNextPage() {
+        let (recorder, store) = makeRecorder(.restore)
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.loadFailed(url: url("https://offline.example/"))
+        recorder.loadingStateChanged(isLoading: false)
+        load(recorder, "https://example.com/a", .typed)
+        XCTAssertEqual(store.urls, ["https://example.com/a"])
+    }
+
+    func testTypingInARestoredTabIsRecorded() {
+        let (recorder, store) = makeRecorder(.restore)
+        recorder.userStartedNavigation()
+        load(recorder, "https://example.com/typed", .typed)
+        XCTAssertEqual(store.transitions, [.typed])
+    }
+
+    // MARK: - View model wiring
+
+    func testViewModelRecordsTabsAndSkipsTheRestoredFirstPage() {
+        let store = FakeHistoryRecording()
+        let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService.shared, historyRecorder: store)
+        let first = vm.selectedTab
+        let explicitLoad = WebBrowserHistoryTransition(
+            cefTransitionType: VJDeckCEFTransitionExplicit | VJDeckCEFTransitionDirectLoadFlag
+        )
+
+        // The window's first tab reopens the last address.
+        vm.handleLoadingStateChange(isLoading: true, canGoBack: false, canGoForward: false, for: first.id)
+        vm.handleAddressChange("https://example.com/last", documentLoad: explicitLoad, for: first.id)
+        vm.handleLoadingStateChange(isLoading: false, canGoBack: false, canGoForward: false, for: first.id)
+        XCTAssertTrue(store.visits.isEmpty)
+
+        // Typed in the address bar.
+        vm.load(url: url("https://example.com/typed"))
+        vm.handleLoadingStateChange(isLoading: true, canGoBack: true, canGoForward: false, for: first.id)
+        vm.handleAddressChange("https://example.com/typed", documentLoad: explicitLoad, for: first.id)
+        vm.handleTitleChange("Typed page", for: first.id)
+        vm.handleLoadingStateChange(isLoading: false, canGoBack: true, canGoForward: false, for: first.id)
+
+        // A new tab, and a page's popup.
+        let opened = vm.openNewTab(url: url("https://example.com/new"))
+        vm.handleAddressChange("https://example.com/new", documentLoad: explicitLoad, for: opened.id)
+        let popup = vm.openNewTab(url: url("https://example.com/popup"), openedByPage: true)
+        vm.handleAddressChange("https://example.com/popup", documentLoad: explicitLoad, for: popup.id)
+
+        // A load that fails after commit.
+        vm.handleLoadingStateChange(isLoading: true, canGoBack: true, canGoForward: false, for: popup.id)
+        vm.handleAddressChange("https://example.com/broken", documentLoad: .link, for: popup.id)
+        vm.handleNavigationFailureMessage("ERR_CONNECTION_RESET", failedURL: "https://example.com/broken", for: popup.id)
+
+        XCTAssertEqual(store.urls, [
+            "https://example.com/typed", "https://example.com/new", "https://example.com/popup",
+            "https://example.com/broken",
+        ])
+        XCTAssertEqual(store.transitions, [.typed, .typed, .link, .link])
+        XCTAssertEqual(store.visits.map(\.fromVisitID), [nil, nil, nil, 3])
+        XCTAssertEqual(store.titles.map(\.title), ["Typed page"])
+        XCTAssertEqual(store.removed, [4])
+    }
+
+    func testViewModelWithoutRecorderRecordsNothing() {
+        let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService.shared)
+        XCTAssertNil(vm.selectedTab.visitRecorder)
+        XCTAssertNil(vm.openNewTab(url: url("https://example.com")).visitRecorder)
+    }
+}
