@@ -17,7 +17,7 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     private let captureService = WebBrowserCaptureService.shared
 
     override init() {
-        let viewModel = WebBrowserViewModel(restoresSession: true)
+        let viewModel = WebBrowserViewModel(restoresSession: true, historyRecorder: WebBrowserHistoryStore.shared)
         self.viewModel = viewModel
         midiController = WebBrowserMIDIController(
             viewModel: viewModel,
