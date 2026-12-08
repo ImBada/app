@@ -7,6 +7,11 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
     static let shared = PlaylistWindowController()
     nonisolated static let windowTitle = "Playlist"
     nonisolated static let stateKey = "playlistWindowState"
+    /// Leading space the title-bar traffic lights take. Toolbars that start
+    /// at the window's left edge (sidebar hidden) begin after it.
+    nonisolated static let trafficLightInset: CGFloat = 78
+    /// Narrowest sidebar that still fits the traffic lights beside its header buttons.
+    nonisolated static let minSidebarWidth: CGFloat = 150
 
     private var window: NSWindow?
 
@@ -21,7 +26,7 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
     }
 
     func saveState() {
-        guard let w = window, w.isVisible else {
+        guard let w = window, w.isVisible || w.isMiniaturized else {
             UserDefaults.standard.removeObject(forKey: Self.stateKey)
             return
         }
@@ -30,7 +35,11 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
     }
 
     func showWindow() {
-        if let window = window, window.isVisible {
+        // A minimized window reports !isVisible; reuse it instead of building a second one.
+        if let window = window, window.isVisible || window.isMiniaturized {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
             window.makeKeyAndOrderFront(nil)
             return
         }
@@ -46,18 +55,13 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
         newWindow.titleVisibility = .hidden
         newWindow.titlebarSeparatorStyle = .none
         newWindow.isMovableByWindowBackground = false
-        newWindow.standardWindowButton(.closeButton)?.isHidden = true
-        newWindow.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        newWindow.standardWindowButton(.zoomButton)?.isHidden = true
+        // The green button zooms instead of entering full screen, which would hide the
+        // traffic lights while the toolbar still leaves room for them.
+        newWindow.collectionBehavior.insert(.fullScreenNone)
         newWindow.contentView = NSHostingView(
             rootView: PlaylistView()
                 .preferredColorScheme(.dark)
                 .padding(.top, 1)
-                .overlay(alignment: .topTrailing) {
-                    WindowCloseButton()
-                        .padding(.top, 10)
-                        .padding(.trailing, 10)
-                }
                 .background(Color(red: 0.09, green: 0.09, blue: 0.11))
                 .ignoresSafeArea()
         )
@@ -71,6 +75,12 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        PlaylistViewModel.shared.midiViewModel.cancelMapping()
+    }
+
+    /// Input learning stays armed app-wide, so a minimized Playlist would keep
+    /// capturing keys and MIDI/OSC for a mapping the user can no longer see.
+    func windowWillMiniaturize(_ notification: Notification) {
         PlaylistViewModel.shared.midiViewModel.cancelMapping()
     }
 }
