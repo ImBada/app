@@ -204,10 +204,12 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         _ = try database.scalarInt64("SELECT id, page_id, visit_time, transition, from_visit_id, url, title FROM visits LIMIT 1")
         _ = try database.scalarInt64("SELECT id, url, match_key, title, visit_count, last_visit_time FROM pages LIMIT 1")
         // A damaged page deep inside a table passes those reads and would leave history empty
-        // later; quick_check reads every page once (a fraction of a second for 100,000 visits).
-        let check = try database.query("PRAGMA quick_check(1)") { $0.text(0) }.first ?? nil
+        // later, and a damaged index entry silently hides a visit from date queries.
+        // integrity_check (unlike quick_check) also compares every index with its table; it takes
+        // well under a second for 100,000 visits.
+        let check = try database.query("PRAGMA integrity_check(1)") { $0.text(0) }.first ?? nil
         guard check == "ok" else {
-            throw SQLiteError.sqlite(code: SQLITE_CORRUPT, message: "quick_check: \(check ?? "no result")")
+            throw SQLiteError.sqlite(code: SQLITE_CORRUPT, message: "integrity_check: \(check ?? "no result")")
         }
         return database
     }

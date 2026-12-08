@@ -553,6 +553,28 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertEqual(try pages(fileURL).map(\.title), ["New"])
     }
 
+    @MainActor
+    func testDeletingAnEntryOnADayThatStartsLateKeepsTheNextDay() async throws {
+        // Havana moved its clocks from 00:00 to 01:00 on 2026-03-08, so that day began at 01:00.
+        var havana = Calendar(identifier: .gregorian)
+        havana.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Havana"))
+        let fileURL = try makeFileURL()
+        let store = WebBrowserHistoryStore(fileURL: fileURL, retentionDays: 3650)
+        let noon = try XCTUnwrap(havana.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 12)))
+        let nextDay = try XCTUnwrap(havana.date(from: DateComponents(year: 2026, month: 3, day: 9, minute: 30)))
+        store.recordVisit(visit("https://example.com/a", at: noon))
+        store.recordVisit(visit("https://example.com/a", at: nextDay))
+        await store.flush()
+        let pageID = try XCTUnwrap(try scalar(fileURL, "SELECT id FROM pages"))
+        let entry = WebBrowserHistoryEntry(
+            pageID: pageID, url: URL(string: "https://example.com/a")!, title: "",
+            day: havana.startOfDay(for: noon), lastVisitTime: noon, visitCount: 1
+        )
+        let removed = await store.deleteEntry(entry, calendar: havana)
+        XCTAssertEqual(removed, 1)
+        XCTAssertEqual(try scalar(fileURL, "SELECT visit_time FROM visits"), milliseconds(nextDay))
+    }
+
     // MARK: - Retention
 
     @MainActor
@@ -664,6 +686,43 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         let page = (bytes.count / 4096 / 2) * 4096
         bytes.replaceSubrange(page..<(page + 4096), with: Data(repeating: 0xA5, count: 4096))
         try bytes.write(to: fileURL)
+
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        await store.flush()
+        let status = await store.storageStatus()
+        XCTAssertTrue(status.isPersistent)
+        XCTAssertNotNil(status.unreadableBackupURL)
+    }
+
+    @MainActor
+    func testAnIndexThatDisagreesWithItsTableIsKeptAsideAndReplaced() async throws {
+        let fileURL = try makeFileURL()
+        // A visit time whose 8 bytes appear nowhere else, and the time index's page.
+        let time: Int64 = 0x0102_0304_0506_0708
+        let pageSize: Int
+        let indexPage: Int
+        do {
+            let database = try SQLiteDatabase(path: fileURL.path)
+            try database.migrate(WebBrowserHistoryDatabase.migrations)
+            try database.execute("""
+                INSERT INTO pages (url, match_key, last_visit_time) VALUES ('https://example.com/', 'example.com', \(time));
+                INSERT INTO visits (page_id, visit_time, transition, url) VALUES (1, \(time), 0, 'https://example.com/');
+                """)
+            pageSize = Int(try XCTUnwrap(database.scalarInt64("PRAGMA page_size")))
+            indexPage = Int(try XCTUnwrap(database.scalarInt64(
+                "SELECT rootpage FROM sqlite_schema WHERE name = 'visits_visit_time'"
+            )))
+        }
+        var bytes = try Data(contentsOf: fileURL)
+        let pattern = Data(withUnsafeBytes(of: time.bigEndian) { Array($0) })
+        let pageRange = (indexPage - 1) * pageSize..<(indexPage * pageSize)
+        let found = try XCTUnwrap(bytes.range(of: pattern, in: pageRange))
+        bytes[found.upperBound - 1] ^= 0x01
+        try bytes.write(to: fileURL)
+        XCTAssertEqual(
+            try SQLiteDatabase(path: fileURL.path).query("PRAGMA quick_check") { $0.text(0) }, ["ok"],
+            "quick_check misses it"
+        )
 
         let store = WebBrowserHistoryStore(fileURL: fileURL)
         await store.flush()

@@ -161,8 +161,11 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
     /// Deletes the visits one history row stands for: its page on its day.
     @discardableResult
     func deleteEntry(_ entry: WebBrowserHistoryEntry, calendar: Calendar = .current) async -> Int {
-        let end = calendar.date(byAdding: .day, value: 1, to: entry.day) ?? entry.day.addingTimeInterval(24 * 60 * 60)
-        return await deleteVisits(ofPage: entry.pageID, from: entry.day, to: end)
+        // The day's own end: a day that starts late (DST at midnight) is shorter than "next day,
+        // same time" would make it.
+        let day = calendar.dateInterval(of: .day, for: entry.lastVisitTime)
+            ?? DateInterval(start: entry.day, duration: 24 * 60 * 60)
+        return await deleteVisits(ofPage: entry.pageID, from: day.start, to: day.end)
     }
 
     /// Deletes every page on the site of `url` (an entry's address) and its visits. `www.` is

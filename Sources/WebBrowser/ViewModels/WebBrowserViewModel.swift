@@ -454,11 +454,11 @@ final class WebBrowserViewModel: ObservableObject {
         for tab in tabs {
             tab.resetWaveformState()
         }
-        let lastURL = selectedTab.currentURL?.absoluteString
+        let remembered = selectedTab.currentURL?.absoluteString
             ?? UserDefaults.standard.string(forKey: Self.lastURLKey)
-            ?? WebBrowserURLResolver.homeURL.absoluteString
+        let lastURL = remembered?.isEmpty == false ? remembered! : WebBrowserURLResolver.homeURL.absoluteString
         let cleanTab = WebBrowserTab(initialURLString: lastURL, title: "Web Browser")
-        attachVisitRecorder(to: cleanTab, opening: .restore)
+        attachVisitRecorder(to: cleanTab, opening: Self.firstTabOpening(savedLastURL: remembered))
         tabs = [cleanTab]
         selectedTabID = cleanTab.id
         isEditingAddressBar = false
