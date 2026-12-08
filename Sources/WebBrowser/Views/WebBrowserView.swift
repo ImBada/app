@@ -43,6 +43,7 @@ struct WebBrowserView: View {
         .preferredColorScheme(.dark)
         .animation(.easeInOut(duration: 0.16), value: viewModel.showMiniPreview)
         .animation(.easeInOut(duration: 0.16), value: viewModel.showBookmarksSidebar)
+        .animation(.easeInOut(duration: 0.16), value: viewModel.showHistorySidebar)
         .onChange(of: viewModel.selectedTabID) { _, _ in
             isAddressBarFocused = false
         }
@@ -108,6 +109,19 @@ struct WebBrowserView: View {
                         },
                         onAddCurrentPage: { viewModel.bookmarkCurrentPage(in: bookmarkStore) },
                         onClose: { viewModel.showBookmarksSidebar = false }
+                    )
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+
+                if viewModel.showHistorySidebar {
+                    Divider().overlay(WebBrowserChromePalette.separator)
+                    WebBrowserHistorySidebar(
+                        bookmarks: bookmarkStore,
+                        favicons: favicons,
+                        onOpen: { entry, inNewTab in
+                            viewModel.openHistoryEntry(entry, inNewTab: inNewTab)
+                        },
+                        onClose: { viewModel.showHistorySidebar = false }
                     )
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -186,6 +200,15 @@ struct WebBrowserView: View {
                 help: viewModel.showBookmarksSidebar ? "Hide Bookmarks (⌥⌘B)" : "Show Bookmarks (⌥⌘B)"
             ) {
                 viewModel.showBookmarksSidebar.toggle()
+            }
+
+            WebBrowserToolbarButton(
+                icon: "clock.arrow.circlepath",
+                iconSize: 13,
+                isActive: viewModel.showHistorySidebar,
+                help: viewModel.showHistorySidebar ? "Hide History (⌘Y)" : "Show History (⌘Y)"
+            ) {
+                viewModel.showHistorySidebar.toggle()
             }
 
             WebBrowserOverflowMenuButton(help: "Customize and Control") {
@@ -320,6 +343,10 @@ struct WebBrowserView: View {
             key: "b",
             modifiers: [.command, .option]
         ) { perform(.toggleBookmarks) })
+        menu.addItem(.webBrowserAction(
+            viewModel.showHistorySidebar ? "Hide History" : "Show History",
+            key: "y"
+        ) { perform(.toggleHistory) })
         menu.addItem(.separator())
 
         menu.addItem(.webBrowserAction(viewModel.isLoading ? "Stop Loading" : "Reload", key: "r") {

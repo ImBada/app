@@ -3,7 +3,8 @@ import SwiftUI
 
 // MARK: - Palette
 
-private enum BookmarkPalette {
+/// Shared by the bookmark and history sidebars.
+enum WebBrowserSidebarPalette {
     static let background = WebBrowserChromePalette.background
     static let card = Color.white.opacity(0.05)
     static let field = Color.white.opacity(0.07)
@@ -64,7 +65,7 @@ struct WebBrowserBookmarksSidebar: View {
             }
         }
         .frame(width: 276)
-        .background(BookmarkPalette.background)
+        .background(WebBrowserSidebarPalette.background)
     }
 
     // MARK: Header
@@ -138,10 +139,10 @@ struct WebBrowserBookmarksSidebar: View {
                     } label: {
                         Label("Saved", systemImage: "star.fill")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(BookmarkPalette.saved)
+                            .foregroundColor(WebBrowserSidebarPalette.saved)
                             .padding(.horizontal, 8)
                             .frame(height: 22)
-                            .background(BookmarkPalette.saved.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                            .background(WebBrowserSidebarPalette.saved.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
                     }
                     .buttonStyle(.plain)
                     .help("Edit this bookmark")
@@ -164,38 +165,15 @@ struct WebBrowserBookmarksSidebar: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 8)
-            .background(BookmarkPalette.card, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(BookmarkPalette.stroke, lineWidth: 1))
+            .background(WebBrowserSidebarPalette.card, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(WebBrowserSidebarPalette.stroke, lineWidth: 1))
         }
     }
 
     // MARK: Search
 
     private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(.white.opacity(0.4))
-            TextField("Search bookmarks", text: $query)
-                .textFieldStyle(.plain)
-                .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.9))
-                .onExitCommand { query = "" }
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.35))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 24)
-        .background(BookmarkPalette.field, in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(BookmarkPalette.stroke, lineWidth: 1))
+        WebBrowserSidebarSearchField(placeholder: "Search bookmarks", text: $query)
     }
 
     // MARK: List
@@ -350,8 +328,8 @@ private struct WebBrowserBookmarkRow: View {
 
     private var rowFill: Color {
         if isEditing { return Color.white.opacity(0.06) }
-        if isCurrentPage { return BookmarkPalette.current }
-        return isHovering ? BookmarkPalette.hover : Color.clear
+        if isCurrentPage { return WebBrowserSidebarPalette.current }
+        return isHovering ? WebBrowserSidebarPalette.hover : Color.clear
     }
 
     private var displayRow: some View {
@@ -509,7 +487,7 @@ struct WebBrowserBookmarkEditorPopover: View {
             HStack(spacing: 6) {
                 Image(systemName: "star.fill")
                     .font(.system(size: 11))
-                    .foregroundColor(BookmarkPalette.saved)
+                    .foregroundColor(WebBrowserSidebarPalette.saved)
                 Text(isNew ? "Bookmark Added" : "Edit Bookmark")
                     .font(.system(size: 12, weight: .semibold))
             }
@@ -621,6 +599,39 @@ struct WebBrowserFaviconView: View {
     }
 }
 
+/// The search field at the top of the bookmark and history sidebars. Escape clears it.
+struct WebBrowserSidebarSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.4))
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundColor(.white.opacity(0.9))
+                .onExitCommand { text = "" }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.35))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .background(WebBrowserSidebarPalette.field, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(WebBrowserSidebarPalette.stroke, lineWidth: 1))
+    }
+}
+
 private struct BookmarkTextField: View {
     let placeholder: String
     @Binding var text: String
@@ -633,10 +644,10 @@ private struct BookmarkTextField: View {
             .foregroundColor(.white.opacity(0.92))
             .padding(.horizontal, 7)
             .frame(height: 24)
-            .background(BookmarkPalette.field, in: RoundedRectangle(cornerRadius: 5))
+            .background(WebBrowserSidebarPalette.field, in: RoundedRectangle(cornerRadius: 5))
             .overlay(
                 RoundedRectangle(cornerRadius: 5)
-                    .stroke(isInvalid ? Color.red.opacity(0.7) : BookmarkPalette.stroke, lineWidth: 1)
+                    .stroke(isInvalid ? Color.red.opacity(0.7) : WebBrowserSidebarPalette.stroke, lineWidth: 1)
             )
     }
 }
