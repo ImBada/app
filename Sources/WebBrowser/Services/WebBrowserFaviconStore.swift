@@ -73,7 +73,18 @@ final class WebBrowserFaviconStore {
             if allowsDownload { downloadsAfterDiskRead.insert(key) }
             return
         }
-        guard allowsDownload || !uncached.contains(key) else { return }
+        if uncached.contains(key) {
+            // Its file was found missing this session: a request that may download goes straight
+            // to the download.
+            guard allowsDownload else { return }
+            uncached.remove(key)
+            if let source = knownIconURLs[key] ?? Self.fallbackIconURL(for: pageURL) {
+                startFetch(source, key: key)
+            } else {
+                unavailable.insert(key)
+            }
+            return
+        }
         inFlight.insert(key)
         let file = fileURL(for: key)
         let reportedBefore = knownIconURLs[key]
@@ -188,18 +199,21 @@ final class WebBrowserFaviconStore {
         inFlight.insert(key)
         Task { [weak self] in
             let png = await Self.readIcon(at: file)
-            self?.finishCachedReadAfterFailedFetch(key: key, image: png.flatMap(NSImage.init(data:)))
+            self?.finishCachedReadAfterFailedFetch(iconURL, key: key, image: png.flatMap(NSImage.init(data:)))
         }
     }
 
-    private func finishCachedReadAfterFailedFetch(key: String, image: NSImage?) {
+    private func finishCachedReadAfterFailedFetch(_ failedURL: URL, key: String, image: NSImage?) {
         inFlight.remove(key)
         downloadsAfterDiskRead.remove(key)
-        if let image, icons[key] == nil {
-            setIcon(image, for: key)
-        } else if icons[key] == nil {
-            unavailable.insert(key)
+        if let image, icons[key] == nil { setIcon(image, for: key) }
+        // A page reported another address while the file was read.
+        if let reported = knownIconURLs[key], reported != failedURL, !pageReportedHosts.contains(key) {
+            unavailable.remove(key)
+            startFetch(reported, key: key)
+            return
         }
+        if icons[key] == nil { unavailable.insert(key) }
     }
 
     /// Downloads at most `maxDownloadBytes` and renders the result into a square PNG, off the main
