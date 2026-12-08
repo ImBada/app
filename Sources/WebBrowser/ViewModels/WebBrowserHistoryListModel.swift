@@ -36,7 +36,8 @@ final class WebBrowserHistoryListModel: ObservableObject {
     /// The store's `changeCount` when the latest read was queued; that read sees every change
     /// up to it.
     private var readChangeCount = -1
-    /// Set from a keystroke until its debounced read starts, which covers store changes too.
+    /// Set from a keystroke until a read of the current text starts; the debounced keystroke
+    /// read and store changes until then are covered by it.
     private var isQueryReloadPending = false
     private var subscriptions: [AnyCancellable] = []
 
@@ -74,8 +75,8 @@ final class WebBrowserHistoryListModel: ObservableObject {
             .debounce(for: reloadDelay, scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.isQueryReloadPending = false
-                    self?.reload()
+                    // A deletion may have read the current text already.
+                    if self?.isQueryReloadPending == true { self?.reload() }
                 }
             }
             .store(in: &subscriptions)
@@ -99,6 +100,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
         let searchText = searchText
         let start = searchText.isEmpty ? windowStart(now: now()) : .distantPast
         readChangeCount = store.changeCount
+        isQueryReloadPending = false
         isLoading = true
         loadTask?.cancel()
         loadTask = Task { [weak self, store, calendar] in
