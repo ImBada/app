@@ -3,7 +3,8 @@ import SwiftUI
 
 // MARK: - Palette
 
-private enum BookmarkPalette {
+/// Shared by the bookmark and history sidebars.
+enum WebBrowserSidebarPalette {
     static let background = WebBrowserChromePalette.background
     static let card = Color.white.opacity(0.05)
     static let field = Color.white.opacity(0.07)
@@ -19,7 +20,7 @@ private enum BookmarkPalette {
 /// search, and the user-ordered bookmark list with inline editing.
 struct WebBrowserBookmarksSidebar: View {
     @ObservedObject var store: WebBrowserBookmarkStore
-    @ObservedObject var favicons: WebBrowserFaviconStore
+    let favicons: WebBrowserFaviconStore
     let currentPage: WebBrowserBookmarkablePage?
     let onOpen: (WebBrowserBookmark, _ inNewTab: Bool) -> Void
     let onAddCurrentPage: () -> WebBrowserBookmark?
@@ -64,7 +65,7 @@ struct WebBrowserBookmarksSidebar: View {
             }
         }
         .frame(width: 276)
-        .background(BookmarkPalette.background)
+        .background(WebBrowserSidebarPalette.background)
     }
 
     // MARK: Header
@@ -138,10 +139,10 @@ struct WebBrowserBookmarksSidebar: View {
                     } label: {
                         Label("Saved", systemImage: "star.fill")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(BookmarkPalette.saved)
+                            .foregroundColor(WebBrowserSidebarPalette.saved)
                             .padding(.horizontal, 8)
                             .frame(height: 22)
-                            .background(BookmarkPalette.saved.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                            .background(WebBrowserSidebarPalette.saved.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
                     }
                     .buttonStyle(.plain)
                     .help("Edit this bookmark")
@@ -164,38 +165,15 @@ struct WebBrowserBookmarksSidebar: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 8)
-            .background(BookmarkPalette.card, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(BookmarkPalette.stroke, lineWidth: 1))
+            .background(WebBrowserSidebarPalette.card, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(WebBrowserSidebarPalette.stroke, lineWidth: 1))
         }
     }
 
     // MARK: Search
 
     private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(.white.opacity(0.4))
-            TextField("Search bookmarks", text: $query)
-                .textFieldStyle(.plain)
-                .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.9))
-                .onExitCommand { query = "" }
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.35))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 24)
-        .background(BookmarkPalette.field, in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(BookmarkPalette.stroke, lineWidth: 1))
+        WebBrowserSidebarSearchField(placeholder: "Search bookmarks", text: $query)
     }
 
     // MARK: List
@@ -308,7 +286,7 @@ struct WebBrowserBookmarksSidebar: View {
 
 private struct WebBrowserBookmarkRow: View {
     let bookmark: WebBrowserBookmark
-    @ObservedObject var favicons: WebBrowserFaviconStore
+    let favicons: WebBrowserFaviconStore
     let isCurrentPage: Bool
     let isHighlighted: Bool
     @Binding var isEditing: Bool
@@ -350,8 +328,8 @@ private struct WebBrowserBookmarkRow: View {
 
     private var rowFill: Color {
         if isEditing { return Color.white.opacity(0.06) }
-        if isCurrentPage { return BookmarkPalette.current }
-        return isHovering ? BookmarkPalette.hover : Color.clear
+        if isCurrentPage { return WebBrowserSidebarPalette.current }
+        return isHovering ? WebBrowserSidebarPalette.hover : Color.clear
     }
 
     private var displayRow: some View {
@@ -426,7 +404,7 @@ private struct WebBrowserBookmarkRow: View {
 
 private struct WebBrowserBookmarkEditForm: View {
     let bookmark: WebBrowserBookmark
-    @ObservedObject var favicons: WebBrowserFaviconStore
+    let favicons: WebBrowserFaviconStore
     let onSave: (_ title: String, _ address: String) -> WebBrowserBookmarkStore.UpdateResult
     let onCancel: () -> Void
 
@@ -489,7 +467,7 @@ private struct WebBrowserBookmarkEditForm: View {
 /// edit/remove the page's existing bookmark. Edits are applied when the popover closes.
 struct WebBrowserBookmarkEditorPopover: View {
     @ObservedObject var store: WebBrowserBookmarkStore
-    @ObservedObject var favicons: WebBrowserFaviconStore
+    let favicons: WebBrowserFaviconStore
     let bookmarkID: UUID
     let isNew: Bool
     let onDismiss: () -> Void
@@ -509,7 +487,7 @@ struct WebBrowserBookmarkEditorPopover: View {
             HStack(spacing: 6) {
                 Image(systemName: "star.fill")
                     .font(.system(size: 11))
-                    .foregroundColor(BookmarkPalette.saved)
+                    .foregroundColor(WebBrowserSidebarPalette.saved)
                 Text(isNew ? "Bookmark Added" : "Edit Bookmark")
                     .font(.system(size: 12, weight: .semibold))
             }
@@ -574,12 +552,28 @@ struct WebBrowserBookmarkEditorPopover: View {
 
 /// Site icon, or a colored monogram until (or unless) the icon loads.
 struct WebBrowserFaviconView: View {
-    @ObservedObject var store: WebBrowserFaviconStore
+    let store: WebBrowserFaviconStore
     let url: URL?
     let fallbackTitle: String
-    var size: CGFloat = 16
+    let size: CGFloat
+    /// False where a site should not be contacted just because it is listed (history): only a
+    /// cached icon, or one a page reported this session, is shown.
+    let allowsDownload: Bool
+    private let key: String?
+    /// Bumped when this site's icon arrives. Other sites' icons do not redraw this view.
+    @State private var iconRevision = 0
+
+    init(store: WebBrowserFaviconStore, url: URL?, fallbackTitle: String, size: CGFloat = 16, allowsDownload: Bool = true) {
+        self.store = store
+        self.url = url
+        self.fallbackTitle = fallbackTitle
+        self.size = size
+        self.allowsDownload = allowsDownload
+        key = WebBrowserFaviconStore.key(for: url)
+    }
 
     var body: some View {
+        let _ = iconRevision
         Group {
             if let image = store.icon(for: url) {
                 Image(nsImage: image)
@@ -591,8 +585,11 @@ struct WebBrowserFaviconView: View {
             }
         }
         .frame(width: size, height: size)
-        .task(id: WebBrowserFaviconStore.key(for: url)) {
-            store.loadIcon(for: url)
+        .task(id: key) {
+            store.loadIcon(for: url, allowsDownload: allowsDownload)
+        }
+        .onReceive(store.iconChanges) { changed in
+            if changed == key { iconRevision &+= 1 }
         }
     }
 
@@ -621,6 +618,39 @@ struct WebBrowserFaviconView: View {
     }
 }
 
+/// The search field at the top of the bookmark and history sidebars. Escape clears it.
+struct WebBrowserSidebarSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.4))
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundColor(.white.opacity(0.9))
+                .onExitCommand { text = "" }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.35))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .background(WebBrowserSidebarPalette.field, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(WebBrowserSidebarPalette.stroke, lineWidth: 1))
+    }
+}
+
 private struct BookmarkTextField: View {
     let placeholder: String
     @Binding var text: String
@@ -633,10 +663,10 @@ private struct BookmarkTextField: View {
             .foregroundColor(.white.opacity(0.92))
             .padding(.horizontal, 7)
             .frame(height: 24)
-            .background(BookmarkPalette.field, in: RoundedRectangle(cornerRadius: 5))
+            .background(WebBrowserSidebarPalette.field, in: RoundedRectangle(cornerRadius: 5))
             .overlay(
                 RoundedRectangle(cornerRadius: 5)
-                    .stroke(isInvalid ? Color.red.opacity(0.7) : BookmarkPalette.stroke, lineWidth: 1)
+                    .stroke(isInvalid ? Color.red.opacity(0.7) : WebBrowserSidebarPalette.stroke, lineWidth: 1)
             )
     }
 }

@@ -31,11 +31,13 @@ final class WebBrowserCommandTests: XCTestCase {
             .toggleBookmarks
         )
         XCTAssertEqual(WebBrowserShortcut.command(for: try keyDown(",", keyCode: 0x2B, modifiers: .command)), .openSettings)
+        XCTAssertEqual(WebBrowserShortcut.command(for: try keyDown("y", keyCode: 0x10, modifiers: .command)), .toggleHistory)
     }
 
     func testFallsBackToKeyCodeForNonLatinInputAndShiftedBrackets() throws {
         // Korean 2-Set reports Hangul for the D key.
         XCTAssertEqual(WebBrowserShortcut.command(for: try keyDown("ㅇ", keyCode: 0x02, modifiers: .command)), .bookmarkPage)
+        XCTAssertEqual(WebBrowserShortcut.command(for: try keyDown("ㅛ", keyCode: 0x10, modifiers: .command)), .toggleHistory)
         // ⇧ turns `[` into `{` on ANSI layouts.
         XCTAssertEqual(
             WebBrowserShortcut.command(for: try keyDown("{", keyCode: 0x21, modifiers: [.command, .shift])),
@@ -70,7 +72,7 @@ final class WebBrowserCommandTests: XCTestCase {
 
     func testEveryShortcutInTheTableIsRecognized() throws {
         let keyCodes: [Character: UInt16] = [
-            "t": 0x11, "w": 0x0D, "l": 0x25, "r": 0x0F, "d": 0x02, "b": 0x0B, "[": 0x21, "]": 0x1E,
+            "t": 0x11, "w": 0x0D, "l": 0x25, "r": 0x0F, "d": 0x02, "b": 0x0B, "y": 0x10, "[": 0x21, "]": 0x1E,
             "1": 0x12, "2": 0x13, "3": 0x14, "4": 0x15, "5": 0x17, "6": 0x16, "7": 0x1A, "8": 0x1C, "9": 0x19,
             ",": 0x2B,
         ]

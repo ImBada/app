@@ -144,6 +144,57 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testOnlyTitleUpdatesThatChangeATitleAreNoted() async throws {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        let visitID = try XCTUnwrap(store.recordVisit(visit("https://vimeo.com/1", at: now)))
+        await store.flush()
+        func settledChangeCount() async -> Int {
+            await store.flush()
+            // A change found on the queue is noted on the main actor after it.
+            for _ in 0..<5 { await Task.yield() }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            return store.changeCount
+        }
+        let start = await settledChangeCount()
+
+        store.updateTitle("Live Set", forVisit: visitID)
+        let changed = await settledChangeCount()
+        XCTAssertEqual(changed, start + 1)
+        store.updateTitle("Live Set", forVisit: visitID)
+        let same = await settledChangeCount()
+        XCTAssertEqual(same, changed)
+
+        // The visit deleted, the page's title keeps changing.
+        await store.deleteAll()
+        let afterDeletion = await settledChangeCount()
+        store.updateTitle("(1) Live Set", forVisit: visitID)
+        store.removeVisit(visitID)
+        let ignored = await settledChangeCount()
+        XCTAssertEqual(ignored, afterDeletion)
+    }
+
+    func testAReadThatShouldStopEndsPartWay() throws {
+        let database = WebBrowserHistoryDatabase(fileURL: nil)
+        database.open()
+        for index in 0..<600 {
+            _ = database.recordVisit(
+                url: URL(string: "https://vimeo.com/\(index)")!, title: "Clip \(index)",
+                time: now.addingTimeInterval(-Double(index) * 60), transition: .typed, fromVisitID: nil
+            )
+        }
+        var checks = 0
+        let stopped = database.historyDays(from: .distantPast, to: .distantFuture, matching: "", calendar: utc) {
+            checks += 1
+            return true
+        }
+        XCTAssertTrue(stopped.isEmpty)
+        // Stopped at the first check, after 256 of the 600 rows.
+        XCTAssertEqual(checks, 1)
+        let all = database.historyDays(from: .distantPast, to: .distantFuture, matching: "", calendar: utc)
+        XCTAssertEqual(all.flatMap(\.entries).count, 600)
+    }
+
+    @MainActor
     func testTitleUpdatesIgnoreBlankTitles() async throws {
         let fileURL = try makeFileURL()
         let store = WebBrowserHistoryStore(fileURL: fileURL)

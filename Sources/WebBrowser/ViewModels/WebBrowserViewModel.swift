@@ -58,9 +58,19 @@ final class WebBrowserViewModel: ObservableObject {
     @Published private(set) var tabs: [WebBrowserTab]
     @Published var selectedTabID: UUID
 
-    /// Right sidebar with the bookmark list.
+    /// Right sidebar with the bookmark list. It takes the place of the history sidebar.
     @Published var showBookmarksSidebar = UserDefaults.standard.bool(forKey: showBookmarksKey) {
-        didSet { UserDefaults.standard.set(showBookmarksSidebar, forKey: Self.showBookmarksKey) }
+        didSet {
+            UserDefaults.standard.set(showBookmarksSidebar, forKey: Self.showBookmarksKey)
+            if showBookmarksSidebar { showHistorySidebar = false }
+        }
+    }
+    /// Right sidebar with the history list, in place of the bookmark list. Not restored at launch,
+    /// so a session that never opens it never reads history.
+    @Published var showHistorySidebar = false {
+        didSet {
+            if showHistorySidebar { showBookmarksSidebar = false }
+        }
     }
     /// Debug-only GPU texture preview sidebar (Debug builds; right-click the GPU status chip).
     @Published var showMiniPreview = false

@@ -36,6 +36,15 @@ extension WebBrowserViewModel {
 
     func openBookmark(_ bookmark: WebBrowserBookmark, inNewTab: Bool) {
         guard let url = bookmark.url else { return }
+        openPage(url, inNewTab: inNewTab)
+    }
+
+    /// Opens a history row's page as a bookmark opens: in the selected tab, or in a new tab.
+    func openHistoryEntry(_ entry: WebBrowserHistoryEntry, inNewTab: Bool) {
+        openPage(entry.url, inNewTab: inNewTab)
+    }
+
+    private func openPage(_ url: URL, inNewTab: Bool) {
         if inNewTab {
             openNewTab(url: url, select: true)
         } else {

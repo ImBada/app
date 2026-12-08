@@ -309,24 +309,40 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
     }
 
-    func updateTitle(_ title: String, forVisit visitID: Int64) {
-        guard !Self.isBlank(title) else { return }
-        write("update a title") { database in
+    enum TitleUpdate {
+        case changed
+        /// The visit has this title already, or the write failed.
+        case unchanged
+        /// The visit was deleted since (history cleared, pruned).
+        case visitGone
+    }
+
+    @discardableResult
+    func updateTitle(_ title: String, forVisit visitID: Int64) -> TitleUpdate {
+        guard !Self.isBlank(title) else { return .unchanged }
+        return write("update a title", default: .unchanged) { database in
             guard let pageID = try database.scalarInt64("SELECT page_id FROM visits WHERE id = ?1", [.integer(visitID)]) else {
-                return
+                return .visitGone
             }
-            try database.run("UPDATE visits SET title = ?1 WHERE id = ?2", [.text(title), .integer(visitID)])
+            try database.run(
+                "UPDATE visits SET title = ?1 WHERE id = ?2 AND title IS NOT ?1", [.text(title), .integer(visitID)]
+            )
+            guard database.changes > 0 else { return .unchanged }
             try Self.refreshPageDetails(pageID, in: database)
+            return .changed
         }
     }
 
-    func removeVisit(_ visitID: Int64) {
-        write("remove a visit") { database in
+    /// Returns whether the visit was there to remove.
+    @discardableResult
+    func removeVisit(_ visitID: Int64) -> Bool {
+        write("remove a visit", default: false) { database in
             guard let pageID = try database.scalarInt64("SELECT page_id FROM visits WHERE id = ?1", [.integer(visitID)]) else {
-                return
+                return false
             }
             try database.run("DELETE FROM visits WHERE id = ?1", [.integer(visitID)])
             try Self.refreshPages([pageID], in: database)
+            return true
         }
     }
 
@@ -337,14 +353,22 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     /// visits saw: the latest one's address and the latest title among them, or, when none had a
     /// title, the latest title of an earlier visit of the page made at or after `retainedSince`.
     /// It never shows an address or title from a later day.
+    ///
+    /// `shouldStop` is checked as the rows are read and grouped; when it returns true the read
+    /// ends early with an incomplete result, which the caller drops.
     func historyDays(
         from start: Date,
         to end: Date,
         matching query: String,
         retainedSince: Date = .distantPast,
-        calendar: Calendar
+        calendar: Calendar,
+        shouldStop: () -> Bool = { false }
     ) -> [WebBrowserHistoryDay] {
         guard let connection else { return [] }
+        /// Checked once per this many rows: often enough to stop a long read soon, rarely enough
+        /// to cost nothing.
+        let stopCheckInterval = 256
+        var rowsRead = 0
         struct Row {
             let pageID: Int64
             let time: Date
@@ -367,13 +391,17 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
                 ORDER BY visit_time DESC, id DESC
                 """, [.integer(Self.milliseconds(start)), .integer(Self.milliseconds(end))]
             ) { statement in
-                Row(
+                rowsRead += 1
+                if rowsRead % stopCheckInterval == 0, shouldStop() { throw CancellationError() }
+                return Row(
                     pageID: statement.int64(0),
                     time: Self.date(milliseconds: statement.int64(1)),
                     url: statement.text(2) ?? "",
                     title: statement.text(3) ?? ""
                 )
             }
+        } catch is CancellationError {
+            return []
         } catch {
             Self.logger.error("Could not read history: \(error.localizedDescription, privacy: .public)")
             return []
@@ -384,7 +412,8 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         var groups: [(day: Date, entries: [Entry])] = []
         var positions: [Int64: Int] = [:]
         var currentDay: DateInterval?
-        for row in rows {
+        for (index, row) in rows.enumerated() {
+            if index % stopCheckInterval == stopCheckInterval - 1, shouldStop() { return [] }
             if currentDay.map({ row.time >= $0.start && row.time < $0.end }) != true {
                 let start = calendar.startOfDay(for: row.time)
                 currentDay = calendar.dateInterval(of: .day, for: row.time)
@@ -415,9 +444,13 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             """)
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var days: [WebBrowserHistoryDay] = []
+        var entriesChecked = 0
         for group in groups {
+            if shouldStop() { return [] }
             var entries: [WebBrowserHistoryEntry] = []
             for var entry in group.entries {
+                entriesChecked += 1
+                if entriesChecked % stopCheckInterval == 0, shouldStop() { return [] }
                 if entry.title.isEmpty, let earlierTitle {
                     try? earlierTitle.bind([
                         .integer(entry.pageID), .integer(Self.milliseconds(retainedSince)),
@@ -565,10 +598,6 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             \(pageDetailsSQL)
         WHERE id = ?1
         """
-
-    private func write(_ action: String, _ body: (SQLiteDatabase) throws -> Void) {
-        write(action, default: ()) { try body($0) }
-    }
 
     private func write<Result>(_ action: String, default fallback: Result, _ body: (SQLiteDatabase) throws -> Result) -> Result {
         guard let connection else { return fallback }

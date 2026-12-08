@@ -103,22 +103,30 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         return token
     }
 
+    /// Notes a change only when the title changed: a page whose title keeps changing after its
+    /// visit was deleted, or repeats the same title, does not make an open list read again.
     func updateTitle(_ title: String, forVisit visitID: Int64) {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        queue.async { [database, visitRows] in
+        queue.async { [database, visitRows, weak self] in
             guard let rowID = visitRows.rowIDs[visitID] else { return }
-            database.updateTitle(title, forVisit: rowID)
+            switch database.updateTitle(title, forVisit: rowID) {
+            case .changed: Task { @MainActor in self?.noteChange() }
+            case .unchanged: break
+            // A page that keeps changing its title after history was cleared does not write
+            // (or lock the file) for each change.
+            case .visitGone: visitRows.rowIDs.removeValue(forKey: visitID)
+            }
         }
-        noteChange()
     }
 
     func removeVisit(_ visitID: Int64) {
-        queue.async { [database, visitRows] in
-            guard let rowID = visitRows.rowIDs.removeValue(forKey: visitID) else { return }
-            database.removeVisit(rowID)
+        queue.async { [database, visitRows, weak self] in
+            guard let rowID = visitRows.rowIDs.removeValue(forKey: visitID),
+                  database.removeVisit(rowID) else { return }
+            Task { @MainActor in self?.noteChange() }
         }
-        noteChange()
     }
+
 
     // MARK: - Reading
 
@@ -131,13 +139,53 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         matching query: String = "",
         calendar: Calendar = .current
     ) async -> [WebBrowserHistoryDay] {
+        await readDays(from: start, to: end, matching: query, calendar: calendar, unlessEqualTo: nil) ?? []
+    }
+
+    /// `historyDays`, or nil when it equals `shown`. The comparison runs on the queue too, so an
+    /// open list whose rows did not change does no work on the main thread.
+    ///
+    /// Also nil when the calling task is cancelled before the queue reaches the read: a list that
+    /// has moved on (another keystroke) skips the scan instead of waiting behind it.
+    func historyDays(
+        from start: Date = .distantPast,
+        to end: Date = .distantFuture,
+        matching query: String = "",
+        calendar: Calendar = .current,
+        unlessEqualTo shown: [WebBrowserHistoryDay]
+    ) async -> [WebBrowserHistoryDay]? {
+        let isCancelled = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await readDays(
+                from: start, to: end, matching: query, calendar: calendar,
+                unlessEqualTo: shown, skipIf: { isCancelled.withLock { $0 } }
+            )
+        } onCancel: {
+            isCancelled.withLock { $0 = true }
+        }
+    }
+
+    private func readDays(
+        from start: Date,
+        to end: Date,
+        matching query: String,
+        calendar: Calendar,
+        unlessEqualTo shown: [WebBrowserHistoryDay]?,
+        skipIf isSkipped: @escaping @Sendable () -> Bool = { false }
+    ) async -> [WebBrowserHistoryDay]? {
         pruneIfDue()
         // Expired visits are left out even before the prune that removes them has run, and so
         // are their titles.
         let cutoff = Self.cutoff(now: Date(), retentionDays: retentionDays)
         let from = max(start, cutoff)
         return await onQueue {
-            $0.historyDays(from: from, to: end, matching: query, retainedSince: cutoff, calendar: calendar)
+            if isSkipped() { return nil }
+            let days = $0.historyDays(
+                from: from, to: end, matching: query, retainedSince: cutoff, calendar: calendar, shouldStop: isSkipped
+            )
+            // Stopped part way, `days` is incomplete.
+            if isSkipped() { return nil }
+            return days == shown ? nil : days
         }
     }
 
