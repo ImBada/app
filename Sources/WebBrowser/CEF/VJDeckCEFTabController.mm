@@ -1,10 +1,45 @@
 #import "VJDeckCEFInMemoryFetch.h"
 #import "VJDeckCEFMirrorClient.h"
+#import "VJDeckCEFTransitionType.h"
 #import "VJDeckMediaPageIdentity.h"
 
 using namespace vjdeck::cef;
 
+static_assert(VJDeckCEFTransitionSourceMask == TT_SOURCE_MASK);
+static_assert(VJDeckCEFTransitionLink == TT_LINK);
+static_assert(VJDeckCEFTransitionExplicit == TT_EXPLICIT);
+static_assert(VJDeckCEFTransitionAutoBookmark == TT_AUTO_BOOKMARK);
+static_assert(VJDeckCEFTransitionGenerated == TT_GENERATED);
+static_assert(VJDeckCEFTransitionAutoToplevel == TT_AUTO_TOPLEVEL);
+static_assert(VJDeckCEFTransitionFormSubmit == TT_FORM_SUBMIT);
+static_assert(VJDeckCEFTransitionReload == TT_RELOAD);
+static_assert(VJDeckCEFTransitionKeyword == TT_KEYWORD);
+static_assert(VJDeckCEFTransitionKeywordGenerated == TT_KEYWORD_GENERATED);
+static_assert(VJDeckCEFTransitionForwardBackFlag == TT_FORWARD_BACK_FLAG);
+static_assert(VJDeckCEFTransitionDirectLoadFlag == TT_DIRECT_LOAD_FLAG);
+static_assert(VJDeckCEFTransitionClientRedirectFlag == TT_CLIENT_REDIRECT_FLAG);
+static_assert(VJDeckCEFTransitionServerRedirectFlag == static_cast<uint32_t>(TT_SERVER_REDIRECT_FLAG));
+
 namespace {
+
+/// Reads the current navigation entry's index and transition (CefBrowserHost::GetNavigationEntries
+/// with `current_only`, which visits synchronously on the UI thread).
+class CurrentEntryVisitor : public CefNavigationEntryVisitor {
+public:
+    bool Visit(CefRefPtr<CefNavigationEntry> entry, bool current, int entryIndex, int total) override {
+        if (!current) return true;
+        index = entryIndex;
+        transition = static_cast<uint32_t>(entry->GetTransitionType());
+        url = entry->GetURL().ToString();
+        return false;
+    }
+    int index = -1;
+    uint32_t transition = 0;
+    std::string url;
+
+private:
+    IMPLEMENT_REFCOUNTING(CurrentEntryVisitor);
+};
 
 class VJDeckTabClient;
 static std::mutex g_clientsMutex;
@@ -251,6 +286,9 @@ public:
                               bool isLoading,
                               bool canGoBack,
                               bool canGoForward) override {
+        // A load start always reaches OnAddressChange first (both run in one DidFinishNavigation),
+        // so one left over here never belongs to a later address change.
+        if (!isLoading) has_pending_load_start_ = false;
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -265,6 +303,10 @@ public:
                      CefRefPtr<CefFrame> frame,
                      TransitionType transition_type) override {
         if (!frame->IsMain()) return;
+        // Handed to Swift with the address change that follows (see OnAddressChange).
+        has_pending_load_start_ = true;
+        failed_load_after_commit_.reset();
+        pending_load_transition_ = static_cast<uint32_t>(transition_type);
         nav_generation_->fetch_add(1, std::memory_order_acq_rel);
         preview_atlas_allowed_.store(false);
         if (mirror_client_) {
@@ -289,6 +331,15 @@ public:
                    CefRefPtr<CefFrame> frame,
                    int httpStatusCode) override {
         if (!frame->IsMain()) return;
+        // DidFailLoad, the committed document's own load failing, calls OnLoadError and then this
+        // in one go, passing the error code as the status; a navigation that fails before commit
+        // calls OnLoadError alone (browser_contents_delegate.cc). The error's message is still
+        // queued, so it learns which one it was before Swift reads it. The error page's own
+        // OnLoadEnd carries an HTTP status (0 or above), never the error code.
+        if (auto afterCommit = failed_load_after_commit_.lock()) {
+            if (httpStatusCode < 0 && httpStatusCode == failed_load_error_code_) *afterCommit = true;
+        }
+        failed_load_after_commit_.reset();
         if (!tracker_script_.empty()) {
             frame->ExecuteJavaScript(tracker_script_, frame->GetURL(), 0);
         }
@@ -306,12 +357,18 @@ public:
                      const CefString &failedUrl) override {
         if (!frame->IsMain()) return;
         if (errorCode == ERR_ABORTED) return;
+        // Only a committed document's failure takes back its visit; OnLoadEnd marks that case
+        // (see there) before this message is read.
+        auto afterCommit = std::make_shared<bool>(false);
+        failed_load_after_commit_ = afterCommit;
+        failed_load_error_code_ = static_cast<int>(errorCode);
         std::string errStr = errorText.ToString();
         NSString *nsErr = [NSString stringWithUTF8String:errStr.c_str()];
+        NSString *nsFailedURL = [NSString stringWithUTF8String:failedUrl.ToString().c_str()] ?: @"";
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakDel cefTab:tid didFailNavigationWithError:nsErr];
+            [weakDel cefTab:tid didFailNavigationWithError:nsErr failedURL:nsFailedURL afterCommit:*afterCommit ? YES : NO];
         });
     }
 
@@ -330,11 +387,33 @@ public:
             nav_generation_->fetch_add(1, std::memory_order_acq_rel);
         }
         last_non_fragment_url_ = nonFragment;
+        // CEF calls OnLoadStart and then OnAddressChange from the same DidFinishNavigation for a
+        // committed main-frame document, and only OnAddressChange for a same-document change
+        // (fragment, pushState, replaceState). Sending the load's transition with the address here
+        // keeps the pair together across the asynchronous hop to Swift.
+        // A same-document change has no load transition; the committed entry's tells a Back or
+        // Forward between pushState entries (Chromium ORs TT_FORWARD_BACK_FLAG onto an entry it
+        // returns to) apart from a new pushState.
+        const BOOL documentLoad = has_pending_load_start_;
+        uint32_t transition = pending_load_transition_;
+        has_pending_load_start_ = false;
+        CefRefPtr<CurrentEntryVisitor> current = new CurrentEntryVisitor();
+        browser->GetHost()->GetNavigationEntries(current, true);  // runs the visitor now (UI thread)
+        // CEF's "current" entry is Chromium's pending one while a Back or Forward is still loading,
+        // and a replaceState then keeps that pending entry (navigation_controller_impl.cc). Only an
+        // entry holding this very address describes this change.
+        const bool entryIsThisAddress = current->url == u;
+        if (!documentLoad) {
+            transition = entryIsThisAddress
+                ? VJDeckCEFSameDocumentTransition(current->transition, current->index, last_entry_index_)
+                : VJDeckCEFTransitionLink;
+        }
+        if (documentLoad || entryIsThisAddress) last_entry_index_ = current->index;
         NSString *nsURL = [NSString stringWithUTF8String:u.c_str()];
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakDel cefTab:tid didUpdateURL:nsURL];
+            [weakDel cefTab:tid didUpdateURL:nsURL documentLoad:documentLoad transitionType:transition];
         });
     }
 
@@ -550,6 +629,11 @@ private:
     uint64_t cors_generation_ = 0;             // bumped on each main-frame load
     std::shared_ptr<std::atomic<uint64_t>> nav_generation_{std::make_shared<std::atomic<uint64_t>>(0)};
     std::string last_non_fragment_url_;        // main thread only (OnAddressChange)
+    bool has_pending_load_start_ = false;      // main thread only (OnLoadStart → OnAddressChange)
+    uint32_t pending_load_transition_ = 0;     // main thread only (OnLoadStart → OnAddressChange)
+    std::weak_ptr<bool> failed_load_after_commit_; // main thread only (OnLoadError → OnLoadEnd)
+    int failed_load_error_code_ = 0;               // main thread only (OnLoadError → OnLoadEnd)
+    int last_entry_index_ = -1;                // main thread only (OnAddressChange)
 
     IMPLEMENT_REFCOUNTING(VJDeckTabClient);
 };

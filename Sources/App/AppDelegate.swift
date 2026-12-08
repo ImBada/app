@@ -106,6 +106,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         OSCService.shared.stop()
         #if !VJDECK_TESTING
         WebBrowserWindowController.shared.closeForTermination()
+        #endif
+        // After the browser window closes, so visits its tabs queued while closing are written.
+        WebBrowserHistoryStore.flushSharedPendingWrites()
+        #if !VJDECK_TESTING
         VJDeckCEFRuntime.shutdown()
         #endif
     }

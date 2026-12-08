@@ -4,6 +4,7 @@
 #import "SignalsmithStretchBridge.h"
 #import "AVAudioEngineExceptionGuard.h"
 #import "VJDeckCookieScope.h"
+#import "VJDeckCEFTransitionType.h"
 #import "VJDeckMediaPageIdentity.h"
 #import "Support/VJDeckRaisingAudioEngine.h"
 #import <Syphon/Syphon.h>

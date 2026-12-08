@@ -92,6 +92,8 @@ final class WebBrowserViewModel: ObservableObject {
     var isEditingAddressBar = false
     let captureService: WebBrowserCaptureService
     let waveformService: WebBrowserWaveformService
+    /// Where each tab's visits go (`WebBrowserTab.visitRecorder`); nil records nothing.
+    private let historyRecorder: (any WebBrowserHistoryRecording)?
 
     private var cancellables = Set<AnyCancellable>()
     private var deckBrowserObservers: [Int: AnyCancellable] = [:]
@@ -150,10 +152,13 @@ final class WebBrowserViewModel: ObservableObject {
     init(
         captureService: WebBrowserCaptureService? = nil,
         waveformService: WebBrowserWaveformService = .shared,
-        restoresSession: Bool = false
+        restoresSession: Bool = false,
+        historyRecorder: (any WebBrowserHistoryRecording)? = nil
     ) {
         self.captureService = captureService ?? .shared
         self.waveformService = waveformService
+        self.historyRecorder = historyRecorder
+        var firstOpening = WebBrowserHistoryTabRecorder.Opening.restore
         if restoresSession, let session = Self.loadSavedSession() {
             let restored = session.tabs.map {
                 WebBrowserTab(initialURLString: Self.restorableAddress($0.url), title: $0.title)
@@ -165,6 +170,7 @@ final class WebBrowserViewModel: ObservableObject {
         } else {
             let saved = UserDefaults.standard.string(forKey: Self.lastURLKey)
             let initialURL = (saved?.isEmpty == false) ? saved! : WebBrowserURLResolver.homeURL.absoluteString
+            firstOpening = Self.firstTabOpening(savedLastURL: saved)
             let initialTab = WebBrowserTab(initialURLString: initialURL, title: "Web Browser")
             self.tabs = [initialTab]
             self.selectedTabID = initialTab.id
@@ -172,11 +178,19 @@ final class WebBrowserViewModel: ObservableObject {
 
         for tab in tabs {
             self.captureService.registerTab(tab.id, title: tab.title)
+            attachVisitRecorder(to: tab, opening: firstOpening)
         }
 
         observeSelectedTab()
         observeDecks()
         observeWaveformCacheClear()
+    }
+
+    /// How the window's first tab opens when no session was restored: reopening the remembered
+    /// last address is not a visit, while the homepage of a window with nothing remembered is one,
+    /// as in a new tab.
+    nonisolated static func firstTabOpening(savedLastURL: String?) -> WebBrowserHistoryTabRecorder.Opening {
+        savedLastURL?.isEmpty == false ? .restore : .user
     }
 
     // MARK: - Tab Management
@@ -186,11 +200,13 @@ final class WebBrowserViewModel: ObservableObject {
         url: URL? = nil,
         select: Bool = true,
         focusAddressBar: Bool = false,
-        fromDeck: Bool = false
+        fromDeck: Bool = false,
+        openedByPage: Bool = false
     ) -> WebBrowserTab {
         let initialURLString = url?.absoluteString ?? WebBrowserURLResolver.homeURL.absoluteString
         let title = url?.host ?? "New Tab"
         let tab = WebBrowserTab(initialURLString: initialURLString, title: title)
+        attachVisitRecorder(to: tab, opening: openedByPage ? .page : .user)
         tabs.append(tab)
         captureService.registerTab(tab.id, title: tab.title)
         if select {
@@ -260,6 +276,8 @@ final class WebBrowserViewModel: ObservableObject {
         )
         copy.sourceMode = source.sourceMode
         copy.isLooping = source.isLooping
+        // Like Chrome, a duplicate reopens a page the tab already shows, not a new visit.
+        attachVisitRecorder(to: copy, opening: .restore)
         if let idx = tabs.firstIndex(where: { $0.id == id }) {
             tabs.insert(copy, at: idx + 1)
         } else {
@@ -329,6 +347,7 @@ final class WebBrowserViewModel: ObservableObject {
 
     func load(url: URL) {
         UserDefaults.standard.set(url.absoluteString, forKey: Self.lastURLKey)
+        selectedTab.visitRecorder?.userStartedNavigation()
         selectedTab.load(url: url)
     }
 
@@ -435,10 +454,11 @@ final class WebBrowserViewModel: ObservableObject {
         for tab in tabs {
             tab.resetWaveformState()
         }
-        let lastURL = selectedTab.currentURL?.absoluteString
+        let remembered = selectedTab.currentURL?.absoluteString
             ?? UserDefaults.standard.string(forKey: Self.lastURLKey)
-            ?? WebBrowserURLResolver.homeURL.absoluteString
+        let lastURL = remembered?.isEmpty == false ? remembered! : WebBrowserURLResolver.homeURL.absoluteString
         let cleanTab = WebBrowserTab(initialURLString: lastURL, title: "Web Browser")
+        attachVisitRecorder(to: cleanTab, opening: Self.firstTabOpening(savedLastURL: remembered))
         tabs = [cleanTab]
         selectedTabID = cleanTab.id
         isEditingAddressBar = false
@@ -452,6 +472,11 @@ final class WebBrowserViewModel: ObservableObject {
     }
 
     // MARK: - Per-Tab Browser Engine Event Sync
+
+    private func attachVisitRecorder(to tab: WebBrowserTab, opening: WebBrowserHistoryTabRecorder.Opening) {
+        guard let historyRecorder else { return }
+        tab.visitRecorder = WebBrowserHistoryTabRecorder(recording: historyRecorder, opening: opening)
+    }
 
     func attachPageController(_ controller: any WebBrowserPageController, for tabID: UUID) {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
@@ -477,12 +502,21 @@ final class WebBrowserViewModel: ObservableObject {
         tab.isLoading = isLoading
         tab.canGoBack = canGoBack
         tab.canGoForward = canGoForward
+        tab.visitRecorder?.loadingStateChanged(isLoading: isLoading)
     }
 
-    func handleAddressChange(_ urlString: String, for tabID: UUID) {
+    /// `documentLoad` is the transition of the document load that committed the address, or nil when
+    /// the page changed its own address (fragment, pushState, replaceState).
+    func handleAddressChange(
+        _ urlString: String,
+        documentLoad: WebBrowserHistoryTransition? = nil,
+        historyMove: Bool = false,
+        for tabID: UUID
+    ) {
         guard let tab = tabs.first(where: { $0.id == tabID }),
               !urlString.isEmpty,
               let url = URL(string: urlString) else { return }
+        tab.visitRecorder?.addressChanged(to: url, documentLoad: documentLoad, historyMove: historyMove)
         // SPA navigations (e.g. YouTube video → video) change the address without a
         // main-frame load start, so drop the previous video's CUE point here too. A page that only
         // strips tracking parameters from its address (Niconico drops `?rf=…&ra=…` after its player
@@ -524,6 +558,7 @@ final class WebBrowserViewModel: ObservableObject {
 
     func handleTitleChange(_ title: String, for tabID: UUID) {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        tab.visitRecorder?.titleChanged(title)
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolved = trimmed.isEmpty ? (tab.currentURL?.host ?? "Web Browser") : trimmed
         if tab.title != resolved {
@@ -560,8 +595,10 @@ final class WebBrowserViewModel: ObservableObject {
         tab.requestMirrorRefresh()
     }
 
-    func handleNavigationFailureMessage(_ message: String, for tabID: UUID) {
-        tabs.first(where: { $0.id == tabID })?.navigationError = message
+    func handleNavigationFailureMessage(_ message: String, failedURL: String? = nil, afterCommit: Bool = false, for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        tab.navigationError = message
+        tab.visitRecorder?.loadFailed(url: failedURL.flatMap(URL.init(string:)), afterCommit: afterCommit)
     }
 
     func handleTrackerMessage(_ body: Any, for tabID: UUID) {

@@ -36,9 +36,7 @@ struct WebBrowserBookmark: Identifiable, Codable, Equatable, Hashable {
     /// http/https, case-insensitive host, no fragment, and no trailing slash on the path.
     static func matchKey(for url: URL) -> String {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host?.lowercased() else {
+              let host = matchKeyHost(of: components) else {
             return url.absoluteString
         }
         var path = components.percentEncodedPath
@@ -48,6 +46,18 @@ struct WebBrowserBookmark: Identifiable, Codable, Equatable, Hashable {
         key += path
         if let query = components.percentEncodedQuery, !query.isEmpty { key += "?\(query)" }
         return key
+    }
+
+    /// The host as `matchKey` begins with it, for an http or https URL: lowercased, in the form
+    /// `URLComponents` gives (an IPv6 address in brackets, an international name as the system
+    /// reports it). Not the same as `displayHost`, which reads `URL.host`.
+    static func matchKeyHost(for url: URL) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false).flatMap(matchKeyHost(of:))
+    }
+
+    private static func matchKeyHost(of components: URLComponents) -> String? {
+        guard let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+        return components.host?.lowercased()
     }
 }
 
