@@ -51,6 +51,9 @@ final class WebBrowserHistoryListModel: ObservableObject {
     /// The first day of `days` when they were read without a search; nil after a search.
     /// Reading further back then reads only the days before it.
     private var shownStart: Date?
+    /// The pages a search shows, gathered on the store's queue. A deletion may leave pages here
+    /// that are gone, which only makes their title changes read.
+    private var shownPageIDs: Set<Int64> = []
     /// Set while the panel is closed or closing: nothing is read then.
     private var isClosed = false
     /// A change arrived while a read was running. That read is not discarded for it (a slow read
@@ -60,7 +63,8 @@ final class WebBrowserHistoryListModel: ObservableObject {
 
     init(
         store: WebBrowserHistoryStore,
-        calendar: Calendar = .current,
+        // Follows a time zone change, so "today" (to show, or to clear) is the current one.
+        calendar: Calendar = .autoupdatingCurrent,
         now: @escaping () -> Date = Date.init,
         reloadDelay: DispatchQueue.SchedulerTimeType.Stride = WebBrowserHistoryListModel.reloadDelay
     ) {
@@ -155,11 +159,12 @@ final class WebBrowserHistoryListModel: ObservableObject {
         let shown = days
         loadTask = Task { [weak self, store, calendar] in
             // A reread often returns what is shown already; that is found on the store's queue.
-            let changed = await store.historyDays(
+            let read = await store.historyRead(
                 from: start, matching: searchText, calendar: calendar, unlessEqualTo: shown
             )
             guard let self, generation == self.loadGeneration else { return }
-            if let changed { self.days = changed }
+            if let changed = read?.days { self.days = changed }
+            self.shownPageIDs = read?.pageIDs ?? []
             self.finishRead(from: searchText.isEmpty ? start : nil)
         }
     }
@@ -170,7 +175,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
         let searchText = searchText
         guard !searchText.isEmpty, !isQueryReloadPending,
               !change.title.localizedCaseInsensitiveContains(searchText),
-              !days.contains(where: { $0.entries.contains { $0.pageID == change.pageID } })
+              !shownPageIDs.contains(change.pageID)
         else { return }
         // Its address did not match either, or the page would be shown.
         readChangeCount &+= 1

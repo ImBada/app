@@ -140,7 +140,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         matching query: String = "",
         calendar: Calendar = .current
     ) async -> [WebBrowserHistoryDay] {
-        await readDays(from: start, to: end, matching: query, calendar: calendar, unlessEqualTo: nil) ?? []
+        await readDays(from: start, to: end, matching: query, calendar: calendar, unlessEqualTo: nil)?.days ?? []
     }
 
     /// `historyDays`, or nil when it equals `shown`. The comparison runs on the queue too, so an
@@ -155,6 +155,19 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         calendar: Calendar = .current,
         unlessEqualTo shown: [WebBrowserHistoryDay]
     ) async -> [WebBrowserHistoryDay]? {
+        await historyRead(from: start, to: end, matching: query, calendar: calendar, unlessEqualTo: shown)
+            .flatMap(\.days)
+    }
+
+    /// `historyDays(…unlessEqualTo:)` (as `days`), with the pages a search found, gathered on the
+    /// queue also when the days are unchanged. Nil when cancelled.
+    func historyRead(
+        from start: Date = .distantPast,
+        to end: Date = .distantFuture,
+        matching query: String = "",
+        calendar: Calendar = .current,
+        unlessEqualTo shown: [WebBrowserHistoryDay]
+    ) async -> WebBrowserHistoryRead? {
         let isCancelled = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
             await readDays(
@@ -173,7 +186,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         calendar: Calendar,
         unlessEqualTo shown: [WebBrowserHistoryDay]?,
         skipIf isSkipped: @escaping @Sendable () -> Bool = { false }
-    ) async -> [WebBrowserHistoryDay]? {
+    ) async -> WebBrowserHistoryRead? {
         pruneIfDue()
         // Expired visits are left out even before the prune that removes them has run, and so
         // are their titles.
@@ -186,7 +199,8 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
             )
             // Stopped part way, `days` is incomplete.
             if isSkipped() { return nil }
-            return days == shown ? nil : days
+            let pageIDs = query.isEmpty ? [] : Set(days.lazy.flatMap(\.entries).map(\.pageID))
+            return WebBrowserHistoryRead(days: days == shown ? nil : days, pageIDs: pageIDs)
         }
     }
 
@@ -317,6 +331,12 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
             }
         }
     }
+}
+
+/// Days read (nil when they equal those shown), and for a search, the pages among them.
+struct WebBrowserHistoryRead: Sendable {
+    let days: [WebBrowserHistoryDay]?
+    let pageIDs: Set<Int64>
 }
 
 /// A visit's new title, and the page it belongs to.

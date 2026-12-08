@@ -434,6 +434,20 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
+    func testASearchThatShowsTheSameRowsStillReadsTheirTitleChanges() async throws {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        let visit = try XCTUnwrap(record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set"))
+        let model = makeModel(store, reloadDelay: .milliseconds(10))
+        await load(model)
+        // The search finds what is shown already: the rows stay, and their pages are known.
+        model.query = "live"
+        await load(model)
+        XCTAssertEqual(titles(model), ["Live Set"])
+
+        store.updateTitle("Concert", forVisit: visit)
+        await waitForTitles(model, [])
+    }
+
     func testASupersededReadSkipsItsScan() async throws {
         let queue = DispatchQueue(label: "history-list-test")
         let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
