@@ -247,11 +247,16 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
 
     /// Applies the retention chosen in Settings to the shared store. One that keeps less deletes
     /// what it no longer keeps at once, opening the store if this session has not; otherwise a
-    /// store not opened yet reads the setting when it opens.
+    /// store not opened yet reads the setting when it opens. One that keeps more counts as a
+    /// change, so an open list shows visits it had left out as expired (kept until the next prune).
     static func applySharedRetention(days: Int?, deletingExpired: Bool) {
         guard isSharedCreated || deletingExpired else { return }
         shared.retentionDays = days
-        if deletingExpired { Task { await shared.pruneExpired() } }
+        if deletingExpired {
+            Task { await shared.pruneExpired() }
+        } else {
+            shared.noteChange()
+        }
     }
 
     /// The time of the oldest visit kept, or nil when there is none. One index probe.
