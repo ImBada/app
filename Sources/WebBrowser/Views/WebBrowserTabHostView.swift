@@ -332,9 +332,9 @@ struct WebBrowserTabHostView: NSViewRepresentable {
             }
         }
 
-        func cefTab(_ tabID: UUID, didFailNavigationWithError errorDescription: String, failedURL: String) {
+        func cefTab(_ tabID: UUID, didFailNavigationWithError errorDescription: String, failedURL: String, afterCommit: Bool) {
             Task { @MainActor [weak viewModel] in
-                viewModel?.handleNavigationFailureMessage(errorDescription, failedURL: failedURL, for: tabID)
+                viewModel?.handleNavigationFailureMessage(errorDescription, failedURL: failedURL, afterCommit: afterCommit, for: tabID)
             }
         }
 

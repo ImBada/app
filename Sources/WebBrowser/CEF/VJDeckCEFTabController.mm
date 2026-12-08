@@ -22,6 +22,23 @@ static_assert(VJDeckCEFTransitionServerRedirectFlag == static_cast<uint32_t>(TT_
 
 namespace {
 
+/// Reads the current navigation entry's index and transition (CefBrowserHost::GetNavigationEntries
+/// with `current_only`, which visits synchronously on the UI thread).
+class CurrentEntryVisitor : public CefNavigationEntryVisitor {
+public:
+    bool Visit(CefRefPtr<CefNavigationEntry> entry, bool current, int entryIndex, int total) override {
+        if (!current) return true;
+        index = entryIndex;
+        transition = static_cast<uint32_t>(entry->GetTransitionType());
+        return false;
+    }
+    int index = -1;
+    uint32_t transition = 0;
+
+private:
+    IMPLEMENT_REFCOUNTING(CurrentEntryVisitor);
+};
+
 class VJDeckTabClient;
 static std::mutex g_clientsMutex;
 static std::set<CefRefPtr<VJDeckTabClient>> g_activeTabClients;
@@ -286,6 +303,7 @@ public:
         if (!frame->IsMain()) return;
         // Handed to Swift with the address change that follows (see OnAddressChange).
         has_pending_load_start_ = true;
+        main_document_loading_ = true;
         pending_load_transition_ = static_cast<uint32_t>(transition_type);
         nav_generation_->fetch_add(1, std::memory_order_acq_rel);
         preview_atlas_allowed_.store(false);
@@ -311,6 +329,7 @@ public:
                    CefRefPtr<CefFrame> frame,
                    int httpStatusCode) override {
         if (!frame->IsMain()) return;
+        main_document_loading_ = false;
         if (!tracker_script_.empty()) {
             frame->ExecuteJavaScript(tracker_script_, frame->GetURL(), 0);
         }
@@ -328,13 +347,17 @@ public:
                      const CefString &failedUrl) override {
         if (!frame->IsMain()) return;
         if (errorCode == ERR_ABORTED) return;
+        // cef_load_handler.h: OnLoadError comes alone for a navigation that fails before commit,
+        // and between OnLoadStart and OnLoadEnd for the committed document's own load failing
+        // (DidFailLoad). Only the second takes back that document's visit.
+        const BOOL afterCommit = main_document_loading_;
         std::string errStr = errorText.ToString();
         NSString *nsErr = [NSString stringWithUTF8String:errStr.c_str()];
         NSString *nsFailedURL = [NSString stringWithUTF8String:failedUrl.ToString().c_str()] ?: @"";
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakDel cefTab:tid didFailNavigationWithError:nsErr failedURL:nsFailedURL];
+            [weakDel cefTab:tid didFailNavigationWithError:nsErr failedURL:nsFailedURL afterCommit:afterCommit];
         });
     }
 
@@ -363,10 +386,12 @@ public:
         const BOOL documentLoad = has_pending_load_start_;
         uint32_t transition = pending_load_transition_;
         has_pending_load_start_ = false;
+        CefRefPtr<CurrentEntryVisitor> current = new CurrentEntryVisitor();
+        browser->GetHost()->GetNavigationEntries(current, true);  // runs the visitor now (UI thread)
         if (!documentLoad) {
-            CefRefPtr<CefNavigationEntry> entry = browser->GetHost()->GetVisibleNavigationEntry();
-            transition = entry ? static_cast<uint32_t>(entry->GetTransitionType()) : 0;
+            transition = VJDeckCEFSameDocumentTransition(current->transition, current->index, last_entry_index_);
         }
+        last_entry_index_ = current->index;
         NSString *nsURL = [NSString stringWithUTF8String:u.c_str()];
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
@@ -589,6 +614,8 @@ private:
     std::string last_non_fragment_url_;        // main thread only (OnAddressChange)
     bool has_pending_load_start_ = false;      // main thread only (OnLoadStart → OnAddressChange)
     uint32_t pending_load_transition_ = 0;     // main thread only (OnLoadStart → OnAddressChange)
+    bool main_document_loading_ = false;       // main thread only (main-frame OnLoadStart → OnLoadEnd)
+    int last_entry_index_ = -1;                // main thread only (OnAddressChange)
 
     IMPLEMENT_REFCOUNTING(VJDeckTabClient);
 };

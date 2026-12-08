@@ -206,7 +206,7 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         recorder.loadingStateChanged(isLoading: true)
         recorder.addressChanged(to: url("https://example.com/broken"), documentLoad: .link)
         recorder.titleChanged("Broken")
-        recorder.loadFailed(url: url("https://example.com/broken"))
+        recorder.loadFailed(url: url("https://example.com/broken"), afterCommit: true)
         recorder.titleChanged("Error page")
         recorder.loadingStateChanged(isLoading: false)
 
@@ -216,18 +216,66 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         XCTAssertEqual(store.visits.last?.fromVisitID, 1, "the chain skips the removed visit")
     }
 
+    func testRetryFailingBeforeCommitKeepsTheShownPagesVisit() {
+        let (recorder, store) = makeRecorder()
+        // The main frame finished but a subframe keeps the tab loading.
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url("https://example.com/a"), documentLoad: .typed)
+        recorder.loadFailed(url: url("https://example.com/a"), afterCommit: false)
+        recorder.loadingStateChanged(isLoading: false)
+        XCTAssertTrue(store.removed.isEmpty)
+    }
+
+    func testErrorPageTitleDoesNotRenameTheShownPage() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://example.com/a", .typed)
+        recorder.titleChanged("Page A")
+        recorder.loadFailed(url: url("https://unreachable.example/"), afterCommit: false)
+        recorder.titleChanged("unreachable.example")
+        XCTAssertEqual(store.titles.map(\.title), ["Page A"])
+        // Nor does it start the next single-page visit.
+        recorder.addressChanged(to: url("https://example.com/b"), documentLoad: nil)
+        XCTAssertNil(store.visits.last?.title)
+    }
+
+    func testNewDocumentDoesNotInheritThePreviousTitle() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://example.com/a", .typed)
+        recorder.titleChanged("Page A")
+        load(recorder, "https://other.example/app", .link)
+        recorder.addressChanged(to: url("https://other.example/app/route"), documentLoad: nil)
+        XCTAssertEqual(store.visits.map(\.title), [nil, nil, nil])
+    }
+
+    func testTidyingKeepsSharedQueryValues() {
+        let tidy = WebBrowserHistoryTabRecorder.isTidying
+        XCTAssertTrue(tidy(url("http://example.com/a"), url("https://example.com/a?lang=en")))
+        XCTAssertTrue(tidy(url("https://nico.example/watch/sm1?rf=x&ra=y"), url("https://nico.example/watch/sm1")))
+        XCTAssertFalse(tidy(url("https://www.youtube.com/watch?v=AAA"), url("https://www.youtube.com/watch?v=BBB")))
+        XCTAssertFalse(tidy(url("https://app.example/one"), url("https://app.example/two")))
+    }
+
+    func testSameDocumentHistoryMoveNeedsAnEntryChange() {
+        let back = VJDeckCEFTransitionLink | VJDeckCEFTransitionForwardBackFlag
+        XCTAssertEqual(VJDeckCEFSameDocumentTransition(back, 1, 2), back, "Back moved to another entry")
+        XCTAssertEqual(
+            VJDeckCEFSameDocumentTransition(back, 1, 1), VJDeckCEFTransitionLink,
+            "replaceState on an entry reached by Back is not a history move"
+        )
+    }
+
     func testFailureOfAnotherLoadKeepsTheVisit() {
         let (recorder, store) = makeRecorder()
         // A link that fails before commit while the page still loads: no address change for it.
         recorder.loadingStateChanged(isLoading: true)
         recorder.addressChanged(to: url("https://example.com/a"), documentLoad: .typed)
-        recorder.loadFailed(url: url("https://unreachable.example/"))
+        recorder.loadFailed(url: url("https://unreachable.example/"), afterCommit: false)
         recorder.loadingStateChanged(isLoading: false)
         // A reload of a page that loaded earlier, failing before commit (offline).
         recorder.loadingStateChanged(isLoading: true)
-        recorder.loadFailed(url: url("https://example.com/a"))
+        recorder.loadFailed(url: url("https://example.com/a"), afterCommit: false)
         recorder.loadingStateChanged(isLoading: false)
-        recorder.loadFailed(url: nil)
+        recorder.loadFailed(url: nil, afterCommit: true)
 
         XCTAssertEqual(store.visits.count, 1)
         XCTAssertTrue(store.removed.isEmpty)
@@ -283,17 +331,14 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
     }
 
     func testPageOpenedWhileRestoredPageStillLoadsIsRecorded() {
-        var clock = Date(timeIntervalSinceReferenceDate: 0)
-        let store = FakeHistoryRecording()
-        let recorder = WebBrowserHistoryTabRecorder(recording: store, opening: .restore, now: { clock })
+        let (recorder, store) = makeRecorder(.restore)
         recorder.loadingStateChanged(isLoading: true)
         recorder.addressChanged(to: url("https://www.youtube.com/watch?v=AAA"), documentLoad: .typed)
         recorder.titleChanged("Restored")
-        clock += 1
         recorder.addressChanged(to: url("https://www.youtube.com/watch?v=AAA&pp=x"), documentLoad: nil)
-        XCTAssertTrue(store.visits.isEmpty, "a rewrite right after the restored page commits is tidying")
+        XCTAssertTrue(store.visits.isEmpty, "adding a parameter to the restored address is tidying")
 
-        clock += WebBrowserHistoryTabRecorder.restoreTidyingWindow
+        // Another video clicked at once, while the restored page still loads.
         recorder.addressChanged(to: url("https://www.youtube.com/watch?v=BBB"), documentLoad: nil)
         XCTAssertEqual(store.urls, ["https://www.youtube.com/watch?v=BBB"])
         XCTAssertEqual(store.visits.first?.title, "Restored", "an SPA visit starts with the tab's title")
@@ -323,7 +368,7 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
     func testRestoredLoadThatFailsDoesNotSwallowTheNextPage() {
         let (recorder, store) = makeRecorder(.restore)
         recorder.loadingStateChanged(isLoading: true)
-        recorder.loadFailed(url: url("https://offline.example/"))
+        recorder.loadFailed(url: url("https://offline.example/"), afterCommit: false)
         recorder.loadingStateChanged(isLoading: false)
         load(recorder, "https://example.com/a", .typed)
         XCTAssertEqual(store.urls, ["https://example.com/a"])
@@ -368,7 +413,7 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         // A load that fails after commit.
         vm.handleLoadingStateChange(isLoading: true, canGoBack: true, canGoForward: false, for: popup.id)
         vm.handleAddressChange("https://example.com/broken", documentLoad: .link, for: popup.id)
-        vm.handleNavigationFailureMessage("ERR_CONNECTION_RESET", failedURL: "https://example.com/broken", for: popup.id)
+        vm.handleNavigationFailureMessage("ERR_CONNECTION_RESET", failedURL: "https://example.com/broken", afterCommit: true, for: popup.id)
 
         XCTAssertEqual(store.urls, [
             "https://example.com/typed", "https://example.com/new", "https://example.com/popup",

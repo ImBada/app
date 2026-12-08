@@ -587,10 +587,10 @@ final class WebBrowserViewModel: ObservableObject {
         tab.requestMirrorRefresh()
     }
 
-    func handleNavigationFailureMessage(_ message: String, failedURL: String? = nil, for tabID: UUID) {
+    func handleNavigationFailureMessage(_ message: String, failedURL: String? = nil, afterCommit: Bool = false, for tabID: UUID) {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
         tab.navigationError = message
-        tab.visitRecorder?.loadFailed(url: failedURL.flatMap(URL.init(string:)))
+        tab.visitRecorder?.loadFailed(url: failedURL.flatMap(URL.init(string:)), afterCommit: afterCommit)
     }
 
     func handleTrackerMessage(_ body: Any, for tabID: UUID) {

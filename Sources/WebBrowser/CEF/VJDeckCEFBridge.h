@@ -25,7 +25,8 @@ transitionType:(uint32_t)transitionType;  // the load's, or for a same-document 
 /// A main-frame load failed (other than `ERR_ABORTED`). `failedURL` is the address that failed.
 - (void)cefTab:(NSUUID *)tabID
 didFailNavigationWithError:(NSString *)errorDescription
-     failedURL:(NSString *)failedURL;
+     failedURL:(NSString *)failedURL
+   afterCommit:(BOOL)afterCommit;  // the committed document's own load failed (not a new navigation)
 - (void)cefTab:(NSUUID *)tabID didReceiveTrackerPayload:(NSDictionary<NSString *, id> *)payload;
 - (void)cefTab:(NSUUID *)tabID didRequestOpenPopupURL:(NSString *)urlString;
 /// Called synchronously on the main thread for a ⌘ key event the page did not handle. Return YES

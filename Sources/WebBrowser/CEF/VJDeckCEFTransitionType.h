@@ -23,3 +23,12 @@ static const uint32_t VJDeckCEFTransitionForwardBackFlag = 0x01000000;    // TT_
 static const uint32_t VJDeckCEFTransitionDirectLoadFlag = 0x02000000;     // TT_DIRECT_LOAD_FLAG
 static const uint32_t VJDeckCEFTransitionClientRedirectFlag = 0x40000000; // TT_CLIENT_REDIRECT_FLAG
 static const uint32_t VJDeckCEFTransitionServerRedirectFlag = 0x80000000; // TT_SERVER_REDIRECT_FLAG
+
+/// The transition to report for a same-document address change, from the committed navigation
+/// entry. Chromium ORs `TT_FORWARD_BACK_FLAG` onto an entry it returns to and keeps it there, and a
+/// `replaceState` reuses the current entry, so the flag alone would call a `replaceState` after Back
+/// a history move. It counts only when the current entry index changed.
+static inline uint32_t VJDeckCEFSameDocumentTransition(uint32_t entryTransition, int entryIndex, int previousIndex) {
+    if (entryIndex == previousIndex) return entryTransition & ~VJDeckCEFTransitionForwardBackFlag;
+    return entryTransition;
+}
