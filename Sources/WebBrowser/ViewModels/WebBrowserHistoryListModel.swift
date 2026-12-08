@@ -51,16 +51,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
     /// The store's `changeCount` when the latest read was queued; that read sees every change
     /// up to it.
     private var readChangeCount = -1
-    /// Set from a keystroke until a read of the current text starts; the debounced keystroke
-    /// read and store changes until then are covered by it.
+    /// Set from a keystroke until its debounced read starts, which covers store changes too.
     private var isQueryReloadPending = false
     /// The first day of `days` when they were read without a search; nil after a search.
     /// Reading further back then reads only the days before it.
     private var shownStart: Date?
-    /// The pages a search shows, and the latest day each is shown on, gathered on the store's
-    /// queue. A deletion may leave pages here that are gone, which only makes their title
-    /// changes read.
-    private var shownPageDays: [Int64: Date] = [:]
     /// Set while the panel is closed or closing: nothing is read then.
     private var isClosed = false
     /// A change arrived while a read was running. That read is not discarded for it (a slow read
@@ -70,8 +65,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
 
     init(
         store: WebBrowserHistoryStore,
-        // Follows a time zone change, so "today" (to show, or to clear) is the current one.
-        calendar: Calendar = .autoupdatingCurrent,
+        calendar: Calendar = .current,
         now: @escaping () -> Date = Date.init,
         reloadDelay: DispatchQueue.SchedulerTimeType.Stride = WebBrowserHistoryListModel.reloadDelay
     ) {
@@ -94,24 +88,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
                 }
             }
             .store(in: &subscriptions)
-        // A title can change every second (a countdown, an unread count). While searching, one
-        // that neither is shown nor matches the search changes nothing shown: it counts as read.
-        store.titleChanges
-            .sink { [weak self] change in
-                MainActor.assumeIsolated { self?.noteTitleChange(change) }
-            }
-            .store(in: &subscriptions)
         // "Today" and "Yesterday" move at midnight; the headers are drawn again, nothing is read.
         NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated { self?.objectWillChange.send() }
-            }
-            .store(in: &subscriptions)
-        NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                MainActor.assumeIsolated { self?.timeZoneDidChange() }
             }
             .store(in: &subscriptions)
         // Trimmed first: a space typed before the next word reads nothing.
@@ -128,10 +109,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
             })
             .debounce(for: reloadDelay, scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
-                MainActor.assumeIsolated {
-                    // A deletion may have read the current text already.
-                    if self?.isQueryReloadPending == true { self?.reload() }
-                }
+                MainActor.assumeIsolated { self?.reload() }
             }
             .store(in: &subscriptions)
     }
@@ -174,43 +152,13 @@ final class WebBrowserHistoryListModel: ObservableObject {
         let shown = days
         loadTask = Task { [weak self, store, calendar] in
             // A reread often returns what is shown already; that is found on the store's queue.
-            let read = await store.historyRead(
+            let changed = await store.historyDays(
                 from: start, matching: searchText, calendar: calendar, unlessEqualTo: shown
             )
             guard let self, generation == self.loadGeneration else { return }
-            if let changed = read?.days { self.days = changed }
-            self.shownPageDays = read?.latestDayByPage ?? [:]
+            if let changed { self.days = changed }
             self.finishRead(from: searchText.isEmpty ? start : nil)
         }
-    }
-
-    /// Without a search, every title change is in the days shown (it is a visit of this session),
-    /// so the list reads again.
-    private func noteTitleChange(_ change: WebBrowserHistoryTitleChange) {
-        let searchText = searchText
-        guard !searchText.isEmpty, !isQueryReloadPending,
-              !change.title.localizedCaseInsensitiveContains(searchText),
-              !isShownOnOrAfter(change)
-        else { return }
-        // Its address did not match either, or that day's row would be shown.
-        readChangeCount &+= 1
-    }
-
-    /// The shown days were grouped in the previous time zone: they are read again whole (not
-    /// added to), and dated in the new one.
-    private func timeZoneDidChange() {
-        dayFormatters = nil
-        shownStart = nil
-        objectWillChange.send()
-        // Also a first read still running: it began at the previous zone's day.
-        reload()
-    }
-
-    /// A visit's title shows on its own day's row of the page, and on later days' rows that have
-    /// no title of their own.
-    private func isShownOnOrAfter(_ change: WebBrowserHistoryTitleChange) -> Bool {
-        guard let latestDay = shownPageDays[change.pageID] else { return false }
-        return latestDay >= calendar.startOfDay(for: change.visitTime)
     }
 
     /// Reads further back, when the list has been scrolled to its end. When history has not
@@ -389,13 +337,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
             return "Yesterday"
         }
         let sameYear = calendar.component(.year, from: day) == calendar.component(.year, from: now)
-        let formatters = dayFormatters ?? (makeDayFormatter(template: "EEEEMMMMd"), makeDayFormatter(template: "EEEEMMMMdy"))
-        dayFormatters = formatters
-        return (sameYear ? formatters.thisYear : formatters.withYear).string(from: day)
+        return (sameYear ? dayFormatter : dayWithYearFormatter).string(from: day)
     }
 
-    /// Made in the time zone of the day being named; made again when it changes.
-    private var dayFormatters: (thisYear: DateFormatter, withYear: DateFormatter)?
+    private lazy var dayFormatter = makeDayFormatter(template: "EEEEMMMMd")
+    private lazy var dayWithYearFormatter = makeDayFormatter(template: "EEEEMMMMdy")
 
     private func makeDayFormatter(template: String) -> DateFormatter {
         let formatter = DateFormatter()

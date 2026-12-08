@@ -110,9 +110,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         queue.async { [database, visitRows, weak self] in
             guard let rowID = visitRows.rowIDs[visitID] else { return }
             switch database.updateTitle(title, forVisit: rowID) {
-            case let .changed(pageID, visitTime):
-                let change = WebBrowserHistoryTitleChange(pageID: pageID, visitTime: visitTime, title: title)
-                Task { @MainActor in self?.noteTitleChange(change) }
+            case .changed: Task { @MainActor in self?.noteChange() }
             case .unchanged: break
             // A page that keeps changing its title after history was cleared does not write
             // (or lock the file) for each change.
@@ -141,7 +139,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         matching query: String = "",
         calendar: Calendar = .current
     ) async -> [WebBrowserHistoryDay] {
-        await readDays(from: start, to: end, matching: query, calendar: calendar, unlessEqualTo: nil)?.days ?? []
+        await readDays(from: start, to: end, matching: query, calendar: calendar, unlessEqualTo: nil) ?? []
     }
 
     /// `historyDays`, or nil when it equals `shown`. The comparison runs on the queue too, so an
@@ -156,19 +154,6 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         calendar: Calendar = .current,
         unlessEqualTo shown: [WebBrowserHistoryDay]
     ) async -> [WebBrowserHistoryDay]? {
-        await historyRead(from: start, to: end, matching: query, calendar: calendar, unlessEqualTo: shown)
-            .flatMap(\.days)
-    }
-
-    /// `historyDays(…unlessEqualTo:)` (as `days`), with the pages a search found and their latest
-    /// days, gathered on the queue also when the days are unchanged. Nil when cancelled.
-    func historyRead(
-        from start: Date = .distantPast,
-        to end: Date = .distantFuture,
-        matching query: String = "",
-        calendar: Calendar = .current,
-        unlessEqualTo shown: [WebBrowserHistoryDay]
-    ) async -> WebBrowserHistoryRead? {
         let isCancelled = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
             await readDays(
@@ -187,7 +172,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         calendar: Calendar,
         unlessEqualTo shown: [WebBrowserHistoryDay]?,
         skipIf isSkipped: @escaping @Sendable () -> Bool = { false }
-    ) async -> WebBrowserHistoryRead? {
+    ) async -> [WebBrowserHistoryDay]? {
         pruneIfDue()
         // Expired visits are left out even before the prune that removes them has run, and so
         // are their titles.
@@ -200,14 +185,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
             )
             // Stopped part way, `days` is incomplete.
             if isSkipped() { return nil }
-            var latestDayByPage: [Int64: Date] = [:]
-            if !query.isEmpty {
-                // Days come newest first, so a page's first entry is on its latest day.
-                for entry in days.lazy.flatMap(\.entries) where latestDayByPage[entry.pageID] == nil {
-                    latestDayByPage[entry.pageID] = entry.day
-                }
-            }
-            return WebBrowserHistoryRead(days: days == shown ? nil : days, latestDayByPage: latestDayByPage)
+            return days == shown ? nil : days
         }
     }
 
@@ -316,14 +294,6 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         changeCount &+= 1
     }
 
-    /// One of the changes counted by `changeCount`, sent right after it is counted.
-    let titleChanges = PassthroughSubject<WebBrowserHistoryTitleChange, Never>()
-
-    private func noteTitleChange(_ change: WebBrowserHistoryTitleChange) {
-        noteChange()
-        titleChanges.send(change)
-    }
-
     private func changing(_ work: @escaping @Sendable (WebBrowserHistoryDatabase) -> Int) async -> Int {
         let removed = await onQueue(work)
         if removed > 0 { noteChange() }
@@ -338,20 +308,6 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
             }
         }
     }
-}
-
-/// Days read (nil when they equal those shown), and for a search, the latest day each page
-/// found is shown on.
-struct WebBrowserHistoryRead: Sendable {
-    let days: [WebBrowserHistoryDay]?
-    let latestDayByPage: [Int64: Date]
-}
-
-/// A visit's new title, with its page and time.
-struct WebBrowserHistoryTitleChange {
-    let pageID: Int64
-    let visitTime: Date
-    let title: String
 }
 
 /// Passes visits to `WebBrowserHistoryStore.shared`, creating it only when a page first records

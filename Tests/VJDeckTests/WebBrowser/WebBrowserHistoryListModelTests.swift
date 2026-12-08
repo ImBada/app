@@ -394,9 +394,8 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertEqual(Set(model.days.map(\.day)).count, model.days.count)
     }
 
-    func testASearchIgnoresTitleChangesOutsideIt() async throws {
-        let queue = DispatchQueue(label: "history-list-test")
-        let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
+    func testASearchFollowsTitleChangesAndIgnoresATrailingSpace() async throws {
+        let store = WebBrowserHistoryStore(fileURL: nil)
         record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set")
         let other = try XCTUnwrap(record(store, "https://example.com/timer", daysAgo: 0, title: "0:10"))
         let model = makeModel(store, reloadDelay: .milliseconds(10))
@@ -404,29 +403,9 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         await load(model)
         XCTAssertEqual(titles(model), ["Live Set"])
 
-        /// Changes the title, waits for its notice and the debounce, and returns whether that
-        /// started a read (held by the queue until resumed).
-        func readsAfterRetitling(_ title: String) async throws -> Bool {
-            let before = store.changeCount
-            store.updateTitle(title, forVisit: other)
-            for _ in 0..<200 where store.changeCount == before {
-                try await Task.sleep(nanoseconds: 2_000_000)
-            }
-            XCTAssertEqual(store.changeCount, before + 1)
-            queue.suspend()
-            try await Task.sleep(nanoseconds: 60_000_000)
-            let reads = model.isLoading
-            queue.resume()
-            await model.waitForLoad()
-            return reads
-        }
-        // A countdown outside the search reads nothing,
-        let countdown = try await readsAfterRetitling("0:09")
-        XCTAssertFalse(countdown)
-        // and a title that now matches it is read.
-        let matching = try await readsAfterRetitling("Live in 0:08")
-        XCTAssertTrue(matching)
-        XCTAssertEqual(titles(model), ["Live in 0:08", "Live Set"])
+        // A title that now matches the search is read.
+        store.updateTitle("Live in 0:08", forVisit: other)
+        await waitForTitles(model, ["Live in 0:08", "Live Set"])
 
         // Cleared, then typed again before the cleared list was read: no loader for older days
         // meanwhile, as the list may not redraw before the new results.
@@ -436,40 +415,10 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertFalse(model.showsOlderDaysLoader)
         await load(model)
 
-        // A trailing space reads nothing either.
+        // A trailing space reads nothing.
         model.query = "live "
         XCTAssertFalse(model.isAwaitingResults)
         XCTAssertFalse(model.isLoading)
-    }
-
-    func testASearchThatShowsTheSameRowsStillReadsTheirTitleChanges() async throws {
-        let store = WebBrowserHistoryStore(fileURL: nil)
-        let visit = try XCTUnwrap(record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set"))
-        let model = makeModel(store, reloadDelay: .milliseconds(10))
-        await load(model)
-        // The search finds what is shown already: the rows stay, and their pages are known.
-        model.query = "live"
-        await load(model)
-        XCTAssertEqual(titles(model), ["Live Set"])
-
-        store.updateTitle("Concert", forVisit: visit)
-        await waitForTitles(model, [])
-    }
-
-    func testATimeZoneChangeReadsTheListAgain() async throws {
-        let queue = DispatchQueue(label: "history-list-test")
-        let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
-        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set")
-        let model = makeModel(store)
-        await load(model)
-
-        queue.suspend()
-        NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
-        try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertTrue(model.isLoading)
-        queue.resume()
-        await model.waitForLoad()
-        XCTAssertEqual(titles(model), ["Live Set"])
     }
 
     func testAHiddenWindowReadsNothingUntilItShows() async {
@@ -493,26 +442,6 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         model.isWindowVisible = true
         model.reload()
         XCTAssertFalse(model.isLoading)
-    }
-
-    func testASearchSkipsTitleChangesOfItsPagesOnLaterDays() async throws {
-        let store = WebBrowserHistoryStore(fileURL: nil)
-        record(store, "https://twitch.tv/somedj", daysAgo: 1, title: "Sunset Concert")
-        let today = try XCTUnwrap(record(store, "https://twitch.tv/somedj", daysAgo: 0, title: "Starting in 0:10"))
-        let model = makeModel(store, reloadDelay: .milliseconds(10))
-        model.query = "concert"
-        await load(model)
-        XCTAssertEqual(titles(model), ["Sunset Concert"])
-
-        // Today's visit of the same page counts down; yesterday's row cannot change.
-        let before = store.changeCount
-        store.updateTitle("Starting in 0:09", forVisit: today)
-        for _ in 0..<200 where store.changeCount == before {
-            try await Task.sleep(nanoseconds: 2_000_000)
-        }
-        try await Task.sleep(nanoseconds: 40_000_000)
-        XCTAssertFalse(model.isLoading)
-        XCTAssertEqual(titles(model), ["Sunset Concert"])
     }
 
     func testASupersededReadSkipsItsScan() async throws {

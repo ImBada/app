@@ -368,26 +368,6 @@ final class WebBrowserBookmarkTests: XCTestCase {
     }
 
     @MainActor
-    func testAFailedReportedIconFallsBackToTheCachedOne() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let cached = try XCTUnwrap(WebBrowserFaviconStore.normalizedPNG(
-            from: try XCTUnwrap(NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in
-                NSColor.red.setFill(); rect.fill(); return true
-            }.tiffRepresentation), side: 16
-        ))
-        try cached.write(to: directory.appendingPathComponent("example.com.png"))
-        let store = WebBrowserFaviconStore(directory: directory)
-        let page = URL(string: "https://example.com/a")
-
-        // A page reports a new address before anything read the cache, and it is not an image.
-        store.noteIconURL(try XCTUnwrap(URL(string: "data:text/plain;base64,AAAA")), forPage: page)
-        try await waitForDownloads(store)
-        XCTAssertNotNil(store.icon(for: page))
-    }
-
-    @MainActor
     func testOversizedIconIsRejected() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
