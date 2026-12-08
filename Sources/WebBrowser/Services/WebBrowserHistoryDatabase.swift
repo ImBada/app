@@ -151,11 +151,13 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
         while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            guard errno == EWOULDBLOCK || errno == EINTR, remaining > 0 else {
+            let canWait = errno == EWOULDBLOCK || errno == EINTR
+            if canWait, remaining > 0 { Thread.sleep(forTimeInterval: min(0.02, remaining)) }
+            // Tried again only while time is left after the sleep.
+            guard canWait, ProcessInfo.processInfo.systemUptime < deadline else {
                 close(descriptor)
                 return nil
             }
-            Thread.sleep(forTimeInterval: min(0.02, remaining))
         }
         return descriptor
     }
@@ -172,8 +174,8 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
                 return database
             } catch let error as SQLiteError where error.code == SQLITE_BUSY {
                 let remaining = deadline - ProcessInfo.processInfo.systemUptime
-                guard remaining > 0 else { throw error }
-                Thread.sleep(forTimeInterval: min(0.05, remaining))
+                if remaining > 0 { Thread.sleep(forTimeInterval: min(0.05, remaining)) }
+                guard ProcessInfo.processInfo.systemUptime < deadline else { throw error }
             }
         }
     }
@@ -193,9 +195,10 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             // Busy goes to the caller, which tries again.
             throw KeptFileError(underlying: error)
         }
-        // Touch both tables so a damaged file fails here rather than on the first write.
-        _ = try database.scalarInt64("SELECT MAX(id) FROM visits")
-        _ = try database.scalarInt64("SELECT MAX(id) FROM pages")
+        // Read every column the store uses, so a damaged file, or tables of the same name with
+        // other columns, fails here (and is set aside) rather than on the first write.
+        _ = try database.scalarInt64("SELECT MAX(id), MAX(page_id), MAX(visit_time), MAX(transition), MAX(from_visit_id) FROM visits")
+        _ = try database.scalarInt64("SELECT MAX(id), MAX(url), MAX(match_key), MAX(title), MAX(visit_count), MAX(last_visit_time) FROM pages")
         return database
     }
 
@@ -434,10 +437,12 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         guard var bare = WebBrowserBookmark.matchKeyHost(for: url) else { return 0 }
         if bare.hasPrefix("www.") { bare.removeFirst(4) }
         guard !bare.isEmpty else { return 0 }
+        // Only hosts that are `bare` once their own `www.` is dropped: for `www.www.example.com`
+        // that is `www.www.example.com` alone, never `www.example.com` (the site `example.com`).
         // match_key starts with the lowercased host, then ":port", "/path", "?query", or nothing.
         var conditions: [String] = []
         var values: [SQLiteValue] = []
-        for candidate in [bare, "www.\(bare)"] {
+        for candidate in bare.hasPrefix("www.") ? ["www.\(bare)"] : [bare, "www.\(bare)"] {
             let base = values.count
             conditions.append(
                 "match_key = ?\(base + 1) OR substr(match_key, 1, ?\(base + 2)) IN (?\(base + 3), ?\(base + 4), ?\(base + 5))"

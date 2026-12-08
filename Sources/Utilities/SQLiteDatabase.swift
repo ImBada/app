@@ -51,11 +51,14 @@ extension SQLiteValue: ExpressibleByIntegerLiteral, ExpressibleByStringLiteral, 
 /// A prepared statement. Not thread-safe: use it on the queue that owns its database.
 final class SQLiteStatement {
     private let handle: OpaquePointer
-    private let database: OpaquePointer
+    /// Kept alive until the statement is finalized: SQLite closes a connection only after its last
+    /// statement, and a busy handler (`waitWhileBusy`) points at this object.
+    private let owner: SQLiteDatabase
+    private var database: OpaquePointer { owner.handle }
 
-    fileprivate init(handle: OpaquePointer, database: OpaquePointer) {
+    fileprivate init(handle: OpaquePointer, owner: SQLiteDatabase) {
         self.handle = handle
-        self.database = database
+        self.owner = owner
     }
 
     deinit {
@@ -114,7 +117,7 @@ final class SQLiteStatement {
 /// A connection to one SQLite file on the system library. Not thread-safe: open and use it on one
 /// serial queue.
 final class SQLiteDatabase {
-    private let handle: OpaquePointer
+    fileprivate let handle: OpaquePointer
     /// See `waitWhileBusy(until:)`.
     private var busyDeadline: TimeInterval = 0
 
@@ -152,7 +155,7 @@ final class SQLiteDatabase {
             sqlite3_finalize(statement)
             throw Self.error(result, handle)
         }
-        return SQLiteStatement(handle: statement, database: handle)
+        return SQLiteStatement(handle: statement, owner: self)
     }
 
     /// Runs a statement that returns no rows and returns the number of rows it changed.
@@ -236,7 +239,8 @@ final class SQLiteDatabase {
             let remaining = database.busyDeadline - ProcessInfo.processInfo.systemUptime
             guard remaining > 0 else { return 0 }
             usleep(useconds_t(min(remaining, 0.005) * 1_000_000))
-            return 1
+            // No new attempt once the deadline has passed during the sleep.
+            return ProcessInfo.processInfo.systemUptime < database.busyDeadline ? 1 : 0
         }, Unmanaged.passUnretained(self).toOpaque())
     }
 

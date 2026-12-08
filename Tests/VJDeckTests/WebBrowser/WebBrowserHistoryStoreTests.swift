@@ -431,6 +431,17 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testDeletingAWWWWWWSiteKeepsTheWWWSite() async throws {
+        let fileURL = try makeFileURL()
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        store.recordVisit(visit("https://www.www.example.com/a", at: now))
+        store.recordVisit(visit("https://www.example.com/b", at: now))
+        let removed = await store.deleteSite(of: URL(string: "https://www.www.example.com/")!)
+        XCTAssertEqual(removed, 1)
+        XCTAssertEqual(try pages(fileURL).map(\.url), ["https://www.example.com/b"])
+    }
+
+    @MainActor
     func testClearingLastHourTodayAndEverything() async throws {
         let fileURL = try makeFileURL()
         let store = WebBrowserHistoryStore(fileURL: fileURL)
@@ -564,6 +575,22 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
             .filter { $0.hasPrefix("BrowserHistory.unreadable-") && $0.hasSuffix(".sqlite") }
         XCTAssertEqual(backups.count, 1)
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 2)
+    }
+
+    @MainActor
+    func testTablesWithOtherColumnsAreKeptAsideAndReplaced() async throws {
+        let fileURL = try makeFileURL()
+        do {
+            let foreign = try SQLiteDatabase(path: fileURL.path)
+            try foreign.execute("CREATE TABLE pages (id, url); CREATE TABLE visits (id, visit_time); PRAGMA user_version = 1")
+        }
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        XCTAssertNotNil(store.recordVisit(visit("https://example.com/", at: now)))
+        await store.flush()
+        let status = await store.storageStatus()
+        XCTAssertTrue(status.isPersistent)
+        XCTAssertNotNil(status.unreadableBackupURL)
+        XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 1)
     }
 
     @MainActor
