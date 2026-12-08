@@ -266,6 +266,7 @@ targets:
         codeSign: true
       - framework: Frameworks/Syphon.framework
         embed: true
+      - sdk: libsqlite3.tbd
     entitlements:
       path: Resources/VJDeck.entitlements
   VJDeckCEFHelper:
@@ -341,6 +342,7 @@ targets:
         copy:
           destination: wrapper
           subpath: Contents/Helpers
+      - sdk: libsqlite3.tbd
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VJDECK_TESTING"

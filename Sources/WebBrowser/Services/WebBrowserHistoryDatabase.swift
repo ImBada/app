@@ -1,0 +1,478 @@
+import Foundation
+import os
+import SQLite3
+
+/// The Web Browser history database. `WebBrowserHistoryStore` owns one and calls it only on its
+/// serial queue, so nothing here is locked.
+///
+/// Times are stored as INTEGER milliseconds since 1970-01-01 UTC
+/// (`datetime(visit_time / 1000, 'unixepoch')` reads one in the sqlite3 shell).
+/// `pages.visit_count` is always the number of that page's stored visits whose transition
+/// `countsTowardVisitCount`; it is recounted whenever visits of the page change.
+final class WebBrowserHistoryDatabase: @unchecked Sendable {
+    private static let logger = Logger(subsystem: "VJDeck", category: "WebBrowserHistory")
+
+    /// Migration `n` moves `PRAGMA user_version` from `n` to `n + 1`. Released migrations never
+    /// change; add a new one instead.
+    static let migrations: [(SQLiteDatabase) throws -> Void] = [
+        { database in
+            try database.execute("""
+                CREATE TABLE pages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    url TEXT NOT NULL,
+                    match_key TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    visit_count INTEGER NOT NULL DEFAULT 0,
+                    last_visit_time INTEGER NOT NULL
+                );
+                CREATE TABLE visits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    page_id INTEGER NOT NULL,
+                    visit_time INTEGER NOT NULL,
+                    transition INTEGER NOT NULL,
+                    from_visit_id INTEGER
+                );
+                CREATE INDEX visits_visit_time ON visits (visit_time);
+                CREATE INDEX visits_page_id ON visits (page_id);
+                CREATE INDEX pages_last_visit_time ON pages (last_visit_time);
+                """)
+        },
+    ]
+
+    /// Transition values that add to a page's visit count, as an SQL list.
+    private static let countedTransitions: String = WebBrowserHistoryTransition.allCases
+        .filter(\.countsTowardVisitCount)
+        .map { String($0.rawValue) }
+        .joined(separator: ", ")
+
+    let fileURL: URL?
+    private var connection: SQLiteDatabase?
+    /// False when the file could not be used and history lives in memory for this session.
+    private(set) var isPersistent = false
+    /// The id after the largest visit id the database has used, read when it opens.
+    private(set) var nextVisitID: Int64 = 1
+    /// Where an unusable file was moved when this database opened.
+    private(set) var unreadableBackupURL: URL?
+
+    init(fileURL: URL?) {
+        self.fileURL = fileURL
+    }
+
+    // MARK: - Opening
+
+    /// Opens the file, creating or migrating its schema. A file that is not a database, is
+    /// damaged, or comes from a newer build is renamed aside and replaced with a new one. Other
+    /// failures (busy, no space, no permission) leave the file alone and keep history in memory.
+    func open() {
+        if let fileURL {
+            openFile(fileURL)
+        }
+        if connection == nil {
+            openInMemory()
+        }
+        if let connection {
+            do {
+                nextVisitID = try Self.largestVisitID(connection) + 1
+            } catch {
+                Self.logger.error("Could not read the last visit id: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func openFile(_ url: URL) {
+        if Self.hasForeignHeader(url) {
+            // SQLite resets a `-wal` file it cannot read as soon as it opens the database, so a
+            // file that is plainly not one is moved before SQLite touches it.
+            Self.logger.error("History file is not an SQLite database; keeping it aside")
+        } else {
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                connection = try Self.openPrepared(url)
+                isPersistent = true
+                return
+            } catch let error as SQLiteError where Self.shouldSetAside(error) {
+                connection = nil
+                Self.logger.error("History database is unusable (\(error.description, privacy: .public)); keeping it aside")
+            } catch {
+                Self.logger.error("History database could not be opened: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        }
+        guard let backup = Self.moveAside(url) else { return }
+        unreadableBackupURL = backup
+        Self.logger.error("Unusable history database kept at \(backup.path, privacy: .public)")
+        do {
+            connection = try Self.openPrepared(url)
+            isPersistent = true
+        } catch {
+            Self.logger.error("New history database could not be created: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func openInMemory() {
+        do {
+            let database = try SQLiteDatabase(path: ":memory:")
+            try database.migrate(Self.migrations)
+            connection = database
+            isPersistent = false
+        } catch {
+            Self.logger.error("In-memory history database failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private static func openPrepared(_ url: URL) throws -> SQLiteDatabase {
+        let database = try SQLiteDatabase(path: url.path)
+        try database.execute("PRAGMA busy_timeout = 2000")
+        if !(try database.enableWriteAheadLog()) {
+            logger.error("History database is not in WAL mode")
+        }
+        try database.execute("PRAGMA synchronous = NORMAL")
+        try database.migrate(migrations)
+        // Touch both tables so a damaged file fails here rather than on the first write.
+        _ = try largestVisitID(database)
+        _ = try database.scalarInt64("SELECT MAX(id) FROM pages")
+        return database
+    }
+
+    /// Whether `url` holds data that does not start with SQLite's file header. A missing or empty
+    /// file is a new database, not a foreign one.
+    private static func hasForeignHeader(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 16), !header.isEmpty else { return false }
+        return header != Data("SQLite format 3\0".utf8)
+    }
+
+    /// A file this build cannot use as history, as opposed to one it cannot reach right now.
+    /// `SQLITE_ERROR` here means the schema is not ours (a missing or clashing table).
+    private static func shouldSetAside(_ error: SQLiteError) -> Bool {
+        if case .newerSchema = error { return true }
+        return error.isCorruption || error.code == SQLITE_ERROR
+    }
+
+    /// Renames the database and its `-wal`/`-shm` files to `<name>.unreadable-<time>.<ext>`.
+    /// Returns the new main file URL, or nil when the file could not be moved (all moves undone).
+    static func moveAside(_ url: URL) -> URL? {
+        let fileManager = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        let base = url.deletingPathExtension().lastPathComponent
+        let pathExtension = url.pathExtension.isEmpty ? "" : ".\(url.pathExtension)"
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: Date())
+
+        var backup = directory.appendingPathComponent("\(base).unreadable-\(stamp)\(pathExtension)")
+        var attempt = 2
+        while fileManager.fileExists(atPath: backup.path) {
+            backup = directory.appendingPathComponent("\(base).unreadable-\(stamp)-\(attempt)\(pathExtension)")
+            attempt += 1
+        }
+
+        var moved: [(from: String, to: String)] = []
+        for suffix in ["", "-wal", "-shm"] {
+            let source = url.path + suffix
+            guard fileManager.fileExists(atPath: source) else { continue }
+            let destination = backup.path + suffix
+            do {
+                try fileManager.moveItem(atPath: source, toPath: destination)
+                moved.append((source, destination))
+            } catch {
+                logger.error("Could not move \(source, privacy: .public) aside: \(error.localizedDescription, privacy: .public)")
+                for item in moved.reversed() {
+                    try? fileManager.moveItem(atPath: item.to, toPath: item.from)
+                }
+                return nil
+            }
+        }
+        return moved.isEmpty ? nil : backup
+    }
+
+    private static func largestVisitID(_ database: SQLiteDatabase) throws -> Int64 {
+        // sqlite_sequence remembers ids of visits that were deleted since, so they are not reused.
+        let largestStored = try database.scalarInt64("SELECT MAX(id) FROM visits") ?? 0
+        let largestUsed = try database.scalarInt64("SELECT seq FROM sqlite_sequence WHERE name = 'visits'") ?? 0
+        return max(largestStored, largestUsed)
+    }
+
+    // MARK: - Recording
+
+    func recordVisit(id: Int64, url: URL, title: String?, time: Date, transition: WebBrowserHistoryTransition, fromVisitID: Int64?) {
+        let matchKey = WebBrowserBookmark.matchKey(for: url)
+        let usableTitle = title.flatMap { Self.isBlank($0) ? nil : $0 } ?? ""
+        let milliseconds = Self.milliseconds(time)
+        write("record a visit") { database in
+            try database.run("""
+                INSERT INTO pages (url, match_key, title, visit_count, last_visit_time)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT (match_key) DO UPDATE SET
+                    url = excluded.url,
+                    title = CASE WHEN excluded.title = '' THEN pages.title ELSE excluded.title END,
+                    visit_count = pages.visit_count + excluded.visit_count,
+                    last_visit_time = MAX(pages.last_visit_time, excluded.last_visit_time)
+                """, [
+                    .text(url.absoluteString), .text(matchKey), .text(usableTitle),
+                    .int(transition.countsTowardVisitCount ? 1 : 0), .integer(milliseconds),
+                ])
+            guard let pageID = try database.scalarInt64("SELECT id FROM pages WHERE match_key = ?1", [.text(matchKey)]) else {
+                return
+            }
+            try database.run("""
+                INSERT INTO visits (id, page_id, visit_time, transition, from_visit_id)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                """, [
+                    .integer(id), .integer(pageID), .integer(milliseconds),
+                    .int(transition.rawValue), .optionalInteger(fromVisitID),
+                ])
+        }
+    }
+
+    func updateTitle(_ title: String, forVisit visitID: Int64) {
+        guard !Self.isBlank(title) else { return }
+        write("update a title") { database in
+            try database.run(
+                "UPDATE pages SET title = ?1 WHERE id = (SELECT page_id FROM visits WHERE id = ?2)",
+                [.text(title), .integer(visitID)]
+            )
+        }
+    }
+
+    func updateTransition(_ transition: WebBrowserHistoryTransition, forVisit visitID: Int64) {
+        write("update a transition") { database in
+            guard let pageID = try database.scalarInt64("SELECT page_id FROM visits WHERE id = ?1", [.integer(visitID)]) else {
+                return
+            }
+            try database.run("UPDATE visits SET transition = ?1 WHERE id = ?2", [.int(transition.rawValue), .integer(visitID)])
+            try Self.refreshPages([pageID], in: database)
+        }
+    }
+
+    func removeVisit(_ visitID: Int64) {
+        write("remove a visit") { database in
+            guard let pageID = try database.scalarInt64("SELECT page_id FROM visits WHERE id = ?1", [.integer(visitID)]) else {
+                return
+            }
+            try database.run("DELETE FROM visits WHERE id = ?1", [.integer(visitID)])
+            try Self.refreshPages([pageID], in: database)
+        }
+    }
+
+    // MARK: - Reading
+
+    /// Visits in `[start, end)` whose page title or URL contains `query`, one entry per page per
+    /// local day, days and entries most recent first.
+    func historyDays(from start: Date, to end: Date, matching query: String, calendar: Calendar) -> [WebBrowserHistoryDay] {
+        guard let connection else { return [] }
+        var sql = """
+            SELECT v.page_id, v.visit_time, p.url, p.title
+            FROM visits v JOIN pages p ON p.id = v.page_id
+            WHERE v.visit_time >= ?1 AND v.visit_time < ?2
+            """
+        var values: [SQLiteValue] = [.integer(Self.milliseconds(start)), .integer(Self.milliseconds(end))]
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            sql += " AND (p.title LIKE ?3 ESCAPE '\\' OR p.url LIKE ?3 ESCAPE '\\')"
+            values.append(.text("%\(Self.escapeLikePattern(trimmed))%"))
+        }
+        sql += " ORDER BY v.visit_time DESC, v.id DESC"
+
+        struct Row {
+            let pageID: Int64
+            let time: Date
+            let url: String
+            let title: String
+        }
+        let rows: [Row]
+        do {
+            rows = try connection.query(sql, values) { statement in
+                Row(
+                    pageID: statement.int64(0),
+                    time: Self.date(milliseconds: statement.int64(1)),
+                    url: statement.text(2) ?? "",
+                    title: statement.text(3) ?? ""
+                )
+            }
+        } catch {
+            Self.logger.error("Could not read history: \(error.localizedDescription, privacy: .public)")
+            return []
+        }
+
+        var days: [WebBrowserHistoryDay] = []
+        var currentDay: Date?
+        var entries: [WebBrowserHistoryEntry] = []
+        var positions: [Int64: Int] = [:]
+        func closeDay() {
+            if let currentDay, !entries.isEmpty {
+                days.append(WebBrowserHistoryDay(day: currentDay, entries: entries))
+            }
+            entries = []
+            positions = [:]
+        }
+        for row in rows {
+            let day = calendar.startOfDay(for: row.time)
+            if day != currentDay {
+                closeDay()
+                currentDay = day
+            }
+            if let position = positions[row.pageID] {
+                let entry = entries[position]
+                entries[position] = WebBrowserHistoryEntry(
+                    pageID: entry.pageID, url: entry.url, title: entry.title, day: entry.day,
+                    lastVisitTime: entry.lastVisitTime, visitCount: entry.visitCount + 1
+                )
+            } else if let url = URL(string: row.url) {
+                positions[row.pageID] = entries.count
+                entries.append(WebBrowserHistoryEntry(
+                    pageID: row.pageID, url: url, title: row.title, day: day,
+                    lastVisitTime: row.time, visitCount: 1
+                ))
+            }
+        }
+        closeDay()
+        return days
+    }
+
+    // MARK: - Deleting
+
+    /// Deletes a page's visits in `[start, end)`, and the page when none are left.
+    @discardableResult
+    func deleteVisits(ofPage pageID: Int64, from start: Date, to end: Date) -> Int {
+        deleteVisits(
+            where: "page_id = ?1 AND visit_time >= ?2 AND visit_time < ?3",
+            [.integer(pageID), .integer(Self.milliseconds(start)), .integer(Self.milliseconds(end))],
+            action: "delete a page's visits"
+        )
+    }
+
+    /// Deletes visits in `[start, end)`, and the pages left without visits.
+    @discardableResult
+    func deleteVisits(from start: Date, to end: Date) -> Int {
+        deleteVisits(
+            where: "visit_time >= ?1 AND visit_time < ?2",
+            [.integer(Self.milliseconds(start)), .integer(Self.milliseconds(end))],
+            action: "delete visits in a period"
+        )
+    }
+
+    /// Deletes every page on `host` (with or without `www.`, any scheme or port) and its visits.
+    @discardableResult
+    func deleteSite(_ host: String) -> Int {
+        var bare = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if bare.hasPrefix("www.") { bare.removeFirst(4) }
+        guard !bare.isEmpty else { return 0 }
+        // match_key starts with the lowercased host, then ":port", "/path", "?query", or nothing.
+        var conditions: [String] = []
+        var values: [SQLiteValue] = []
+        for candidate in [bare, "www.\(bare)"] {
+            let base = values.count
+            conditions.append(
+                "match_key = ?\(base + 1) OR substr(match_key, 1, ?\(base + 2)) IN (?\(base + 3), ?\(base + 4), ?\(base + 5))"
+            )
+            values += [
+                .text(candidate), .int(candidate.unicodeScalars.count + 1),
+                .text(candidate + ":"), .text(candidate + "/"), .text(candidate + "?"),
+            ]
+        }
+        let pageCondition = conditions.map { "(\($0))" }.joined(separator: " OR ")
+        return write("delete a site", default: 0) { database in
+            let removed = try database.run(
+                "DELETE FROM visits WHERE page_id IN (SELECT id FROM pages WHERE \(pageCondition))", values
+            )
+            try database.run("DELETE FROM pages WHERE \(pageCondition)", values)
+            return removed
+        }
+    }
+
+    @discardableResult
+    func deleteAll() -> Int {
+        write("delete all history", default: 0) { database in
+            let removed = try database.run("DELETE FROM visits")
+            try database.run("DELETE FROM pages")
+            return removed
+        }
+    }
+
+    /// Deletes visits older than `cutoff` and every page left without visits.
+    @discardableResult
+    func pruneVisits(before cutoff: Date) -> Int {
+        let removed = deleteVisits(
+            where: "visit_time < ?1", [.integer(Self.milliseconds(cutoff))], action: "prune expired visits"
+        )
+        write("remove orphan pages") { database in
+            try database.run("DELETE FROM pages WHERE NOT EXISTS (SELECT 1 FROM visits WHERE visits.page_id = pages.id)")
+        }
+        return removed
+    }
+
+    private func deleteVisits(where condition: String, _ values: [SQLiteValue], action: String) -> Int {
+        write(action, default: 0) { database in
+            let pageIDs = try database.query("SELECT DISTINCT page_id FROM visits WHERE \(condition)", values) { $0.int64(0) }
+            guard !pageIDs.isEmpty else { return 0 }
+            let removed = try database.run("DELETE FROM visits WHERE \(condition)", values)
+            try Self.refreshPages(pageIDs, in: database)
+            return removed
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Recounts each page's visit count and last visit time from its visits, and deletes pages
+    /// left with none.
+    private static func refreshPages(_ pageIDs: [Int64], in database: SQLiteDatabase) throws {
+        let update = try database.prepare("""
+            UPDATE pages SET
+                visit_count = (SELECT COUNT(*) FROM visits WHERE page_id = ?1 AND transition IN (\(countedTransitions))),
+                last_visit_time = COALESCE((SELECT MAX(visit_time) FROM visits WHERE page_id = ?1), last_visit_time)
+            WHERE id = ?1
+            """)
+        let deleteOrphan = try database.prepare(
+            "DELETE FROM pages WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM visits WHERE page_id = ?1)"
+        )
+        for pageID in pageIDs {
+            try update.bind([.integer(pageID)])
+            while try update.step() {}
+            try deleteOrphan.bind([.integer(pageID)])
+            while try deleteOrphan.step() {}
+        }
+    }
+
+    private func write(_ action: String, _ body: (SQLiteDatabase) throws -> Void) {
+        write(action, default: ()) { try body($0) }
+    }
+
+    private func write<Result>(_ action: String, default fallback: Result, _ body: (SQLiteDatabase) throws -> Result) -> Result {
+        guard let connection else { return fallback }
+        do {
+            return try connection.transaction { try body(connection) }
+        } catch {
+            Self.logger.error("Could not \(action, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return fallback
+        }
+    }
+
+    /// Reads one value, for tests and diagnostics.
+    func scalar(_ sql: String, _ values: [SQLiteValue] = []) -> Int64? {
+        try? connection?.scalarInt64(sql, values)
+    }
+
+    static func milliseconds(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000).rounded(.down))
+    }
+
+    static func date(milliseconds: Int64) -> Date {
+        Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+    }
+
+    private static func isBlank(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func escapeLikePattern(_ text: String) -> String {
+        var escaped = ""
+        for character in text {
+            if character == "\\" || character == "%" || character == "_" { escaped.append("\\") }
+            escaped.append(character)
+        }
+        return escaped
+    }
+}
