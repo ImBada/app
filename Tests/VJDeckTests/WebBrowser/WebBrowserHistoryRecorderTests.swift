@@ -399,6 +399,12 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
 
     // MARK: - View model wiring
 
+    func testFirstTabOnTheHomepageIsAVisitButARememberedAddressIsNot() {
+        XCTAssertEqual(WebBrowserViewModel.firstTabOpening(savedLastURL: nil), .user)
+        XCTAssertEqual(WebBrowserViewModel.firstTabOpening(savedLastURL: ""), .user)
+        XCTAssertEqual(WebBrowserViewModel.firstTabOpening(savedLastURL: "https://example.com/"), .restore)
+    }
+
     func testViewModelRecordsTabsAndSkipsTheRestoredFirstPage() {
         let store = FakeHistoryRecording()
         let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService.shared, historyRecorder: store)

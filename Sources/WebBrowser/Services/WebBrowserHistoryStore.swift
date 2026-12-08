@@ -140,9 +140,13 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         calendar: Calendar = .current
     ) async -> [WebBrowserHistoryDay] {
         pruneIfDue()
-        // Expired visits are left out even before the prune that removes them has run.
-        let from = max(start, Self.cutoff(now: Date(), retentionDays: retentionDays))
-        return await onQueue { $0.historyDays(from: from, to: end, matching: query, calendar: calendar) }
+        // Expired visits are left out even before the prune that removes them has run, and so
+        // are their titles.
+        let cutoff = Self.cutoff(now: Date(), retentionDays: retentionDays)
+        let from = max(start, cutoff)
+        return await onQueue {
+            $0.historyDays(from: from, to: end, matching: query, retainedSince: cutoff, calendar: calendar)
+        }
     }
 
     // MARK: - Deleting

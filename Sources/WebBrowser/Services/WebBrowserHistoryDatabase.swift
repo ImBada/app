@@ -203,6 +203,12 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         // other columns, fails here (and is set aside) rather than on the first write.
         _ = try database.scalarInt64("SELECT id, page_id, visit_time, transition, from_visit_id, url, title FROM visits LIMIT 1")
         _ = try database.scalarInt64("SELECT id, url, match_key, title, visit_count, last_visit_time FROM pages LIMIT 1")
+        // A damaged page deep inside a table passes those reads and would leave history empty
+        // later; quick_check reads every page once (a fraction of a second for 100,000 visits).
+        let check = try database.query("PRAGMA quick_check(1)") { $0.text(0) }.first ?? nil
+        guard check == "ok" else {
+            throw SQLiteError.sqlite(code: SQLITE_CORRUPT, message: "quick_check: \(check ?? "no result")")
+        }
         return database
     }
 
@@ -343,32 +349,41 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
 
     // MARK: - Reading
 
-    /// Visits in `[start, end)` whose page title or URL contains `query`, one entry per page per
-    /// local day, days and entries most recent first.
-    func historyDays(from start: Date, to end: Date, matching query: String, calendar: Calendar) -> [WebBrowserHistoryDay] {
+    /// Visits in `[start, end)`, one entry per page per local day, days and entries most recent
+    /// first, keeping those whose title or address contains `query`. An entry shows what its own
+    /// visits saw: the latest one's address and the latest title among them, or, when none had a
+    /// title, the latest title of an earlier visit of the page made at or after `retainedSince`.
+    /// It never shows an address or title from a later day.
+    func historyDays(
+        from start: Date,
+        to end: Date,
+        matching query: String,
+        retainedSince: Date = .distantPast,
+        calendar: Calendar
+    ) -> [WebBrowserHistoryDay] {
         guard let connection else { return [] }
-        var sql = """
-            SELECT v.page_id, v.visit_time, p.url, p.title
-            FROM visits v JOIN pages p ON p.id = v.page_id
-            WHERE v.visit_time >= ?1 AND v.visit_time < ?2
-            """
-        var values: [SQLiteValue] = [.integer(Self.milliseconds(start)), .integer(Self.milliseconds(end))]
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            sql += " AND (p.title LIKE ?3 ESCAPE '\\' OR p.url LIKE ?3 ESCAPE '\\')"
-            values.append(.text("%\(Self.escapeLikePattern(trimmed))%"))
-        }
-        sql += " ORDER BY v.visit_time DESC, v.id DESC"
-
         struct Row {
             let pageID: Int64
             let time: Date
             let url: String
             let title: String
         }
+        struct Entry {
+            let pageID: Int64
+            let url: URL
+            var title: String
+            let day: Date
+            let lastVisitTime: Date
+            var visitCount: Int
+        }
         let rows: [Row]
         do {
-            rows = try connection.query(sql, values) { statement in
+            rows = try connection.query("""
+                SELECT page_id, visit_time, url, title FROM visits
+                WHERE visit_time >= ?1 AND visit_time < ?2
+                ORDER BY visit_time DESC, id DESC
+                """, [.integer(Self.milliseconds(start)), .integer(Self.milliseconds(end))]
+            ) { statement in
                 Row(
                     pageID: statement.int64(0),
                     time: Self.date(milliseconds: statement.int64(1)),
@@ -381,38 +396,59 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             return []
         }
 
-        var days: [WebBrowserHistoryDay] = []
-        var currentDay: Date?
-        var entries: [WebBrowserHistoryEntry] = []
+        // Rows come newest first, so an entry's first row gives its address and last visit time.
+        var groups: [(day: Date, entries: [Entry])] = []
         var positions: [Int64: Int] = [:]
-        func closeDay() {
-            if let currentDay, !entries.isEmpty {
-                days.append(WebBrowserHistoryDay(day: currentDay, entries: entries))
-            }
-            entries = []
-            positions = [:]
-        }
         for row in rows {
             let day = calendar.startOfDay(for: row.time)
-            if day != currentDay {
-                closeDay()
-                currentDay = day
+            if groups.last?.day != day {
+                groups.append((day, []))
+                positions = [:]
             }
+            let dayIndex = groups.count - 1
             if let position = positions[row.pageID] {
-                let entry = entries[position]
-                entries[position] = WebBrowserHistoryEntry(
-                    pageID: entry.pageID, url: entry.url, title: entry.title, day: entry.day,
-                    lastVisitTime: entry.lastVisitTime, visitCount: entry.visitCount + 1
-                )
+                groups[dayIndex].entries[position].visitCount += 1
+                if groups[dayIndex].entries[position].title.isEmpty {
+                    groups[dayIndex].entries[position].title = row.title
+                }
             } else if let url = URL(string: row.url) {
-                positions[row.pageID] = entries.count
-                entries.append(WebBrowserHistoryEntry(
+                positions[row.pageID] = groups[dayIndex].entries.count
+                groups[dayIndex].entries.append(Entry(
                     pageID: row.pageID, url: url, title: row.title, day: day,
                     lastVisitTime: row.time, visitCount: 1
                 ))
             }
         }
-        closeDay()
+
+        let earlierTitle = try? connection.prepare("""
+            SELECT title FROM visits
+            WHERE page_id = ?1 AND title <> '' AND visit_time >= ?2 AND visit_time <= ?3
+            ORDER BY visit_time DESC, id DESC LIMIT 1
+            """)
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var days: [WebBrowserHistoryDay] = []
+        for group in groups {
+            var entries: [WebBrowserHistoryEntry] = []
+            for var entry in group.entries {
+                if entry.title.isEmpty, let earlierTitle {
+                    try? earlierTitle.bind([
+                        .integer(entry.pageID), .integer(Self.milliseconds(retainedSince)),
+                        .integer(Self.milliseconds(entry.lastVisitTime)),
+                    ])
+                    if (try? earlierTitle.step()) == true { entry.title = earlierTitle.text(0) ?? "" }
+                }
+                if !needle.isEmpty,
+                   !entry.title.localizedCaseInsensitiveContains(needle),
+                   !entry.url.absoluteString.localizedCaseInsensitiveContains(needle) {
+                    continue
+                }
+                entries.append(WebBrowserHistoryEntry(
+                    pageID: entry.pageID, url: entry.url, title: entry.title, day: entry.day,
+                    lastVisitTime: entry.lastVisitTime, visitCount: entry.visitCount
+                ))
+            }
+            if !entries.isEmpty { days.append(WebBrowserHistoryDay(day: group.day, entries: entries)) }
+        }
         return days
     }
 
@@ -570,12 +606,4 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private static func escapeLikePattern(_ text: String) -> String {
-        var escaped = ""
-        for character in text {
-            if character == "\\" || character == "%" || character == "_" { escaped.append("\\") }
-            escaped.append(character)
-        }
-        return escaped
-    }
 }

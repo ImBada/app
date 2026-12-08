@@ -158,6 +158,7 @@ final class WebBrowserViewModel: ObservableObject {
         self.captureService = captureService ?? .shared
         self.waveformService = waveformService
         self.historyRecorder = historyRecorder
+        var firstOpening = WebBrowserHistoryTabRecorder.Opening.restore
         if restoresSession, let session = Self.loadSavedSession() {
             let restored = session.tabs.map {
                 WebBrowserTab(initialURLString: Self.restorableAddress($0.url), title: $0.title)
@@ -169,6 +170,7 @@ final class WebBrowserViewModel: ObservableObject {
         } else {
             let saved = UserDefaults.standard.string(forKey: Self.lastURLKey)
             let initialURL = (saved?.isEmpty == false) ? saved! : WebBrowserURLResolver.homeURL.absoluteString
+            firstOpening = Self.firstTabOpening(savedLastURL: saved)
             let initialTab = WebBrowserTab(initialURLString: initialURL, title: "Web Browser")
             self.tabs = [initialTab]
             self.selectedTabID = initialTab.id
@@ -176,13 +178,19 @@ final class WebBrowserViewModel: ObservableObject {
 
         for tab in tabs {
             self.captureService.registerTab(tab.id, title: tab.title)
-            // Restored tabs and the window's first tab reopen remembered addresses.
-            attachVisitRecorder(to: tab, opening: .restore)
+            attachVisitRecorder(to: tab, opening: firstOpening)
         }
 
         observeSelectedTab()
         observeDecks()
         observeWaveformCacheClear()
+    }
+
+    /// How the window's first tab opens when no session was restored: reopening the remembered
+    /// last address is not a visit, while the homepage of a window with nothing remembered is one,
+    /// as in a new tab.
+    nonisolated static func firstTabOpening(savedLastURL: String?) -> WebBrowserHistoryTabRecorder.Opening {
+        savedLastURL?.isEmpty == false ? .restore : .user
     }
 
     // MARK: - Tab Management

@@ -364,6 +364,29 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertEqual(everything.count, 3)
     }
 
+    @MainActor
+    func testEntriesShowTheirOwnDaysAddressAndTitle() async throws {
+        let store = WebBrowserHistoryStore(fileURL: try makeFileURL())
+        let today = utc.startOfDay(for: now)
+        store.recordVisit(visit("https://example.com/a", at: today.addingTimeInterval(-3600), title: "Public Landing"))
+        store.recordVisit(visit("http://example.com/a/", at: today.addingTimeInterval(3600), title: "Private Report"))
+        // A later visit without a title of its own takes the latest earlier one.
+        store.recordVisit(visit("https://example.com/a", at: today.addingTimeInterval(7200)))
+
+        let yesterday = await store.historyDays(from: today.addingTimeInterval(-day), to: today, calendar: utc)
+        XCTAssertEqual(yesterday.flatMap(\.entries).map(\.url.absoluteString), ["https://example.com/a"])
+        XCTAssertEqual(yesterday.flatMap(\.entries).map(\.title), ["Public Landing"])
+        let found = await store.historyDays(
+            from: today.addingTimeInterval(-day), to: today, matching: "public landing", calendar: utc
+        )
+        XCTAssertEqual(found.flatMap(\.entries).count, 1)
+
+        let todays = await store.historyDays(from: today, to: today.addingTimeInterval(day), calendar: utc)
+        XCTAssertEqual(todays.flatMap(\.entries).map(\.url.absoluteString), ["https://example.com/a"])
+        XCTAssertEqual(todays.flatMap(\.entries).map(\.title), ["Private Report"])
+        XCTAssertEqual(todays.flatMap(\.entries).map(\.visitCount), [2])
+    }
+
     // MARK: - Deleting
 
     @MainActor
@@ -621,6 +644,32 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertTrue(status.isPersistent)
         XCTAssertNotNil(status.unreadableBackupURL)
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 1)
+    }
+
+    @MainActor
+    func testADamagedPageDeepInATableIsKeptAsideAndReplaced() async throws {
+        let fileURL = try makeFileURL()
+        do {
+            let database = try SQLiteDatabase(path: fileURL.path)
+            try database.migrate(WebBrowserHistoryDatabase.migrations)
+            try database.execute("INSERT INTO pages (url, match_key, last_visit_time) VALUES ('https://example.com/', 'example.com', 0)")
+            try database.execute("""
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+                INSERT INTO visits (page_id, visit_time, transition, url, title)
+                SELECT 1, i, 0, 'https://example.com/', printf('Title %d with some length', i) FROM n
+                """)
+        }
+        var bytes = try Data(contentsOf: fileURL)
+        XCTAssertGreaterThan(bytes.count, 40 * 4096)
+        let page = (bytes.count / 4096 / 2) * 4096
+        bytes.replaceSubrange(page..<(page + 4096), with: Data(repeating: 0xA5, count: 4096))
+        try bytes.write(to: fileURL)
+
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        await store.flush()
+        let status = await store.storageStatus()
+        XCTAssertTrue(status.isPersistent)
+        XCTAssertNotNil(status.unreadableBackupURL)
     }
 
     @MainActor
