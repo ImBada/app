@@ -51,14 +51,11 @@ extension SQLiteValue: ExpressibleByIntegerLiteral, ExpressibleByStringLiteral, 
 /// A prepared statement. Not thread-safe: use it on the queue that owns its database.
 final class SQLiteStatement {
     private let handle: OpaquePointer
-    /// Kept alive until the statement is finalized: SQLite closes a connection only after its last
-    /// statement, and a busy handler (`waitWhileBusy`) points at this object.
-    private let owner: SQLiteDatabase
-    private var database: OpaquePointer { owner.handle }
+    private let database: OpaquePointer
 
-    fileprivate init(handle: OpaquePointer, owner: SQLiteDatabase) {
+    fileprivate init(handle: OpaquePointer, database: OpaquePointer) {
         self.handle = handle
-        self.owner = owner
+        self.database = database
     }
 
     deinit {
@@ -117,9 +114,7 @@ final class SQLiteStatement {
 /// A connection to one SQLite file on the system library. Not thread-safe: open and use it on one
 /// serial queue.
 final class SQLiteDatabase {
-    fileprivate let handle: OpaquePointer
-    /// See `waitWhileBusy(until:)`.
-    private var busyDeadline: TimeInterval = 0
+    private let handle: OpaquePointer
 
     /// Opens or creates the database at `path` (`":memory:"` for a private in-memory database).
     /// Opening does not read the file; a file that is not a database fails on the first statement.
@@ -155,7 +150,7 @@ final class SQLiteDatabase {
             sqlite3_finalize(statement)
             throw Self.error(result, handle)
         }
-        return SQLiteStatement(handle: statement, owner: self)
+        return SQLiteStatement(handle: statement, database: handle)
     }
 
     /// Runs a statement that returns no rows and returns the number of rows it changed.
@@ -226,22 +221,6 @@ final class SQLiteDatabase {
                 try execute("PRAGMA user_version = \(version + 1)")
             }
         }
-    }
-
-    /// Makes every wait on a locked database end at `deadline`, a `ProcessInfo.systemUptime` value
-    /// (it never goes back like the wall clock), however many statements wait, in place of
-    /// `busy_timeout`'s fresh wait per statement. Setting `PRAGMA busy_timeout` replaces it.
-    func waitWhileBusy(until deadline: TimeInterval) {
-        busyDeadline = deadline
-        sqlite3_busy_handler(handle, { context, _ in
-            guard let context else { return 0 }
-            let database = Unmanaged<SQLiteDatabase>.fromOpaque(context).takeUnretainedValue()
-            let remaining = database.busyDeadline - ProcessInfo.processInfo.systemUptime
-            guard remaining > 0 else { return 0 }
-            usleep(useconds_t(min(remaining, 0.005) * 1_000_000))
-            // No new attempt once the deadline has passed during the sleep.
-            return ProcessInfo.processInfo.systemUptime < database.busyDeadline ? 1 : 0
-        }, Unmanaged.passUnretained(self).toOpaque())
     }
 
     /// Switches to write-ahead logging, so readers never wait for the writer. Returns false when

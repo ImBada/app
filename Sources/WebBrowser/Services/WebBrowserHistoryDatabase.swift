@@ -39,13 +39,6 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
                 CREATE INDEX visits_visit_time ON visits (visit_time);
                 CREATE INDEX visits_page_id ON visits (page_id, visit_time);
                 CREATE INDEX pages_last_visit_time ON pages (last_visit_time);
-                CREATE INDEX visits_from_visit_id ON visits (from_visit_id);
-                -- A deleted visit's followers link to its own previous visit, as in Chrome, or to
-                -- nothing when that one is gone too. Covers every way visits are deleted.
-                CREATE TRIGGER visits_relink_after_delete AFTER DELETE ON visits BEGIN
-                    UPDATE visits SET from_visit_id = (SELECT id FROM visits WHERE id = OLD.from_visit_id)
-                    WHERE from_visit_id = OLD.id;
-                END;
                 """)
         },
     ]
@@ -87,7 +80,7 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     private static let openBudget: TimeInterval = 2
 
     private func openFile(_ url: URL) {
-        let deadline = ProcessInfo.processInfo.systemUptime + Self.openBudget
+        let deadline = Date().addingTimeInterval(Self.openBudget)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         } catch {
@@ -145,48 +138,39 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
     }
 
-    /// An exclusive `flock` on `<file>.lock`, or nil when another process holds it past `deadline`
-    /// (a `ProcessInfo.systemUptime` value).
-    private static func lockOpening(_ url: URL, until deadline: TimeInterval) -> Int32? {
+    /// An exclusive `flock` on `<file>.lock`, or nil when another process holds it past `deadline`.
+    private static func lockOpening(_ url: URL, until deadline: Date) -> Int32? {
         let descriptor = Darwin.open(url.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
         guard descriptor >= 0 else {
             logger.error("History open lock could not be created (errno \(errno, privacy: .public))")
             return nil
         }
         while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
-            let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            let canWait = errno == EWOULDBLOCK || errno == EINTR
-            if canWait, remaining > 0 { Thread.sleep(forTimeInterval: min(0.02, remaining)) }
-            // Tried again only while time is left after the sleep.
-            guard canWait, ProcessInfo.processInfo.systemUptime < deadline else {
+            guard errno == EWOULDBLOCK || errno == EINTR, Date() < deadline else {
                 close(descriptor)
                 return nil
             }
+            Thread.sleep(forTimeInterval: 0.02)
         }
         return descriptor
     }
 
     /// SQLite does not wait on every lock: a connection switching a new file to WAL while another
-    /// creates the schema gets `SQLITE_BUSY` at once. Such an open is tried again until `deadline`,
-    /// and SQLite's own waits are kept inside it too, before history falls back to memory. Runs on
-    /// the database queue, never the main thread.
-    private static func openPreparedWaitingIfBusy(_ url: URL, until deadline: TimeInterval) throws -> SQLiteDatabase {
+    /// creates the schema gets `SQLITE_BUSY` at once. Such an open is tried again until `deadline`
+    /// before history falls back to memory. Runs on the database queue, never the main thread.
+    private static func openPreparedWaitingIfBusy(_ url: URL, until deadline: Date) throws -> SQLiteDatabase {
         while true {
             do {
-                let database = try openPrepared(url, until: deadline)
-                try database.execute("PRAGMA busy_timeout = 2000")
-                return database
-            } catch let error as SQLiteError where error.code == SQLITE_BUSY {
-                let remaining = deadline - ProcessInfo.processInfo.systemUptime
-                if remaining > 0 { Thread.sleep(forTimeInterval: min(0.05, remaining)) }
-                guard ProcessInfo.processInfo.systemUptime < deadline else { throw error }
+                return try openPrepared(url)
+            } catch let error as SQLiteError where error.code == SQLITE_BUSY && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
             }
         }
     }
 
-    private static func openPrepared(_ url: URL, until deadline: TimeInterval) throws -> SQLiteDatabase {
+    private static func openPrepared(_ url: URL) throws -> SQLiteDatabase {
         let database = try SQLiteDatabase(path: url.path)
-        database.waitWhileBusy(until: deadline)
+        try database.execute("PRAGMA busy_timeout = 2000")
         if !(try database.enableWriteAheadLog()) {
             logger.error("History database is not in WAL mode")
         }
@@ -204,12 +188,11 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         _ = try database.scalarInt64("SELECT id, page_id, visit_time, transition, from_visit_id, url, title FROM visits LIMIT 1")
         _ = try database.scalarInt64("SELECT id, url, match_key, title, visit_count, last_visit_time FROM pages LIMIT 1")
         // A damaged page deep inside a table passes those reads and would leave history empty
-        // later, and a damaged index entry silently hides a visit from date queries.
-        // integrity_check (unlike quick_check) also compares every index with its table; it takes
-        // well under a second for 100,000 visits.
-        let check = try database.query("PRAGMA integrity_check(1)") { $0.text(0) }.first ?? nil
+        // later; quick_check reads every page once (about 20 ms for 100,000 visits, off the main
+        // thread). The slower integrity_check, which also compares indexes with tables, is not run.
+        let check = try database.query("PRAGMA quick_check(1)") { $0.text(0) }.first ?? nil
         guard check == "ok" else {
-            throw SQLiteError.sqlite(code: SQLITE_CORRUPT, message: "integrity_check: \(check ?? "no result")")
+            throw SQLiteError.sqlite(code: SQLITE_CORRUPT, message: "quick_check: \(check ?? "no result")")
         }
         return database
     }

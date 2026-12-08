@@ -1,5 +1,4 @@
 import XCTest
-import SQLite3
 
 final class WebBrowserHistoryStoreTests: XCTestCase {
     private let day: TimeInterval = 24 * 60 * 60
@@ -505,25 +504,6 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testDeletingAVisitRelinksTheVisitsThatFollowedIt() async throws {
-        let fileURL = try makeFileURL()
-        let store = WebBrowserHistoryStore(fileURL: fileURL)
-        let a = store.recordVisit(visit("https://example.com/a", at: now))
-        let b = store.recordVisit(visit("https://example.com/b", at: now, from: a))
-        store.recordVisit(visit("https://example.com/c", at: now, from: b))
-        store.removeVisit(try XCTUnwrap(b))
-        await store.flush()
-        let links = try SQLiteDatabase(path: fileURL.path).query(
-            "SELECT p.url, f.url FROM visits v JOIN pages p ON p.id = v.page_id"
-                + " LEFT JOIN visits fv ON fv.id = v.from_visit_id LEFT JOIN pages f ON f.id = fv.page_id ORDER BY v.id"
-        ) { [$0.text(0) ?? "", $0.text(1) ?? "-"] }
-        XCTAssertEqual(links, [["https://example.com/a", "-"], ["https://example.com/c", "https://example.com/a"]])
-
-        _ = await store.clear(.all, now: now.addingTimeInterval(60), calendar: utc)
-        XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 0)
-    }
-
-    @MainActor
     func testDeletingAVisitTakesItsAddressAndTitleOffThePage() async throws {
         let fileURL = try makeFileURL()
         let store = WebBrowserHistoryStore(fileURL: fileURL)
@@ -695,43 +675,6 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testAnIndexThatDisagreesWithItsTableIsKeptAsideAndReplaced() async throws {
-        let fileURL = try makeFileURL()
-        // A visit time whose 8 bytes appear nowhere else, and the time index's page.
-        let time: Int64 = 0x0102_0304_0506_0708
-        let pageSize: Int
-        let indexPage: Int
-        do {
-            let database = try SQLiteDatabase(path: fileURL.path)
-            try database.migrate(WebBrowserHistoryDatabase.migrations)
-            try database.execute("""
-                INSERT INTO pages (url, match_key, last_visit_time) VALUES ('https://example.com/', 'example.com', \(time));
-                INSERT INTO visits (page_id, visit_time, transition, url) VALUES (1, \(time), 0, 'https://example.com/');
-                """)
-            pageSize = Int(try XCTUnwrap(database.scalarInt64("PRAGMA page_size")))
-            indexPage = Int(try XCTUnwrap(database.scalarInt64(
-                "SELECT rootpage FROM sqlite_schema WHERE name = 'visits_visit_time'"
-            )))
-        }
-        var bytes = try Data(contentsOf: fileURL)
-        let pattern = Data(withUnsafeBytes(of: time.bigEndian) { Array($0) })
-        let pageRange = (indexPage - 1) * pageSize..<(indexPage * pageSize)
-        let found = try XCTUnwrap(bytes.range(of: pattern, in: pageRange))
-        bytes[found.upperBound - 1] ^= 0x01
-        try bytes.write(to: fileURL)
-        XCTAssertEqual(
-            try SQLiteDatabase(path: fileURL.path).query("PRAGMA quick_check") { $0.text(0) }, ["ok"],
-            "quick_check misses it"
-        )
-
-        let store = WebBrowserHistoryStore(fileURL: fileURL)
-        await store.flush()
-        let status = await store.storageStatus()
-        XCTAssertTrue(status.isPersistent)
-        XCTAssertNotNil(status.unreadableBackupURL)
-    }
-
-    @MainActor
     func testNegativeSchemaVersionIsKeptAsideAndReplaced() async throws {
         let fileURL = try makeFileURL()
         do {
@@ -749,25 +692,6 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertEqual(try scalar(backup, "SELECT x FROM other"), 7)
         XCTAssertEqual(try scalar(fileURL, "PRAGMA user_version"), Int64(WebBrowserHistoryDatabase.migrations.count))
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 1)
-    }
-
-    func testBusyWaitsEndAtOneDeadline() throws {
-        let fileURL = try makeFileURL()
-        let holder = try SQLiteDatabase(path: fileURL.path)
-        try holder.execute("CREATE TABLE t (x); BEGIN IMMEDIATE")
-        defer { try? holder.execute("ROLLBACK") }
-        let waiter = try SQLiteDatabase(path: fileURL.path)
-        let start = ProcessInfo.processInfo.systemUptime
-        waiter.waitWhileBusy(until: start + 0.2)
-        XCTAssertThrowsError(try waiter.execute("BEGIN IMMEDIATE")) { error in
-            XCTAssertEqual((error as? SQLiteError)?.code, SQLITE_BUSY)
-        }
-        // A second statement does not get a wait of its own.
-        let second = ProcessInfo.processInfo.systemUptime
-        XCTAssertThrowsError(try waiter.execute("BEGIN IMMEDIATE"))
-        let end = ProcessInfo.processInfo.systemUptime
-        XCTAssertGreaterThanOrEqual(second - start, 0.15)
-        XCTAssertLessThan(end - start, 0.5)
     }
 
     func testMigratingANegativeSchemaVersionThrows() throws {
