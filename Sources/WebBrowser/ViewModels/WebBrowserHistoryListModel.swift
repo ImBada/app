@@ -51,9 +51,10 @@ final class WebBrowserHistoryListModel: ObservableObject {
     /// The first day of `days` when they were read without a search; nil after a search.
     /// Reading further back then reads only the days before it.
     private var shownStart: Date?
-    /// The pages a search shows, gathered on the store's queue. A deletion may leave pages here
-    /// that are gone, which only makes their title changes read.
-    private var shownPageIDs: Set<Int64> = []
+    /// The pages a search shows, and the latest day each is shown on, gathered on the store's
+    /// queue. A deletion may leave pages here that are gone, which only makes their title
+    /// changes read.
+    private var shownPageDays: [Int64: Date] = [:]
     /// Set while the panel is closed or closing: nothing is read then.
     private var isClosed = false
     /// A change arrived while a read was running. That read is not discarded for it (a slow read
@@ -170,7 +171,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
             )
             guard let self, generation == self.loadGeneration else { return }
             if let changed = read?.days { self.days = changed }
-            self.shownPageIDs = read?.pageIDs ?? []
+            self.shownPageDays = read?.latestDayByPage ?? [:]
             self.finishRead(from: searchText.isEmpty ? start : nil)
         }
     }
@@ -181,9 +182,9 @@ final class WebBrowserHistoryListModel: ObservableObject {
         let searchText = searchText
         guard !searchText.isEmpty, !isQueryReloadPending,
               !change.title.localizedCaseInsensitiveContains(searchText),
-              !shownPageIDs.contains(change.pageID)
+              !isShownOnOrAfter(change)
         else { return }
-        // Its address did not match either, or the page would be shown.
+        // Its address did not match either, or that day's row would be shown.
         readChangeCount &+= 1
     }
 
@@ -193,7 +194,15 @@ final class WebBrowserHistoryListModel: ObservableObject {
         dayFormatters = nil
         shownStart = nil
         objectWillChange.send()
-        if hasLoaded { reload() }
+        // Also a first read still running: it began at the previous zone's day.
+        reload()
+    }
+
+    /// A visit's title shows on its own day's row of the page, and on later days' rows that have
+    /// no title of their own.
+    private func isShownOnOrAfter(_ change: WebBrowserHistoryTitleChange) -> Bool {
+        guard let latestDay = shownPageDays[change.pageID] else { return false }
+        return latestDay >= calendar.startOfDay(for: change.visitTime)
     }
 
     /// Reads further back, when the list has been scrolled to its end. When history has not
@@ -261,8 +270,22 @@ final class WebBrowserHistoryListModel: ObservableObject {
         }
     }
 
-    /// The panel is closing: a read the store has not started is skipped, and nothing more is
-    /// read. Called as it starts to close, before its closing animation ends and the model goes.
+    /// False from the moment the panel starts to close; true again if it is shown before its
+    /// closing animation ended and this model was kept.
+    var isPanelShown = true {
+        didSet { updateReading() }
+    }
+    /// False while the window is minimized or fully covered: a page whose title keeps changing
+    /// then reads nothing for a list no one sees. It is read once when the window shows again.
+    var isWindowVisible = true {
+        didSet { updateReading() }
+    }
+
+    private func updateReading() {
+        if isPanelShown && isWindowVisible { reopen() } else { close() }
+    }
+
+    /// A read the store has not started is skipped, and nothing more is read.
     func close() {
         guard !isClosed else { return }
         isClosed = true
@@ -270,7 +293,6 @@ final class WebBrowserHistoryListModel: ObservableObject {
         discardRunningLoad()
     }
 
-    /// The panel is shown again before its closing animation ended, and kept this model.
     func reopen() {
         guard isClosed else { return }
         isClosed = false

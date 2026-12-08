@@ -32,9 +32,8 @@ struct WebBrowserHistorySidebar: View {
         .onAppear {
             if !model.hasLoaded { model.reload() }
         }
-        .onReceive(isShown) { shown in
-            if shown { model.reopen() } else { model.close() }
-        }
+        .onReceive(isShown) { model.isPanelShown = $0 }
+        .background(WindowVisibilityReader { model.isWindowVisible = $0 })
         .confirmationDialog(
             pendingClear.map(Self.clearQuestion) ?? "",
             isPresented: Binding(
@@ -192,6 +191,54 @@ struct WebBrowserHistorySidebar: View {
             .foregroundColor(.white.opacity(0.3))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
+    }
+}
+
+/// Reports whether the window holding it can be seen: not minimized, nor fully covered.
+private struct WindowVisibilityReader: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> ReaderView {
+        ReaderView(onChange: onChange)
+    }
+
+    func updateNSView(_ view: ReaderView, context: Context) {
+        view.onChange = onChange
+    }
+
+    final class ReaderView: NSView {
+        var onChange: (Bool) -> Void
+        private var observer: NSObjectProtocol?
+
+        init(onChange: @escaping (Bool) -> Void) {
+            self.onChange = onChange
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard let window else { return }
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.report() }
+            }
+            report()
+        }
+
+        private func report() {
+            guard let window else { return }
+            onChange(window.occlusionState.contains(.visible))
+        }
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
     }
 }
 

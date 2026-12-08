@@ -110,8 +110,9 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         queue.async { [database, visitRows, weak self] in
             guard let rowID = visitRows.rowIDs[visitID] else { return }
             switch database.updateTitle(title, forVisit: rowID) {
-            case .changed(let pageID):
-                Task { @MainActor in self?.noteTitleChange(title, ofPage: pageID) }
+            case let .changed(pageID, visitTime):
+                let change = WebBrowserHistoryTitleChange(pageID: pageID, visitTime: visitTime, title: title)
+                Task { @MainActor in self?.noteTitleChange(change) }
             case .unchanged: break
             // A page that keeps changing its title after history was cleared does not write
             // (or lock the file) for each change.
@@ -159,8 +160,8 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
             .flatMap(\.days)
     }
 
-    /// `historyDays(…unlessEqualTo:)` (as `days`), with the pages a search found, gathered on the
-    /// queue also when the days are unchanged. Nil when cancelled.
+    /// `historyDays(…unlessEqualTo:)` (as `days`), with the pages a search found and their latest
+    /// days, gathered on the queue also when the days are unchanged. Nil when cancelled.
     func historyRead(
         from start: Date = .distantPast,
         to end: Date = .distantFuture,
@@ -199,8 +200,14 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
             )
             // Stopped part way, `days` is incomplete.
             if isSkipped() { return nil }
-            let pageIDs = query.isEmpty ? [] : Set(days.lazy.flatMap(\.entries).map(\.pageID))
-            return WebBrowserHistoryRead(days: days == shown ? nil : days, pageIDs: pageIDs)
+            var latestDayByPage: [Int64: Date] = [:]
+            if !query.isEmpty {
+                // Days come newest first, so a page's first entry is on its latest day.
+                for entry in days.lazy.flatMap(\.entries) where latestDayByPage[entry.pageID] == nil {
+                    latestDayByPage[entry.pageID] = entry.day
+                }
+            }
+            return WebBrowserHistoryRead(days: days == shown ? nil : days, latestDayByPage: latestDayByPage)
         }
     }
 
@@ -312,9 +319,9 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
     /// One of the changes counted by `changeCount`, sent right after it is counted.
     let titleChanges = PassthroughSubject<WebBrowserHistoryTitleChange, Never>()
 
-    private func noteTitleChange(_ title: String, ofPage pageID: Int64) {
+    private func noteTitleChange(_ change: WebBrowserHistoryTitleChange) {
         noteChange()
-        titleChanges.send(WebBrowserHistoryTitleChange(pageID: pageID, title: title))
+        titleChanges.send(change)
     }
 
     private func changing(_ work: @escaping @Sendable (WebBrowserHistoryDatabase) -> Int) async -> Int {
@@ -333,15 +340,17 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
     }
 }
 
-/// Days read (nil when they equal those shown), and for a search, the pages among them.
+/// Days read (nil when they equal those shown), and for a search, the latest day each page
+/// found is shown on.
 struct WebBrowserHistoryRead: Sendable {
     let days: [WebBrowserHistoryDay]?
-    let pageIDs: Set<Int64>
+    let latestDayByPage: [Int64: Date]
 }
 
-/// A visit's new title, and the page it belongs to.
+/// A visit's new title, with its page and time.
 struct WebBrowserHistoryTitleChange {
     let pageID: Int64
+    let visitTime: Date
     let title: String
 }
 

@@ -310,7 +310,7 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     }
 
     enum TitleUpdate: Equatable {
-        case changed(pageID: Int64)
+        case changed(pageID: Int64, visitTime: Date)
         /// The visit has this title already, or the write failed.
         case unchanged
         /// The visit was deleted since (history cleared, pruned).
@@ -321,15 +321,18 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     func updateTitle(_ title: String, forVisit visitID: Int64) -> TitleUpdate {
         guard !Self.isBlank(title) else { return .unchanged }
         return write("update a title", default: .unchanged) { database in
-            guard let pageID = try database.scalarInt64("SELECT page_id FROM visits WHERE id = ?1", [.integer(visitID)]) else {
+            guard let visit = try database.query(
+                "SELECT page_id, visit_time FROM visits WHERE id = ?1", [.integer(visitID)]
+            ) { (pageID: $0.int64(0), time: $0.int64(1)) }.first else {
                 return .visitGone
             }
+            let pageID = visit.pageID
             try database.run(
                 "UPDATE visits SET title = ?1 WHERE id = ?2 AND title IS NOT ?1", [.text(title), .integer(visitID)]
             )
             guard database.changes > 0 else { return .unchanged }
             try Self.refreshPageDetails(pageID, in: database)
-            return .changed(pageID: pageID)
+            return .changed(pageID: pageID, visitTime: Self.date(milliseconds: visit.time))
         }
     }
 

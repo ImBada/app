@@ -464,6 +464,49 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertEqual(titles(model), ["Live Set"])
     }
 
+    func testAHiddenWindowReadsNothingUntilItShows() async {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "One")
+        let model = makeModel(store, reloadDelay: .milliseconds(10))
+        await load(model)
+
+        model.isWindowVisible = false
+        record(store, "https://vimeo.com/2", daysAgo: 0, title: "Two")
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        await model.waitForLoad()
+        XCTAssertEqual(titles(model), ["One"])
+
+        model.isWindowVisible = true
+        await model.waitForLoad()
+        XCTAssertEqual(titles(model), ["Two", "One"])
+        // Closing the panel while the window is hidden keeps it closed when the window shows.
+        model.isWindowVisible = false
+        model.isPanelShown = false
+        model.isWindowVisible = true
+        model.reload()
+        XCTAssertFalse(model.isLoading)
+    }
+
+    func testASearchSkipsTitleChangesOfItsPagesOnLaterDays() async throws {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        record(store, "https://twitch.tv/somedj", daysAgo: 1, title: "Sunset Concert")
+        let today = try XCTUnwrap(record(store, "https://twitch.tv/somedj", daysAgo: 0, title: "Starting in 0:10"))
+        let model = makeModel(store, reloadDelay: .milliseconds(10))
+        model.query = "concert"
+        await load(model)
+        XCTAssertEqual(titles(model), ["Sunset Concert"])
+
+        // Today's visit of the same page counts down; yesterday's row cannot change.
+        let before = store.changeCount
+        store.updateTitle("Starting in 0:09", forVisit: today)
+        for _ in 0..<200 where store.changeCount == before {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        try await Task.sleep(nanoseconds: 40_000_000)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertEqual(titles(model), ["Sunset Concert"])
+    }
+
     func testASupersededReadSkipsItsScan() async throws {
         let queue = DispatchQueue(label: "history-list-test")
         let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
