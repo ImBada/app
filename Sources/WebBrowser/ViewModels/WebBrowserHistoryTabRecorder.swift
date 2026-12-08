@@ -144,9 +144,12 @@ final class WebBrowserHistoryTabRecorder {
                 if transition == .typed { transition = override }
             }
         } else {
-            // A fragment, a trailing slash or a dropped tracking parameter is the same page.
-            if let previousURL, key == previousKey
-                || VJDeckMediaPageIdentity.isSameMediaPage(previousURL.absoluteString, newURL: url.absoluteString) {
+            // A fragment or a trailing slash is the same page, and so is a page dropping a tracking
+            // parameter itself. Back or Forward to an entry that differs only in such a parameter
+            // is still a move to another entry.
+            if key == previousKey { return }
+            if !historyMove, let previousURL,
+               VJDeckMediaPageIdentity.isSameMediaPage(previousURL.absoluteString, newURL: url.absoluteString) {
                 return
             }
             transition = historyMove ? .backForward : .spa

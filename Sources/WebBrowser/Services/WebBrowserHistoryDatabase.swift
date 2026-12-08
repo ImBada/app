@@ -30,10 +30,14 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
                     page_id INTEGER NOT NULL,
                     visit_time INTEGER NOT NULL,
                     transition INTEGER NOT NULL,
-                    from_visit_id INTEGER
+                    from_visit_id INTEGER,
+                    -- The address and title this visit saw. The page shows its latest visit's
+                    -- address and title, rebuilt from the visits left whenever some are deleted.
+                    url TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX visits_visit_time ON visits (visit_time);
-                CREATE INDEX visits_page_id ON visits (page_id);
+                CREATE INDEX visits_page_id ON visits (page_id, visit_time);
                 CREATE INDEX pages_last_visit_time ON pages (last_visit_time);
                 CREATE INDEX visits_from_visit_id ON visits (from_visit_id);
                 -- A deleted visit's followers link to its own previous visit, as in Chrome, or to
@@ -197,8 +201,8 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
         // Read every column the store uses, so a damaged file, or tables of the same name with
         // other columns, fails here (and is set aside) rather than on the first write.
-        _ = try database.scalarInt64("SELECT MAX(id), MAX(page_id), MAX(visit_time), MAX(transition), MAX(from_visit_id) FROM visits")
-        _ = try database.scalarInt64("SELECT MAX(id), MAX(url), MAX(match_key), MAX(title), MAX(visit_count), MAX(last_visit_time) FROM pages")
+        _ = try database.scalarInt64("SELECT id, page_id, visit_time, transition, from_visit_id, url, title FROM visits LIMIT 1")
+        _ = try database.scalarInt64("SELECT id, url, match_key, title, visit_count, last_visit_time FROM pages LIMIT 1")
         return database
     }
 
@@ -292,23 +296,28 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             }
             // A previous visit deleted since (history cleared, pruned) leaves the link empty.
             try database.run("""
-                INSERT INTO visits (page_id, visit_time, transition, from_visit_id)
-                VALUES (?1, ?2, ?3, (SELECT id FROM visits WHERE id = ?4))
+                INSERT INTO visits (page_id, visit_time, transition, from_visit_id, url, title)
+                VALUES (?1, ?2, ?3, (SELECT id FROM visits WHERE id = ?4), ?5, ?6)
                 """, [
                     .integer(pageID), .integer(milliseconds),
                     .int(transition.rawValue), .optionalInteger(fromVisitID),
+                    .text(url.absoluteString), .text(usableTitle),
                 ])
-            return database.lastInsertRowID
+            let visitID = database.lastInsertRowID
+            // A visit recorded with an earlier time than the page's latest does not rename it.
+            try Self.refreshPageDetails(pageID, in: database)
+            return visitID
         }
     }
 
     func updateTitle(_ title: String, forVisit visitID: Int64) {
         guard !Self.isBlank(title) else { return }
         write("update a title") { database in
-            try database.run(
-                "UPDATE pages SET title = ?1 WHERE id = (SELECT page_id FROM visits WHERE id = ?2)",
-                [.text(title), .integer(visitID)]
-            )
+            guard let pageID = try database.scalarInt64("SELECT page_id FROM visits WHERE id = ?1", [.integer(visitID)]) else {
+                return
+            }
+            try database.run("UPDATE visits SET title = ?1 WHERE id = ?2", [.text(title), .integer(visitID)])
+            try Self.refreshPageDetails(pageID, in: database)
         }
     }
 
@@ -512,7 +521,22 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             while try update.step() {}
             try deleteOrphan.bind([.integer(pageID)])
             while try deleteOrphan.step() {}
+            try refreshPageDetails(pageID, in: database)
         }
+    }
+
+    /// Sets the page's address to its latest visit's, and its title to the latest title one of its
+    /// visits saw, so deleting visits takes their address and title away too.
+    private static func refreshPageDetails(_ pageID: Int64, in database: SQLiteDatabase) throws {
+        try database.run("""
+            UPDATE pages SET
+                url = COALESCE(
+                    (SELECT url FROM visits WHERE page_id = ?1 ORDER BY visit_time DESC, id DESC LIMIT 1), url),
+                title = COALESCE(
+                    (SELECT title FROM visits WHERE page_id = ?1 AND title <> ''
+                     ORDER BY visit_time DESC, id DESC LIMIT 1), '')
+            WHERE id = ?1
+            """, [.integer(pageID)])
     }
 
     private func write(_ action: String, _ body: (SQLiteDatabase) throws -> Void) {

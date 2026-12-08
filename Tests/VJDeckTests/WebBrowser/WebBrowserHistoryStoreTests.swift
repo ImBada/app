@@ -500,6 +500,36 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 0)
     }
 
+    @MainActor
+    func testDeletingAVisitTakesItsAddressAndTitleOffThePage() async throws {
+        let fileURL = try makeFileURL()
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        let today = utc.startOfDay(for: now)
+        let clock = today.addingTimeInterval(12 * 3600)
+        store.recordVisit(visit("https://example.com/account", at: today.addingTimeInterval(-3600), title: "Account"))
+        let later = store.recordVisit(visit("http://example.com/account", at: clock.addingTimeInterval(-60)))
+        store.updateTitle("Private name", forVisit: try XCTUnwrap(later))
+        await store.flush()
+        XCTAssertEqual(try pages(fileURL).map(\.url), ["http://example.com/account"])
+        XCTAssertEqual(try pages(fileURL).map(\.title), ["Private name"])
+
+        let removed = await store.clear(.today, now: clock, calendar: utc)
+        XCTAssertEqual(removed, 1)
+        XCTAssertEqual(try pages(fileURL).map(\.url), ["https://example.com/account"])
+        XCTAssertEqual(try pages(fileURL).map(\.title), ["Account"])
+    }
+
+    @MainActor
+    func testAnOlderVisitRecordedLaterDoesNotRenameThePage() async throws {
+        let fileURL = try makeFileURL()
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        store.recordVisit(visit("https://example.com/a", at: now, title: "New"))
+        store.recordVisit(visit("http://example.com/a", at: now.addingTimeInterval(-day), title: "Old"))
+        await store.flush()
+        XCTAssertEqual(try pages(fileURL).map(\.url), ["https://example.com/a"])
+        XCTAssertEqual(try pages(fileURL).map(\.title), ["New"])
+    }
+
     // MARK: - Retention
 
     @MainActor

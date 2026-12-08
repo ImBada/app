@@ -165,6 +165,14 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         XCTAssertEqual(store.transitions, [.link])
     }
 
+    func testBackToAnEntryDifferingOnlyInATrackingParameterIsAVisit() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://www.nicovideo.jp/watch/sm47119286", .typed)
+        recorder.addressChanged(to: url("https://www.nicovideo.jp/watch/sm47119286?rf=nvpc"), documentLoad: nil)
+        recorder.addressChanged(to: url("https://www.nicovideo.jp/watch/sm47119286"), documentLoad: nil, historyMove: true)
+        XCTAssertEqual(store.transitions, [.typed, .spa, .backForward])
+    }
+
     func testRedirectToTheSamePageAddsNoVisitAndKeepsTheEarlierOne() {
         let (recorder, store) = makeRecorder()
         recorder.loadingStateChanged(isLoading: true)
