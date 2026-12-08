@@ -294,9 +294,10 @@ struct WebBrowserTabHostView: NSViewRepresentable {
             }
         }
 
-        func cefTab(_ tabID: UUID, didUpdateURL urlString: String) {
+        func cefTab(_ tabID: UUID, didUpdateURL urlString: String, documentLoad: Bool, transitionType: UInt32) {
+            let transition = documentLoad ? WebBrowserHistoryTransition(cefTransitionType: transitionType) : nil
             Task { @MainActor [weak viewModel] in
-                viewModel?.handleAddressChange(urlString, for: tabID)
+                viewModel?.handleAddressChange(urlString, documentLoad: transition, for: tabID)
             }
         }
 
@@ -330,9 +331,9 @@ struct WebBrowserTabHostView: NSViewRepresentable {
             }
         }
 
-        func cefTab(_ tabID: UUID, didFailNavigationWithError errorDescription: String) {
+        func cefTab(_ tabID: UUID, didFailNavigationWithError errorDescription: String, failedURL: String) {
             Task { @MainActor [weak viewModel] in
-                viewModel?.handleNavigationFailureMessage(errorDescription, for: tabID)
+                viewModel?.handleNavigationFailureMessage(errorDescription, failedURL: failedURL, for: tabID)
             }
         }
 
@@ -345,7 +346,7 @@ struct WebBrowserTabHostView: NSViewRepresentable {
         func cefTab(_ tabID: UUID, didRequestOpenPopupURL urlString: String) {
             guard let url = URL(string: urlString) else { return }
             Task { @MainActor [weak viewModel] in
-                viewModel?.openNewTab(url: url, select: true)
+                viewModel?.openNewTab(url: url, select: true, openedByPage: true)
             }
         }
 

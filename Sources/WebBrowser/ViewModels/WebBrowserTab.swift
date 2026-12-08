@@ -49,6 +49,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     @Published var isLoading = false
     @Published var estimatedProgress: Double = 0
     @Published var navigationError: String?
+    /// Records this tab's visits in Web Browser history; nil when history is not recorded.
+    var visitRecorder: WebBrowserHistoryTabRecorder?
     @Published var detectedMedia: WebBrowserDetectedMedia?
     @Published var detectedSources: [WebBrowserDetectedSourceItem] = []
     /// Whether the multi-source hover preview atlas is currently open for this tab.

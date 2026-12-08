@@ -12,6 +12,7 @@
 #import "SignalsmithStretchBridge.h"
 #import "AVAudioEngineExceptionGuard.h"
 #import "VJDeckCEFBridge.h"
+#import "VJDeckCEFTransitionType.h"
 #import "VJDeckMediaPageIdentity.h"
 
 // FFmpeg (libav) C API

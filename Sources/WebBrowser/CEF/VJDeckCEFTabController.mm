@@ -1,8 +1,24 @@
 #import "VJDeckCEFInMemoryFetch.h"
 #import "VJDeckCEFMirrorClient.h"
+#import "VJDeckCEFTransitionType.h"
 #import "VJDeckMediaPageIdentity.h"
 
 using namespace vjdeck::cef;
+
+static_assert(VJDeckCEFTransitionSourceMask == TT_SOURCE_MASK);
+static_assert(VJDeckCEFTransitionLink == TT_LINK);
+static_assert(VJDeckCEFTransitionExplicit == TT_EXPLICIT);
+static_assert(VJDeckCEFTransitionAutoBookmark == TT_AUTO_BOOKMARK);
+static_assert(VJDeckCEFTransitionGenerated == TT_GENERATED);
+static_assert(VJDeckCEFTransitionAutoToplevel == TT_AUTO_TOPLEVEL);
+static_assert(VJDeckCEFTransitionFormSubmit == TT_FORM_SUBMIT);
+static_assert(VJDeckCEFTransitionReload == TT_RELOAD);
+static_assert(VJDeckCEFTransitionKeyword == TT_KEYWORD);
+static_assert(VJDeckCEFTransitionKeywordGenerated == TT_KEYWORD_GENERATED);
+static_assert(VJDeckCEFTransitionForwardBackFlag == TT_FORWARD_BACK_FLAG);
+static_assert(VJDeckCEFTransitionDirectLoadFlag == TT_DIRECT_LOAD_FLAG);
+static_assert(VJDeckCEFTransitionClientRedirectFlag == TT_CLIENT_REDIRECT_FLAG);
+static_assert(VJDeckCEFTransitionServerRedirectFlag == static_cast<uint32_t>(TT_SERVER_REDIRECT_FLAG));
 
 namespace {
 
@@ -251,6 +267,9 @@ public:
                               bool isLoading,
                               bool canGoBack,
                               bool canGoForward) override {
+        // A load start always reaches OnAddressChange first (both run in one DidFinishNavigation),
+        // so one left over here never belongs to a later address change.
+        if (!isLoading) has_pending_load_start_ = false;
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -265,6 +284,9 @@ public:
                      CefRefPtr<CefFrame> frame,
                      TransitionType transition_type) override {
         if (!frame->IsMain()) return;
+        // Handed to Swift with the address change that follows (see OnAddressChange).
+        has_pending_load_start_ = true;
+        pending_load_transition_ = static_cast<uint32_t>(transition_type);
         nav_generation_->fetch_add(1, std::memory_order_acq_rel);
         preview_atlas_allowed_.store(false);
         if (mirror_client_) {
@@ -308,10 +330,11 @@ public:
         if (errorCode == ERR_ABORTED) return;
         std::string errStr = errorText.ToString();
         NSString *nsErr = [NSString stringWithUTF8String:errStr.c_str()];
+        NSString *nsFailedURL = [NSString stringWithUTF8String:failedUrl.ToString().c_str()] ?: @"";
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakDel cefTab:tid didFailNavigationWithError:nsErr];
+            [weakDel cefTab:tid didFailNavigationWithError:nsErr failedURL:nsFailedURL];
         });
     }
 
@@ -330,11 +353,18 @@ public:
             nav_generation_->fetch_add(1, std::memory_order_acq_rel);
         }
         last_non_fragment_url_ = nonFragment;
+        // CEF calls OnLoadStart and then OnAddressChange from the same DidFinishNavigation for a
+        // committed main-frame document, and only OnAddressChange for a same-document change
+        // (fragment, pushState, replaceState). Sending the load's transition with the address here
+        // keeps the pair together across the asynchronous hop to Swift.
+        const BOOL documentLoad = has_pending_load_start_;
+        const uint32_t transition = pending_load_transition_;
+        has_pending_load_start_ = false;
         NSString *nsURL = [NSString stringWithUTF8String:u.c_str()];
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakDel cefTab:tid didUpdateURL:nsURL];
+            [weakDel cefTab:tid didUpdateURL:nsURL documentLoad:documentLoad transitionType:transition];
         });
     }
 
@@ -550,6 +580,8 @@ private:
     uint64_t cors_generation_ = 0;             // bumped on each main-frame load
     std::shared_ptr<std::atomic<uint64_t>> nav_generation_{std::make_shared<std::atomic<uint64_t>>(0)};
     std::string last_non_fragment_url_;        // main thread only (OnAddressChange)
+    bool has_pending_load_start_ = false;      // main thread only (OnLoadStart → OnAddressChange)
+    uint32_t pending_load_transition_ = 0;     // main thread only (OnLoadStart → OnAddressChange)
 
     IMPLEMENT_REFCOUNTING(VJDeckTabClient);
 };
