@@ -92,6 +92,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
             .store(in: &subscriptions)
     }
 
+    /// A read the store has not started when the panel closes is skipped.
+    deinit {
+        loadTask?.cancel()
+    }
+
     var searchText: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
