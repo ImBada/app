@@ -599,10 +599,6 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         WHERE id = ?1
         """
 
-    private func write(_ action: String, _ body: (SQLiteDatabase) throws -> Void) {
-        write(action, default: ()) { try body($0) }
-    }
-
     private func write<Result>(_ action: String, default fallback: Result, _ body: (SQLiteDatabase) throws -> Result) -> Result {
         guard let connection else { return fallback }
         do {

@@ -35,6 +35,12 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         await model.waitForLoad()
     }
 
+    /// Waits for the debounced keystroke read to start and return.
+    private func settle(_ model: WebBrowserHistoryListModel) async {
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        await model.waitForLoad()
+    }
+
     private func titles(_ model: WebBrowserHistoryListModel) -> [String] {
         model.days.flatMap(\.entries).map(\.title)
     }
@@ -400,10 +406,10 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         let other = try XCTUnwrap(record(store, "https://example.com/timer", daysAgo: 0, title: "0:10"))
         let model = makeModel(store, reloadDelay: .milliseconds(10))
         model.query = "live"
-        await load(model)
+        await settle(model)
         XCTAssertEqual(titles(model), ["Live Set"])
 
-        // A title that now matches the search is read.
+        // A title that now matches the search is read (no keystroke read is pending).
         store.updateTitle("Live in 0:08", forVisit: other)
         await waitForTitles(model, ["Live in 0:08", "Live Set"])
 
@@ -413,12 +419,28 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertFalse(model.showsOlderDaysLoader)
         model.query = "live"
         XCTAssertFalse(model.showsOlderDaysLoader)
-        await load(model)
+        await settle(model)
 
         // A trailing space reads nothing.
         model.query = "live "
         XCTAssertFalse(model.isAwaitingResults)
         XCTAssertFalse(model.isLoading)
+    }
+
+    func testNothingIsReadAheadOfADeletion() async {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Recent")
+        record(store, "https://vimeo.com/2", daysAgo: 10, title: "Older")
+        let model = makeModel(store)
+        await load(model)
+        XCTAssertEqual(titles(model), ["Recent"])
+        let dayCount = model.dayCount
+
+        // The emptied list shows its loader, which asks for older days before the clear ran.
+        model.clear(.all)
+        model.isEndVisible = true
+        XCTAssertEqual(model.dayCount, dayCount)
+        await waitForTitles(model, [])
     }
 
     func testAHiddenWindowReadsNothingUntilItShows() async {

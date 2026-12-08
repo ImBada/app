@@ -306,8 +306,13 @@ final class WebBrowserHistoryListModel: ObservableObject {
     /// Runs a deletion, then reads the list again. That read covers the deletion's change notice,
     /// which then reads nothing more; waiting for the notice instead could wait long behind a
     /// title that keeps changing.
-    private func delete(_ work: @escaping (WebBrowserHistoryStore) async -> Int) {
+    ///
+    /// Until then the list counts as loading, so no other read (a step back as the loader comes
+    /// into view, a change notice) can reach the store queue ahead of the deletion and show what
+    /// it removes. `work` runs on the main actor, so it queues the deletion in this turn.
+    private func delete(_ work: @escaping @MainActor (WebBrowserHistoryStore) async -> Int) {
         discardRunningLoad()
+        isLoading = true
         Task { [weak self, store] in
             _ = await work(store)
             self?.reload()
