@@ -6,6 +6,7 @@ private final class FakeHistoryRecording: WebBrowserHistoryRecording {
     struct Recorded: Equatable {
         let id: Int64
         let url: String
+        let title: String?
         let transition: WebBrowserHistoryTransition
         let fromVisitID: Int64?
     }
@@ -26,6 +27,7 @@ private final class FakeHistoryRecording: WebBrowserHistoryRecording {
         visits.append(Recorded(
             id: id,
             url: visit.url.absoluteString,
+            title: visit.title,
             transition: visit.transition,
             fromVisitID: visit.fromVisitID
         ))
@@ -269,6 +271,35 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         recorder.addressChanged(to: url("https://example.com/next"), documentLoad: nil)
         XCTAssertEqual(store.transitions, [.spa])
         XCTAssertEqual(store.visits.first?.fromVisitID, nil)
+    }
+
+    func testPageOpenedWhileRestoredPageStillLoadsIsRecorded() {
+        var clock = Date(timeIntervalSinceReferenceDate: 0)
+        let store = FakeHistoryRecording()
+        let recorder = WebBrowserHistoryTabRecorder(recording: store, opening: .restore, now: { clock })
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=AAA"), documentLoad: .typed)
+        recorder.titleChanged("Restored")
+        clock += 1
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=AAA&pp=x"), documentLoad: nil)
+        XCTAssertTrue(store.visits.isEmpty, "a rewrite right after the restored page commits is tidying")
+
+        clock += WebBrowserHistoryTabRecorder.restoreTidyingWindow
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=BBB"), documentLoad: nil)
+        XCTAssertEqual(store.urls, ["https://www.youtube.com/watch?v=BBB"])
+        XCTAssertEqual(store.visits.first?.title, "Restored", "an SPA visit starts with the tab's title")
+        recorder.titleChanged("Second video")
+        XCTAssertEqual(store.titles.map(\.title), ["Second video"])
+        recorder.loadingStateChanged(isLoading: false)
+    }
+
+    func testSPAVisitStartsWithTheTabsTitle() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://app.example/one", .typed)
+        recorder.titleChanged("Example App")
+        recorder.addressChanged(to: url("https://app.example/two"), documentLoad: nil)
+        load(recorder, "https://example.com/doc", .link)
+        XCTAssertEqual(store.visits.map(\.title), [nil, "Example App", nil])
     }
 
     func testLinkWhileRestoredPageLoadsIsRecorded() {

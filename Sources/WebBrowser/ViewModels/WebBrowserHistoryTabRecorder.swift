@@ -82,8 +82,8 @@ final class WebBrowserHistoryTabRecorder {
         case none
         /// The restored address has not committed yet. `loadStarted` once its load began.
         case pending(loadStarted: Bool)
-        /// The restored document committed and is still loading.
-        case settling
+        /// The restored document committed at `since` and is still loading.
+        case settling(since: Date)
     }
 
     private struct Visit {
@@ -93,7 +93,12 @@ final class WebBrowserHistoryTabRecorder {
         let fromVisitID: Int64?
     }
 
+    /// How long after the restored document commits its own address changes count as tidying
+    /// (a site rewriting the restored address), not as pages the user opened.
+    static let restoreTidyingWindow: TimeInterval = 2
+
     private let recording: any WebBrowserHistoryRecording
+    private let now: () -> Date
     private var restorePhase: RestorePhase
     /// Replaces the typed transition of the tab's first document load (`Opening.page`).
     private var firstLoadTransition: WebBrowserHistoryTransition?
@@ -106,11 +111,15 @@ final class WebBrowserHistoryTabRecorder {
     /// The visit of the page the tab shows, which takes its title. Nil when that page has no visit.
     private var shownVisit: Visit?
     private var lastTitle: String?
+    /// The title the tab shows now, whether or not its page has a visit. A `.spa` visit starts
+    /// with it, since a single-page site that keeps its title sends no title change.
+    private var tabTitle: String?
     /// The visit the current document load recorded, until the load ends.
     private var loadVisit: Visit?
 
-    init(recording: any WebBrowserHistoryRecording, opening: Opening = .user) {
+    init(recording: any WebBrowserHistoryRecording, opening: Opening = .user, now: @escaping () -> Date = Date.init) {
         self.recording = recording
+        self.now = now
         restorePhase = opening == .restore ? .pending(loadStarted: false) : .none
         firstLoadTransition = opening == .page ? .link : nil
     }
@@ -144,11 +153,17 @@ final class WebBrowserHistoryTabRecorder {
         case .none:
             break
         case .pending:
-            if documentLoad != nil { restorePhase = .settling }
+            if documentLoad != nil { restorePhase = .settling(since: now()) }
             shownVisit = nil
             return
-        case .settling:
-            if documentLoad == nil || transition == .redirect {
+        case .settling(let since):
+            // The restored document's client redirects, and the address rewrites a site makes
+            // right after the restored page commits, are not visits. A page can stay loading for a
+            // long time, so a later address change is a page the user opened (a video clicked
+            // before the restored page finished loading) and is recorded.
+            let isRedirect = documentLoad != nil && transition == .redirect
+            let isTidying = documentLoad == nil && now().timeIntervalSince(since) < Self.restoreTidyingWindow
+            if isRedirect || isTidying {
                 shownVisit = nil
                 return
             }
@@ -161,6 +176,7 @@ final class WebBrowserHistoryTabRecorder {
         guard WebBrowserHistory.isRecordable(url),
               let id = recording.recordVisit(WebBrowserHistoryVisit(
                 url: WebBrowserHistory.urlWithoutFragment(url),
+                title: documentLoad == nil ? tabTitle : nil,
                 transition: transition,
                 fromVisitID: lastVisitID
               )) else {
@@ -177,11 +193,12 @@ final class WebBrowserHistoryTabRecorder {
 
     /// The page's title changed; it names the page the tab's current visit belongs to.
     func titleChanged(_ title: String) {
-        guard let visit = shownVisit, let url = shownURL else { return }
+        guard let url = shownURL else { return }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         // Chromium reports the address as the title of a page without one.
-        guard !trimmed.isEmpty, trimmed != lastTitle,
-              !WebBrowserViewModel.isPlaceholderTitle(trimmed, for: url) else { return }
+        guard !trimmed.isEmpty, !WebBrowserViewModel.isPlaceholderTitle(trimmed, for: url) else { return }
+        tabTitle = trimmed
+        guard let visit = shownVisit, trimmed != lastTitle else { return }
         lastTitle = trimmed
         recording.updateTitle(trimmed, forVisit: visit.id)
     }

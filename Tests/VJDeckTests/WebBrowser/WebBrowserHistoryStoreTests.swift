@@ -391,7 +391,9 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testDatabaseFromANewerBuildIsKeptAside() async throws {
+    /// After a downgrade the newer build's file stays where it is, so that build still finds its
+    /// history when the user upgrades again; this session keeps history in memory.
+    func testDatabaseFromANewerBuildIsLeftAlone() async throws {
         let fileURL = try makeFileURL()
         do {
             let newer = try SQLiteDatabase(path: fileURL.path)
@@ -399,11 +401,14 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         }
 
         let store = WebBrowserHistoryStore(fileURL: fileURL)
+        XCTAssertNotNil(store.recordVisit(visit("https://example.com/", .typed, at: Date())))
         await store.flush()
         let status = await store.storageStatus()
-        let backup = try XCTUnwrap(status.unreadableBackupURL)
-        XCTAssertEqual(try scalar(backup, "PRAGMA user_version"), 99)
-        XCTAssertEqual(try scalar(backup, "SELECT x FROM future"), 1)
-        XCTAssertEqual(try scalar(fileURL, "PRAGMA user_version"), Int64(WebBrowserHistoryDatabase.migrations.count))
+        XCTAssertNil(status.unreadableBackupURL)
+        XCTAssertFalse(status.isPersistent)
+        XCTAssertEqual(try scalar(fileURL, "PRAGMA user_version"), 99)
+        XCTAssertEqual(try scalar(fileURL, "SELECT x FROM future"), 1)
+        let days = await store.historyDays()
+        XCTAssertEqual(days.flatMap(\.entries).map(\.url.absoluteString), ["https://example.com/"])
     }
 }

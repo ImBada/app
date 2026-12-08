@@ -61,8 +61,10 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     // MARK: - Opening
 
     /// Opens the file, creating or migrating its schema. A file that is not a database, is
-    /// damaged, or comes from a newer build is renamed aside and replaced with a new one. Other
-    /// failures (busy, no space, no permission) leave the file alone and keep history in memory.
+    /// damaged, or is an SQLite file that is not ours is renamed aside and replaced with a new one.
+    /// Other failures leave the file alone and keep history in memory for this session: busy, no
+    /// space, no permission, a file from a newer build (an older build after a downgrade must not
+    /// hide history the newer one still reads), and a migration of our own file that failed.
     func open() {
         if let fileURL {
             openFile(fileURL)
@@ -127,7 +129,13 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             logger.error("History database is not in WAL mode")
         }
         try database.execute("PRAGMA synchronous = NORMAL")
-        try database.migrate(migrations)
+        let version = try database.userVersion()
+        do {
+            try database.migrate(migrations)
+        } catch let error as SQLiteError where version > 0 && !error.isCorruption {
+            // Our own file: from a newer build, or a migration that failed. Never set it aside.
+            throw KeptFileError(underlying: error)
+        }
         // Touch both tables so a damaged file fails here rather than on the first write.
         _ = try largestVisitID(database)
         _ = try database.scalarInt64("SELECT MAX(id) FROM pages")
@@ -144,10 +152,16 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     }
 
     /// A file this build cannot use as history, as opposed to one it cannot reach right now.
-    /// `SQLITE_ERROR` here means the schema is not ours (a missing or clashing table).
+    /// `SQLITE_ERROR` here means the schema is not ours (a missing or clashing table); errors from
+    /// migrating our own versioned file arrive as `KeptFileError` instead.
     private static func shouldSetAside(_ error: SQLiteError) -> Bool {
-        if case .newerSchema = error { return true }
-        return error.isCorruption || error.code == SQLITE_ERROR
+        error.isCorruption || error.code == SQLITE_ERROR
+    }
+
+    /// Our own history file that this build cannot use; it stays where it is.
+    private struct KeptFileError: LocalizedError {
+        let underlying: SQLiteError
+        var errorDescription: String? { "History database kept as it is: \(underlying.description)" }
     }
 
     /// Renames the database and its `-wal`/`-shm` files to `<name>.unreadable-<time>.<ext>`.

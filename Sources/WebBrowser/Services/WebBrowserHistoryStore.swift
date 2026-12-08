@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 
 /// Web Browser visit history, kept in `BrowserHistory.sqlite` in Application Support.
 ///
@@ -12,6 +13,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
     static let shared = WebBrowserHistoryStore(fileURL: defaultFileURL)
 
     nonisolated static let fileName = "BrowserHistory.sqlite"
+    private static let logger = Logger(subsystem: "VJDeck", category: "WebBrowserHistory")
     nonisolated static let defaultRetentionDays = 90
     /// Expired visits are pruned when the store opens and then at most this often.
     nonisolated static let pruneInterval: TimeInterval = 24 * 60 * 60
@@ -72,8 +74,8 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
 
     @discardableResult
     func recordVisit(_ visit: WebBrowserHistoryVisit) -> Int64? {
-        guard isRecordingEnabled, WebBrowserHistory.isRecordable(visit.url) else { return nil }
-        let id = allocateVisitID()
+        guard isRecordingEnabled, WebBrowserHistory.isRecordable(visit.url),
+              let id = allocateVisitID() else { return nil }
         let url = WebBrowserHistory.urlWithoutFragment(visit.url)
         queue.async { [database] in
             database.recordVisit(
@@ -102,9 +104,14 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         noteChange()
     }
 
-    private func allocateVisitID() -> Int64 {
+    /// Nil while the database is still opening after a short wait (a locked file or WAL recovery);
+    /// that visit is not recorded rather than holding the main thread for SQLite's busy timeout.
+    private func allocateVisitID() -> Int64? {
         if nextVisitID == nil {
-            openGroup.wait()
+            guard openGroup.wait(timeout: .now() + .milliseconds(300)) == .success else {
+                Self.logger.error("History database is still opening; a visit was not recorded")
+                return nil
+            }
             nextVisitID = database.nextVisitID
         }
         let id = nextVisitID ?? 1
