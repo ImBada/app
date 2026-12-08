@@ -455,6 +455,25 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits WHERE from_visit_id IS NULL"), 1)
     }
 
+    @MainActor
+    func testDeletingAVisitRelinksTheVisitsThatFollowedIt() async throws {
+        let fileURL = try makeFileURL()
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        let a = store.recordVisit(visit("https://example.com/a", at: now))
+        let b = store.recordVisit(visit("https://example.com/b", at: now, from: a))
+        store.recordVisit(visit("https://example.com/c", at: now, from: b))
+        store.removeVisit(try XCTUnwrap(b))
+        await store.flush()
+        let links = try SQLiteDatabase(path: fileURL.path).query(
+            "SELECT p.url, f.url FROM visits v JOIN pages p ON p.id = v.page_id"
+                + " LEFT JOIN visits fv ON fv.id = v.from_visit_id LEFT JOIN pages f ON f.id = fv.page_id ORDER BY v.id"
+        ) { [$0.text(0) ?? "", $0.text(1) ?? "-"] }
+        XCTAssertEqual(links, [["https://example.com/a", "-"], ["https://example.com/c", "https://example.com/a"]])
+
+        _ = await store.clear(.all, now: now.addingTimeInterval(60), calendar: utc)
+        XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 0)
+    }
+
     // MARK: - Retention
 
     @MainActor
@@ -511,6 +530,25 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: backup), garbage)
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: backup.path + "-wal")), Data("stale log".utf8))
         XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 1)
+    }
+
+    @MainActor
+    func testTwoStoresOpeningAnUnreadableFileSetItAsideOnce() async throws {
+        let fileURL = try makeFileURL()
+        try Data(String(repeating: "not a database ", count: 100).utf8).write(to: fileURL)
+        let one = WebBrowserHistoryStore(fileURL: fileURL)
+        let two = WebBrowserHistoryStore(fileURL: fileURL)
+        one.recordVisit(visit("https://example.com/one", at: now))
+        two.recordVisit(visit("https://example.com/two", at: now))
+        await one.flush()
+        await two.flush()
+
+        let statuses = [await one.storageStatus(), await two.storageStatus()]
+        XCTAssertEqual(statuses.map(\.isPersistent), [true, true])
+        let backups = try FileManager.default.contentsOfDirectory(atPath: fileURL.deletingLastPathComponent().path)
+            .filter { $0.hasPrefix("BrowserHistory.unreadable-") && $0.hasSuffix(".sqlite") }
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits"), 2)
     }
 
     @MainActor

@@ -30,10 +30,12 @@ public:
         if (!current) return true;
         index = entryIndex;
         transition = static_cast<uint32_t>(entry->GetTransitionType());
+        url = entry->GetURL().ToString();
         return false;
     }
     int index = -1;
     uint32_t transition = 0;
+    std::string url;
 
 private:
     IMPLEMENT_REFCOUNTING(CurrentEntryVisitor);
@@ -330,9 +332,13 @@ public:
                    int httpStatusCode) override {
         if (!frame->IsMain()) return;
         // DidFailLoad, the committed document's own load failing, calls OnLoadError and then this
-        // in one go; a navigation that fails before commit calls OnLoadError alone. The error's
-        // message is still queued, so it learns which one it was before Swift reads it.
-        if (auto afterCommit = failed_load_after_commit_.lock()) *afterCommit = true;
+        // in one go, passing the error code as the status; a navigation that fails before commit
+        // calls OnLoadError alone (browser_contents_delegate.cc). The error's message is still
+        // queued, so it learns which one it was before Swift reads it. The error page's own
+        // OnLoadEnd carries an HTTP status (0 or above), never the error code.
+        if (auto afterCommit = failed_load_after_commit_.lock()) {
+            if (httpStatusCode < 0 && httpStatusCode == failed_load_error_code_) *afterCommit = true;
+        }
         failed_load_after_commit_.reset();
         if (!tracker_script_.empty()) {
             frame->ExecuteJavaScript(tracker_script_, frame->GetURL(), 0);
@@ -355,6 +361,7 @@ public:
         // (see there) before this message is read.
         auto afterCommit = std::make_shared<bool>(false);
         failed_load_after_commit_ = afterCommit;
+        failed_load_error_code_ = static_cast<int>(errorCode);
         std::string errStr = errorText.ToString();
         NSString *nsErr = [NSString stringWithUTF8String:errStr.c_str()];
         NSString *nsFailedURL = [NSString stringWithUTF8String:failedUrl.ToString().c_str()] ?: @"";
@@ -392,10 +399,16 @@ public:
         has_pending_load_start_ = false;
         CefRefPtr<CurrentEntryVisitor> current = new CurrentEntryVisitor();
         browser->GetHost()->GetNavigationEntries(current, true);  // runs the visitor now (UI thread)
+        // CEF's "current" entry is Chromium's pending one while a Back or Forward is still loading,
+        // and a replaceState then keeps that pending entry (navigation_controller_impl.cc). Only an
+        // entry holding this very address describes this change.
+        const bool entryIsThisAddress = current->url == u;
         if (!documentLoad) {
-            transition = VJDeckCEFSameDocumentTransition(current->transition, current->index, last_entry_index_);
+            transition = entryIsThisAddress
+                ? VJDeckCEFSameDocumentTransition(current->transition, current->index, last_entry_index_)
+                : VJDeckCEFTransitionLink;
         }
-        last_entry_index_ = current->index;
+        if (documentLoad || entryIsThisAddress) last_entry_index_ = current->index;
         NSString *nsURL = [NSString stringWithUTF8String:u.c_str()];
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
@@ -619,6 +632,7 @@ private:
     bool has_pending_load_start_ = false;      // main thread only (OnLoadStart → OnAddressChange)
     uint32_t pending_load_transition_ = 0;     // main thread only (OnLoadStart → OnAddressChange)
     std::weak_ptr<bool> failed_load_after_commit_; // main thread only (OnLoadError → OnLoadEnd)
+    int failed_load_error_code_ = 0;               // main thread only (OnLoadError → OnLoadEnd)
     int last_entry_index_ = -1;                // main thread only (OnAddressChange)
 
     IMPLEMENT_REFCOUNTING(VJDeckTabClient);

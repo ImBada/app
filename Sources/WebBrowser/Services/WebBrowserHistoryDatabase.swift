@@ -35,6 +35,13 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
                 CREATE INDEX visits_visit_time ON visits (visit_time);
                 CREATE INDEX visits_page_id ON visits (page_id);
                 CREATE INDEX pages_last_visit_time ON pages (last_visit_time);
+                CREATE INDEX visits_from_visit_id ON visits (from_visit_id);
+                -- A deleted visit's followers link to its own previous visit, as in Chrome, or to
+                -- nothing when that one is gone too. Covers every way visits are deleted.
+                CREATE TRIGGER visits_relink_after_delete AFTER DELETE ON visits BEGIN
+                    UPDATE visits SET from_visit_id = (SELECT id FROM visits WHERE id = OLD.from_visit_id)
+                    WHERE from_visit_id = OLD.id;
+                END;
                 """)
         },
     ]
@@ -72,15 +79,36 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
     }
 
+    /// How long opening may wait on other connections in all: for the open lock, and for SQLite.
+    private static let openBudget: TimeInterval = 2
+
     private func openFile(_ url: URL) {
+        let deadline = Date().addingTimeInterval(Self.openBudget)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } catch {
+            Self.logger.error("History folder could not be created: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        // Two VJDeck processes (a Debug and a release build share the file) must not both set an
+        // unusable file aside: the second would move the first one's new, open database. Checking,
+        // setting aside and replacing therefore run under one lock, and the second process checks
+        // again once it has the lock.
+        guard let lock = Self.lockOpening(url, until: deadline) else {
+            Self.logger.error("History database is being opened by another process")
+            return
+        }
+        defer {
+            flock(lock, LOCK_UN)
+            close(lock)
+        }
         if Self.hasForeignHeader(url) {
             // SQLite resets a `-wal` file it cannot read as soon as it opens the database, so a
             // file that is plainly not one is moved before SQLite touches it.
             Self.logger.error("History file is not an SQLite database; keeping it aside")
         } else {
             do {
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                connection = try Self.openPreparedWaitingIfBusy(url)
+                connection = try Self.openPreparedWaitingIfBusy(url, until: deadline)
                 isPersistent = true
                 return
             } catch let error as SQLiteError where Self.shouldSetAside(error) {
@@ -95,7 +123,7 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         unreadableBackupURL = backup
         Self.logger.error("Unusable history database kept at \(backup.path, privacy: .public)")
         do {
-            connection = try Self.openPreparedWaitingIfBusy(url)
+            connection = try Self.openPreparedWaitingIfBusy(url, until: deadline)
             isPersistent = true
         } catch {
             Self.logger.error("New history database could not be created: \(error.localizedDescription, privacy: .public)")
@@ -113,23 +141,43 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
     }
 
-    /// SQLite does not wait on every lock: a second process switching a new file to WAL while the
-    /// first one creates the schema gets `SQLITE_BUSY` at once. Such an open is tried again for a
-    /// moment before history falls back to memory. Runs on the database queue, never the main thread.
-    private static func openPreparedWaitingIfBusy(_ url: URL) throws -> SQLiteDatabase {
-        let deadline = Date().addingTimeInterval(2)
+    /// An exclusive `flock` on `<file>.lock`, or nil when another process holds it past `deadline`.
+    private static func lockOpening(_ url: URL, until deadline: Date) -> Int32? {
+        let descriptor = Darwin.open(url.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else {
+            logger.error("History open lock could not be created (errno \(errno, privacy: .public))")
+            return nil
+        }
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK || errno == EINTR, Date() < deadline else {
+                close(descriptor)
+                return nil
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return descriptor
+    }
+
+    /// SQLite does not wait on every lock: a connection switching a new file to WAL while another
+    /// creates the schema gets `SQLITE_BUSY` at once. Such an open is tried again until `deadline`,
+    /// and SQLite's own waits are kept inside it too, before history falls back to memory. Runs on
+    /// the database queue, never the main thread.
+    private static func openPreparedWaitingIfBusy(_ url: URL, until deadline: Date) throws -> SQLiteDatabase {
         while true {
+            let remaining = deadline.timeIntervalSinceNow
             do {
-                return try openPrepared(url)
-            } catch let error as SQLiteError where error.code == SQLITE_BUSY && Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.05)
+                let database = try openPrepared(url, busyTimeoutMilliseconds: max(1, Int(remaining * 1000)))
+                try database.execute("PRAGMA busy_timeout = 2000")
+                return database
+            } catch let error as SQLiteError where error.code == SQLITE_BUSY && deadline.timeIntervalSinceNow > 0 {
+                Thread.sleep(forTimeInterval: min(0.05, deadline.timeIntervalSinceNow))
             }
         }
     }
 
-    private static func openPrepared(_ url: URL) throws -> SQLiteDatabase {
+    private static func openPrepared(_ url: URL, busyTimeoutMilliseconds: Int) throws -> SQLiteDatabase {
         let database = try SQLiteDatabase(path: url.path)
-        try database.execute("PRAGMA busy_timeout = 2000")
+        try database.execute("PRAGMA busy_timeout = \(busyTimeoutMilliseconds)")
         if !(try database.enableWriteAheadLog()) {
             logger.error("History database is not in WAL mode")
         }
@@ -137,8 +185,9 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         let version = try database.userVersion()
         do {
             try database.migrate(migrations)
-        } catch let error as SQLiteError where version > 0 && !error.isCorruption {
+        } catch let error as SQLiteError where version > 0 && !error.isCorruption && error.code != SQLITE_BUSY {
             // Our own file: from a newer build, or a migration that failed. Never set it aside.
+            // Busy goes to the caller, which tries again.
             throw KeptFileError(underlying: error)
         }
         // Touch both tables so a damaged file fails here rather than on the first write.

@@ -134,8 +134,10 @@ final class WebBrowserHistoryTabRecorder {
 
         var transition: WebBrowserHistoryTransition
         if let documentLoad {
-            // A new document has no title until it sends one.
+            // A new document has no title until it sends one, and no visit until one is recorded
+            // below, so a failure of this document never takes back the previous one's.
             tabTitle = nil
+            loadVisit = nil
             transition = documentLoad
             if let override = firstLoadTransition {
                 firstLoadTransition = nil
@@ -157,8 +159,9 @@ final class WebBrowserHistoryTabRecorder {
             return
         }
 
-        // A redirect back to the page already shown (a meta refresh) is not another visit.
-        if transition == .redirect, key == previousKey, shownVisit != nil { return }
+        // A redirect back to the page already shown (a meta refresh, `/page` to `/page/`) is not
+        // another visit, whether or not that page has one (a restored page has none).
+        if transition == .redirect, key == previousKey { return }
 
         guard WebBrowserHistory.isRecordable(url),
               let id = recording.recordVisit(WebBrowserHistoryVisit(

@@ -165,6 +165,27 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         XCTAssertEqual(store.transitions, [.link])
     }
 
+    func testRedirectToTheSamePageAddsNoVisitAndKeepsTheEarlierOne() {
+        let (recorder, store) = makeRecorder()
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url("https://example.com/page"), documentLoad: .typed)
+        recorder.addressChanged(to: url("https://example.com/page/"), documentLoad: .redirect)
+        // The redirected document fails after commit: the typed visit was a page that loaded.
+        recorder.loadFailed(url: url("https://example.com/page/"), afterCommit: true)
+        recorder.loadingStateChanged(isLoading: false)
+        XCTAssertEqual(store.transitions, [.typed])
+        XCTAssertTrue(store.removed.isEmpty)
+    }
+
+    func testRestoredPagesRedirectToItselfIsNotAVisit() {
+        let (recorder, store) = makeRecorder(.restore)
+        recorder.loadingStateChanged(isLoading: true)
+        recorder.addressChanged(to: url("https://example.com/page"), documentLoad: .typed)
+        recorder.addressChanged(to: url("https://example.com/page/"), documentLoad: .redirect)
+        recorder.loadingStateChanged(isLoading: false)
+        XCTAssertTrue(store.visits.isEmpty)
+    }
+
     func testClientRedirectToAnotherPageIsARedirectVisit() {
         let (recorder, store) = makeRecorder()
         recorder.loadingStateChanged(isLoading: true)
