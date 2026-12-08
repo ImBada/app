@@ -166,12 +166,13 @@ final class WebBrowserHistoryTabRecorder {
         // another visit, whether or not that page has one (a restored page has none).
         if transition == .redirect, key == previousKey { return }
 
+        // Only a new SPA page starts with the tab's title. Back or Forward returns to a page whose
+        // earlier visit has its title; the tab still shows the page being left.
+        let initialTitle = transition == .spa ? tabTitle : nil
         guard WebBrowserHistory.isRecordable(url),
               let id = recording.recordVisit(WebBrowserHistoryVisit(
                 url: WebBrowserHistory.urlWithoutFragment(url),
-                // Only a new SPA page starts with the tab's title. Back or Forward returns to a
-                // page whose earlier visit has its title; the tab still shows the page being left.
-                title: transition == .spa ? tabTitle : nil,
+                title: initialTitle,
                 transition: transition,
                 fromVisitID: lastVisitID
               )) else {
@@ -182,7 +183,8 @@ final class WebBrowserHistoryTabRecorder {
         let visit = Visit(id: id, key: key, fromVisitID: lastVisitID)
         lastVisitID = id
         shownVisit = visit
-        lastTitle = nil
+        // The same title reported again is not another write.
+        lastTitle = initialTitle
         loadVisit = documentLoad != nil ? visit : nil
     }
 

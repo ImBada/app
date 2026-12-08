@@ -270,12 +270,18 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         let usableTitle = title.flatMap { Self.isBlank($0) ? nil : $0 } ?? ""
         let milliseconds = Self.milliseconds(time)
         return write("record a visit", default: nil) { database -> Int64? in
+            // The page takes the visit's address and title only when the visit is its newest, so a
+            // visit recorded with an earlier time (the clock set back) never renames it. This keeps
+            // the page as `pageRefreshSQL` would rebuild it, without another statement per visit.
             try database.run("""
                 INSERT INTO pages (url, match_key, title, visit_count, last_visit_time)
                 VALUES (?1, ?2, ?3, ?4, ?5)
                 ON CONFLICT (match_key) DO UPDATE SET
-                    url = excluded.url,
-                    title = CASE WHEN excluded.title = '' THEN pages.title ELSE excluded.title END,
+                    url = CASE WHEN excluded.last_visit_time >= pages.last_visit_time
+                        THEN excluded.url ELSE pages.url END,
+                    title = CASE WHEN excluded.title <> ''
+                        AND (excluded.last_visit_time >= pages.last_visit_time OR pages.title = '')
+                        THEN excluded.title ELSE pages.title END,
                     visit_count = pages.visit_count + excluded.visit_count,
                     last_visit_time = MAX(pages.last_visit_time, excluded.last_visit_time)
                 """, [
@@ -294,10 +300,7 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
                     .int(transition.rawValue), .optionalInteger(fromVisitID),
                     .text(url.absoluteString), .text(usableTitle),
                 ])
-            let visitID = database.lastInsertRowID
-            // A visit recorded with an earlier time than the page's latest does not rename it.
-            try Self.refreshPageDetails(pageID, in: database)
-            return visitID
+            return database.lastInsertRowID
         }
     }
 
@@ -497,19 +500,21 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
     }
 
     /// Deletes visits older than `cutoff` and the pages left without visits. With nothing expired
-    /// it is one index probe and no write.
+    /// it is one index probe.
     @discardableResult
     func pruneVisits(before cutoff: Date) -> Int {
         deleteVisits(where: "visit_time < ?1", [.integer(Self.milliseconds(cutoff))], action: "prune expired visits")
     }
 
+    /// One pass over the visits to delete: a time range searches `visits_visit_time` (a separate
+    /// `SELECT DISTINCT page_id` would scan all of `visits_page_id` instead, even with nothing to
+    /// delete).
     private func deleteVisits(where condition: String, _ values: [SQLiteValue], action: String) -> Int {
         write(action, default: 0) { database in
-            let pageIDs = try database.query("SELECT DISTINCT page_id FROM visits WHERE \(condition)", values) { $0.int64(0) }
+            let pageIDs = try database.query("DELETE FROM visits WHERE \(condition) RETURNING page_id", values) { $0.int64(0) }
             guard !pageIDs.isEmpty else { return 0 }
-            let removed = try database.run("DELETE FROM visits WHERE \(condition)", values)
-            try Self.refreshPages(pageIDs, in: database)
-            return removed
+            try Self.refreshPages(Array(Set(pageIDs)), in: database)
+            return pageIDs.count
         }
     }
 

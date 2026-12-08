@@ -373,8 +373,10 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         load(recorder, "https://app.example/one", .typed)
         recorder.titleChanged("Example App")
         recorder.addressChanged(to: url("https://app.example/two"), documentLoad: nil)
+        recorder.titleChanged("Example App")
         load(recorder, "https://example.com/doc", .link)
         XCTAssertEqual(store.visits.map(\.title), [nil, "Example App", nil])
+        XCTAssertEqual(store.titles.map(\.title), ["Example App"], "the same title again is not another write")
     }
 
     func testLinkWhileRestoredPageLoadsIsRecorded() {
