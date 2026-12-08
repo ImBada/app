@@ -18,7 +18,12 @@ final class WebBrowserHistoryListModel: ObservableObject {
     @Published private(set) var days: [WebBrowserHistoryDay] = []
     /// False until the first read returns, so the list does not flash "No History" as it opens.
     @Published private(set) var hasLoaded = false
-    @Published private(set) var isLoading = false
+    /// True from a keystroke until a read of the typed text returns, so an empty list does not
+    /// claim "no matches" for text not read yet.
+    @Published private(set) var isAwaitingTypedText = false
+    /// Not published: the list redraws for what a read returns, not for each read. A visit
+    /// recorded while the list is open is read again, and usually changes nothing shown.
+    private(set) var isLoading = false
     /// Days read without a search, counting back from today.
     @Published private(set) var dayCount = WebBrowserHistoryListModel.initialDayCount
     @Published var query = ""
@@ -69,6 +74,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
                 MainActor.assumeIsolated {
                     self?.discardRunningLoad()
                     self?.isLoading = true
+                    if self?.isAwaitingTypedText == false { self?.isAwaitingTypedText = true }
                     self?.isQueryReloadPending = true
                 }
             })
@@ -108,7 +114,9 @@ final class WebBrowserHistoryListModel: ObservableObject {
             guard let self, generation == self.loadGeneration else { return }
             // A reread often returns what is shown already, e.g. after a row was removed here.
             if days != self.days { self.days = days }
-            self.hasLoaded = true
+            if !self.hasLoaded { self.hasLoaded = true }
+            // A keystroke discards reads started before it, so this one read the typed text.
+            if self.isAwaitingTypedText { self.isAwaitingTypedText = false }
             self.isLoading = false
             // After SwiftUI has laid out the new rows, which may have pushed the end out of view.
             DispatchQueue.main.async { [weak self] in

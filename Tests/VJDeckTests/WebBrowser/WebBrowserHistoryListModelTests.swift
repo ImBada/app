@@ -129,6 +129,24 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         searchSubscription.cancel()
     }
 
+    func testARereadThatChangesNothingDoesNotRedrawTheList() async {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set")
+        let model = makeModel(store)
+        model.query = "live"
+        await load(model)
+        XCTAssertEqual(titles(model), ["Live Set"])
+
+        var changes = 0
+        let subscription = model.objectWillChange.sink { changes += 1 }
+        // A visit outside the search, then the reread it brings.
+        record(store, "https://youtube.com/watch?v=x", daysAgo: 0, title: "Other")
+        await load(model)
+        XCTAssertEqual(titles(model), ["Live Set"])
+        XCTAssertEqual(changes, 0)
+        subscription.cancel()
+    }
+
     func testDeletesEntriesSitesAndRanges() async {
         let store = WebBrowserHistoryStore(fileURL: nil)
         record(store, "https://vimeo.com/1", daysAgo: 0, title: "Vimeo")
@@ -212,14 +230,17 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         // Typed on while "live" is still being read.
         model.query = "concert"
         XCTAssertTrue(model.isLoading)
+        XCTAssertTrue(model.isAwaitingTypedText)
         queue.resume()
         await model.waitForLoad()
         XCTAssertEqual(titles(model), ["Concert", "Live Set"])
         XCTAssertTrue(model.isLoading)
+        XCTAssertTrue(model.isAwaitingTypedText)
 
         await load(model)
         XCTAssertEqual(titles(model), ["Concert"])
         XCTAssertFalse(model.isLoading)
+        XCTAssertFalse(model.isAwaitingTypedText)
     }
 
     func testNamesDaysRelativeToToday() throws {

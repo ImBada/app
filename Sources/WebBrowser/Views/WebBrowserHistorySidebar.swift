@@ -98,7 +98,7 @@ struct WebBrowserHistorySidebar: View {
         if !model.hasLoaded {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if model.days.isEmpty && !model.canLoadOlder {
-            if model.isLoading {
+            if model.isAwaitingTypedText {
                 // Typed text not read yet: its matches are unknown.
                 ProgressView()
                     .controlSize(.small)
