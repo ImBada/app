@@ -108,9 +108,14 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
     func updateTitle(_ title: String, forVisit visitID: Int64) {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         queue.async { [database, visitRows, weak self] in
-            guard let rowID = visitRows.rowIDs[visitID],
-                  database.updateTitle(title, forVisit: rowID) else { return }
-            Task { @MainActor in self?.noteChange() }
+            guard let rowID = visitRows.rowIDs[visitID] else { return }
+            switch database.updateTitle(title, forVisit: rowID) {
+            case .changed: Task { @MainActor in self?.noteChange() }
+            case .unchanged: break
+            // A page that keeps changing its title after history was cleared does not write
+            // (or lock the file) for each change.
+            case .visitGone: visitRows.rowIDs.removeValue(forKey: visitID)
+            }
         }
     }
 
@@ -175,7 +180,11 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         let from = max(start, cutoff)
         return await onQueue {
             if isSkipped() { return nil }
-            let days = $0.historyDays(from: from, to: end, matching: query, retainedSince: cutoff, calendar: calendar)
+            let days = $0.historyDays(
+                from: from, to: end, matching: query, retainedSince: cutoff, calendar: calendar, shouldStop: isSkipped
+            )
+            // Stopped part way, `days` is incomplete.
+            if isSkipped() { return nil }
             return days == shown ? nil : days
         }
     }

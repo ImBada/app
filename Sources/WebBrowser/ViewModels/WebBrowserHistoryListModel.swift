@@ -191,10 +191,18 @@ final class WebBrowserHistoryListModel: ObservableObject {
         }
         isLoading = false
         if isRereadPending, store.changeCount != readChangeCount {
-            // The reread also reaches further back when the end is in view, so steady changes
-            // cannot hold the list at its first days.
-            if isEndVisible, canLoadOlder { dayCount += Self.olderDayCount }
-            reload()
+            isRereadPending = false
+            // After SwiftUI has laid out what this read returned: the reread also reaches further
+            // back if the end is still in view, so steady changes cannot hold the list at its
+            // first days.
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    // A read started since covers the change.
+                    guard let self, !self.isLoading else { return }
+                    if self.isEndVisible, self.canLoadOlder { self.dayCount += Self.olderDayCount }
+                    self.reload()
+                }
+            }
             return
         }
         isRereadPending = false
