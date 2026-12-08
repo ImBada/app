@@ -101,6 +101,12 @@ final class WebBrowserHistoryListModel: ObservableObject {
                 MainActor.assumeIsolated { self?.objectWillChange.send() }
             }
             .store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.timeZoneDidChange() }
+            }
+            .store(in: &subscriptions)
         // Trimmed first: a space typed before the next word reads nothing.
         $query.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.removeDuplicates().dropFirst()
             .handleEvents(receiveOutput: { [weak self] _ in
@@ -179,6 +185,15 @@ final class WebBrowserHistoryListModel: ObservableObject {
         else { return }
         // Its address did not match either, or the page would be shown.
         readChangeCount &+= 1
+    }
+
+    /// The shown days were grouped in the previous time zone: they are read again whole (not
+    /// added to), and dated in the new one.
+    private func timeZoneDidChange() {
+        dayFormatters = nil
+        shownStart = nil
+        objectWillChange.send()
+        if hasLoaded { reload() }
     }
 
     /// Reads further back, when the list has been scrolled to its end. When history has not
@@ -344,11 +359,13 @@ final class WebBrowserHistoryListModel: ObservableObject {
             return "Yesterday"
         }
         let sameYear = calendar.component(.year, from: day) == calendar.component(.year, from: now)
-        return (sameYear ? dayFormatter : dayWithYearFormatter).string(from: day)
+        let formatters = dayFormatters ?? (makeDayFormatter(template: "EEEEMMMMd"), makeDayFormatter(template: "EEEEMMMMdy"))
+        dayFormatters = formatters
+        return (sameYear ? formatters.thisYear : formatters.withYear).string(from: day)
     }
 
-    private lazy var dayFormatter = makeDayFormatter(template: "EEEEMMMMd")
-    private lazy var dayWithYearFormatter = makeDayFormatter(template: "EEEEMMMMdy")
+    /// Made in the time zone of the day being named; made again when it changes.
+    private var dayFormatters: (thisYear: DateFormatter, withYear: DateFormatter)?
 
     private func makeDayFormatter(template: String) -> DateFormatter {
         let formatter = DateFormatter()

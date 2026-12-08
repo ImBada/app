@@ -448,6 +448,22 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         await waitForTitles(model, [])
     }
 
+    func testATimeZoneChangeReadsTheListAgain() async throws {
+        let queue = DispatchQueue(label: "history-list-test")
+        let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set")
+        let model = makeModel(store)
+        await load(model)
+
+        queue.suspend()
+        NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(model.isLoading)
+        queue.resume()
+        await model.waitForLoad()
+        XCTAssertEqual(titles(model), ["Live Set"])
+    }
+
     func testASupersededReadSkipsItsScan() async throws {
         let queue = DispatchQueue(label: "history-list-test")
         let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
