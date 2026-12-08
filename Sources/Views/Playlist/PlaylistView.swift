@@ -46,7 +46,7 @@ struct PlaylistView: View {
                         DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { value in
                                 let newWidth = value.location.x
-                                sidebarWidth = max(120, min(maxSidebar, newWidth))
+                                sidebarWidth = max(PlaylistWindowController.minSidebarWidth, min(maxSidebar, newWidth))
                             }
                     )
             }
@@ -170,7 +170,8 @@ struct PlaylistView: View {
                 .help("Show playlist storage status")
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, vm.isSidebarVisible ? 10 : PlaylistWindowController.trafficLightInset)
+        .padding(.trailing, 10)
         .padding(.top, 10)
         .padding(.bottom, 6)
     }

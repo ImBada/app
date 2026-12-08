@@ -40,7 +40,8 @@ struct PlaylistSearchView: View {
                     .foregroundColor(.white.opacity(0.7))
                 Spacer()
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, playlist.isSidebarVisible ? 10 : PlaylistWindowController.trafficLightInset)
+            .padding(.trailing, 10)
             .padding(.top, 10)
             .padding(.bottom, 6)
             Divider().opacity(0.3)
