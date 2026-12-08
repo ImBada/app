@@ -309,7 +309,8 @@ final class WebBrowserHistoryListModel: ObservableObject {
     ///
     /// Until then the list counts as loading, so no other read (a step back as the loader comes
     /// into view, a change notice) can reach the store queue ahead of the deletion and show what
-    /// it removes. `work` runs on the main actor, so it queues the deletion in this turn.
+    /// it removes. `work` runs on the main actor, so its task queues the deletion as soon as it
+    /// starts, without a hop off the main actor that a later read's task could overtake.
     private func delete(_ work: @escaping @MainActor (WebBrowserHistoryStore) async -> Int) {
         discardRunningLoad()
         isLoading = true
