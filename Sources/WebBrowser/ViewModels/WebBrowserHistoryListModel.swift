@@ -83,6 +83,13 @@ final class WebBrowserHistoryListModel: ObservableObject {
                 }
             }
             .store(in: &subscriptions)
+        // A title can change every second (a countdown, an unread count). While searching, one
+        // that neither is shown nor matches the search changes nothing shown: it counts as read.
+        store.titleChanges
+            .sink { [weak self] change in
+                MainActor.assumeIsolated { self?.noteTitleChange(change) }
+            }
+            .store(in: &subscriptions)
         // "Today" and "Yesterday" move at midnight; the headers are drawn again, nothing is read.
         NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
             .receive(on: DispatchQueue.main)
@@ -90,7 +97,8 @@ final class WebBrowserHistoryListModel: ObservableObject {
                 MainActor.assumeIsolated { self?.objectWillChange.send() }
             }
             .store(in: &subscriptions)
-        $query.removeDuplicates().dropFirst()
+        // Trimmed first: a space typed before the next word reads nothing.
+        $query.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.removeDuplicates().dropFirst()
             .handleEvents(receiveOutput: { [weak self] _ in
                 // Results for the previous text no longer count, and the list waits for the
                 // new ones before reading further back.
@@ -154,6 +162,18 @@ final class WebBrowserHistoryListModel: ObservableObject {
             if let changed { self.days = changed }
             self.finishRead(from: searchText.isEmpty ? start : nil)
         }
+    }
+
+    /// Without a search, every title change is in the days shown (it is a visit of this session),
+    /// so the list reads again.
+    private func noteTitleChange(_ change: WebBrowserHistoryTitleChange) {
+        let searchText = searchText
+        guard !searchText.isEmpty, !isQueryReloadPending,
+              !change.title.localizedCaseInsensitiveContains(searchText),
+              !days.contains(where: { $0.entries.contains { $0.pageID == change.pageID } })
+        else { return }
+        // Its address did not match either, or the page would be shown.
+        readChangeCount &+= 1
     }
 
     /// Reads further back, when the list has been scrolled to its end. When history has not

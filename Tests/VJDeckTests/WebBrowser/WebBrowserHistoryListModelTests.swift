@@ -394,6 +394,46 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertEqual(Set(model.days.map(\.day)).count, model.days.count)
     }
 
+    func testASearchIgnoresTitleChangesOutsideIt() async throws {
+        let queue = DispatchQueue(label: "history-list-test")
+        let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set")
+        let other = try XCTUnwrap(record(store, "https://example.com/timer", daysAgo: 0, title: "0:10"))
+        let model = makeModel(store, reloadDelay: .milliseconds(10))
+        model.query = "live"
+        await load(model)
+        XCTAssertEqual(titles(model), ["Live Set"])
+
+        /// Changes the title, waits for its notice and the debounce, and returns whether that
+        /// started a read (held by the queue until resumed).
+        func readsAfterRetitling(_ title: String) async throws -> Bool {
+            let before = store.changeCount
+            store.updateTitle(title, forVisit: other)
+            for _ in 0..<200 where store.changeCount == before {
+                try await Task.sleep(nanoseconds: 2_000_000)
+            }
+            XCTAssertEqual(store.changeCount, before + 1)
+            queue.suspend()
+            try await Task.sleep(nanoseconds: 60_000_000)
+            let reads = model.isLoading
+            queue.resume()
+            await model.waitForLoad()
+            return reads
+        }
+        // A countdown outside the search reads nothing,
+        let countdown = try await readsAfterRetitling("0:09")
+        XCTAssertFalse(countdown)
+        // and a title that now matches it is read.
+        let matching = try await readsAfterRetitling("Live in 0:08")
+        XCTAssertTrue(matching)
+        XCTAssertEqual(titles(model), ["Live in 0:08", "Live Set"])
+
+        // A trailing space reads nothing either.
+        model.query = "live "
+        XCTAssertFalse(model.isAwaitingResults)
+        XCTAssertFalse(model.isLoading)
+    }
+
     func testASupersededReadSkipsItsScan() async throws {
         let queue = DispatchQueue(label: "history-list-test")
         let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)

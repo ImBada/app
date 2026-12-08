@@ -309,8 +309,8 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
     }
 
-    enum TitleUpdate {
-        case changed
+    enum TitleUpdate: Equatable {
+        case changed(pageID: Int64)
         /// The visit has this title already, or the write failed.
         case unchanged
         /// The visit was deleted since (history cleared, pruned).
@@ -329,7 +329,7 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             )
             guard database.changes > 0 else { return .unchanged }
             try Self.refreshPageDetails(pageID, in: database)
-            return .changed
+            return .changed(pageID: pageID)
         }
     }
 

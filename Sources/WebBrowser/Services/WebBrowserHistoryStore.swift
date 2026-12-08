@@ -110,7 +110,8 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         queue.async { [database, visitRows, weak self] in
             guard let rowID = visitRows.rowIDs[visitID] else { return }
             switch database.updateTitle(title, forVisit: rowID) {
-            case .changed: Task { @MainActor in self?.noteChange() }
+            case .changed(let pageID):
+                Task { @MainActor in self?.noteTitleChange(title, ofPage: pageID) }
             case .unchanged: break
             // A page that keeps changing its title after history was cleared does not write
             // (or lock the file) for each change.
@@ -294,6 +295,14 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         changeCount &+= 1
     }
 
+    /// One of the changes counted by `changeCount`, sent right after it is counted.
+    let titleChanges = PassthroughSubject<WebBrowserHistoryTitleChange, Never>()
+
+    private func noteTitleChange(_ title: String, ofPage pageID: Int64) {
+        noteChange()
+        titleChanges.send(WebBrowserHistoryTitleChange(pageID: pageID, title: title))
+    }
+
     private func changing(_ work: @escaping @Sendable (WebBrowserHistoryDatabase) -> Int) async -> Int {
         let removed = await onQueue(work)
         if removed > 0 { noteChange() }
@@ -308,6 +317,12 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
             }
         }
     }
+}
+
+/// A visit's new title, and the page it belongs to.
+struct WebBrowserHistoryTitleChange {
+    let pageID: Int64
+    let title: String
 }
 
 /// Passes visits to `WebBrowserHistoryStore.shared`, creating it only when a page first records
