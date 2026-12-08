@@ -84,6 +84,23 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertEqual(titles(model), ["Today", "Old"])
     }
 
+    func testAnEmptyListWaitsForTheLastStepBackBeforeSayingNoHistory() async {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        record(store, "https://vimeo.com/1", daysAgo: 80, title: "Old")
+        let model = makeModel(store)
+        await load(model)
+        XCTAssertTrue(model.days.isEmpty)
+
+        while model.canLoadOlder {
+            model.loadOlder()
+            // Each step is awaited, also the last one, after which no older days remain.
+            XCTAssertTrue(model.isAwaitingResults)
+            await model.waitForLoad()
+        }
+        XCTAssertFalse(model.isAwaitingResults)
+        XCTAssertEqual(titles(model), ["Old"])
+    }
+
     func testSearchCoversAllKeptHistory() async {
         let store = WebBrowserHistoryStore(fileURL: nil)
         record(store, "https://vimeo.com/1", daysAgo: 0, title: "Live Set")
@@ -145,6 +162,12 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertEqual(titles(model), ["Live Set"])
         XCTAssertEqual(changes, 0)
         subscription.cancel()
+
+        // The store compares on its queue and returns nothing for an unchanged list.
+        let unchanged = await store.historyDays(matching: "live", calendar: utc, unlessEqualTo: model.days)
+        XCTAssertNil(unchanged)
+        let changed = await store.historyDays(matching: "live", calendar: utc, unlessEqualTo: [])
+        XCTAssertEqual(changed?.flatMap(\.entries).map(\.title), ["Live Set"])
     }
 
     func testDeletesEntriesSitesAndRanges() async {
@@ -230,17 +253,17 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         // Typed on while "live" is still being read.
         model.query = "concert"
         XCTAssertTrue(model.isLoading)
-        XCTAssertTrue(model.isAwaitingTypedText)
+        XCTAssertTrue(model.isAwaitingResults)
         queue.resume()
         await model.waitForLoad()
         XCTAssertEqual(titles(model), ["Concert", "Live Set"])
         XCTAssertTrue(model.isLoading)
-        XCTAssertTrue(model.isAwaitingTypedText)
+        XCTAssertTrue(model.isAwaitingResults)
 
         await load(model)
         XCTAssertEqual(titles(model), ["Concert"])
         XCTAssertFalse(model.isLoading)
-        XCTAssertFalse(model.isAwaitingTypedText)
+        XCTAssertFalse(model.isAwaitingResults)
     }
 
     func testNamesDaysRelativeToToday() throws {

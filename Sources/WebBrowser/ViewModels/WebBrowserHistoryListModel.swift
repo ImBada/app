@@ -18,9 +18,9 @@ final class WebBrowserHistoryListModel: ObservableObject {
     @Published private(set) var days: [WebBrowserHistoryDay] = []
     /// False until the first read returns, so the list does not flash "No History" as it opens.
     @Published private(set) var hasLoaded = false
-    /// True from a keystroke until a read of the typed text returns, so an empty list does not
-    /// claim "no matches" for text not read yet.
-    @Published private(set) var isAwaitingTypedText = false
+    /// True from a keystroke, or from reading further back, until that read returns, so an empty
+    /// list does not claim "no matches" or "no history" before it knows.
+    @Published private(set) var isAwaitingResults = false
     /// Not published: the list redraws for what a read returns, not for each read. A visit
     /// recorded while the list is open is read again, and usually changes nothing shown.
     private(set) var isLoading = false
@@ -74,7 +74,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
                 MainActor.assumeIsolated {
                     self?.discardRunningLoad()
                     self?.isLoading = true
-                    if self?.isAwaitingTypedText == false { self?.isAwaitingTypedText = true }
+                    if self?.isAwaitingResults == false { self?.isAwaitingResults = true }
                     self?.isQueryReloadPending = true
                 }
             })
@@ -109,14 +109,20 @@ final class WebBrowserHistoryListModel: ObservableObject {
         isQueryReloadPending = false
         isLoading = true
         loadTask?.cancel()
+        // While this read is current, `days` stays as it is now: changing it here (a deletion)
+        // discards the read.
+        let shown = days
         loadTask = Task { [weak self, store, calendar] in
-            let days = await store.historyDays(from: start, matching: searchText, calendar: calendar)
+            // A reread often returns what is shown already; that is found on the store's queue.
+            let changed = await store.historyDays(
+                from: start, matching: searchText, calendar: calendar, unlessEqualTo: shown
+            )
             guard let self, generation == self.loadGeneration else { return }
-            // A reread often returns what is shown already, e.g. after a row was removed here.
-            if days != self.days { self.days = days }
+            if let changed { self.days = changed }
             if !self.hasLoaded { self.hasLoaded = true }
-            // A keystroke discards reads started before it, so this one read the typed text.
-            if self.isAwaitingTypedText { self.isAwaitingTypedText = false }
+            // A keystroke or a step back discards reads started before it, so this read is the
+            // one awaited.
+            if self.isAwaitingResults { self.isAwaitingResults = false }
             self.isLoading = false
             // After SwiftUI has laid out the new rows, which may have pushed the end out of view.
             DispatchQueue.main.async { [weak self] in
@@ -131,6 +137,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
     func loadOlder() {
         guard canLoadOlder, !isLoading else { return }
         dayCount += Self.olderDayCount
+        isAwaitingResults = true
         reload()
     }
 

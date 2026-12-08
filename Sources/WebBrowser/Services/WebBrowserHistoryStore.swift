@@ -131,13 +131,35 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         matching query: String = "",
         calendar: Calendar = .current
     ) async -> [WebBrowserHistoryDay] {
+        await readDays(from: start, to: end, matching: query, calendar: calendar, unlessEqualTo: nil) ?? []
+    }
+
+    /// `historyDays`, or nil when it equals `shown`. The comparison runs on the queue too, so an
+    /// open list whose rows did not change does no work on the main thread.
+    func historyDays(
+        from start: Date = .distantPast,
+        matching query: String = "",
+        calendar: Calendar = .current,
+        unlessEqualTo shown: [WebBrowserHistoryDay]
+    ) async -> [WebBrowserHistoryDay]? {
+        await readDays(from: start, to: .distantFuture, matching: query, calendar: calendar, unlessEqualTo: shown)
+    }
+
+    private func readDays(
+        from start: Date,
+        to end: Date,
+        matching query: String,
+        calendar: Calendar,
+        unlessEqualTo shown: [WebBrowserHistoryDay]?
+    ) async -> [WebBrowserHistoryDay]? {
         pruneIfDue()
         // Expired visits are left out even before the prune that removes them has run, and so
         // are their titles.
         let cutoff = Self.cutoff(now: Date(), retentionDays: retentionDays)
         let from = max(start, cutoff)
         return await onQueue {
-            $0.historyDays(from: from, to: end, matching: query, retainedSince: cutoff, calendar: calendar)
+            let days = $0.historyDays(from: from, to: end, matching: query, retainedSince: cutoff, calendar: calendar)
+            return days == shown ? nil : days
         }
     }
 
