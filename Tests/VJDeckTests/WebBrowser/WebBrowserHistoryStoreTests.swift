@@ -634,6 +634,43 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testHistoryKeptUntilDeletedIsNotPrunedAndAShorterRetentionPrunes() async throws {
+        let fileURL = try makeFileURL()
+        let store = WebBrowserHistoryStore(fileURL: fileURL, retentionDays: nil)
+        let time = now
+        store.recordVisit(visit("https://example.com/ancient", at: time.addingTimeInterval(-2000 * day)))
+        store.recordVisit(visit("https://example.com/month", at: time.addingTimeInterval(-20 * day)))
+        let removed = await store.pruneExpired(now: time)
+        XCTAssertEqual(removed, 0)
+        let oldest = await store.oldestVisitTime()
+        XCTAssertEqual(oldest.map { milliseconds($0) }, milliseconds(time.addingTimeInterval(-2000 * day)))
+
+        store.retentionDays = 7
+        let pruned = await store.pruneExpired(now: time)
+        XCTAssertEqual(pruned, 2)
+        let none = await store.oldestVisitTime()
+        XCTAssertNil(none)
+    }
+
+    func testRetentionChoicesAndWhichOnesDeleteHistory() throws {
+        XCTAssertEqual(WebBrowserHistoryRetention.default.days, WebBrowserHistoryStore.defaultRetentionDays)
+        XCTAssertNil(WebBrowserHistoryRetention.untilDeleted.days)
+        XCTAssertTrue(WebBrowserHistoryRetention.oneWeek.keepsLess(than: .threeMonths))
+        XCTAssertTrue(WebBrowserHistoryRetention.oneYear.keepsLess(than: .untilDeleted))
+        XCTAssertFalse(WebBrowserHistoryRetention.untilDeleted.keepsLess(than: .oneWeek))
+        XCTAssertFalse(WebBrowserHistoryRetention.oneYear.keepsLess(than: .oneMonth))
+
+        let suite = "history-retention-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(WebBrowserHistoryRetention.stored(in: defaults), .threeMonths)
+        defaults.set(0, forKey: WebBrowserHistoryRetention.defaultsKey)
+        XCTAssertEqual(WebBrowserHistoryRetention.stored(in: defaults), .untilDeleted)
+        defaults.set(12, forKey: WebBrowserHistoryRetention.defaultsKey)
+        XCTAssertEqual(WebBrowserHistoryRetention.stored(in: defaults), .threeMonths)
+    }
+
+    @MainActor
     func testExpiredVisitsAreLeftOutBeforeThePruneRuns() async throws {
         let store = WebBrowserHistoryStore(fileURL: try makeFileURL())
         store.recordVisit(visit("https://example.com/old", at: now.addingTimeInterval(-100 * day)))

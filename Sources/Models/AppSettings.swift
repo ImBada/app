@@ -219,6 +219,25 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Whether the Web Browser records visits. Turning it off keeps the history already saved.
+    @Published var webBrowserHistoryEnabled: Bool = {
+        UserDefaults.standard.object(forKey: "webBrowserHistoryEnabled") as? Bool ?? true
+    }() {
+        didSet { UserDefaults.standard.set(webBrowserHistoryEnabled, forKey: "webBrowserHistoryEnabled") }
+    }
+
+    /// How long Web Browser history is kept. A shorter choice deletes older visits at once.
+    @Published var webBrowserHistoryRetention: WebBrowserHistoryRetention = .stored() {
+        didSet {
+            guard webBrowserHistoryRetention != oldValue else { return }
+            UserDefaults.standard.set(webBrowserHistoryRetention.rawValue, forKey: WebBrowserHistoryRetention.defaultsKey)
+            WebBrowserHistoryStore.applySharedRetention(
+                days: webBrowserHistoryRetention.days,
+                deletingExpired: webBrowserHistoryRetention.keepsLess(than: oldValue)
+            )
+        }
+    }
+
     // MARK: - Master Output
 
     /// Master output height: 1080, 720, or 480

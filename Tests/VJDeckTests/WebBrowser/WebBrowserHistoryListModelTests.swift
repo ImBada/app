@@ -71,13 +71,31 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         await model.waitForLoad()
         XCTAssertEqual(titles(model), ["Today", "Recent", "Older"])
 
-        // Further back until the kept 90 days are covered.
+        // It stops at the oldest visit, short of the kept 90 days.
+        XCTAssertFalse(model.canLoadOlder)
+        XCTAssertFalse(model.hasOlderDays)
+        XCTAssertLessThan(model.dayCount, WebBrowserHistoryStore.defaultRetentionDays)
+    }
+
+    func testHistoryKeptUntilDeletedIsReadBackToItsOldestVisit() async {
+        let store = WebBrowserHistoryStore(fileURL: nil, retentionDays: nil)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Today")
+        record(store, "https://vimeo.com/2", daysAgo: 400, title: "Last Year")
+        let model = makeModel(store)
+        await load(model)
+        XCTAssertTrue(model.hasOlderDays)
         while model.canLoadOlder {
             model.loadOlder()
             await model.waitForLoad()
         }
-        XCTAssertGreaterThanOrEqual(model.dayCount, WebBrowserHistoryStore.defaultRetentionDays)
-        XCTAssertEqual(titles(model), ["Today", "Recent", "Older"])
+        XCTAssertEqual(titles(model), ["Today", "Last Year"])
+        XCTAssertFalse(model.hasOlderDays)
+
+        // No history: nothing further back to read.
+        let empty = makeModel(WebBrowserHistoryStore(fileURL: nil, retentionDays: nil))
+        await load(empty)
+        XCTAssertFalse(empty.canLoadOlder)
+        XCTAssertFalse(empty.showsOlderDaysLoader)
     }
 
     func testKeepsReadingFurtherBackWhileTheEndOfTheListIsInView() async {
