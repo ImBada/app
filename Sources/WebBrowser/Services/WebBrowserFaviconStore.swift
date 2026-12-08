@@ -31,6 +31,8 @@ final class WebBrowserFaviconStore {
     /// Hosts whose disk read was started by a request that may not download, and later asked
     /// for by one that may: a miss then downloads.
     private var downloadsAfterDiskRead: Set<String> = []
+    /// Hosts whose cached file was read this session.
+    private var diskChecked: Set<String> = []
     private let directory: URL?
     private let session: URLSession
 
@@ -91,6 +93,7 @@ final class WebBrowserFaviconStore {
 
     private func finishDiskLoad(key: String, pageURL: URL, image: NSImage?, reportedBefore: URL?, allowsDownload: Bool) {
         inFlight.remove(key)
+        diskChecked.insert(key)
         let allowsDownload = downloadsAfterDiskRead.remove(key) != nil || allowsDownload
         if let image, icons[key] == nil { setIcon(image, for: key) }
         let reported = knownIconURLs[key]
@@ -168,13 +171,34 @@ final class WebBrowserFaviconStore {
         if let png, let image = NSImage(data: png) {
             setIcon(image, for: key)
             if isPageReported { pageReportedHosts.insert(key) }
-        } else if icons[key] == nil {
-            unavailable.insert(key)
         }
         // A page reported its icon while another address was downloading.
         if !isPageReported, let reported = knownIconURLs[key], !pageReportedHosts.contains(key) {
             unavailable.remove(key)
             startFetch(reported, key: key)
+            return
+        }
+        guard icons[key] == nil else { return }
+        // The download failed before the cached file was read (a page reported a new address
+        // first): the icon from an earlier session is shown rather than none.
+        guard diskChecked.insert(key).inserted, let file = fileURL(for: key) else {
+            unavailable.insert(key)
+            return
+        }
+        inFlight.insert(key)
+        Task { [weak self] in
+            let png = await Self.readIcon(at: file)
+            self?.finishCachedReadAfterFailedFetch(key: key, image: png.flatMap(NSImage.init(data:)))
+        }
+    }
+
+    private func finishCachedReadAfterFailedFetch(key: String, image: NSImage?) {
+        inFlight.remove(key)
+        downloadsAfterDiskRead.remove(key)
+        if let image, icons[key] == nil {
+            setIcon(image, for: key)
+        } else if icons[key] == nil {
+            unavailable.insert(key)
         }
     }
 

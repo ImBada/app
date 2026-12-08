@@ -83,6 +83,13 @@ final class WebBrowserHistoryListModel: ObservableObject {
                 }
             }
             .store(in: &subscriptions)
+        // "Today" and "Yesterday" move at midnight; the headers are drawn again, nothing is read.
+        NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.objectWillChange.send() }
+            }
+            .store(in: &subscriptions)
         $query.removeDuplicates().dropFirst()
             .handleEvents(receiveOutput: { [weak self] _ in
                 // Results for the previous text no longer count, and the list waits for the

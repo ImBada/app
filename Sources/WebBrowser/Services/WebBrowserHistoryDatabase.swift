@@ -444,10 +444,13 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             """)
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var days: [WebBrowserHistoryDay] = []
+        var entriesChecked = 0
         for group in groups {
             if shouldStop() { return [] }
             var entries: [WebBrowserHistoryEntry] = []
             for var entry in group.entries {
+                entriesChecked += 1
+                if entriesChecked % stopCheckInterval == 0, shouldStop() { return [] }
                 if entry.title.isEmpty, let earlierTitle {
                     try? earlierTitle.bind([
                         .integer(entry.pageID), .integer(Self.milliseconds(retainedSince)),
