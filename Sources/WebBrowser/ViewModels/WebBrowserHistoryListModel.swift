@@ -48,6 +48,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
     /// Set from a keystroke until a read of the current text starts; the debounced keystroke
     /// read and store changes until then are covered by it.
     private var isQueryReloadPending = false
+    /// The first day of `days` when they were read without a search; nil after a search.
+    /// Reading further back then reads only the days before it.
+    private var shownStart: Date?
+    /// Set when the panel closes: nothing is read after that.
+    private var isClosed = false
     private var subscriptions: [AnyCancellable] = []
 
     init(
@@ -113,6 +118,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
 
     /// Reads the list again. An earlier read still running is discarded when it returns.
     func reload() {
+        guard !isClosed else { return }
         loadGeneration &+= 1
         let generation = loadGeneration
         let searchText = searchText
@@ -131,28 +137,62 @@ final class WebBrowserHistoryListModel: ObservableObject {
             )
             guard let self, generation == self.loadGeneration else { return }
             if let changed { self.days = changed }
-            if !self.hasLoaded { self.hasLoaded = true }
-            // A keystroke discards reads started before it, so this read is the one awaited.
-            if self.isAwaitingResults { self.isAwaitingResults = false }
-            if searchText.isEmpty {
-                let hasOlderDays = start > self.retentionCutoff(now: self.now())
-                if hasOlderDays != self.hasOlderDays { self.hasOlderDays = hasOlderDays }
-            }
-            self.isLoading = false
-            // After SwiftUI has laid out the new rows, which may have pushed the end out of view.
-            DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated {
-                    if self?.isEndVisible == true { self?.loadOlder() }
-                }
+            self.finishRead(from: searchText.isEmpty ? start : nil)
+        }
+    }
+
+    /// Reads further back, when the list has been scrolled to its end. When history has not
+    /// changed since the shown days were read, only the added days are read; the shown ones are
+    /// not scanned again.
+    func loadOlder() {
+        guard !isClosed, canLoadOlder, !isLoading else { return }
+        let shownStart = shownStart
+        dayCount += Self.olderDayCount
+        guard let shownStart, store.changeCount == readChangeCount, !isQueryReloadPending else {
+            reload()
+            return
+        }
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        let start = windowStart(now: now())
+        isLoading = true
+        loadTask?.cancel()
+        loadTask = Task { [weak self, store, calendar] in
+            // Nil when those days have no visits.
+            let older = await store.historyDays(
+                from: start, to: shownStart, calendar: calendar, unlessEqualTo: []
+            )
+            guard let self, generation == self.loadGeneration else { return }
+            if let older { self.days += older }
+            self.finishRead(from: start)
+        }
+    }
+
+    /// `start` is the first day read without a search, nil for a search.
+    private func finishRead(from start: Date?) {
+        if !hasLoaded { hasLoaded = true }
+        // A keystroke discards reads started before it, so this read is the one awaited.
+        if isAwaitingResults { isAwaitingResults = false }
+        shownStart = start
+        if let start {
+            let hasOlderDays = start > retentionCutoff(now: now())
+            if hasOlderDays != self.hasOlderDays { self.hasOlderDays = hasOlderDays }
+        }
+        isLoading = false
+        // After SwiftUI has laid out the new rows, which may have pushed the end out of view.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                if self?.isEndVisible == true { self?.loadOlder() }
             }
         }
     }
 
-    /// Reads further back, when the list has been scrolled to its end.
-    func loadOlder() {
-        guard canLoadOlder, !isLoading else { return }
-        dayCount += Self.olderDayCount
-        reload()
+    /// The panel is closing: a read the store has not started is skipped, and nothing more is
+    /// read. Called as it starts to close, before its closing animation ends and the model goes.
+    func close() {
+        isClosed = true
+        subscriptions.removeAll()
+        discardRunningLoad()
     }
 
     /// Waits for the read in progress. For tests.
@@ -189,16 +229,18 @@ final class WebBrowserHistoryListModel: ObservableObject {
     }
 
     func clear(_ range: WebBrowserHistoryClearRange) {
+        // One "now" for the list and the store, so both mean the same day even at midnight.
+        let now = now()
         switch range {
         case .all: days = []
         case .today:
-            let today = calendar.startOfDay(for: now())
+            let today = calendar.startOfDay(for: now)
             days.removeAll { $0.day >= today }
         case .lastHour:
             // A row may keep visits from earlier that day; the reread list shows what is left.
             break
         }
-        delete { [calendar] in await $0.clear(range, calendar: calendar) }
+        delete { [calendar] in await $0.clear(range, now: now, calendar: calendar) }
     }
 
     /// Runs a deletion, then reads the list again. That read covers the deletion's change notice,

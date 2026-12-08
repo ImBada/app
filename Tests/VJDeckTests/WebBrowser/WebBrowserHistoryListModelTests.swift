@@ -286,6 +286,52 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertFalse(model.isAwaitingResults)
     }
 
+    func testReadingFurtherBackAfterAChangeReadsEverythingAgain() async {
+        let store = WebBrowserHistoryStore(fileURL: nil)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "Today")
+        record(store, "https://vimeo.com/2", daysAgo: 20, title: "Older")
+        let model = makeModel(store)
+        await load(model)
+        XCTAssertEqual(titles(model), ["Today"])
+
+        // Recorded, not reread yet (the change notice waits a minute here): reading only the
+        // added days would leave it out.
+        record(store, "https://vimeo.com/3", daysAgo: 0, title: "New")
+        model.loadOlder()
+        await model.waitForLoad()
+        XCTAssertEqual(titles(model), ["New", "Today", "Older"])
+
+        // Unchanged since: only the added days are read, after the shown ones.
+        record(store, "https://vimeo.com/4", daysAgo: 50, title: "Oldest")
+        await load(model)
+        model.loadOlder()
+        await model.waitForLoad()
+        XCTAssertEqual(titles(model), ["New", "Today", "Older", "Oldest"])
+    }
+
+    func testAClosedPanelReadsNothingMore() async {
+        let queue = DispatchQueue(label: "history-list-test")
+        let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)
+        record(store, "https://vimeo.com/1", daysAgo: 0, title: "One")
+        let model = makeModel(store, reloadDelay: .milliseconds(10))
+
+        queue.suspend()
+        model.reload()
+        model.close()
+        queue.resume()
+        await model.waitForLoad()
+        XCTAssertFalse(model.hasLoaded)
+
+        record(store, "https://vimeo.com/2", daysAgo: 0, title: "Two")
+        model.query = "two"
+        model.reload()
+        model.isEndVisible = true
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        await model.waitForLoad()
+        XCTAssertFalse(model.hasLoaded)
+        XCTAssertTrue(model.days.isEmpty)
+    }
+
     func testASupersededReadSkipsItsScan() async throws {
         let queue = DispatchQueue(label: "history-list-test")
         let store = WebBrowserHistoryStore(fileURL: nil, queue: queue)

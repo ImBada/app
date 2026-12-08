@@ -336,6 +336,38 @@ final class WebBrowserBookmarkTests: XCTestCase {
     }
 
     @MainActor
+    func testListedSitesAreNotContactedForTheirIcons() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = WebBrowserFaviconStore(directory: directory)
+
+        // A cached icon is shown, and only views of its site hear of it.
+        let png = try XCTUnwrap(WebBrowserFaviconStore.normalizedPNG(
+            from: try XCTUnwrap(NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in
+                NSColor.red.setFill(); rect.fill(); return true
+            }.tiffRepresentation), side: 16
+        ))
+        try png.write(to: directory.appendingPathComponent("cached.example.com.png"))
+        var changed: [String] = []
+        let subscription = store.iconChanges.sink { changed.append($0) }
+        store.loadIcon(for: URL(string: "https://cached.example.com/a"), allowsDownload: false)
+        try await waitForDownloads(store)
+        XCTAssertNotNil(store.icon(for: URL(string: "https://cached.example.com/b")))
+        XCTAssertEqual(changed, ["cached.example.com"])
+        subscription.cancel()
+
+        // No cached icon: no `/favicon.ico` request (this address would not answer for seconds).
+        let unreachable = URL(string: "https://10.255.255.1/page")
+        store.loadIcon(for: unreachable, allowsDownload: false)
+        try await waitForDownloads(store)
+        XCTAssertNil(store.icon(for: unreachable))
+        // Nor is the disk read again for it.
+        store.loadIcon(for: unreachable, allowsDownload: false)
+        XCTAssertFalse(store.hasDownloadsInFlight)
+    }
+
+    @MainActor
     func testOversizedIconIsRejected() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }

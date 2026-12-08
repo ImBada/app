@@ -7,6 +7,9 @@ struct WebBrowserHistorySidebar: View {
     @StateObject private var model = WebBrowserHistoryListModel(store: .shared)
     @ObservedObject var bookmarks: WebBrowserBookmarkStore
     let favicons: WebBrowserFaviconStore
+    /// Whether the panel is shown. It stops reading as soon as this turns false, before its
+    /// closing animation ends.
+    let isShown: Published<Bool>.Publisher
     let onOpen: (WebBrowserHistoryEntry, _ inNewTab: Bool) -> Void
     let onClose: () -> Void
 
@@ -28,6 +31,9 @@ struct WebBrowserHistorySidebar: View {
         .background(WebBrowserSidebarPalette.background)
         .onAppear {
             if !model.hasLoaded { model.reload() }
+        }
+        .onReceive(isShown) { shown in
+            if !shown { model.close() }
         }
         .confirmationDialog(
             pendingClear.map(Self.clearQuestion) ?? "",
@@ -204,7 +210,9 @@ private struct WebBrowserHistoryRow: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            WebBrowserFaviconView(store: favicons, url: entry.url, fallbackTitle: entry.displayTitle, size: 16)
+            WebBrowserFaviconView(
+                store: favicons, url: entry.url, fallbackTitle: entry.displayTitle, size: 16, allowsDownload: false
+            )
                 .frame(width: 24, height: 24)
                 .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
                 .accessibilityHidden(true)

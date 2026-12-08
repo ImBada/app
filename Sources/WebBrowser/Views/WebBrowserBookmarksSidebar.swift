@@ -20,7 +20,7 @@ enum WebBrowserSidebarPalette {
 /// search, and the user-ordered bookmark list with inline editing.
 struct WebBrowserBookmarksSidebar: View {
     @ObservedObject var store: WebBrowserBookmarkStore
-    @ObservedObject var favicons: WebBrowserFaviconStore
+    let favicons: WebBrowserFaviconStore
     let currentPage: WebBrowserBookmarkablePage?
     let onOpen: (WebBrowserBookmark, _ inNewTab: Bool) -> Void
     let onAddCurrentPage: () -> WebBrowserBookmark?
@@ -286,7 +286,7 @@ struct WebBrowserBookmarksSidebar: View {
 
 private struct WebBrowserBookmarkRow: View {
     let bookmark: WebBrowserBookmark
-    @ObservedObject var favicons: WebBrowserFaviconStore
+    let favicons: WebBrowserFaviconStore
     let isCurrentPage: Bool
     let isHighlighted: Bool
     @Binding var isEditing: Bool
@@ -404,7 +404,7 @@ private struct WebBrowserBookmarkRow: View {
 
 private struct WebBrowserBookmarkEditForm: View {
     let bookmark: WebBrowserBookmark
-    @ObservedObject var favicons: WebBrowserFaviconStore
+    let favicons: WebBrowserFaviconStore
     let onSave: (_ title: String, _ address: String) -> WebBrowserBookmarkStore.UpdateResult
     let onCancel: () -> Void
 
@@ -467,7 +467,7 @@ private struct WebBrowserBookmarkEditForm: View {
 /// edit/remove the page's existing bookmark. Edits are applied when the popover closes.
 struct WebBrowserBookmarkEditorPopover: View {
     @ObservedObject var store: WebBrowserBookmarkStore
-    @ObservedObject var favicons: WebBrowserFaviconStore
+    let favicons: WebBrowserFaviconStore
     let bookmarkID: UUID
     let isNew: Bool
     let onDismiss: () -> Void
@@ -552,12 +552,28 @@ struct WebBrowserBookmarkEditorPopover: View {
 
 /// Site icon, or a colored monogram until (or unless) the icon loads.
 struct WebBrowserFaviconView: View {
-    @ObservedObject var store: WebBrowserFaviconStore
+    let store: WebBrowserFaviconStore
     let url: URL?
     let fallbackTitle: String
-    var size: CGFloat = 16
+    let size: CGFloat
+    /// False where a site should not be contacted just because it is listed (history): only a
+    /// cached icon, or one a page reported this session, is shown.
+    let allowsDownload: Bool
+    private let key: String?
+    /// Bumped when this site's icon arrives. Other sites' icons do not redraw this view.
+    @State private var iconRevision = 0
+
+    init(store: WebBrowserFaviconStore, url: URL?, fallbackTitle: String, size: CGFloat = 16, allowsDownload: Bool = true) {
+        self.store = store
+        self.url = url
+        self.fallbackTitle = fallbackTitle
+        self.size = size
+        self.allowsDownload = allowsDownload
+        key = WebBrowserFaviconStore.key(for: url)
+    }
 
     var body: some View {
+        let _ = iconRevision
         Group {
             if let image = store.icon(for: url) {
                 Image(nsImage: image)
@@ -569,8 +585,11 @@ struct WebBrowserFaviconView: View {
             }
         }
         .frame(width: size, height: size)
-        .task(id: WebBrowserFaviconStore.key(for: url)) {
-            store.loadIcon(for: url)
+        .task(id: key) {
+            store.loadIcon(for: url, allowsDownload: allowsDownload)
+        }
+        .onReceive(store.iconChanges) { changed in
+            if changed == key { iconRevision &+= 1 }
         }
     }
 

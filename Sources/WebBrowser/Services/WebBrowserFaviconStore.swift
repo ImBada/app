@@ -4,11 +4,16 @@ import Combine
 /// Site icons for Web Browser bookmarks, keyed by host (`youtube.com`). An icon comes from the
 /// address Chromium reports for a visited page, or `https://<host>/favicon.ico` as a fallback,
 /// and is cached on disk as a 64×64 PNG.
+///
+/// Not an `ObservableObject`: a list of many sites gets their icons one by one, and each arrival
+/// redraws only the views showing that site (`iconChanges`), not every icon on screen.
 @MainActor
-final class WebBrowserFaviconStore: ObservableObject {
+final class WebBrowserFaviconStore {
     static let shared = WebBrowserFaviconStore()
 
-    @Published private(set) var icons: [String: NSImage] = [:]
+    private(set) var icons: [String: NSImage] = [:]
+    /// The host whose icon changed.
+    let iconChanges = PassthroughSubject<String, Never>()
 
     private nonisolated static let iconSide = 64
     private nonisolated static let maxDownloadBytes = 1_000_000
@@ -20,6 +25,9 @@ final class WebBrowserFaviconStore: ObservableObject {
     private var pageReportedHosts: Set<String> = []
     private var inFlight: Set<String> = []
     private var unavailable: Set<String> = []
+    /// Hosts with no cached icon, found by a request that may not download one. Such requests
+    /// do not read the disk for them again.
+    private var uncached: Set<String> = []
     private let directory: URL?
     private let session: URLSession
 
@@ -50,21 +58,33 @@ final class WebBrowserFaviconStore: ObservableObject {
     /// Loads the site icon for `pageURL` from disk, or starts downloading it. The download belongs
     /// to the store, so it finishes even if the view that asked goes away. The file is read off the
     /// main actor: a list of many sites asks for many icons as it scrolls.
-    func loadIcon(for pageURL: URL?) {
+    ///
+    /// Without `allowsDownload`, the only download is of an address a page reported this session:
+    /// the history list does not contact the sites in it just because they are shown.
+    func loadIcon(for pageURL: URL?, allowsDownload: Bool = true) {
         guard let pageURL, let key = Self.key(for: pageURL), icons[key] == nil,
-              !inFlight.contains(key), !unavailable.contains(key) else { return }
+              !inFlight.contains(key), !unavailable.contains(key),
+              allowsDownload || !uncached.contains(key) else { return }
         inFlight.insert(key)
         let file = fileURL(for: key)
         let reportedBefore = knownIconURLs[key]
         Task { [weak self] in
             let png = await Self.readIcon(at: file)
-            self?.finishDiskLoad(key: key, pageURL: pageURL, image: png.flatMap(NSImage.init(data:)), reportedBefore: reportedBefore)
+            self?.finishDiskLoad(
+                key: key, pageURL: pageURL, image: png.flatMap(NSImage.init(data:)),
+                reportedBefore: reportedBefore, allowsDownload: allowsDownload
+            )
         }
     }
 
-    private func finishDiskLoad(key: String, pageURL: URL, image: NSImage?, reportedBefore: URL?) {
+    private func setIcon(_ image: NSImage, for key: String) {
+        icons[key] = image
+        iconChanges.send(key)
+    }
+
+    private func finishDiskLoad(key: String, pageURL: URL, image: NSImage?, reportedBefore: URL?, allowsDownload: Bool) {
         inFlight.remove(key)
-        if let image, icons[key] == nil { icons[key] = image }
+        if let image, icons[key] == nil { setIcon(image, for: key) }
         let reported = knownIconURLs[key]
         // A page reported its icon while the file was read; it replaces the cached one, as it
         // does when reported at any other time.
@@ -73,11 +93,19 @@ final class WebBrowserFaviconStore: ObservableObject {
             return
         }
         guard icons[key] == nil else { return }
-        guard let source = reported ?? Self.fallbackIconURL(for: pageURL) else {
+        if let reported {
+            startFetch(reported, key: key)
+            return
+        }
+        guard let fallback = Self.fallbackIconURL(for: pageURL) else {
             unavailable.insert(key)
             return
         }
-        startFetch(source, key: key)
+        guard allowsDownload else {
+            uncached.insert(key)
+            return
+        }
+        startFetch(fallback, key: key)
     }
 
     /// Records the icon Chromium reported for a visited page. The first report per host in a
@@ -128,7 +156,7 @@ final class WebBrowserFaviconStore: ObservableObject {
         inFlight.remove(key)
         let isPageReported = knownIconURLs[key] == iconURL
         if let png, let image = NSImage(data: png) {
-            icons[key] = image
+            setIcon(image, for: key)
             if isPageReported { pageReportedHosts.insert(key) }
         } else if icons[key] == nil {
             unavailable.insert(key)

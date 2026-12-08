@@ -118,6 +118,7 @@ struct WebBrowserView: View {
                     WebBrowserHistorySidebar(
                         bookmarks: bookmarkStore,
                         favicons: favicons,
+                        isShown: viewModel.$showHistorySidebar,
                         onOpen: { entry, inNewTab in
                             viewModel.openHistoryEntry(entry, inNewTab: inNewTab)
                         },

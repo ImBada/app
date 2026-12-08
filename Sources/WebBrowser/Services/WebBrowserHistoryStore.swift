@@ -141,6 +141,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
     /// has moved on (another keystroke) skips the scan instead of waiting behind it.
     func historyDays(
         from start: Date = .distantPast,
+        to end: Date = .distantFuture,
         matching query: String = "",
         calendar: Calendar = .current,
         unlessEqualTo shown: [WebBrowserHistoryDay]
@@ -148,7 +149,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         let isCancelled = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
             await readDays(
-                from: start, to: .distantFuture, matching: query, calendar: calendar,
+                from: start, to: end, matching: query, calendar: calendar,
                 unlessEqualTo: shown, skipIf: { isCancelled.withLock { $0 } }
             )
         } onCancel: {
