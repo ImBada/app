@@ -16,7 +16,7 @@ didUpdateLoading:(BOOL)isLoading
 - (void)cefTab:(NSUUID *)tabID
   didUpdateURL:(NSString *)urlString
   documentLoad:(BOOL)documentLoad
-transitionType:(uint32_t)transitionType;
+transitionType:(uint32_t)transitionType;  // the load's, or for a same-document change the committed entry's
 - (void)cefTab:(NSUUID *)tabID didUpdateTitle:(NSString *)title;
 - (void)cefTab:(NSUUID *)tabID didUpdateFaviconURLs:(NSArray<NSString *> *)urls;
 - (void)cefTab:(NSUUID *)tabID didUpdateProgress:(double)progress;

@@ -130,6 +130,15 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         XCTAssertEqual(store.transitions, [.typed, .spa])
     }
 
+    func testBackAndForwardWithinASinglePageSiteAreBackForwardVisits() {
+        let (recorder, store) = makeRecorder()
+        load(recorder, "https://www.youtube.com/watch?v=AAA", .typed)
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=BBB"), documentLoad: nil)
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=AAA"), documentLoad: nil, historyMove: true)
+        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=BBB"), documentLoad: nil, historyMove: true)
+        XCTAssertEqual(store.transitions, [.typed, .spa, .backForward, .backForward])
+    }
+
     func testFragmentOnlyChangeIsNotAVisit() {
         let (recorder, store) = makeRecorder()
         load(recorder, "https://example.com/page#top", .link)
@@ -369,6 +378,23 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         XCTAssertEqual(store.visits.map(\.fromVisitID), [nil, nil, nil, 3])
         XCTAssertEqual(store.titles.map(\.title), ["Typed page"])
         XCTAssertEqual(store.removed, [4])
+    }
+
+    func testDuplicatedTabIsNotAVisit() throws {
+        let store = FakeHistoryRecording()
+        let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService.shared, historyRecorder: store)
+        let explicitLoad = WebBrowserHistoryTransition(
+            cefTransitionType: VJDeckCEFTransitionExplicit | VJDeckCEFTransitionDirectLoadFlag
+        )
+        let opened = vm.openNewTab(url: url("https://example.com/page"))
+        vm.handleAddressChange("https://example.com/page", documentLoad: explicitLoad, for: opened.id)
+        let copy = try XCTUnwrap(vm.duplicateTab(opened.id))
+        vm.handleLoadingStateChange(isLoading: true, canGoBack: false, canGoForward: false, for: copy.id)
+        vm.handleAddressChange("https://example.com/page", documentLoad: explicitLoad, for: copy.id)
+        vm.handleLoadingStateChange(isLoading: false, canGoBack: false, canGoForward: false, for: copy.id)
+        vm.handleLoadingStateChange(isLoading: true, canGoBack: true, canGoForward: false, for: copy.id)
+        vm.handleAddressChange("https://example.com/next", documentLoad: .link, for: copy.id)
+        XCTAssertEqual(store.urls, ["https://example.com/page", "https://example.com/next"])
     }
 
     func testViewModelWithoutRecorderRecordsNothing() {

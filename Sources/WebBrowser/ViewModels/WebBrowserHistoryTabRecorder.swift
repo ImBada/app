@@ -74,7 +74,8 @@ final class WebBrowserHistoryTabRecorder {
         /// Opened by a page (a link or `window.open` with a user gesture). CEF reports the first load
         /// as typed (`CreateBrowser`), so it is recorded as a link.
         case page
-        /// Reopens an address VJDeck remembered; its first page is not a visit.
+        /// Reopens an address VJDeck remembered, or a duplicated tab's page; its first page is not
+        /// a visit.
         case restore
     }
 
@@ -125,8 +126,9 @@ final class WebBrowserHistoryTabRecorder {
     }
 
     /// The main frame's address changed. `documentLoad` is the transition of the document load that
-    /// committed it, or nil when the page changed its own address.
-    func addressChanged(to url: URL, documentLoad: WebBrowserHistoryTransition?) {
+    /// committed it, or nil when the page changed its own address. `historyMove` marks a change
+    /// without a load that is a Back or Forward between a single-page site's own entries.
+    func addressChanged(to url: URL, documentLoad: WebBrowserHistoryTransition?, historyMove: Bool = false) {
         let key = WebBrowserBookmark.matchKey(for: url)
         let previousURL = shownURL
         let previousKey = shownKey
@@ -146,7 +148,7 @@ final class WebBrowserHistoryTabRecorder {
                 || VJDeckMediaPageIdentity.isSameMediaPage(previousURL.absoluteString, newURL: url.absoluteString) {
                 return
             }
-            transition = .spa
+            transition = historyMove ? .backForward : .spa
         }
 
         switch restorePhase {

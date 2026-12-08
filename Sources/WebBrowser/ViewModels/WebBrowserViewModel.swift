@@ -268,7 +268,8 @@ final class WebBrowserViewModel: ObservableObject {
         )
         copy.sourceMode = source.sourceMode
         copy.isLooping = source.isLooping
-        attachVisitRecorder(to: copy, opening: .user)
+        // Like Chrome, a duplicate reopens a page the tab already shows, not a new visit.
+        attachVisitRecorder(to: copy, opening: .restore)
         if let idx = tabs.firstIndex(where: { $0.id == id }) {
             tabs.insert(copy, at: idx + 1)
         } else {
@@ -501,12 +502,13 @@ final class WebBrowserViewModel: ObservableObject {
     func handleAddressChange(
         _ urlString: String,
         documentLoad: WebBrowserHistoryTransition? = nil,
+        historyMove: Bool = false,
         for tabID: UUID
     ) {
         guard let tab = tabs.first(where: { $0.id == tabID }),
               !urlString.isEmpty,
               let url = URL(string: urlString) else { return }
-        tab.visitRecorder?.addressChanged(to: url, documentLoad: documentLoad)
+        tab.visitRecorder?.addressChanged(to: url, documentLoad: documentLoad, historyMove: historyMove)
         // SPA navigations (e.g. YouTube video → video) change the address without a
         // main-frame load start, so drop the previous video's CUE point here too. A page that only
         // strips tracking parameters from its address (Niconico drops `?rf=…&ra=…` after its player

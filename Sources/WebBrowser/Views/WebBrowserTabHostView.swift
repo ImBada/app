@@ -296,8 +296,9 @@ struct WebBrowserTabHostView: NSViewRepresentable {
 
         func cefTab(_ tabID: UUID, didUpdateURL urlString: String, documentLoad: Bool, transitionType: UInt32) {
             let transition = documentLoad ? WebBrowserHistoryTransition(cefTransitionType: transitionType) : nil
+            let historyMove = !documentLoad && transitionType & VJDeckCEFTransitionForwardBackFlag != 0
             Task { @MainActor [weak viewModel] in
-                viewModel?.handleAddressChange(urlString, documentLoad: transition, for: tabID)
+                viewModel?.handleAddressChange(urlString, documentLoad: transition, historyMove: historyMove, for: tabID)
             }
         }
 

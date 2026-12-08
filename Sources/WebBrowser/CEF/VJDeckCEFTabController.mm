@@ -357,9 +357,16 @@ public:
         // committed main-frame document, and only OnAddressChange for a same-document change
         // (fragment, pushState, replaceState). Sending the load's transition with the address here
         // keeps the pair together across the asynchronous hop to Swift.
+        // A same-document change has no load transition; the committed entry's tells a Back or
+        // Forward between pushState entries (Chromium ORs TT_FORWARD_BACK_FLAG onto an entry it
+        // returns to) apart from a new pushState.
         const BOOL documentLoad = has_pending_load_start_;
-        const uint32_t transition = pending_load_transition_;
+        uint32_t transition = pending_load_transition_;
         has_pending_load_start_ = false;
+        if (!documentLoad) {
+            CefRefPtr<CefNavigationEntry> entry = browser->GetHost()->GetVisibleNavigationEntry();
+            transition = entry ? static_cast<uint32_t>(entry->GetTransitionType()) : 0;
+        }
         NSString *nsURL = [NSString stringWithUTF8String:u.c_str()];
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
