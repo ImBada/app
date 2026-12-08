@@ -74,8 +74,10 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         XCTAssertEqual(titles(model), ["Today"])
 
         model.isEndVisible = true
-        for _ in 0..<10 where model.isLoading {
+        // Each read that ends asks for the next one on the main queue.
+        for _ in 0..<200 where model.canLoadOlder || model.isLoading {
             await model.waitForLoad()
+            try? await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTAssertFalse(model.isLoading)
         XCTAssertFalse(model.canLoadOlder)
@@ -185,8 +187,14 @@ final class WebBrowserHistoryListModelTests: XCTestCase {
         queue.resume()
         await model.waitForLoad()
         XCTAssertEqual(titles(model), ["Keep"])
+        // The deletion reads the list again itself, without waiting for the debounced change
+        // notice (a minute here).
         await store.flush()
-        await load(model)
+        for _ in 0..<200 where model.isLoading {
+            await model.waitForLoad()
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertFalse(model.isLoading)
         XCTAssertEqual(titles(model), ["Keep"])
     }
 

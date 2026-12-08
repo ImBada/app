@@ -33,6 +33,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
     private let now: () -> Date
     private var loadGeneration = 0
     private var loadTask: Task<Void, Never>?
+    /// The store's `changeCount` when the latest read was queued; that read sees every change
+    /// up to it.
+    private var readChangeCount = -1
+    /// Set from a keystroke until its debounced read starts, which covers store changes too.
+    private var isQueryReloadPending = false
     private var subscriptions: [AnyCancellable] = []
 
     init(
@@ -49,7 +54,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
         store.$changeCount.dropFirst()
             .debounce(for: reloadDelay, scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
-                MainActor.assumeIsolated { self?.reload() }
+                MainActor.assumeIsolated {
+                    guard let self, !self.isQueryReloadPending,
+                          self.store.changeCount != self.readChangeCount else { return }
+                    self.reload()
+                }
             }
             .store(in: &subscriptions)
         $query.removeDuplicates().dropFirst()
@@ -59,11 +68,15 @@ final class WebBrowserHistoryListModel: ObservableObject {
                 MainActor.assumeIsolated {
                     self?.discardRunningLoad()
                     self?.isLoading = true
+                    self?.isQueryReloadPending = true
                 }
             })
             .debounce(for: reloadDelay, scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
-                MainActor.assumeIsolated { self?.reload() }
+                MainActor.assumeIsolated {
+                    self?.isQueryReloadPending = false
+                    self?.reload()
+                }
             }
             .store(in: &subscriptions)
     }
@@ -85,6 +98,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
         let generation = loadGeneration
         let searchText = searchText
         let start = searchText.isEmpty ? windowStart(now: now()) : .distantPast
+        readChangeCount = store.changeCount
         isLoading = true
         loadTask?.cancel()
         loadTask = Task { [weak self, store, calendar] in
@@ -94,7 +108,12 @@ final class WebBrowserHistoryListModel: ObservableObject {
             if days != self.days { self.days = days }
             self.hasLoaded = true
             self.isLoading = false
-            if self.isEndVisible { self.loadOlder() }
+            // After SwiftUI has laid out the new rows, which may have pushed the end out of view.
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    if self?.isEndVisible == true { self?.loadOlder() }
+                }
+            }
         }
     }
 
@@ -142,12 +161,14 @@ final class WebBrowserHistoryListModel: ObservableObject {
         delete { [calendar] in await $0.clear(range, calendar: calendar) }
     }
 
-    /// Runs a deletion. Its change notice brings the reread list; when it removed nothing (already
-    /// gone, or the write failed) there is no notice, so the list is read again here.
+    /// Runs a deletion, then reads the list again. That read covers the deletion's change notice,
+    /// which then reads nothing more; waiting for the notice instead could wait long behind a
+    /// title that keeps changing.
     private func delete(_ work: @escaping (WebBrowserHistoryStore) async -> Int) {
         discardRunningLoad()
         Task { [weak self, store] in
-            if await work(store) == 0 { self?.reload() }
+            _ = await work(store)
+            self?.reload()
         }
     }
 

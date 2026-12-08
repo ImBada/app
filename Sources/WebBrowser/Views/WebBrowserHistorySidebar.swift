@@ -98,7 +98,12 @@ struct WebBrowserHistorySidebar: View {
         if !model.hasLoaded {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if model.days.isEmpty && !model.canLoadOlder {
-            if model.isSearching {
+            if model.isLoading {
+                // Typed text not read yet: its matches are unknown.
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.isSearching {
                 emptyMessage(icon: "magnifyingglass", title: nil, text: "No history matches “\(model.searchText)”")
             } else {
                 emptyMessage(icon: "clock", title: "No History", text: "Pages you visit in the Web Browser appear here.")
