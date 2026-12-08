@@ -271,6 +271,8 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         let two = WebBrowserHistoryStore(fileURL: fileURL)
         await one.flush()
         await two.flush()
+        let statuses = [await one.storageStatus(), await two.storageStatus()]
+        XCTAssertEqual(statuses.map(\.isPersistent), [true, true])
         let time = now
         var pairs: [(store: WebBrowserHistoryStore, token: Int64)] = []
         for index in 0..<4 {
@@ -442,6 +444,17 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         XCTAssertEqual(afterEmpty, 0)
     }
 
+    @MainActor
+    func testLinkToAVisitDeletedSinceIsLeftEmpty() async throws {
+        let fileURL = try makeFileURL()
+        let store = WebBrowserHistoryStore(fileURL: fileURL)
+        let first = store.recordVisit(visit("https://example.com/a", at: now))
+        _ = await store.deleteAll()
+        store.recordVisit(visit("https://example.com/b", at: now, from: first))
+        await store.flush()
+        XCTAssertEqual(try scalar(fileURL, "SELECT COUNT(*) FROM visits WHERE from_visit_id IS NULL"), 1)
+    }
+
     // MARK: - Retention
 
     @MainActor
@@ -466,6 +479,15 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
         let reopened = WebBrowserHistoryStore(fileURL: fileURL, retentionDays: 30, now: time)
         await reopened.flush()
         XCTAssertEqual(try pages(fileURL).map(\.url), ["https://example.com/kept"])
+    }
+
+    @MainActor
+    func testExpiredVisitsAreLeftOutBeforeThePruneRuns() async throws {
+        let store = WebBrowserHistoryStore(fileURL: try makeFileURL())
+        store.recordVisit(visit("https://example.com/old", at: now.addingTimeInterval(-100 * day)))
+        store.recordVisit(visit("https://example.com/new", at: now.addingTimeInterval(-1 * day)))
+        let days = await store.historyDays(from: now.addingTimeInterval(-365 * day), calendar: utc)
+        XCTAssertEqual(days.flatMap(\.entries).map(\.url.absoluteString), ["https://example.com/new"])
     }
 
     // MARK: - Recovery
@@ -520,6 +542,17 @@ final class WebBrowserHistoryStoreTests: XCTestCase {
             }
         }
         XCTAssertEqual(try database.userVersion(), -3)
+    }
+
+    func testMigrationsApplyTogetherOrNotAtAll() throws {
+        let database = try SQLiteDatabase(path: ":memory:")
+        struct Failed: Error {}
+        XCTAssertThrowsError(try database.migrate([
+            { try $0.execute("CREATE TABLE first (x)") },
+            { _ in throw Failed() },
+        ]))
+        XCTAssertEqual(try database.userVersion(), 0)
+        XCTAssertNil(try database.scalarInt64("SELECT 1 FROM sqlite_master WHERE name = 'first'"))
     }
 
     @MainActor

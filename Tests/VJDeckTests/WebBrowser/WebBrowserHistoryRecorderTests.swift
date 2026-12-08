@@ -247,14 +247,6 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
         XCTAssertEqual(store.visits.map(\.title), [nil, nil, nil])
     }
 
-    func testTidyingKeepsSharedQueryValues() {
-        let tidy = WebBrowserHistoryTabRecorder.isTidying
-        XCTAssertTrue(tidy(url("http://example.com/a"), url("https://example.com/a?lang=en")))
-        XCTAssertTrue(tidy(url("https://nico.example/watch/sm1?rf=x&ra=y"), url("https://nico.example/watch/sm1")))
-        XCTAssertFalse(tidy(url("https://www.youtube.com/watch?v=AAA"), url("https://www.youtube.com/watch?v=BBB")))
-        XCTAssertFalse(tidy(url("https://app.example/one"), url("https://app.example/two")))
-    }
-
     func testSameDocumentHistoryMoveNeedsAnEntryChange() {
         let back = VJDeckCEFTransitionLink | VJDeckCEFTransitionForwardBackFlag
         XCTAssertEqual(VJDeckCEFSameDocumentTransition(back, 1, 2), back, "Back moved to another entry")
@@ -316,35 +308,30 @@ final class WebBrowserHistoryRecorderTests: XCTestCase {
     func testRestoredTabsFirstPageIsNotAVisit() {
         let (recorder, store) = makeRecorder(.restore)
         recorder.loadingStateChanged(isLoading: true)
-        recorder.addressChanged(to: url("http://example.com/a"), documentLoad: .typed)
-        // While the restored page still loads: its address tidying and a client redirect.
-        recorder.addressChanged(to: url("https://example.com/a?lang=en"), documentLoad: nil)
-        recorder.addressChanged(to: url("https://example.com/home"), documentLoad: .redirect)
-        recorder.titleChanged("Home")
+        recorder.addressChanged(to: url("https://example.com/a"), documentLoad: .typed)
+        recorder.titleChanged("Restored")
         recorder.loadingStateChanged(isLoading: false)
         XCTAssertTrue(store.visits.isEmpty)
         XCTAssertTrue(store.titles.isEmpty)
 
         recorder.addressChanged(to: url("https://example.com/next"), documentLoad: nil)
         XCTAssertEqual(store.transitions, [.spa])
+        XCTAssertEqual(store.visits.first?.title, "Restored", "an SPA visit starts with the tab's title")
         XCTAssertEqual(store.visits.first?.fromVisitID, nil)
     }
 
-    func testPageOpenedWhileRestoredPageStillLoadsIsRecorded() {
+    func testWhatFollowsTheRestoredDocumentIsRecordedWhileItLoads() {
         let (recorder, store) = makeRecorder(.restore)
         recorder.loadingStateChanged(isLoading: true)
-        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=AAA"), documentLoad: .typed)
-        recorder.titleChanged("Restored")
-        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=AAA&pp=x"), documentLoad: nil)
-        XCTAssertTrue(store.visits.isEmpty, "adding a parameter to the restored address is tidying")
-
-        // Another video clicked at once, while the restored page still loads.
-        recorder.addressChanged(to: url("https://www.youtube.com/watch?v=BBB"), documentLoad: nil)
-        XCTAssertEqual(store.urls, ["https://www.youtube.com/watch?v=BBB"])
-        XCTAssertEqual(store.visits.first?.title, "Restored", "an SPA visit starts with the tab's title")
-        recorder.titleChanged("Second video")
-        XCTAssertEqual(store.titles.map(\.title), ["Second video"])
+        recorder.addressChanged(to: url("https://search.example/?q=cats"), documentLoad: .typed)
+        // A new search on the restored results page changes only the query.
+        recorder.addressChanged(to: url("https://search.example/?q=dogs"), documentLoad: nil)
+        // The page's own client redirect.
+        recorder.addressChanged(to: url("https://search.example/results"), documentLoad: .redirect)
         recorder.loadingStateChanged(isLoading: false)
+        XCTAssertEqual(store.urls, ["https://search.example/?q=dogs", "https://search.example/results"])
+        XCTAssertEqual(store.transitions, [.spa, .redirect])
+        XCTAssertEqual(store.visits.last?.fromVisitID, 1)
     }
 
     func testSPAVisitStartsWithTheTabsTitle() {

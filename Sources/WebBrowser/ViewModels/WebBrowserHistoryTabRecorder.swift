@@ -57,15 +57,15 @@ extension WebBrowserHistoryTransition {
 ///
 /// **Failed loads.** A load that fails before commit never reaches `OnAddressChange`, so it is never
 /// recorded; Chromium shows an error page in its place, so the shown page's visit stops taking
-/// titles. One that fails after commit (`DidFailLoad`: the bridge sees `OnLoadError` between the
-/// document's `OnLoadStart` and `OnLoadEnd`) already has a visit; it is removed when the failed
-/// address is the page that load recorded. `ERR_ABORTED` (Stop, or another navigation taking over)
+/// titles. One that fails after commit (`DidFailLoad`, which calls `OnLoadError` and then `OnLoadEnd`
+/// at once; the bridge pairs them) already has a visit; it is removed when the failed address is
+/// the page that load recorded. `ERR_ABORTED` (Stop, or another navigation taking over)
 /// never reaches Swift: the page was shown, so its visit stays.
 ///
 /// **Restored tabs.** Reopening a remembered address (session restore, the window's first tab) is
-/// not a visit, as in other browsers. The restored document's load, and the address tidying and
-/// client redirects that happen while it is still loading, are skipped; the first link, typed
-/// address or other page after that is recorded.
+/// not a visit, as in Chrome: only the restored document's own load is skipped. Everything after it
+/// is recorded as in any other tab, including the page's own redirects and address changes while it
+/// still loads.
 @MainActor
 final class WebBrowserHistoryTabRecorder {
     enum Opening {
@@ -84,8 +84,6 @@ final class WebBrowserHistoryTabRecorder {
         case none
         /// The restored address has not committed yet. `loadStarted` once its load began.
         case pending(loadStarted: Bool)
-        /// The restored document committed and is still loading.
-        case settling
     }
 
     private struct Visit {
@@ -152,24 +150,11 @@ final class WebBrowserHistoryTabRecorder {
             transition = historyMove ? .backForward : .spa
         }
 
-        switch restorePhase {
-        case .none:
-            break
-        case .pending:
-            if documentLoad != nil { restorePhase = .settling }
+        if case .pending = restorePhase {
+            // The restored document itself; what comes after it is recorded.
+            if documentLoad != nil { restorePhase = .none }
             shownVisit = nil
             return
-        case .settling:
-            // The restored document's client redirects, and a site rewriting the restored address
-            // (adding or dropping query parameters), are not visits. Any other address change is a
-            // page the user opened before the restored page finished loading, and is recorded.
-            let isRedirect = documentLoad != nil && transition == .redirect
-            let isTidying = documentLoad == nil && previousURL.map { Self.isTidying(from: $0, to: url) } == true
-            if isRedirect || isTidying {
-                shownVisit = nil
-                return
-            }
-            restorePhase = .none
         }
 
         // A redirect back to the page already shown (a meta refresh) is not another visit.
@@ -230,30 +215,9 @@ final class WebBrowserHistoryTabRecorder {
         }
         loadVisit = nil
         switch restorePhase {
-        case .pending(loadStarted: true), .settling: restorePhase = .none
+        case .pending(loadStarted: true): restorePhase = .none
         case .pending(loadStarted: false), .none: break
         }
-    }
-
-    /// Whether `next` only tidies `previous`: same host and path, and every query parameter the two
-    /// share keeps its value (a site adding `&pp=…` or dropping `?rf=…`). A changed value, such as
-    /// another video's `v=`, is a different page.
-    static func isTidying(from previous: URL, to next: URL) -> Bool {
-        guard let a = URLComponents(url: previous, resolvingAgainstBaseURL: false),
-              let b = URLComponents(url: next, resolvingAgainstBaseURL: false),
-              a.host?.lowercased() == b.host?.lowercased() else { return false }
-        func trimmedPath(_ path: String) -> String {
-            var path = path
-            while path.hasSuffix("/") { path.removeLast() }
-            return path
-        }
-        guard trimmedPath(a.path) == trimmedPath(b.path) else { return false }
-        func values(_ items: [URLQueryItem]?) -> [String: [String?]] {
-            Dictionary(grouping: items ?? [], by: \.name).mapValues { $0.map(\.value) }
-        }
-        let before = values(a.queryItems)
-        let after = values(b.queryItems)
-        return before.allSatisfy { name, value in after[name].map { $0 == value } ?? true }
     }
 
     /// The app loads an address in this tab (address bar, bookmark), so the next page is the

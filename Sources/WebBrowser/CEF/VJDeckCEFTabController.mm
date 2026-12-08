@@ -303,7 +303,7 @@ public:
         if (!frame->IsMain()) return;
         // Handed to Swift with the address change that follows (see OnAddressChange).
         has_pending_load_start_ = true;
-        main_document_loading_ = true;
+        failed_load_after_commit_.reset();
         pending_load_transition_ = static_cast<uint32_t>(transition_type);
         nav_generation_->fetch_add(1, std::memory_order_acq_rel);
         preview_atlas_allowed_.store(false);
@@ -329,7 +329,11 @@ public:
                    CefRefPtr<CefFrame> frame,
                    int httpStatusCode) override {
         if (!frame->IsMain()) return;
-        main_document_loading_ = false;
+        // DidFailLoad, the committed document's own load failing, calls OnLoadError and then this
+        // in one go; a navigation that fails before commit calls OnLoadError alone. The error's
+        // message is still queued, so it learns which one it was before Swift reads it.
+        if (auto afterCommit = failed_load_after_commit_.lock()) *afterCommit = true;
+        failed_load_after_commit_.reset();
         if (!tracker_script_.empty()) {
             frame->ExecuteJavaScript(tracker_script_, frame->GetURL(), 0);
         }
@@ -347,17 +351,17 @@ public:
                      const CefString &failedUrl) override {
         if (!frame->IsMain()) return;
         if (errorCode == ERR_ABORTED) return;
-        // cef_load_handler.h: OnLoadError comes alone for a navigation that fails before commit,
-        // and between OnLoadStart and OnLoadEnd for the committed document's own load failing
-        // (DidFailLoad). Only the second takes back that document's visit.
-        const BOOL afterCommit = main_document_loading_;
+        // Only a committed document's failure takes back its visit; OnLoadEnd marks that case
+        // (see there) before this message is read.
+        auto afterCommit = std::make_shared<bool>(false);
+        failed_load_after_commit_ = afterCommit;
         std::string errStr = errorText.ToString();
         NSString *nsErr = [NSString stringWithUTF8String:errStr.c_str()];
         NSString *nsFailedURL = [NSString stringWithUTF8String:failedUrl.ToString().c_str()] ?: @"";
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakDel cefTab:tid didFailNavigationWithError:nsErr failedURL:nsFailedURL afterCommit:afterCommit];
+            [weakDel cefTab:tid didFailNavigationWithError:nsErr failedURL:nsFailedURL afterCommit:*afterCommit ? YES : NO];
         });
     }
 
@@ -614,7 +618,7 @@ private:
     std::string last_non_fragment_url_;        // main thread only (OnAddressChange)
     bool has_pending_load_start_ = false;      // main thread only (OnLoadStart → OnAddressChange)
     uint32_t pending_load_transition_ = 0;     // main thread only (OnLoadStart → OnAddressChange)
-    bool main_document_loading_ = false;       // main thread only (main-frame OnLoadStart → OnLoadEnd)
+    std::weak_ptr<bool> failed_load_after_commit_; // main thread only (OnLoadError → OnLoadEnd)
     int last_entry_index_ = -1;                // main thread only (OnAddressChange)
 
     IMPLEMENT_REFCOUNTING(VJDeckTabClient);

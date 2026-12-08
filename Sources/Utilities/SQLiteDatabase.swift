@@ -203,18 +203,20 @@ final class SQLiteDatabase {
     }
 
     /// Brings the schema up to `migrations.count`: migration `n` (0-based) moves `user_version`
-    /// from `n` to `n + 1` in its own transaction. Throws `newerSchema` for a file written by a
-    /// newer build, and `invalidSchemaVersion` for a negative version, without changing either.
+    /// from `n` to `n + 1`. The version is read and every step applied under one write lock, so a
+    /// second process opening the same new file waits and then finds it migrated instead of
+    /// creating the tables again. Throws `newerSchema` for a file written by a newer build, and
+    /// `invalidSchemaVersion` for a negative version, without changing either.
     func migrate(_ migrations: [(SQLiteDatabase) throws -> Void]) throws {
-        let current = try userVersion()
-        guard current >= 0 else {
-            throw SQLiteError.invalidSchemaVersion(current)
-        }
-        guard current <= migrations.count else {
-            throw SQLiteError.newerSchema(found: current, supported: migrations.count)
-        }
-        for version in current..<migrations.count {
-            try transaction {
+        try transaction {
+            let current = try userVersion()
+            guard current >= 0 else {
+                throw SQLiteError.invalidSchemaVersion(current)
+            }
+            guard current <= migrations.count else {
+                throw SQLiteError.newerSchema(found: current, supported: migrations.count)
+            }
+            for version in current..<migrations.count {
                 try migrations[version](self)
                 try execute("PRAGMA user_version = \(version + 1)")
             }

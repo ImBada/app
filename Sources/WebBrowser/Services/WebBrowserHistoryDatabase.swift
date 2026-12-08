@@ -80,7 +80,7 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         } else {
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                connection = try Self.openPrepared(url)
+                connection = try Self.openPreparedWaitingIfBusy(url)
                 isPersistent = true
                 return
             } catch let error as SQLiteError where Self.shouldSetAside(error) {
@@ -95,7 +95,7 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         unreadableBackupURL = backup
         Self.logger.error("Unusable history database kept at \(backup.path, privacy: .public)")
         do {
-            connection = try Self.openPrepared(url)
+            connection = try Self.openPreparedWaitingIfBusy(url)
             isPersistent = true
         } catch {
             Self.logger.error("New history database could not be created: \(error.localizedDescription, privacy: .public)")
@@ -110,6 +110,20 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             isPersistent = false
         } catch {
             Self.logger.error("In-memory history database failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// SQLite does not wait on every lock: a second process switching a new file to WAL while the
+    /// first one creates the schema gets `SQLITE_BUSY` at once. Such an open is tried again for a
+    /// moment before history falls back to memory. Runs on the database queue, never the main thread.
+    private static func openPreparedWaitingIfBusy(_ url: URL) throws -> SQLiteDatabase {
+        let deadline = Date().addingTimeInterval(2)
+        while true {
+            do {
+                return try openPrepared(url)
+            } catch let error as SQLiteError where error.code == SQLITE_BUSY && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
         }
     }
 
@@ -221,9 +235,10 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
             guard let pageID = try database.scalarInt64("SELECT id FROM pages WHERE match_key = ?1", [.text(matchKey)]) else {
                 return nil
             }
+            // A previous visit deleted since (history cleared, pruned) leaves the link empty.
             try database.run("""
                 INSERT INTO visits (page_id, visit_time, transition, from_visit_id)
-                VALUES (?1, ?2, ?3, ?4)
+                VALUES (?1, ?2, ?3, (SELECT id FROM visits WHERE id = ?4))
                 """, [
                     .integer(pageID), .integer(milliseconds),
                     .int(transition.rawValue), .optionalInteger(fromVisitID),
