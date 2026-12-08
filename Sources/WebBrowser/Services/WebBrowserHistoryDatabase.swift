@@ -528,6 +528,14 @@ final class WebBrowserHistoryDatabase: @unchecked Sendable {
         }
     }
 
+    /// The time of the oldest visit at or after `cutoff`, or nil when there is none.
+    func oldestVisitTime(since cutoff: Date) -> Date? {
+        guard let milliseconds = try? connection?.scalarInt64(
+            "SELECT MIN(visit_time) FROM visits WHERE visit_time >= ?1", [.integer(Self.milliseconds(cutoff))]
+        ) else { return nil }
+        return Self.date(milliseconds: milliseconds)
+    }
+
     @discardableResult
     func deleteAll() -> Int {
         write("delete all history", default: 0) { database in

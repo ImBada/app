@@ -127,7 +127,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
 
     /// Whether older days than those read are still kept, so scrolling further reads more.
     var canLoadOlder: Bool {
-        !isSearching && windowStart(now: now()) > retentionCutoff(now: now())
+        !isSearching && windowStart(now: now()) > historyStart(now: now())
     }
 
     /// Whether the list ends with the loader that reads further back. Not while typed text is
@@ -155,8 +155,11 @@ final class WebBrowserHistoryListModel: ObservableObject {
             let changed = await store.historyDays(
                 from: start, matching: searchText, calendar: calendar, unlessEqualTo: shown
             )
+            // Where reading further back ends: history kept until deleted has no cutoff.
+            let oldest = searchText.isEmpty ? await store.oldestVisitTime() : nil
             guard let self, generation == self.loadGeneration else { return }
             if let changed { self.days = changed }
+            if searchText.isEmpty { self.oldestVisitTime = oldest ?? .distantFuture }
             self.finishRead(from: searchText.isEmpty ? start : nil)
         }
     }
@@ -198,7 +201,7 @@ final class WebBrowserHistoryListModel: ObservableObject {
         if isAwaitingResults { isAwaitingResults = false }
         shownStart = start
         if let start {
-            let hasOlderDays = start > retentionCutoff(now: now())
+            let hasOlderDays = start > historyStart(now: now())
             if hasOlderDays != self.hasOlderDays { self.hasOlderDays = hasOlderDays }
         }
         isLoading = false
@@ -330,8 +333,14 @@ final class WebBrowserHistoryListModel: ObservableObject {
         return calendar.startOfDay(for: day)
     }
 
-    private func retentionCutoff(now: Date) -> Date {
-        now.addingTimeInterval(-Double(max(1, store.retentionDays)) * 24 * 60 * 60)
+    /// The oldest visit kept as of the last read without a search; `.distantFuture` with none.
+    /// Reading further back is not limited by it until that read. An incremental step back
+    /// does not change it: it runs only while history has not changed since.
+    private var oldestVisitTime: Date = .distantPast
+
+    /// Nothing before this is kept: the retention cutoff, or the oldest visit.
+    private func historyStart(now: Date) -> Date {
+        max(store.retentionCutoff(now: now), oldestVisitTime)
     }
 
     /// "Today", "Yesterday", or the date, with the year only when it is not this year's.

@@ -13,7 +13,7 @@ import os
 final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording {
     static let shared: WebBrowserHistoryStore = {
         isSharedCreated = true
-        return WebBrowserHistoryStore(fileURL: defaultFileURL)
+        return WebBrowserHistoryStore(fileURL: defaultFileURL, retentionDays: WebBrowserHistoryRetention.stored().days)
     }()
     /// Lets quitting skip the drain when the browser never touched history this session, rather
     /// than open the file only to wait for nothing.
@@ -49,8 +49,8 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
     /// When false, `recordVisit` records nothing and returns nil. Visits already recorded can
     /// still be updated or removed.
     var isRecordingEnabled = true
-    /// Visits older than this many days are pruned.
-    var retentionDays: Int
+    /// Visits older than this many days are pruned; nil keeps them until deleted.
+    var retentionDays: Int?
 
     private let database: WebBrowserHistoryDatabase
     private let queue: DispatchQueue
@@ -62,7 +62,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
     /// the first prune run on `queue`, which must be serial; tests pass one they can hold up.
     init(
         fileURL: URL?,
-        retentionDays: Int = WebBrowserHistoryStore.defaultRetentionDays,
+        retentionDays: Int? = WebBrowserHistoryStore.defaultRetentionDays,
         now: Date = Date(),
         queue: DispatchQueue = DispatchQueue(label: "com.bada.VJDeck.web-browser-history", qos: .utility)
     ) {
@@ -176,7 +176,7 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         pruneIfDue()
         // Expired visits are left out even before the prune that removes them has run, and so
         // are their titles.
-        let cutoff = Self.cutoff(now: Date(), retentionDays: retentionDays)
+        let cutoff = retentionCutoff(now: Date())
         let from = max(start, cutoff)
         return await onQueue {
             if isSkipped() { return nil }
@@ -241,8 +241,28 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
     @discardableResult
     func pruneExpired(now: Date = Date()) async -> Int {
         lastPruneTime = max(lastPruneTime, now)
-        let cutoff = Self.cutoff(now: now, retentionDays: retentionDays)
+        let cutoff = retentionCutoff(now: now)
         return await changing { $0.pruneVisits(before: cutoff) }
+    }
+
+    /// Applies the retention chosen in Settings to the shared store. One that keeps less deletes
+    /// what it no longer keeps at once, opening the store if this session has not; otherwise a
+    /// store not opened yet reads the setting when it opens.
+    static func applySharedRetention(days: Int?, deletingExpired: Bool) {
+        guard isSharedCreated || deletingExpired else { return }
+        shared.retentionDays = days
+        if deletingExpired { Task { await shared.pruneExpired() } }
+    }
+
+    /// The time of the oldest visit kept, or nil when there is none. One index probe.
+    func oldestVisitTime() async -> Date? {
+        let cutoff = retentionCutoff(now: Date())
+        return await onQueue { $0.oldestVisitTime(since: cutoff) }
+    }
+
+    /// Visits before this are expired.
+    func retentionCutoff(now: Date) -> Date {
+        Self.cutoff(now: now, retentionDays: retentionDays)
     }
 
     private func pruneIfDue() {
@@ -252,8 +272,9 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
         Task { await pruneExpired(now: now) }
     }
 
-    private static func cutoff(now: Date, retentionDays: Int) -> Date {
-        now.addingTimeInterval(-Double(max(1, retentionDays)) * 24 * 60 * 60)
+    private static func cutoff(now: Date, retentionDays: Int?) -> Date {
+        guard let retentionDays else { return .distantPast }
+        return now.addingTimeInterval(-Double(max(1, retentionDays)) * 24 * 60 * 60)
     }
 
     // MARK: - Queue
@@ -313,10 +334,13 @@ final class WebBrowserHistoryStore: ObservableObject, WebBrowserHistoryRecording
 /// Passes visits to `WebBrowserHistoryStore.shared`, creating it only when a page first records
 /// one. The browser controller exists from launch, but a session that never loads a page then
 /// opens no history file and has nothing to drain at quit.
+///
+/// With history turned off in Settings, nothing new is recorded (nor the store opened for it).
+/// Visits recorded before keep their titles as their pages change.
 @MainActor
 final class WebBrowserSharedHistoryRecording: WebBrowserHistoryRecording {
     func recordVisit(_ visit: WebBrowserHistoryVisit) -> Int64? {
-        guard WebBrowserHistory.isRecordable(visit.url) else { return nil }
+        guard AppSettings.shared.webBrowserHistoryEnabled, WebBrowserHistory.isRecordable(visit.url) else { return nil }
         return WebBrowserHistoryStore.shared.recordVisit(visit)
     }
 

@@ -43,6 +43,46 @@ struct WebBrowserHistoryVisit: Equatable, Sendable {
     }
 }
 
+/// How long Web Browser history is kept, chosen in Settings. The raw value is the number of days,
+/// 0 for "until deleted".
+enum WebBrowserHistoryRetention: Int, CaseIterable, Identifiable {
+    case oneWeek = 7
+    case oneMonth = 30
+    case threeMonths = 90
+    case oneYear = 365
+    case untilDeleted = 0
+
+    static let defaultsKey = "webBrowserHistoryRetentionDays"
+    static let `default`: WebBrowserHistoryRetention = .threeMonths
+
+    var id: Int { rawValue }
+
+    /// Nil keeps history until it is deleted.
+    var days: Int? { self == .untilDeleted ? nil : rawValue }
+
+    var title: String {
+        switch self {
+        case .oneWeek: return "One Week"
+        case .oneMonth: return "One Month"
+        case .threeMonths: return "Three Months"
+        case .oneYear: return "One Year"
+        case .untilDeleted: return "Until Deleted"
+        }
+    }
+
+    /// Whether changing from `other` to this deletes history `other` kept.
+    func keepsLess(than other: WebBrowserHistoryRetention) -> Bool {
+        guard let days else { return false }
+        guard let otherDays = other.days else { return true }
+        return days < otherDays
+    }
+
+    static func stored(in defaults: UserDefaults = .standard) -> WebBrowserHistoryRetention {
+        guard defaults.object(forKey: defaultsKey) != nil else { return .default }
+        return WebBrowserHistoryRetention(rawValue: defaults.integer(forKey: defaultsKey)) ?? .default
+    }
+}
+
 enum WebBrowserHistory {
     /// Only http and https pages are recorded; `about:`, `data:`, `blob:`, `file:` and internal
     /// pages are not.

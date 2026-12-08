@@ -10,6 +10,8 @@ struct SettingsBrowserSectionView: View {
         Form {
             WebBrowserHomePageSection(settings: settings)
 
+            WebBrowserHistorySettingsSection(settings: settings)
+
             Section {
                 LabeledContent {
                     HStack(spacing: 8) {
@@ -172,5 +174,68 @@ private struct WebBrowserHomePageSection: View {
         isInvalid = false
         settings.webBrowserHomePage = url.absoluteString
         text = url.absoluteString
+    }
+}
+
+/// Turns history on or off, sets how long it is kept, and clears it. The history file is opened
+/// only to clear it or to delete what a shorter retention no longer keeps.
+private struct WebBrowserHistorySettingsSection: View {
+    @ObservedObject var settings: AppSettings
+    @State private var isClearConfirmationPresented = false
+    @State private var isClearing = false
+    @State private var resultMessage: String?
+
+    var body: some View {
+        Section {
+            Toggle(isOn: $settings.webBrowserHistoryEnabled) {
+                Text("Save Browsing History")
+                Text("When off, new visits are not saved. History already saved is kept.")
+            }
+
+            Picker(selection: $settings.webBrowserHistoryRetention) {
+                ForEach(WebBrowserHistoryRetention.allCases) { retention in
+                    Text(retention.title).tag(retention)
+                }
+            } label: {
+                Text("Keep History For")
+                Text("Choosing a shorter time deletes older visits right away.")
+            }
+
+            LabeledContent {
+                HStack(spacing: 8) {
+                    if isClearing {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Button("Clear History…", role: .destructive) {
+                        isClearConfirmationPresented = true
+                    }
+                    .disabled(isClearing)
+                }
+            } label: {
+                Text("Browsing History")
+                Text("Pages visited in the Web Browser")
+            }
+        } header: {
+            Text("History")
+        } footer: {
+            Text(resultMessage ?? "Bookmarks are kept.")
+        }
+        .alert("Clear Web Browser History?", isPresented: $isClearConfirmationPresented) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear History", role: .destructive, action: clear)
+        } message: {
+            Text("Every page visited in the Web Browser will be removed from History. Bookmarks are kept.")
+        }
+    }
+
+    private func clear() {
+        isClearing = true
+        resultMessage = nil
+        Task {
+            await WebBrowserHistoryStore.shared.deleteAll()
+            isClearing = false
+            resultMessage = "History cleared."
+        }
     }
 }
