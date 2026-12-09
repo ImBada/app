@@ -10,11 +10,15 @@ final class PlaylistViewModel: ObservableObject {
         didSet {
             // ALL's rows come from `allPlaylist`, which changes only when its contents do.
             if !isTogglingGroup, selectedPlaylistID != PlaylistLibrary.allPlaylistID { visibleRowsCache = nil }
+            libraryDidChange.send()
         }
     }
-    /// Folder expansion is saved in `library`, but only the sidebar shows it.
-    /// Toggling a folder notifies this instead of every view that reads the library.
-    let groupExpansion = PlaylistGroupExpansion()
+    /// Sent after every library change, folder toggles included. AppKit views subscribe
+    /// to this and to the `@Published` values they show, not to `objectWillChange`,
+    /// which fires before the change and for every property.
+    let libraryDidChange = PassthroughSubject<Void, Never>()
+    /// Folder expansion is saved in `library`, but only the sidebar shows it, so a
+    /// toggle skips `objectWillChange` and the SwiftUI views that read the library.
     private var isTogglingGroup = false
     @Published var selectedPlaylistID: UUID? {
         didSet {
@@ -392,7 +396,6 @@ final class PlaylistViewModel: ObservableObject {
 
     func toggleGroupExpanded(id: UUID) {
         guard library.groups[id] != nil else { return }
-        groupExpansion.objectWillChange.send()
         isTogglingGroup = true
         library.groups[id]?.isExpanded.toggle()
         isTogglingGroup = false
@@ -824,7 +827,3 @@ final class PlaylistViewModel: ObservableObject {
         )
     }
 }
-
-/// Signals that a folder in the playlist sidebar opened or closed.
-@MainActor
-final class PlaylistGroupExpansion: ObservableObject {}

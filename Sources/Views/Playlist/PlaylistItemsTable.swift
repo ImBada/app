@@ -25,8 +25,8 @@ struct PlaylistItemsTable: NSViewRepresentable {
     @Binding var selection: Set<UUID>
     let canDrag: Bool
     let canReorder: Bool
-    let onDragStarted: () -> Void
-    let onDragEnded: () -> Void
+    var onDragStarted: () -> Void = {}
+    var onDragEnded: () -> Void = {}
     let onMove: (IndexSet, Int) -> Void
     let onDoubleClick: (PlaylistItem) -> Void
     var viewport: PlaylistViewportState? = nil

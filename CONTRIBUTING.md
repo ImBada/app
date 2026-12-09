@@ -68,3 +68,9 @@ were mirrored there, and its latest release (v1.9.0) moves those copies to a
 version that checks `vjdeck/app`; later releases are published only to
 `vjdeck/app`. Never delete that v1.9.0 release or create a repository at the
 old path, or those copies stop receiving updates.
+
+## Implementation principles
+
+- VoiceOver and other assistive technologies are out of scope. Do not add
+  accessibility roles, labels, actions, or keyboard activation for them, and do
+  not treat missing support as a bug or a regression in reviews.
