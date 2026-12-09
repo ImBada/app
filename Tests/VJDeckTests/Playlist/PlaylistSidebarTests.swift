@@ -7,23 +7,17 @@ import XCTest
 final class PlaylistSidebarTests: XCTestCase {
     // MARK: View model
 
-    func testTogglingAFolderSkipsObjectWillChangeButReachesLibrarySubscribers() throws {
+    func testTogglingAFolderReachesLibrarySubscribersMarkedAsAToggle() throws {
         let vm = PlaylistViewModel.shared
         let groupID = try XCTUnwrap(vm.createGroup(name: "Expansion \(UUID().uuidString)"))
         defer { vm.deleteGroup(id: groupID, deletePlaylists: true) }
 
-        var willChange = 0
-        var didChange = 0
-        let willObserver = vm.objectWillChange.sink { willChange += 1 }
-        let didObserver = vm.libraryDidChange.sink { didChange += 1 }
-        defer {
-            willObserver.cancel()
-            didObserver.cancel()
-        }
+        var toggles: [Bool] = []
+        let observer = vm.libraryDidChange.sink { [weak vm] in toggles.append(vm?.isTogglingGroup == true) }
+        defer { observer.cancel() }
 
         vm.toggleGroupExpanded(id: groupID)
-        XCTAssertEqual(willChange, 0, "the item list must not redraw for a folder toggle")
-        XCTAssertEqual(didChange, 1)
+        XCTAssertEqual(toggles, [true], "views that show entries can skip a folder toggle")
         XCTAssertEqual(vm.library.groups[groupID]?.isExpanded, false)
 
         PlaylistStore.flushPendingWrites()
@@ -33,7 +27,7 @@ final class PlaylistSidebarTests: XCTestCase {
         XCTAssertEqual(saved.groups[groupID]?.isExpanded, false)
 
         vm.renameGroup(id: groupID, name: "Renamed \(UUID().uuidString)")
-        XCTAssertGreaterThan(willChange, 0, "other library edits still notify every view")
+        XCTAssertEqual(toggles.last, false, "other library edits reach every view")
     }
 
     func testTogglingAnUnknownFolderDoesNothing() {

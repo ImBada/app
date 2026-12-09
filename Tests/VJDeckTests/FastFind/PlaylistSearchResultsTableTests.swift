@@ -14,7 +14,7 @@ final class PlaylistSearchResultsTableTests: XCTestCase {
         let entries = files()
         let selection = Selection()
         let value = content(entries, selection: selection)
-        let coordinator = value.makeCoordinator()
+        let coordinator = PlaylistSearchResultsTable.Coordinator(value)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         coordinator.update(value, table: table)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
@@ -44,8 +44,8 @@ final class PlaylistSearchResultsTableTests: XCTestCase {
         var value = content(files(), selection: selection)
         value = PlaylistSearchResultsTable(entries: value.entries, revision: value.revision,
             selection: selection.binding, deckNumbers: value.deckNumbers, loadedURLs: value.loadedURLs,
-            onPreview: { previews += 1 }, onDragEnded: {}, rowContent: value.rowContent)
-        let coordinator = value.makeCoordinator()
+            onPreview: { previews += 1 }, onDragEnded: {}, row: value.row)
+        let coordinator = PlaylistSearchResultsTable.Coordinator(value)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         coordinator.update(value, table: table)
         table.selectRowIndexes([0], byExtendingSelection: false)
@@ -60,7 +60,7 @@ final class PlaylistSearchResultsTableTests: XCTestCase {
     func testSelectingRowMovesFirstResponderFromTextFieldToTable() {
         let selection = Selection()
         let value = content(files(), selection: selection)
-        let coordinator = value.makeCoordinator()
+        let coordinator = PlaylistSearchResultsTable.Coordinator(value)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         coordinator.update(value, table: table)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
@@ -80,7 +80,7 @@ final class PlaylistSearchResultsTableTests: XCTestCase {
         let entries = files()
         let selection = Selection()
         let value = content(entries, selection: selection)
-        let coordinator = value.makeCoordinator()
+        let coordinator = PlaylistSearchResultsTable.Coordinator(value)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         coordinator.update(value, table: table)
         selection.ids = [entries[2].id]
@@ -95,7 +95,7 @@ final class PlaylistSearchResultsTableTests: XCTestCase {
         let entries = files()
         let selection = Selection()
         let initial = content(entries, selection: selection)
-        let coordinator = initial.makeCoordinator()
+        let coordinator = PlaylistSearchResultsTable.Coordinator(initial)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         coordinator.update(initial, table: table)
         table.selectRowIndexes([0, 2], byExtendingSelection: false)
@@ -119,11 +119,9 @@ final class PlaylistSearchResultsTableTests: XCTestCase {
                 let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero,
                     modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
                     eventNumber: 0, clickCount: 1, pressure: 1))
-                XCTAssertEqual(PlaylistSearchResultsTable.Cell.isContextClick(event),
-                               isRight || flags.contains(.control))
+                XCTAssertEqual(event.opensContextMenu, isRight || flags.contains(.control))
             }
         }
-        XCTAssertFalse(PlaylistSearchResultsTable.Cell.isContextClick(nil))
     }
 
     func testDragManifestSkipsSelectedFoldersAndSupportsUnselectedFile() throws {
@@ -133,7 +131,7 @@ final class PlaylistSearchResultsTableTests: XCTestCase {
         let entries = [folder] + base
         let selection = Selection()
         let value = content(entries, selection: selection)
-        let coordinator = value.makeCoordinator()
+        let coordinator = PlaylistSearchResultsTable.Coordinator(value)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         coordinator.update(value, table: table)
         table.selectRowIndexes([0, 1, 3], byExtendingSelection: false)
@@ -153,24 +151,17 @@ final class PlaylistSearchResultsTableTests: XCTestCase {
     }
 
     func testRowHeightFollowsTagWrappingAndWindowWidth() throws {
-        let entries = Array(files().prefix(2))
+        // Three short tags fit on one line; three long ones wrap in a narrow window.
+        let entries = [
+            PlaylistSearchEntry(url: URL(fileURLWithPath: "/tmp/One/Title (Two).mov"), isDirectory: false,
+                                size: 0, convertFullWidth: true),
+            PlaylistSearchEntry(url: URL(fileURLWithPath: "/Long tag number three/Long tag number two/Title (Long tag number one).mov"),
+                                isDirectory: false, size: 0, convertFullWidth: true),
+        ]
         let selection = Selection()
         let value = PlaylistSearchResultsTable(entries: entries, revision: 1, selection: selection.binding,
-            deckNumbers: [], loadedURLs: [:], onPreview: {}, onDragEnded: {}) { row in
-                let tags = row == 0 ? ["One", "Two"] : ["Long tag number one", "Long tag number two", "Long tag number three"]
-                return AnyView(VStack(alignment: .leading, spacing: 4) {
-                    Text("Title").font(.system(size: 12, weight: .medium))
-                    PlaylistSearchTagLayout(spacing: 4) {
-                        ForEach(tags, id: \.self) { tag in
-                            Text(tag).font(.system(size: 9, weight: .medium))
-                                .padding(.horizontal, 5).padding(.vertical, 2).lineLimit(1)
-                        }
-                        Text("…").font(.system(size: 9, weight: .medium))
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3))
-            }
-        let coordinator = value.makeCoordinator()
+            deckNumbers: [], loadedURLs: [:], onPreview: {}, onDragEnded: {}) { .plain(entries, $0) }
+        let coordinator = PlaylistSearchResultsTable.Coordinator(value)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 250),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -193,7 +184,6 @@ final class PlaylistSearchResultsTableTests: XCTestCase {
         window.contentView?.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         let expanded = table.rect(ofRow: 1).height
-        print("ROW_HEIGHT_TEST wide=\(expanded) scroll=\(scroll.bounds.width) table=\(table.bounds.width) column=\(table.tableColumns[0].width) fit=\(table.view(atColumn: 0, row: 1, makeIfNecessary: false)?.fittingSize.height ?? -1)")
         XCTAssertEqual(expanded, compact, accuracy: 1)
         window.setContentSize(NSSize(width: 260, height: 250))
         window.contentView?.layoutSubtreeIfNeeded()
@@ -216,7 +206,7 @@ final class PlaylistSearchResultsTableTests: XCTestCase {
                          onEnd: @escaping () -> Void = {}) -> PlaylistSearchResultsTable {
         PlaylistSearchResultsTable(entries: entries, revision: revision, selection: selection.binding,
             deckNumbers: [1, 2], loadedURLs: [:], onPreview: {}, onDragEnded: onEnd,
-            rowContent: { AnyView(Text(entries[$0].name)) })
+            row: { .plain(entries, $0, deckNumbers: [1, 2]) })
     }
 
     private func files() -> [PlaylistSearchEntry] {

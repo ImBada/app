@@ -5,14 +5,12 @@ import XCTest
 @MainActor
 final class PlaylistSearchHeightReviewTests: XCTestCase {
     func testNewlyMeasuredSelectedRowRemainsFullyVisible() throws {
-        let entries = (0..<100).map {
-            PlaylistSearchEntry(url: URL(fileURLWithPath: "/tmp/Clip \($0).mov"), isDirectory: false, size: 0, convertFullWidth: true)
-        }
+        let entries = PlaylistSearchTestRows.tallEntries(100)
         var ids = Set<String>()
         let value = PlaylistSearchResultsTable(entries: entries, revision: 1,
             selection: Binding(get: { ids }, set: { ids = $0 }), deckNumbers: [], loadedURLs: [:],
-            onPreview: {}, onDragEnded: {}, rowContent: { _ in AnyView(Text("Two tag rows").frame(height: 59)) })
-        let coordinator = value.makeCoordinator()
+            onPreview: {}, onDragEnded: {}, row: { .plain(entries, $0) })
+        let coordinator = PlaylistSearchResultsTable.Coordinator(value)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 180),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -36,14 +34,12 @@ final class PlaylistSearchHeightReviewTests: XCTestCase {
         XCTAssertLessThanOrEqual(row.maxY, visible.maxY, "Selection is clipped after its estimated height grows")
     }
     func testManualScrollingCancelsPendingSelectionReveal() {
-        let entries = (0..<100).map {
-            PlaylistSearchEntry(url: URL(fileURLWithPath: "/tmp/Clip \($0).mov"), isDirectory: false, size: 0, convertFullWidth: true)
-        }
+        let entries = PlaylistSearchTestRows.tallEntries(100)
         var ids = Set<String>()
         let value = PlaylistSearchResultsTable(entries: entries, revision: 1,
             selection: Binding(get: { ids }, set: { ids = $0 }), deckNumbers: [], loadedURLs: [:],
-            onPreview: {}, onDragEnded: {}, rowContent: { _ in AnyView(Text("Two tag rows").frame(height: 59)) })
-        let coordinator = value.makeCoordinator()
+            onPreview: {}, onDragEnded: {}, row: { .plain(entries, $0) })
+        let coordinator = PlaylistSearchResultsTable.Coordinator(value)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 180),
                               styleMask: [.titled], backing: .buffered, defer: false)

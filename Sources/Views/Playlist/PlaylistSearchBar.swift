@@ -1,12 +1,21 @@
 import AppKit
 
-/// The playlist filter field in AppKit, laid out like the SwiftUI `PlaylistSearchField`
-/// FastFind still uses: icon, text, clear button. Escape clears the text.
+/// The search field for playlist filtering and FastFind: icon, text, clear button.
+/// Escape clears the text. While disabled it shows a lock and dims its contents.
 final class PlaylistSearchBar: NSView, NSTextFieldDelegate {
     static let height: CGFloat = 34
 
     /// Called with the text after each edit and after clearing.
     var onTextChange: (String) -> Void = { _ in }
+    /// Called when Return is pressed in the field.
+    var onSubmit: () -> Void = {}
+
+    var isEnabled = true {
+        didSet {
+            guard isEnabled != oldValue else { return }
+            updateEnabledState()
+        }
+    }
 
     let field = NSTextField()
     private let box = NSView()
@@ -20,6 +29,16 @@ final class PlaylistSearchBar: NSView, NSTextFieldDelegate {
             field.stringValue = newValue
             clearButton.isHidden = newValue.isEmpty
             needsLayout = true
+        }
+    }
+
+    /// Sets the text, also while the field is being typed in, with the insertion point at the end.
+    func replaceText(_ newValue: String) {
+        guard field.stringValue != newValue else { return }
+        text = newValue
+        if let editor = field.currentEditor() {
+            editor.string = newValue
+            editor.selectedRange = NSRange(location: (newValue as NSString).length, length: 0)
         }
     }
 
@@ -93,6 +112,20 @@ final class PlaylistSearchBar: NSView, NSTextFieldDelegate {
         ))
     }
 
+    private func updateEnabledState() {
+        if !isEnabled, isEditing { window?.makeFirstResponder(nil) }
+        field.isEnabled = isEnabled
+        clearButton.isEnabled = isEnabled
+        field.placeholderString = isEnabled ? "Search" : "Search unavailable"
+        icon.image = SymbolImageCache.image(isEnabled ? "magnifyingglass" : "lock.fill", pointSize: 11)
+        let alpha: CGFloat = isEnabled ? 1 : 0.4
+        [icon, field, clearButton].forEach { $0.alphaValue = alpha }
+        box.layer?.backgroundColor = NSColor.white.withAlphaComponent(isEnabled ? 0.06 : 0.025).cgColor
+        box.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        box.layer?.borderWidth = isEnabled ? 0 : 1
+        needsLayout = true
+    }
+
     @objc private func clear() {
         text = ""
         needsLayout = true
@@ -107,8 +140,15 @@ final class PlaylistSearchBar: NSView, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
-        clear()
-        return true
+        switch selector {
+        case #selector(NSResponder.cancelOperation(_:)):
+            clear()
+            return true
+        case #selector(NSResponder.insertNewline(_:)):
+            onSubmit()
+            return false
+        default:
+            return false
+        }
     }
 }

@@ -1,31 +1,19 @@
-import SwiftUI
+import CoreGraphics
 
 /// At most two single-line tag rows; reserve an ellipsis when tags overflow.
-struct PlaylistSearchTagLayout: Layout {
-    let spacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrangement(width: proposal.width ?? .infinity, subviews: subviews).size
+enum PlaylistSearchTagLayout {
+    struct Arrangement: Equatable {
+        /// One frame per tag; nil for tags that do not fit.
+        var tags: [CGRect?]
+        /// Where the ellipsis goes, when tags were left out.
+        var marker: CGRect?
+        var size: CGSize
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = arrangement(width: bounds.width, subviews: subviews)
-        for (index, frame) in layout.frames.enumerated() {
-            if let frame {
-                subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                                     proposal: ProposedViewSize(frame.size))
-            } else {
-                // Omitted tags are outside the clipped layout, including the unused ellipsis.
-                subviews[index].place(at: CGPoint(x: bounds.maxX + 1, y: bounds.maxY + 1),
-                                     proposal: ProposedViewSize(width: 0, height: 0))
-            }
-        }
-    }
-
-    private func arrangement(width: CGFloat, subviews: Subviews) -> (size: CGSize, frames: [CGRect?]) {
+    /// Places tags of the given sizes in `width`, the last of `sizes` being the ellipsis.
+    static func arrange(sizes: [CGSize], marker: CGSize, width: CGFloat, spacing: CGFloat) -> Arrangement {
         let width = max(0, width)
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        guard let marker = sizes.last else { return (.zero, []) }
+        let sizes = sizes + [marker]
         let tagCount = sizes.count - 1
         var frames = [CGRect?](repeating: nil, count: sizes.count)
         var x: CGFloat = 0
@@ -69,6 +57,7 @@ struct PlaylistSearchTagLayout: Layout {
             }
             place(index, width: width - x)
         }
-        return (CGSize(width: width.isFinite ? width : usedWidth, height: y + rowHeight), frames)
+        return Arrangement(tags: Array(frames.prefix(tagCount)), marker: frames[tagCount],
+                           size: CGSize(width: width.isFinite ? width : usedWidth, height: y + rowHeight))
     }
 }

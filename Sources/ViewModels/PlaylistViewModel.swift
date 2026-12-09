@@ -5,8 +5,9 @@ import Combine
 final class PlaylistViewModel: ObservableObject {
     static let shared = PlaylistViewModel()
 
+    /// Not `@Published`: no view observes the whole view model. Views follow
+    /// `libraryDidChange` and the `@Published` values they show.
     var library: PlaylistLibrary = PlaylistLibrary() {
-        willSet { if !isTogglingGroup { objectWillChange.send() } }
         didSet {
             // ALL's rows come from `allPlaylist`, which changes only when its contents do.
             if !isTogglingGroup, selectedPlaylistID != PlaylistLibrary.allPlaylistID { visibleRowsCache = nil }
@@ -17,9 +18,8 @@ final class PlaylistViewModel: ObservableObject {
     /// to this and to the `@Published` values they show, not to `objectWillChange`,
     /// which fires before the change and for every property.
     let libraryDidChange = PassthroughSubject<Void, Never>()
-    /// Folder expansion is saved in `library`, but only the sidebar shows it, so a
-    /// toggle skips `objectWillChange`, and views that show entries ignore the
-    /// `libraryDidChange` sent while this is set.
+    /// Folder expansion is saved in `library`, but only the sidebar shows it, so views
+    /// that show entries ignore the `libraryDidChange` sent while this is set.
     private(set) var isTogglingGroup = false
     @Published var selectedPlaylistID: UUID? {
         didSet {
@@ -118,7 +118,6 @@ final class PlaylistViewModel: ObservableObject {
         !isLibraryReadOnly && library.canRenameItems(in: playlistID)
     }
 
-    private var midiCancellable: AnyCancellable?
     private var isPersistenceEnabled = true
     private var latestSaveGeneration = 0
 
@@ -151,9 +150,6 @@ final class PlaylistViewModel: ObservableObject {
         if selectedPlaylistID == nil {
             selectedPlaylistID = firstPlaylistID
         }
-        // Forward midiViewModel changes to trigger view updates
-        midiCancellable = midiViewModel.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
         // Wire MIDI playlist actions
         midiViewModel.onAction = { [weak self] action in
             guard let self else { return }

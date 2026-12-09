@@ -62,15 +62,13 @@ final class PlaylistSessionStateTests: XCTestCase {
 
     func testRecreatedSearchTableRestoresTopItemAfterVariableHeightsSettle() throws {
         let viewport = PlaylistViewportState()
-        let entries = (0..<100).map {
-            PlaylistSearchEntry(url: URL(fileURLWithPath: "/tmp/Clip \($0).mov"), isDirectory: false, size: 0, convertFullWidth: true)
-        }
+        let entries = PlaylistSearchTestRows.tallEntries(100)
         var ids = Set([entries[1].id])
         let value = PlaylistSearchResultsTable(entries: entries, revision: 1,
             selection: Binding(get: { ids }, set: { ids = $0 }), deckNumbers: [], loadedURLs: [:],
             onPreview: {}, onDragEnded: {}, viewport: viewport,
-            rowContent: { _ in AnyView(Text("Tall row").frame(height: 59)) })
-        let coordinator = value.makeCoordinator()
+            row: { .plain(entries, $0) })
+        let coordinator = PlaylistSearchResultsTable.Coordinator(value)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 180))
         scroll.documentView = table
@@ -82,7 +80,7 @@ final class PlaylistSessionStateTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         coordinator.viewportTracker.detach()
         let saved = try XCTUnwrap(viewport.position)
-        let recreated = value.makeCoordinator()
+        let recreated = PlaylistSearchResultsTable.Coordinator(value)
         let newTable = PlaylistSearchResultsTable.makeTable(coordinator: recreated)
         let newScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 180))
         newScroll.documentView = newTable

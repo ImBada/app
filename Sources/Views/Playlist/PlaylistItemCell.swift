@@ -349,6 +349,17 @@ final class PlaylistDeckButtonsView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private static let noDecksSize: NSSize = {
+        let size = ("No decks" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 9)])
+        return NSSize(width: ceil(size.width) + 4, height: ceil(size.height))
+    }()
+
+    /// The view's size for `deckCount` buttons, for callers that lay it out by hand.
+    static func size(deckCount: Int) -> NSSize {
+        guard deckCount > 0 else { return noDecksSize }
+        return NSSize(width: CGFloat(deckCount) * 22 + CGFloat(deckCount - 1) * 3, height: 20)
+    }
+
     func update(deckNumbers: [Int], loaded: Set<Int>) {
         if buttons.map(\.deckNumber) != deckNumbers || (deckNumbers.isEmpty && stack.arrangedSubviews.isEmpty) {
             stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
