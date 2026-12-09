@@ -34,6 +34,8 @@ final class PlaylistSidebarCell: NSTableCellView, NSTextFieldDelegate {
     var onAddPlaylist: (UUID) -> Void = { _ in }
     var onCommitEdit: (String) -> Void = { _ in }
     var onCancelEdit: () -> Void = {}
+    /// An accessibility press: the same as a click on the row.
+    var onPress: (UUID) -> Void = { _ in }
 
     private let highlight = NSView()
     private let insertLine = NSView()
@@ -276,6 +278,20 @@ final class PlaylistSidebarCell: NSTableCellView, NSTextFieldDelegate {
         if hit.isDescendant(of: renameBox) { return hit }
         guard NSApp.currentEvent?.opensContextMenu != true else { return nil }
         return hit.isDescendant(of: addButton) && !addButton.isHidden ? hit : nil
+    }
+
+    // MARK: Accessibility
+
+    // Each row is a button for VoiceOver and other assistive apps, like the SwiftUI
+    // FastFind button was; the table itself rejects selection.
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { state?.row.name }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let id = state?.row.id else { return false }
+        onPress(id)
+        return true
     }
 
     @objc private func addPlaylist() {

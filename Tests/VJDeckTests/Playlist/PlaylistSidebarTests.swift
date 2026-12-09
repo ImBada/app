@@ -208,6 +208,20 @@ final class PlaylistSidebarTests: XCTestCase {
         XCTAssertEqual(scope.vm.library.playlists[newID]?.name, name, "a duplicate name is refused")
     }
 
+    func testAccessibilityPressActsLikeAClick() throws {
+        let scope = try LibraryScope()
+        let view = scope.view
+        let fastFind = try XCTUnwrap(view.cell(forRowWith: PlaylistSearchViewModel.sidebarID))
+        XCTAssertEqual(fastFind.accessibilityRole(), .button)
+        XCTAssertEqual(fastFind.accessibilityLabel(), "FastFind")
+        XCTAssertTrue(fastFind.accessibilityPerformPress())
+        XCTAssertEqual(scope.vm.selectedPlaylistID, PlaylistSearchViewModel.sidebarID)
+
+        let folder = try XCTUnwrap(view.cell(forRowWith: scope.groupID))
+        XCTAssertTrue(folder.accessibilityPerformPress())
+        XCTAssertEqual(scope.vm.library.groups[scope.groupID]?.isExpanded, false)
+    }
+
     func testContextMenus() throws {
         let scope = try LibraryScope()
         let view = scope.view

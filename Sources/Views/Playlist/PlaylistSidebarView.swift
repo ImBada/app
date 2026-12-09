@@ -275,6 +275,10 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
         cell.onAddPlaylist = { [weak self] groupID in self?.createPlaylistInline(inGroup: groupID) }
         cell.onCommitEdit = { [weak self] name in self?.commitEdit(name) }
         cell.onCancelEdit = { [weak self] in self?.endEditing() }
+        cell.onPress = { [weak self] id in
+            guard let self, let row = self.rows.firstIndex(where: { $0.id == id }) else { return }
+            self.activate(row: row)
+        }
         return cell
     }
 
@@ -540,14 +544,22 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
         case .copyItems(let itemIDs, let sourcePlaylistID):
             return vm.copyItems(ids: itemIDs, from: sourcePlaylistID, to: target.id)
         case .addFiles:
-            let files = Self.fileURLs(on: pasteboard).filter {
-                (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == false
+            let urls = Self.fileURLs(on: pasteboard)
+            guard !urls.isEmpty else { return false }
+            // Checking and bookmarking the files waits until AppKit has finished the drag,
+            // so a large drop does not hold the drag itself.
+            let playlistID = target.id
+            DispatchQueue.main.async { [weak self] in
+                guard let vm = self?.vm, vm.canEditPlaylist(playlistID) else { return }
+                let files = urls.filter {
+                    (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == false
+                }
+                guard !files.isEmpty else {
+                    vm.fastFind.errorMessage = "No available files were found in the drop."
+                    return
+                }
+                vm.addDroppedURLs(files, to: playlistID)
             }
-            guard !files.isEmpty else {
-                vm.fastFind.errorMessage = "No available files were found in the drop."
-                return false
-            }
-            vm.addDroppedURLs(files, to: target.id)
             return true
         case .moveSidebarItem(let sourceID):
             let sourceIsGroup = vm.library.group(for: sourceID) != nil
