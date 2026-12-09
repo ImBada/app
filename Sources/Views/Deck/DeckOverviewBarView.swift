@@ -713,9 +713,12 @@ final class DeckHintColumnsView: NSView {
             // One line cuts mid-word with an ellipsis, as SwiftUI does; more lines wrap by word.
             let mode: NSLineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
             if label.lineBreakMode != mode { label.lineBreakMode = mode }
-            let size = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width,
+            // A label's frame is 2 points wider than its text on each side; the text gets the
+            // whole column, as in SwiftUI.
+            let frameWidth = width + 4
+            let size = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: frameWidth,
                                                               height: .greatestFiniteMagnitude)) ?? .zero
-            return NSSize(width: min(ceil(size.width), width), height: ceil(size.height))
+            return NSSize(width: min(ceil(size.width), frameWidth), height: ceil(size.height))
         }
         var sizes = column.labels.map { size($0, lines: 1) }
         var remaining = height - column.spacing * CGFloat(max(0, sizes.count - 1)) - sizes.map(\.height).reduce(0, +)

@@ -198,9 +198,10 @@ final class DeckTimelineViewTests: XCTestCase {
         columns.layoutSubtreeIfNeeded()
         let columnWidth = (columns.bounds.width - 2) / 3
         let middle = try XCTUnwrap(columns.columns[1].labels.first)
-        XCTAssertLessThanOrEqual(middle.frame.width, columnWidth)
-        XCTAssertGreaterThanOrEqual(middle.frame.minX, columnWidth)
-        XCTAssertLessThanOrEqual(middle.frame.maxX, columnWidth * 2 + 1)
+        // Label frames reach 2 points past their text on each side.
+        XCTAssertLessThanOrEqual(middle.frame.width, columnWidth + 4)
+        XCTAssertGreaterThanOrEqual(middle.frame.minX, columnWidth - 2)
+        XCTAssertLessThanOrEqual(middle.frame.maxX, columnWidth * 2 + 3)
         XCTAssertGreaterThan(middle.frame.height, 20, "the long line wraps")
 
         // At the default deck size SwiftUI fit the side notes on one truncated line.
@@ -217,7 +218,13 @@ final class DeckTimelineViewTests: XCTestCase {
         columns.layoutSubtreeIfNeeded()
         XCTAssertEqual(middle.maximumNumberOfLines, 1)
         XCTAssertLessThanOrEqual(middle.frame.height, 16)
-        XCTAssertLessThanOrEqual(middle.frame.width, columnWidth)
+        XCTAssertLessThanOrEqual(middle.frame.width, columnWidth + 4)
+
+        // Text that just fits its column stays on one line.
+        strip.frame.size = NSSize(width: 258, height: 61)
+        strip.layoutSubtreeIfNeeded()
+        columns.layoutSubtreeIfNeeded()
+        XCTAssertEqual(columns.columns[2].labels[1].maximumNumberOfLines, 1, "Hold to speed up")
     }
 
     // MARK: Status line
