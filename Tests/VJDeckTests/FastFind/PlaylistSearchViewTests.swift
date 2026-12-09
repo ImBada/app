@@ -247,6 +247,15 @@ final class PlaylistSearchViewTests: XCTestCase {
         XCTAssertGreaterThan(pathLabel.frame.height, (font.ascender - font.descender) * 1.5, "it uses both lines")
         XCTAssertGreaterThan(pathText.count, 60, "it is cut only as much as two lines need")
 
+        // A narrower column (a scroller appearing) fits the path again.
+        let column = try XCTUnwrap(table.tableColumns.first)
+        column.width -= 60
+        window.contentView?.layoutSubtreeIfNeeded()
+        let narrowed = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: false))
+        let narrowedText = try XCTUnwrap(Self.labels(in: narrowed).first?.stringValue)
+        XCTAssertLessThan(narrowedText.count, pathText.count)
+        XCTAssertTrue(narrowedText.hasSuffix("Final folder"), narrowedText)
+
         // A long saved name takes two lines; the gap below an entry is not part of it.
         library.select(section: 2)
         window.contentView?.layoutSubtreeIfNeeded()

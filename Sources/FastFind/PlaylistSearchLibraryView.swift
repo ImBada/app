@@ -266,6 +266,15 @@ final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDa
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
 
+    /// When a scroller comes or goes the column changes width: refill the rows in view, whose
+    /// wrapping and shortened paths were measured at the old width. Rows outside the view are
+    /// filled at the new width when they scroll in.
+    func tableViewColumnDidResize(_ notification: Notification) {
+        let rows = table.rows(in: table.visibleRect)
+        guard rows.length > 0 else { return }
+        table.reloadData(forRowIndexes: IndexSet(integersIn: rows.location..<NSMaxRange(rows)), columnIndexes: [0])
+    }
+
     static func scopeTitle(_ depth: Int) -> String {
         switch depth {
         case 1: return "Parent folder"
