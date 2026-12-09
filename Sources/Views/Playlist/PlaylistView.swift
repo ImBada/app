@@ -8,7 +8,6 @@ struct PlaylistView: View {
         nonmutating set { vm.selectedItemIDs = newValue }
     }
     @State private var sidebarWidth: CGFloat = 180
-    @State private var draggedItemSourcePlaylistID: UUID?
     @State private var editingItemID: UUID?
     @State private var editingItemPlaylistID: UUID?
     @State private var itemEditName = ""
@@ -21,11 +20,7 @@ struct PlaylistView: View {
             if vm.isSidebarVisible {
                 let maxSidebar = min(300, outer.size.width - 320)
 
-                PlaylistSidebar(
-                    vm: vm,
-                    groupExpansion: vm.groupExpansion,
-                    draggedItemSourcePlaylistID: $draggedItemSourcePlaylistID
-                )
+                PlaylistSidebar(vm: vm)
                     .frame(width: min(sidebarWidth, maxSidebar))
                     .clipped()
 
@@ -128,7 +123,6 @@ struct PlaylistView: View {
         }
         .onChange(of: vm.selectedPlaylistID) { _, _ in
             commitItemRename()
-            draggedItemSourcePlaylistID = nil
         }
         .onDisappear {
             commitItemRename()
@@ -223,8 +217,6 @@ struct PlaylistView: View {
             selection: $vm.selectedItemIDs,
             canDrag: !vm.isLibraryReadOnly && editingItemID == nil,
             canReorder: canEdit && !isFiltering,
-            onDragStarted: { draggedItemSourcePlaylistID = playlist.id },
-            onDragEnded: { draggedItemSourcePlaylistID = nil },
             onMove: { source, destination in
                 guard vm.selectedPlaylistID == playlist.id else { return }
                 vm.moveItems(from: source, to: destination)
