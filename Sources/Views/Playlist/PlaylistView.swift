@@ -89,9 +89,10 @@ struct PlaylistView: View {
         .background(Color(red: 0.09, green: 0.09, blue: 0.11))
         .background {
             Group {
+                // Off while typing, where Cmd-Delete deletes text instead of items.
                 Button("Delete Selected", action: removeSelectedItems)
                     .keyboardShortcut(.delete, modifiers: .command)
-                    .disabled(!vm.canEditSelectedPlaylist)
+                    .disabled(!vm.canEditSelectedPlaylist || isSearchFocused || editingItemID != nil)
 
                 Button("Rename Selected", action: beginRenamingSelectedItem)
                     .keyboardShortcut(.return, modifiers: [])
@@ -198,6 +199,11 @@ struct PlaylistView: View {
                 index: rows.indices[row] + 1,
                 deckNumbers: deckNumbers,
                 loadedDeckNumbers: Set(deckNumbers.filter { vm.isItemLoaded(item, inDeck: $0) }),
+                canRemove: canEdit,
+                canRename: canRename,
+                isRenaming: editingItemID == item.id
+                    && editingItemPlaylistID == playlist.id,
+                renameText: $itemEditName,
                 onLoadToDeck: { deckNumber in
                     vm.loadToDeck(item: item, deckNumber: deckNumber)
                 },
@@ -205,11 +211,6 @@ struct PlaylistView: View {
                     vm.removeItems(ids: [item.id])
                     selection.remove(item.id)
                 },
-                canRemove: canEdit,
-                canRename: canRename,
-                isRenaming: editingItemID == item.id
-                    && editingItemPlaylistID == playlist.id,
-                renameText: $itemEditName,
                 onBeginRename: { beginItemRename(item, in: playlist.id) },
                 onCommitRename: commitItemRename,
                 onCancelRename: cancelItemRename
@@ -220,8 +221,6 @@ struct PlaylistView: View {
             playlistID: playlist.id,
             items: rows.items,
             selection: $vm.selectedItemIDs,
-            renamingItemID: editingItemID,
-            deckButtonCount: deckNumbers.count,
             canDrag: !vm.isLibraryReadOnly && editingItemID == nil,
             canReorder: canEdit && !isFiltering,
             onDragStarted: { draggedItemSourcePlaylistID = playlist.id },
@@ -235,11 +234,8 @@ struct PlaylistView: View {
                 if canRename { beginItemRename(item, in: playlist.id) }
             },
             viewport: vm.session.page(for: playlist.id).viewport,
-            rowKey: { AnyHashable(makeRow($0)) }
-        ) { row in
-            // A reused cell updates its existing row instead of rebuilding it for a new identity.
-            AnyView(makeRow(row))
-        }
+            row: makeRow
+        )
         .overlay {
             if isFiltering && rows.items.isEmpty {
                 Text("No results")
@@ -251,6 +247,9 @@ struct PlaylistView: View {
         .onChange(of: rows.ids) { _, itemIDs in
             guard vm.selectedPlaylistID == playlist.id else { return }
             selection.formIntersection(Set(itemIDs))
+            // The row being renamed was removed: its field is gone, so end the rename
+            // or the shortcuts it turns off stay off.
+            if let editingItemID, !itemIDs.contains(editingItemID) { cancelItemRename() }
         }
         .onDrop(of: [.playlistSearchFiles, .fileURL], isTargeted: nil) { providers in
             guard let playlistID = vm.selectedPlaylistID,
@@ -409,141 +408,6 @@ struct PlaylistView: View {
                 activeColor: .orange
             ) {
                 vm.midiViewModel.toggleMappingMode()
-            }
-        }
-    }
-}
-
-// MARK: - Playlist Item Row
-
-/// Hashable on what it displays, so the table can skip rows that did not change.
-/// Actions are excluded: they act on the same item and playlist.
-struct PlaylistItemRow: View, Hashable {
-    let item: PlaylistItem
-    let index: Int
-    let deckNumbers: [Int]
-    let loadedDeckNumbers: Set<Int>
-    let onLoadToDeck: (Int) -> Void
-    let onRemove: () -> Void
-    let canRemove: Bool
-    let canRename: Bool
-    let isRenaming: Bool
-    @Binding var renameText: String
-    let onBeginRename: () -> Void
-    let onCommitRename: () -> Void
-    let onCancelRename: () -> Void
-    @FocusState private var isRenameFocused: Bool
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.item.hasSameDisplay(as: rhs.item) && lhs.index == rhs.index
-            && lhs.deckNumbers == rhs.deckNumbers && lhs.loadedDeckNumbers == rhs.loadedDeckNumbers
-            && lhs.canRemove == rhs.canRemove && lhs.canRename == rhs.canRename
-            && lhs.isRenaming == rhs.isRenaming
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(item.id)
-        hasher.combine(index)
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            // Index
-            Text(String(format: "%02d", index))
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundColor(.white.opacity(0.3))
-                .frame(width: 20)
-
-            // File name
-            if isRenaming {
-                TextField("", text: $renameText)
-                    .focused($isRenameFocused)
-                    .font(.system(size: 12, weight: .medium))
-                    .textFieldStyle(.plain)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(Color.white.opacity(0.1))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 3)
-                            .stroke(Color.cyan.opacity(0.4), lineWidth: 1)
-                    )
-                    .onSubmit(onCommitRename)
-                    .onExitCommand(perform: onCancelRename)
-                    .onChange(of: isRenameFocused) { wasFocused, isFocused in
-                        if wasFocused && !isFocused && isRenaming {
-                            onCommitRename()
-                        }
-                    }
-                    .onAppear {
-                        DispatchQueue.main.async {
-                            isRenameFocused = true
-                        }
-                    }
-            } else {
-                Text(item.displayTitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(item.isMissing ? .red.opacity(0.6) : .white.opacity(0.85))
-                    .strikethrough(item.isMissing, color: .red.opacity(0.5))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            // Extension badge
-            Text(item.fileExtension.uppercased())
-                .font(.system(size: 8, weight: .bold, design: .monospaced))
-                .foregroundColor(item.isMissing ? .red.opacity(0.3) : .white.opacity(0.4))
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(RoundedRectangle(cornerRadius: 3).fill(
-                    item.isMissing ? Color.red.opacity(0.08) : Color.white.opacity(0.08)
-                ))
-
-            Spacer()
-
-            if item.isMissing {
-                Text("Missing")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundColor(.red.opacity(0.5))
-            } else {
-                PlaylistDeckLoadButtons(
-                    deckNumbers: deckNumbers,
-                    isLoadedInDeck: { loadedDeckNumbers.contains($0) },
-                    onLoadToDeck: onLoadToDeck
-                )
-            }
-        }
-        .padding(.vertical, 3)
-        .contextMenu {
-            if !item.isMissing && !deckNumbers.isEmpty {
-                ForEach(deckNumbers, id: \.self) { num in
-                    Button("Load to Deck \(num)") {
-                        onLoadToDeck(num)
-                    }
-                }
-                if (!item.isMissing && item.webSourceURL == nil) || canRename || canRemove {
-                    Divider()
-                }
-            }
-            if !item.isMissing && item.webSourceURL == nil {
-                Button("Show in Finder") {
-                    if let url = item.resolveURL() {
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                    }
-                }
-                if canRename || canRemove { Divider() }
-            }
-            if canRename {
-                Button("Rename", action: onBeginRename)
-                    .disabled(isRenaming)
-            }
-            if canRemove {
-                Button("Remove from Playlist", role: .destructive) {
-                    onRemove()
-                }
             }
         }
     }
