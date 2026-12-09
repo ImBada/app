@@ -32,6 +32,16 @@ final class PlaylistSearchBar: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// Sets the text, also while the field is being typed in, with the insertion point at the end.
+    func replaceText(_ newValue: String) {
+        guard field.stringValue != newValue else { return }
+        text = newValue
+        if let editor = field.currentEditor() {
+            editor.string = newValue
+            editor.selectedRange = NSRange(location: (newValue as NSString).length, length: 0)
+        }
+    }
+
     /// True while the field is being typed in.
     var isEditing: Bool { field.currentEditor() != nil }
 

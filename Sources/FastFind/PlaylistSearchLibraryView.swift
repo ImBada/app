@@ -18,6 +18,10 @@ final class PlaylistSearchLibraryViewController: NSViewController {
     private let listStack = NSStackView()
     private var subscriptions: Set<AnyCancellable> = []
     private var needsRefresh = false
+    private var needsListRefresh = false
+    /// How many times the list was rebuilt, for tests.
+    private(set) var listBuildCount = 0
+    var canSaveCurrentSearch: Bool { primaryButton.isEnabled }
 
     init(model: PlaylistSearchViewModel) {
         self.model = model
@@ -96,25 +100,39 @@ final class PlaylistSearchLibraryViewController: NSViewController {
     }
 
     private func subscribe() {
-        let refresh: (Any) -> Void = { [weak self] _ in self?.setNeedsRefresh() }
+        let refresh: (Any) -> Void = { [weak self] _ in self?.setNeedsRefresh(list: true) }
         model.$preferences.sink(receiveValue: refresh).store(in: &subscriptions)
         model.$preferencesError.sink(receiveValue: refresh).store(in: &subscriptions)
         model.$directory.sink(receiveValue: refresh).store(in: &subscriptions)
-        model.$query.sink(receiveValue: refresh).store(in: &subscriptions)
+        // Typing only changes whether the current search can be saved.
+        model.$query.sink { [weak self] _ in self?.setNeedsRefresh(list: false) }.store(in: &subscriptions)
     }
 
     /// `@Published` sends before the value is stored, so the refresh reads it on the next turn.
-    private func setNeedsRefresh() {
+    private func setNeedsRefresh(list: Bool) {
+        needsListRefresh = needsListRefresh || list
         guard !needsRefresh else { return }
         needsRefresh = true
         DispatchQueue.main.async { [weak self] in
             guard let self, self.needsRefresh else { return }
-            self.refresh()
+            if self.needsListRefresh {
+                self.refresh()
+            } else {
+                self.needsRefresh = false
+                self.refreshButtons()
+            }
         }
     }
 
     func refresh() {
         needsRefresh = false
+        needsListRefresh = false
+        refreshButtons()
+        let enabled = model.preferencesError == nil
+        rebuildList(enabled: enabled)
+    }
+
+    private func refreshButtons() {
         let error = model.preferencesError
         errorLabel.stringValue = error ?? ""
         errorLabel.isHidden = error == nil
@@ -133,7 +151,10 @@ final class PlaylistSearchLibraryViewController: NSViewController {
             clearButton.isHidden = section != 1
             clearButton.isEnabled = enabled && !model.preferences.recent.isEmpty
         }
+    }
 
+    private func rebuildList(enabled: Bool) {
+        listBuildCount += 1
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let rows: [PlaylistSearchLibraryRow]
         if section == 0 {

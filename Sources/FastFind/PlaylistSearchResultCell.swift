@@ -47,6 +47,9 @@ final class PlaylistSearchResultCell: NSTableCellView {
     let deckButtons = PlaylistDeckButtonsView()
 
     var displayedTitle: String { titleLabel.stringValue }
+    var badgeFrame: NSRect { badge.frame }
+    var sizeFrame: NSRect { sizeLabel.frame }
+    var tags: PlaylistSearchTagsView { tagsView }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -165,8 +168,10 @@ final class PlaylistSearchResultCell: NSTableCellView {
         let titleWidth = max(0, min(titleIdeal, lineEnd - x - (badgeSize.width > 0 ? badgeSize.width + spacing : 0)))
         frames.title = NSRect(x: x - labelInset, y: 0, width: titleWidth + 2 * labelInset, height: titleHeight)
         if badgeSize.width > 0 {
-            frames.badge = NSRect(x: x + titleWidth + spacing, y: ((titleHeight - badgeSize.height) / 2).rounded(),
-                                  width: badgeSize.width, height: badgeSize.height)
+            // A long extension truncates rather than running into the size label.
+            let badgeX = x + titleWidth + spacing
+            frames.badge = NSRect(x: badgeX, y: ((titleHeight - badgeSize.height) / 2).rounded(),
+                                  width: max(0, min(badgeSize.width, lineEnd - badgeX)), height: badgeSize.height)
         }
         let firstLineHeight = max(titleHeight, badgeSize.height, frames.size.height)
         frames.size.origin.y = ((firstLineHeight - frames.size.height) / 2).rounded()
@@ -264,7 +269,7 @@ final class PlaylistSearchResultCell: NSTableCellView {
         guard let hit = super.hitTest(point) else { return nil }
         // Context clicks go to NSTableView, which shows the row's menu; a Control-click
         // on a deck button must not load the row into that deck.
-        guard NSApp.currentEvent?.opensContextMenu != true else { return nil }
+        guard NSApp?.currentEvent?.opensContextMenu != true else { return nil }
         return hit.isDescendant(of: deckButtons) ? hit : nil
     }
 }
@@ -284,12 +289,18 @@ final class PlaylistSearchBadgeView: NSView {
         NSColor.white.withAlphaComponent(0.08).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
         let size = text.size()
-        text.draw(at: NSPoint(x: 4, y: (bounds.height - size.height) / 2))
+        let rect = NSRect(x: 4, y: (bounds.height - size.height) / 2, width: bounds.width - 8, height: size.height)
+        guard rect.width > 0 else { return }
+        if size.width <= rect.width {
+            text.draw(at: rect.origin)
+        } else {
+            text.draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
     }
 }
 
 /// Folder tags in up to two lines, with an ellipsis when some do not fit.
-final class PlaylistSearchTagsView: NSView {
+final class PlaylistSearchTagsView: NSView, NSViewToolTipOwner {
     private static let font = NSFont.systemFont(ofSize: 9, weight: .medium)
     private static let spacing: CGFloat = 4
     private static let tailTruncation: NSParagraphStyle = {
@@ -318,7 +329,6 @@ final class PlaylistSearchTagsView: NSView {
         texts = tags.map { Self.text($0, row: row) }
         kinds = tags.map(\.kind)
         plainTexts = tags.map(\.text)
-        toolTip = plainTexts.joined(separator: " · ")
         needsDisplay = true
         updateToolTips()
     }
@@ -353,13 +363,39 @@ final class PlaylistSearchTagsView: NSView {
         }
     }
 
+    /// Each tag shows its own text, and the space around them all of the tags, as the SwiftUI
+    /// row's `.help` did. The view owns every rectangle (AppKit does not retain the owner) and
+    /// answers by point, so whichever overlapping rectangle AppKit picks, the text matches.
     private func updateToolTips() {
         removeAllToolTips()
+        guard !plainTexts.isEmpty else { return }
+        addToolTip(bounds, owner: self, userData: nil)
         guard let arrangement else { return }
-        for (index, frame) in arrangement.tags.enumerated() {
-            guard let frame, plainTexts.indices.contains(index) else { continue }
-            addToolTip(frame, owner: plainTexts[index] as NSString, userData: nil)
+        for frame in arrangement.tags {
+            guard let frame else { continue }
+            addToolTip(frame, owner: self, userData: nil)
         }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        if changed { updateToolTips() }
+    }
+
+    func toolTipText(at point: NSPoint) -> String {
+        if let arrangement {
+            for (index, frame) in arrangement.tags.enumerated() {
+                guard let frame, frame.contains(point), plainTexts.indices.contains(index) else { continue }
+                return plainTexts[index]
+            }
+        }
+        return plainTexts.joined(separator: " · ")
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+              userData data: UnsafeMutableRawPointer?) -> String {
+        toolTipText(at: point)
     }
 
     override func draw(_ dirtyRect: NSRect) {

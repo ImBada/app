@@ -6,7 +6,8 @@ import SwiftUI
 /// The FastFind pane: toolbar, search field, index and sort controls, the results and
 /// a footer. It follows `PlaylistSearchViewModel` and the few playlist values it shows,
 /// coalesced into one `reconcile()` on the next main-queue turn.
-final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanelDelegate, NSMenuDelegate {
+final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanelDelegate, NSMenuDelegate,
+    NSPopoverDelegate {
     static let toolbarHeight: CGFloat = 31
 
     let model: PlaylistSearchViewModel
@@ -38,6 +39,8 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
     let skippedLabel = NSTextField(labelWithString: "")
     let addButton = NSPopUpButton(frame: .zero, pullsDown: true)
     private var libraryPopover: NSPopover?
+    /// The text the search field last reported, to tell typing from a query set elsewhere.
+    private var fieldQuery = ""
 
     private var subscriptions: Set<AnyCancellable> = []
     private var needsReconcile = false
@@ -88,7 +91,9 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
         titleLabel.textColor = .white.withAlphaComponent(0.7)
 
         searchBar.onTextChange = { [weak self] text in
-            guard let self, self.model.query != text else { return }
+            guard let self else { return }
+            self.fieldQuery = text
+            guard self.model.query != text else { return }
             self.model.query = text
         }
         searchBar.onSubmit = { [weak self] in self?.model.rememberSearch(explicit: true) }
@@ -155,6 +160,7 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
         searchingSpinner.isDisplayedWhenStopped = false
         skippedLabel.font = Self.font
         skippedLabel.textColor = .systemOrange
+        skippedLabel.lineBreakMode = .byTruncatingTail
         addButton.controlSize = .small
         addButton.font = Self.font
         addButton.menu?.delegate = self
@@ -232,8 +238,10 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
             place(view, x: x, midY: row2Mid)
             x += view.intrinsicContentSize.width + 6
         }
+        // In a narrow pane the sort button gives up width rather than leave the pane.
         let sortWidth = sortButton.intrinsicContentSize.width
-        place(sortButton, x: max(x, right - sortWidth), midY: row2Mid)
+        let sortX = max(x, right - sortWidth)
+        place(sortButton, x: sortX, midY: row2Mid, width: max(0, min(sortWidth, right - sortX)))
 
         // The folder, and any message.
         var y = row2Top + row2Height + 7
@@ -290,9 +298,12 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
             searchingSpinner.frame = NSRect(x: x, y: (mid - 6).rounded(), width: 12, height: 12)
             x += 12 + 8
         }
-        place(skippedLabel, x: x, midY: mid)
+        // The add button keeps its size; the skipped note truncates in what is left.
         let addWidth = addButton.intrinsicContentSize.width
-        place(addButton, x: width - 8 - addWidth, midY: mid)
+        let addX = width - 8 - addWidth
+        place(addButton, x: addX, midY: mid)
+        place(skippedLabel, x: x, midY: mid,
+              width: max(0, min(skippedLabel.intrinsicContentSize.width, addX - 8 - x)))
     }
 
     /// Places a view by its alignment rectangle, which for a symbol is the glyph without its margins.
@@ -363,7 +374,13 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
         let ready = isSearchReady
         searchBar.isEnabled = ready
         searchBar.toolTip = ready ? "Search indexed files" : searchAvailabilityMessage
-        if !searchBar.isEditing { searchBar.text = model.query }
+        // While typing, the field leads; a query set elsewhere (a saved or recent search) still
+        // replaces it. Comparing against the field's last report keeps a composing input method
+        // undisturbed.
+        if !searchBar.isEditing || model.query != fieldQuery {
+            searchBar.replaceText(model.query)
+            fieldQuery = model.query
+        }
 
         depthPopUp.selectItem(at: min(2, max(0, model.folderDepth)))
         fullWidthCheckbox.state = model.convertFullWidth ? .on : .off
@@ -568,11 +585,18 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
         }
         let popover = NSPopover()
         popover.behavior = .transient
+        popover.delegate = self
         popover.contentViewController = PlaylistSearchLibraryViewController(model: model)
         popover.contentSize = PlaylistSearchLibraryViewController.contentSize
         libraryPopover = popover
         // Below the button, as SwiftUI placed it.
         popover.show(relativeTo: libraryButton.bounds, of: libraryButton, preferredEdge: .minY)
+    }
+
+    /// Lets the closed library go, so it stops following the search.
+    func popoverDidClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, popover === libraryPopover else { return }
+        libraryPopover = nil
     }
 
     /// Called when the pane leaves the window: closes Quick Look and the library, and keeps the search.

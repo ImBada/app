@@ -67,7 +67,96 @@ final class PlaylistSearchResultCellTests: XCTestCase {
 }
 
 @MainActor
+final class PlaylistSearchResultCellLayoutTests: XCTestCase {
+    func testALongExtensionStopsBeforeTheSize() {
+        let entries = [PlaylistSearchEntry(url: URL(fileURLWithPath: "/tmp/Clip.averyveryverylongextension"),
+                                           isDirectory: false, size: 123_456, convertFullWidth: true)]
+        let cell = PlaylistSearchResultCell(frame: NSRect(x: 0, y: 0, width: 200, height: 44))
+        cell.apply(.plain(entries, 0, deckNumbers: [1, 2]))
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(cell.sizeFrame.width, 0)
+        XCTAssertLessThanOrEqual(cell.badgeFrame.maxX, cell.sizeFrame.minX)
+    }
+
+    func testTagsShowTheirOwnTextAndAllTagsAround() throws {
+        let entries = PlaylistSearchTestRows.tallEntries(1)
+        let cell = PlaylistSearchResultCell(frame: NSRect(x: 0, y: 0, width: 600, height: 63))
+        cell.apply(.plain(entries, 0))
+        cell.layoutSubtreeIfNeeded()
+        let tags = cell.tags
+        let arrangement = try XCTUnwrap(tags.arrangement)
+        let first = try XCTUnwrap(arrangement.tags.first ?? nil)
+        let single = tags.toolTipText(at: NSPoint(x: first.midX, y: first.midY))
+        let all = tags.toolTipText(at: NSPoint(x: tags.bounds.maxX - 1, y: tags.bounds.maxY - 1))
+        XCTAssertFalse(single.isEmpty)
+        XCTAssertFalse(single.contains(" · "))
+        XCTAssertTrue(all.contains(single) && all.contains(" · "))
+        XCTAssertEqual(tags.view(tags, stringForToolTip: 0, point: NSPoint(x: first.midX, y: first.midY),
+                                 userData: nil), single)
+    }
+}
+
+@MainActor
 final class PlaylistSearchViewTests: XCTestCase {
+    func testAQuerySetElsewhereReplacesTheFieldBeingTypedIn() async throws {
+        let scope = Scope()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("x".utf8).write(to: root.appendingPathComponent("Clip.mov"))
+        scope.model.selectLocation(try PlaylistSearchLocation(url: root))
+        try await waitUntil { scope.model.hasIndexed && !scope.model.isIndexing }
+        try await nextTurn()
+        let window = NSWindow(contentRect: scope.view.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = scope.view
+        defer { window.contentView = nil }
+        let field = scope.view.searchBar.field
+        XCTAssertTrue(scope.view.searchBar.isEnabled)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        XCTAssertTrue(scope.view.searchBar.isEditing)
+        field.currentEditor()?.string = "typed"
+        scope.view.searchBar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        try await nextTurn()
+        XCTAssertEqual(scope.model.query, "typed")
+        XCTAssertEqual(field.currentEditor()?.string, "typed", "typing is left alone")
+
+        scope.model.query = "saved search"
+        try await nextTurn()
+        XCTAssertEqual(scope.view.searchBar.text, "saved search")
+        XCTAssertEqual(field.currentEditor()?.string, "saved search")
+    }
+
+    func testNarrowPaneKeepsControlsApart() throws {
+        let scope = Scope()
+        let view = scope.view
+        view.skippedLabel.stringValue = "2 folders skipped: /a/very/long/skipped/path/one"
+        view.skippedLabel.isHidden = false
+        for width: CGFloat in [311, 220] {
+            view.setFrameSize(NSSize(width: width, height: 500))
+            view.layoutSubtreeIfNeeded()
+            if width >= 311 {  // the pane's minimum width
+                XCTAssertLessThanOrEqual(view.skippedLabel.frame.maxX, view.addButton.frame.minX)
+            }
+            XCTAssertLessThanOrEqual(view.sortButton.alignmentRect(forFrame: view.sortButton.frame).maxX,
+                                     width - 8 + 0.5)
+        }
+    }
+
+    func testTypingOnlyUpdatesTheLibraryButtons() async throws {
+        let scope = Scope()
+        let library = PlaylistSearchLibraryViewController(model: scope.model)
+        library.loadView()
+        library.select(section: 2)
+        let builds = library.listBuildCount
+        scope.model.query = "something"
+        try await nextTurn()
+        XCTAssertEqual(library.listBuildCount, builds, "the list is not rebuilt for each key")
+        scope.model.query = ""
+        try await nextTurn()
+        XCTAssertFalse(library.canSaveCurrentSearch)
+        XCTAssertEqual(library.listBuildCount, builds)
+    }
+
     func testDisabledUntilIndexedAndShowsTheReason() throws {
         let scope = Scope()
         let view = scope.view
