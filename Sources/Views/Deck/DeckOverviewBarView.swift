@@ -619,11 +619,24 @@ final class DeckHintOverlayView: NSView {
         return self
     }
 
-    override func mouseDown(with event: NSEvent) {}
+    /// Where the press started; nil once it moved too far to be a tap.
+    private var pressLocation: NSPoint?
 
-    /// Like a tap: only a release inside the hint dismisses it.
+    override func mouseDown(with event: NSEvent) {
+        pressLocation = convert(event.locationInWindow, from: nil)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = pressLocation else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if hypot(point.x - start.x, point.y - start.y) > 4 { pressLocation = nil }
+    }
+
+    /// Like a tap: a press released inside the hint without dragging dismisses it.
     override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() }
+        defer { pressLocation = nil }
+        guard pressLocation != nil, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        onClick()
     }
 
     // The hint covers the controls under it, right-clicks included.

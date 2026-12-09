@@ -161,19 +161,28 @@ final class DeckTimelineViewTests: XCTestCase {
 
     // MARK: Hints
 
-    func testHintDismissesOnlyOnAReleaseInsideIt() {
+    func testHintDismissesOnlyOnATapInsideIt() {
         let hint = DeckHintOverlayView(cornerRadius: 4, opacity: 0.75)
         hint.frame = NSRect(x: 0, y: 0, width: 200, height: 40)
         var clicks = 0
         hint.onClick = { clicks += 1 }
-        func up(_ x: CGFloat) -> NSEvent {
-            NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: x, y: 20), modifierFlags: [],
+        func event(_ type: NSEvent.EventType, _ x: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 20), modifierFlags: [],
                                timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
                                clickCount: 1, pressure: 0)!
         }
-        hint.mouseUp(with: up(300))
+        hint.mouseDown(with: event(.leftMouseDown, 100))
+        hint.mouseUp(with: event(.leftMouseUp, 300))
         XCTAssertEqual(clicks, 0, "dragged off the hint")
-        hint.mouseUp(with: up(100))
+
+        hint.mouseDown(with: event(.leftMouseDown, 100))
+        hint.mouseDragged(with: event(.leftMouseDragged, 300))
+        hint.mouseUp(with: event(.leftMouseUp, 102))
+        XCTAssertEqual(clicks, 0, "dragged off and back is not a tap")
+
+        hint.mouseDown(with: event(.leftMouseDown, 100))
+        hint.mouseDragged(with: event(.leftMouseDragged, 102))
+        hint.mouseUp(with: event(.leftMouseUp, 102))
         XCTAssertEqual(clicks, 1)
     }
 
