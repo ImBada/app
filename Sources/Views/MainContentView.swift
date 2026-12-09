@@ -104,16 +104,14 @@ struct MainContentView: View {
                             } else {
                                 // The web importer replaces this exact scene so
                                 // opening it never pushes the deck controls down.
-                                ScrollingWaveformView(
-                                    waveformData: playerViewModel.browserInputActive
-                                        ? playerViewModel.browserWaveformData
-                                        : waveformViewModel.waveformData,
-                                    renderer: playerViewModel.renderer,
-                                    playerViewModel: playerViewModel,
-                                    onRateChange: { rate in
-                                        playerViewModel.setRate(rate)
-                                    },
-                                    midi: midiViewModel
+                                DeckWaveformStrip(
+                                    player: playerViewModel,
+                                    midi: midiViewModel,
+                                    waveform: waveformViewModel
+                                )
+                                .frame(
+                                    minHeight: DeckWaveformStripView.minimumHeight,
+                                    maxHeight: DeckWaveformStripView.maximumHeight
                                 )
                                 .frame(maxHeight: .infinity)
                                 .transition(.asymmetric(
@@ -140,79 +138,16 @@ struct MainContentView: View {
 
                         if !playerViewModel.isStillImage {
                             // Track overview bar
-                            TrackOverviewBar(
-                                waveformData: playerViewModel.browserInputActive
-                                    ? playerViewModel.browserWaveformData
-                                    : waveformViewModel.waveformData,
-                                clock: playerViewModel.playbackClock,
-                                onSeek: { position in
-                                    playerViewModel.seek(toNormalized: position)
-                                },
-                                isPlaying: playerViewModel.playbackState == .playing,
-                                playerViewModel: playerViewModel,
-                                syncedPosition: syncViewModel.syncedPositionSeconds.map {
-                                    playerViewModel.durationSeconds > 0 ? $0 / playerViewModel.durationSeconds : nil
-                                } ?? nil,
-                                videoDuration: playerViewModel.durationSeconds,
-                                syncListening: syncViewModel.isListening || syncViewModel.isResyncing,
-                                syncOutsideRange: syncViewModel.isOutsideRange
+                            DeckOverviewBar(
+                                player: playerViewModel,
+                                sync: syncViewModel,
+                                waveform: waveformViewModel
                             )
+                            .frame(height: DeckOverviewBarView.height)
 
                             // Time
-                            HStack {
-                                PlaybackTimeText(clock: playerViewModel.playbackClock)
-                                Spacer()
-                                if let errorMessage = syncViewModel.errorMessage {
-                                    Text(errorMessage)
-                                        .foregroundColor(.red.opacity(0.9))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                    Spacer()
-                                } else if let notice = statusInputNotice, notice.isWarning {
-                                    inputNoticeText(notice)
-                                    Spacer()
-                                } else if let range = playerViewModel.playbackRangeFormatted {
-                                    Text(range)
-                                        .foregroundColor(.white.opacity(0.6))
-                                        .lineLimit(1)
-                                        .help("Playback range. Right-click to play the whole file again.")
-                                        .contextMenu {
-                                            Button("Clear Playback Range") {
-                                                playerViewModel.clearPlaybackRange()
-                                            }
-                                        }
-                                    Spacer()
-                                } else if playerViewModel.browserInputActive && playerViewModel.isBrowserWaveformLoading {
-                                    HStack(spacing: 4) {
-                                        ProgressView()
-                                            .controlSize(.mini)
-                                            .scaleEffect(0.6)
-                                            .frame(width: 10, height: 10)
-                                        Text("Analyzing waveform...")
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                    }
-                                    .foregroundColor(.white.opacity(0.5))
-                                    Spacer()
-                                } else if let notice = statusInputNotice {
-                                    inputNoticeText(notice)
-                                    Spacer()
-                                } else {
-                                    #if DEBUG
-                                    if playerViewModel.browserInputActive,
-                                       let debugSource = playerViewModel.browserWaveformDebugSource {
-                                        Text(debugSource)
-                                            .foregroundColor(.cyan.opacity(0.65))
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                        Spacer()
-                                    }
-                                    #endif
-                                }
-                                Text(playerViewModel.durationFormatted)
-                            }
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundColor(.white.opacity(0.35))
+                            DeckStatusLine(player: playerViewModel, sync: syncViewModel)
+                                .frame(height: DeckStatusLineView.height)
                         }
 
                         // Controls row
@@ -332,24 +267,6 @@ struct MainContentView: View {
     /// Auto Sync's note about the microphone it listens with, in Debug
     /// builds only: the status line has little room. Release builds keep
     /// the note in the logs.
-    private var statusInputNotice: MicInputNotice? {
-        #if DEBUG
-        return syncViewModel.inputNotice
-        #else
-        return nil
-        #endif
-    }
-
-    /// A warning outranks the playback range in the status line; the other
-    /// notes show only when nothing else does.
-    private func inputNoticeText(_ notice: MicInputNotice) -> some View {
-        Text(notice.message)
-            .foregroundColor(notice.isWarning ? .orange.opacity(0.9) : .white.opacity(0.6))
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .help(notice.detail)
-    }
-
     private var hotCueDisclosureButton: some View {
         Button {
             isHotCueExpanded.toggle()

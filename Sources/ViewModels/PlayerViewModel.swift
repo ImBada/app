@@ -174,7 +174,8 @@ final class PlayerViewModel: ObservableObject {
     private var rawBrowserWaveformData: WaveformData?
     private var appliedBrowserWaveformRevision: Int = -1
     private var browserWaveformNormalizeObserver: AnyCancellable?
-    private var browserVideoSeekable = false
+    /// Published so views showing the timeline's edit controls follow it.
+    @Published private(set) var browserVideoSeekable = false
 
     /// The Web Browser tab whose video the Deck's transport controls.
     var linkedBrowserTab: WebBrowserTab? { browserLink?.tab }
@@ -1786,7 +1787,7 @@ final class PlayerViewModel: ObservableObject {
         wasPlayingBeforeNudge = false
         activeNudgeRate = nil
         browserVideoLinked = false
-        browserVideoSeekable = false
+        if browserVideoSeekable { browserVideoSeekable = false }
         rawBrowserWaveformData = nil
         appliedBrowserWaveformRevision = -1
         if browserWaveformData != nil { browserWaveformData = nil }
@@ -1825,7 +1826,7 @@ final class PlayerViewModel: ObservableObject {
         defer { isApplyingBrowserState = false }
 
         if browserVideoLinked != state.hasVideo { browserVideoLinked = state.hasVideo }
-        browserVideoSeekable = state.isSeekable
+        if browserVideoSeekable != state.isSeekable { browserVideoSeekable = state.isSeekable }
         let nextState: PlaybackState = state.hasVideo ? (state.isPlaying ? .playing : .paused) : .idle
         if playbackState != nextState { playbackState = nextState }
         if durationSeconds != state.duration {

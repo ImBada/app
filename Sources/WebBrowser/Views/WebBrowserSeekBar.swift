@@ -293,7 +293,7 @@ struct WebBrowserSeekBar: View {
         let h = size.height
         let fullRect = CGRect(origin: .zero, size: size)
 
-        // Recessed hardware well background (matches VJDeck ScrollingWaveformView / TrackOverviewBar)
+        // Recessed hardware well background (matches the deck waveform strip and overview bar)
         context.fill(Path(fullRect), with: .color(Color(red: 0.042, green: 0.044, blue: 0.062)))
 
         // Subtle center groove hairline

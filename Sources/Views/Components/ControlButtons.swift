@@ -140,15 +140,7 @@ final class MappableControlButton: RoundedControlButton {
         self.perform = perform
         super.init(frame: NSRect(origin: .zero, size: Self.defaultSize))
         contentTintColor = .labelColor
-        midi.$store
-            .map { store in
-                Publishers.Merge3(
-                    store.$mappings.map { _ in () },
-                    store.$isMappingMode.map { _ in () },
-                    store.$pendingAction.map { _ in () }
-                )
-            }
-            .switchToLatest()
+        midi.mappingChanges
             .sink { [weak self] in self?.setNeedsRefresh() }
             .store(in: &subscriptions)
         refresh()
@@ -220,6 +212,23 @@ final class MappableControlButton: RoundedControlButton {
             help = mappingAction.rawValue
         }
         if toolTip != help { toolTip = help }
+    }
+}
+
+extension MIDIViewModel {
+    /// Sent when the mappings, mapping mode or the action waiting for input changes, and
+    /// when the store is replaced. Like `@Published`, it sends before the value is stored.
+    var mappingChanges: AnyPublisher<Void, Never> {
+        $store
+            .map { store in
+                Publishers.Merge3(
+                    store.$mappings.map { _ in () },
+                    store.$isMappingMode.map { _ in () },
+                    store.$pendingAction.map { _ in () }
+                )
+            }
+            .switchToLatest()
+            .eraseToAnyPublisher()
     }
 }
 

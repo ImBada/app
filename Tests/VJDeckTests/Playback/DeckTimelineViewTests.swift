@@ -1,0 +1,369 @@
+import AppKit
+import Combine
+import XCTest
+
+/// The AppKit overview bar, status line and waveform strip under the deck video.
+@MainActor
+final class DeckTimelineViewTests: XCTestCase {
+    private var players: [PlayerViewModel] = []
+
+    override func tearDown() {
+        players.forEach { $0.cleanup() }
+        players = []
+        super.tearDown()
+    }
+
+    private func makePlayer() -> PlayerViewModel {
+        let player = PlayerViewModel()
+        players.append(player)
+        return player
+    }
+
+    /// Never touches a microphone.
+    private final class IdleOrchestrator: AudioSyncOrchestrating {
+        var latencyCompensation: Double = 0
+        func prepareVideoAudio(url: URL) async -> Bool { false }
+        func resetPreparedVideoAudio() {}
+        func setInputDevice(_ selection: AudioDeviceSelection) {}
+        func startListening() async throws -> AsyncStream<AudioSyncEvent> { AsyncStream { $0.finish() } }
+        func updateLocalTrackingEstimate(_ estimate: AudioSyncClockEstimate?) {}
+        func activitySnapshot() -> AudioSyncActivitySnapshot? { nil }
+        func reportRuntimeFailure(_ message: String) {}
+        func stopListening() {}
+    }
+
+    private func makeSync() -> SyncViewModel {
+        SyncViewModel(orchestrator: IdleOrchestrator(), inputDevice: Empty().eraseToAnyPublisher())
+    }
+
+    private func noWaveform() -> AnyPublisher<WaveformData?, Never> {
+        Just(nil).eraseToAnyPublisher()
+    }
+
+    private func nextTurn() {
+        let turn = expectation(description: "next main-queue turn")
+        DispatchQueue.main.async { turn.fulfill() }
+        wait(for: [turn], timeout: 1)
+    }
+
+    private func nextTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    private func loadFixture(_ player: PlayerViewModel) async throws {
+        XCTAssertTrue(player.loadVideo(url: TestPaths.fixture("core-red-silent.mp4"), displayTitle: "Red"))
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        while !(player.isVideoLoaded && player.durationSeconds > 0) && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(player.isVideoLoaded && player.durationSeconds > 0, "fixture did not load")
+    }
+
+    // MARK: Overview bar
+
+    func testOverviewPlayheadFollowsTheClockWithoutRedrawingTheBar() {
+        let player = makePlayer()
+        let bar = DeckOverviewBarView(player: player, sync: makeSync(), waveform: noWaveform())
+        bar.frame = NSRect(x: 0, y: 0, width: 200, height: DeckOverviewBarView.height)
+        player.durationSeconds = 100
+        nextTurn()
+        let revision = bar.contentRevision
+
+        player.playbackClock.jump(to: 50)
+        XCTAssertEqual(bar.shownPosition, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(bar.contentRevision, revision, "time passing moves layers only")
+
+        player.markers = [0.25]
+        nextTurn()
+        XCTAssertEqual(bar.content.markers, [0.25])
+        XCTAssertEqual(bar.contentRevision, revision + 1, "a new marker is drawn")
+    }
+
+    func testOverviewRightClickTogglesAMarkerUnderThePointer() {
+        let player = makePlayer()
+        let bar = DeckOverviewBarView(player: player, sync: makeSync(), waveform: noWaveform())
+        bar.frame = NSRect(x: 0, y: 0, width: 200, height: DeckOverviewBarView.height)
+
+        bar.rightClick(atX: 50)
+        XCTAssertEqual(player.markers, [0.25])
+        bar.rightClick(atX: 54)
+        XCTAssertEqual(player.markers, [], "a click within 6 points removes it")
+    }
+
+    func testOverviewSyncWindowFollowsTheSyncState() {
+        let player = makePlayer()
+        let sync = makeSync()
+        let bar = DeckOverviewBarView(player: player, sync: sync, waveform: noWaveform())
+        player.durationSeconds = 100
+        sync.syncedPositionSeconds = 50
+        sync.state = .listening(0)
+        nextTurn()
+        let window = try? XCTUnwrap(bar.content.syncWindow)
+        XCTAssertEqual(window?.left ?? 0, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(window?.right ?? 0, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(window?.kind, .listening)
+
+        sync.syncedPositionSeconds = nil
+        nextTurn()
+        XCTAssertNil(bar.content.syncWindow)
+    }
+
+    func testOverviewDragSeeksAndABracketDragMovesTheRangeEdge() async throws {
+        let player = makePlayer()
+        try await loadFixture(player)
+        let bar = DeckOverviewBarView(player: player, sync: makeSync(), waveform: noWaveform())
+        bar.frame = NSRect(x: 0, y: 0, width: 200, height: DeckOverviewBarView.height)
+        bar.reconcile()
+        XCTAssertEqual(bar.editableRange, .full)
+        XCTAssertEqual(bar.rangeEdge(near: 3), .start)
+        XCTAssertEqual(bar.rangeEdge(near: 197), .end)
+        XCTAssertNil(bar.rangeEdge(near: 100))
+
+        bar.beginDrag(atX: 120)
+        XCTAssertEqual(bar.dragPosition ?? 0, 0.6, accuracy: 1e-9)
+        bar.endDrag(atX: 100)
+        XCTAssertNil(bar.dragPosition)
+        XCTAssertEqual(player.normalizedPosition, 0.5, accuracy: 1e-3)
+
+        // Live drag updates are not persisted, so the drag ends before its commit.
+        bar.beginDrag(atX: 0)
+        bar.continueDrag(toX: 1)
+        XCTAssertNil(player.playbackRange, "jitter under 2 points keeps a click on a bracket a seek")
+        bar.continueDrag(toX: 80)
+        XCTAssertEqual(player.playbackRange?.start ?? 0, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(player.normalizedPosition, 0.4, accuracy: 1e-3, "paused, the frame at the edge shows")
+        player.setPlaybackRangeEdge(.start, to: 0, persist: false)
+        XCTAssertNil(player.playbackRange)
+    }
+
+    func testPausingDuringAnOverviewDragKeepsTheDragAsAPausedScrub() async throws {
+        let player = makePlayer()
+        try await loadFixture(player)
+        let bar = DeckOverviewBarView(player: player, sync: makeSync(), waveform: noWaveform())
+        bar.frame = NSRect(x: 0, y: 0, width: 200, height: DeckOverviewBarView.height)
+        bar.reconcile()
+
+        player.playbackState = .playing
+        bar.beginDrag(atX: 100)
+        XCTAssertEqual(bar.dragPosition ?? 0, 0.5, accuracy: 1e-9)
+        player.playbackState = .paused  // e.g. a MIDI Play/Pause while the mouse is held
+        XCTAssertNil(bar.dragPosition, "the preview seek is committed")
+
+        bar.continueDrag(toX: 140)
+        XCTAssertEqual(bar.dragPosition ?? 0, 0.7, accuracy: 1e-9, "the same drag goes on")
+        XCTAssertEqual(player.normalizedPosition, 0.7, accuracy: 1e-3)
+        bar.endDrag(atX: 140)
+        XCTAssertNil(bar.dragPosition)
+    }
+
+    // MARK: Hints
+
+    func testHintDismissesOnlyOnATapInsideIt() {
+        let hint = DeckHintOverlayView(cornerRadius: 4, opacity: 0.75)
+        hint.frame = NSRect(x: 0, y: 0, width: 200, height: 40)
+        var clicks = 0
+        hint.onClick = { clicks += 1 }
+        func event(_ type: NSEvent.EventType, _ x: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 20), modifierFlags: [],
+                               timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                               clickCount: 1, pressure: 0)!
+        }
+        hint.mouseDown(with: event(.leftMouseDown, 100))
+        hint.mouseUp(with: event(.leftMouseUp, 300))
+        XCTAssertEqual(clicks, 0, "dragged off the hint")
+
+        hint.mouseDown(with: event(.leftMouseDown, 100))
+        hint.mouseDragged(with: event(.leftMouseDragged, 300))
+        hint.mouseUp(with: event(.leftMouseUp, 102))
+        XCTAssertEqual(clicks, 0, "dragged off and back is not a tap")
+
+        hint.mouseDown(with: event(.leftMouseDown, 100))
+        hint.mouseDragged(with: event(.leftMouseDragged, 102))
+        hint.mouseUp(with: event(.leftMouseUp, 102))
+        XCTAssertEqual(clicks, 1)
+    }
+
+    func testStripHintTextWrapsToItsColumn() throws {
+        let strip = DeckWaveformStripView(
+            player: makePlayer(),
+            midi: MIDIViewModel(deck: 1, liveInputsEnabled: false),
+            waveform: noWaveform()
+        )
+        strip.frame = NSRect(x: 0, y: 0, width: 330, height: 60)
+        strip.layoutSubtreeIfNeeded()
+        let columns = try XCTUnwrap(strip.hint.subviews.first as? DeckHintColumnsView)
+        columns.layoutSubtreeIfNeeded()
+        let columnWidth = (columns.bounds.width - 2) / 3
+        let middle = try XCTUnwrap(columns.columns[1].labels.first)
+        // Label frames reach 2 points past their text on each side.
+        XCTAssertLessThanOrEqual(middle.frame.width, columnWidth + 4)
+        XCTAssertGreaterThanOrEqual(middle.frame.minX, columnWidth - 2)
+        XCTAssertLessThanOrEqual(middle.frame.maxX, columnWidth * 2 + 3)
+        XCTAssertGreaterThan(middle.frame.height, 20, "the long line wraps")
+
+        // At the default deck size SwiftUI fit the side notes on one truncated line.
+        strip.frame.size = NSSize(width: 249, height: 44)
+        strip.layoutSubtreeIfNeeded()
+        columns.layoutSubtreeIfNeeded()
+        XCTAssertEqual(columns.columns[0].labels[1].maximumNumberOfLines, 1)
+        XCTAssertEqual(columns.columns[2].labels[1].maximumNumberOfLines, 1)
+        XCTAssertEqual(middle.maximumNumberOfLines, 2)
+
+        // A strip at its 15-point minimum: one truncated line.
+        strip.frame.size.height = DeckWaveformStripView.minimumHeight
+        strip.layoutSubtreeIfNeeded()
+        columns.layoutSubtreeIfNeeded()
+        XCTAssertEqual(middle.maximumNumberOfLines, 1)
+        XCTAssertLessThanOrEqual(middle.frame.height, 16)
+        XCTAssertLessThanOrEqual(middle.frame.width, columnWidth + 4)
+
+        // Text that just fits its column stays on one line.
+        strip.frame.size = NSSize(width: 258, height: 61)
+        strip.layoutSubtreeIfNeeded()
+        columns.layoutSubtreeIfNeeded()
+        XCTAssertEqual(columns.columns[2].labels[1].maximumNumberOfLines, 1, "Hold to speed up")
+    }
+
+    // MARK: Status line
+
+    func testStatusLineShowsTimeDurationAndTheStatusThatOutranksTheOthers() {
+        let player = makePlayer()
+        let sync = makeSync()
+        let line = DeckStatusLineView(player: player, sync: sync)
+        line.frame = NSRect(x: 0, y: 0, width: 300, height: DeckStatusLineView.height)
+        XCTAssertNil(line.status)
+        XCTAssertTrue(line.statusLabel.isHidden)
+
+        player.playbackClock.jump(to: 65)
+        XCTAssertEqual(line.timeLabel.stringValue, TimeFormatter.format(seconds: 65))
+        player.durationSeconds = 125
+        nextTurn()
+        XCTAssertEqual(line.durationLabel.stringValue, TimeFormatter.format(seconds: 125))
+
+        player.browserInputActive = true
+        nextTurn()
+        XCTAssertNil(line.status, "no waveform is being analyzed")
+
+        sync.state = .failed("No match")
+        nextTurn()
+        XCTAssertEqual(line.status, .syncError("No match"))
+        XCTAssertEqual(line.statusLabel.stringValue, "No match")
+        XCTAssertFalse(line.statusLabel.isHidden)
+        line.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(line.statusLabel.frame.minX, line.timeLabel.frame.maxX)
+        XCTAssertLessThan(line.statusLabel.frame.maxX, line.durationLabel.frame.minX)
+
+        sync.state = .idle
+        player.browserInputActive = false
+        nextTurn()
+        XCTAssertNil(line.status)
+        XCTAssertTrue(line.statusLabel.isHidden)
+    }
+
+    func testStatusLineOffersToClearAPlaybackRange() async throws {
+        let player = makePlayer()
+        try await loadFixture(player)
+        let line = DeckStatusLineView(player: player, sync: makeSync())
+        player.setPlaybackRangeEdge(.start, to: 0.25, persist: false)
+        await nextTurn()
+        guard case .playbackRange(let text) = line.status else {
+            return XCTFail("expected the range, got \(String(describing: line.status))")
+        }
+        XCTAssertEqual(text, player.playbackRangeFormatted)
+        XCTAssertEqual(line.statusLabel.menu?.items.map(\.title), ["Clear Playback Range"])
+        player.setPlaybackRangeEdge(.start, to: 0, persist: false)
+        await nextTurn()
+        XCTAssertNil(line.statusLabel.menu)
+    }
+
+    // MARK: Waveform strip
+
+    func testStripNudgesWhileHeldAndResetsOnRelease() {
+        let player = makePlayer()
+        let strip = DeckWaveformStripView(
+            player: player,
+            midi: MIDIViewModel(deck: 1, liveInputsEnabled: false),
+            waveform: noWaveform()
+        )
+        strip.frame = NSRect(x: 0, y: 0, width: 400, height: 60)
+        let settings = AppSettings.shared
+
+        // Paused: the edges nudge by where the press started.
+        strip.beginDrag(atX: 10)
+        XCTAssertEqual(strip.currentRate, settings.slowRate)
+        strip.continueDrag(toX: 390)
+        XCTAssertEqual(strip.currentRate, settings.slowRate)
+        strip.finishInteraction()
+        XCTAssertEqual(strip.currentRate, 1)
+
+        // Paused: the middle scratches.
+        strip.beginDrag(atX: 200)
+        XCTAssertTrue(strip.isScratchDragging)
+        XCTAssertEqual(strip.currentRate, 1)
+        strip.finishInteraction()
+        XCTAssertFalse(strip.isScratchDragging)
+
+        // Playing: the half under the pointer nudges.
+        player.playbackState = .playing
+        defer { player.playbackState = .idle }
+        strip.beginDrag(atX: 300)
+        XCTAssertEqual(strip.currentRate, settings.fastRate)
+        strip.continueDrag(toX: 100)
+        XCTAssertEqual(strip.currentRate, settings.slowRate)
+        strip.finishInteraction()
+        XCTAssertEqual(strip.currentRate, 1)
+    }
+
+    func testStripRightClickTogglesAMarkerAtThePlayhead() {
+        let player = makePlayer()
+        let strip = DeckWaveformStripView(
+            player: player,
+            midi: MIDIViewModel(deck: 1, liveInputsEnabled: false),
+            waveform: noWaveform()
+        )
+        strip.rightClick()
+        XCTAssertEqual(player.markers, [0])
+    }
+
+    func testStripZoomStaysInItsRangeAndIsRemembered() {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: DeckWaveformStripView.zoomKey)
+        defer { defaults.set(saved, forKey: DeckWaveformStripView.zoomKey) }
+        let strip = DeckWaveformStripView(
+            player: makePlayer(),
+            midi: MIDIViewModel(deck: 1, liveInputsEnabled: false),
+            waveform: noWaveform()
+        )
+        strip.changeZoom(delta: 10_000)
+        XCTAssertEqual(strip.visibleSamples, 600)
+        XCTAssertEqual(defaults.integer(forKey: DeckWaveformStripView.zoomKey), 600)
+        strip.zoomInButton.performClick(nil)
+        XCTAssertEqual(strip.visibleSamples, 550, "+ shows fewer samples")
+        strip.changeZoom(delta: -10_000)
+        XCTAssertEqual(strip.visibleSamples, 50)
+    }
+
+    func testStripShowsMappingTargetsInMappingModeAndHidesZoom() {
+        let midi = MIDIViewModel(deck: 1, liveInputsEnabled: false)
+        let strip = DeckWaveformStripView(player: makePlayer(), midi: midi, waveform: noWaveform())
+        strip.hint.setShown(false, animated: false)
+        strip.reconcile()
+        XCTAssertTrue(strip.mappingOverlay.isHidden)
+        XCTAssertFalse(strip.zoomInButton.isHidden)
+
+        midi.toggleMappingMode()
+        defer { if midi.isMappingMode { midi.cancelMapping() } }
+        nextTurn()
+        XCTAssertFalse(strip.mappingOverlay.isHidden)
+        XCTAssertTrue(strip.zoomInButton.isHidden)
+
+        strip.mappingOverlay.slowButton.performClick(nil)
+        XCTAssertEqual(midi.pendingAction, .nudgeSlow)
+        let menu = strip.mappingOverlay.jogButtons[0].makeMenu()
+        XCTAssertEqual(menu.items.filter(\.isSectionHeader).map(\.title), ["Recommended", "Other MIDI formats"])
+        XCTAssertEqual(menu.items.filter { $0.action != nil }.count, 5)
+    }
+}
