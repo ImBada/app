@@ -429,13 +429,15 @@ private final class PlaylistSearchLibraryRow: NSTableCellView {
 
     /// Shortens `text` in the middle until it fits `lines` lines of `label` at `width`.
     private static func fitMiddle(_ text: String, in label: NSTextField, width: CGFloat, lines: Int) {
-        guard let cell = label.cell, let font = label.font else { return }
-        let limit = ceil(font.ascender - font.descender + font.leading) * CGFloat(lines) + 1
+        guard let cell = label.cell else { return }
+        // Fits when the whole text is no taller than the text cut to `lines` lines.
         func fits(_ candidate: String) -> Bool {
             label.stringValue = candidate
+            let bounds = NSRect(x: 0, y: 0, width: width, height: 10_000)
             label.maximumNumberOfLines = 0
-            defer { label.maximumNumberOfLines = lines }
-            return cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000)).height <= limit
+            let whole = cell.cellSize(forBounds: bounds).height
+            label.maximumNumberOfLines = lines
+            return whole <= cell.cellSize(forBounds: bounds).height
         }
         let characters = Array(text)
         func shortened(_ kept: Int) -> String {

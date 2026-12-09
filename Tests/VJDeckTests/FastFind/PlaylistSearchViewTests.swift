@@ -238,9 +238,14 @@ final class PlaylistSearchViewTests: XCTestCase {
 
         // A long bookmarked path takes two lines and keeps the folder it names.
         let path = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
-        let pathText = try XCTUnwrap(Self.labels(in: path).first?.stringValue)
+        path.layoutSubtreeIfNeeded()
+        let pathLabel = try XCTUnwrap(Self.labels(in: path).first)
+        let pathText = pathLabel.stringValue
         XCTAssertTrue(pathText.hasSuffix("Final folder"), pathText)
         XCTAssertTrue(pathText.contains("…"), pathText)
+        let font = try XCTUnwrap(pathLabel.font)
+        XCTAssertGreaterThan(pathLabel.frame.height, (font.ascender - font.descender) * 1.5, "it uses both lines")
+        XCTAssertGreaterThan(pathText.count, 60, "it is cut only as much as two lines need")
 
         // A long saved name takes two lines; the gap below an entry is not part of it.
         library.select(section: 2)
