@@ -2,7 +2,7 @@ import AppKit
 import Combine
 
 /// The FastFind library popover: bookmarked folders, recent searches and saved searches.
-final class PlaylistSearchLibraryViewController: NSViewController {
+final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     static let contentSize = NSSize(width: 340, height: 300)
 
     let model: PlaylistSearchViewModel
@@ -15,7 +15,12 @@ final class PlaylistSearchLibraryViewController: NSViewController {
     private let primaryButton = NSButton(title: "", target: nil, action: nil)
     private let clearButton = NSButton(title: "Clear", target: nil, action: nil)
     private let scrollView = NSScrollView()
-    private let listStack = NSStackView()
+    /// A table, so only the rows in view are built, however many searches are saved.
+    private let table = NSTableView()
+    private let emptyLabel = NSTextField(labelWithString: "")
+    private var locations: [PlaylistSearchLocation] = []
+    private var conditions: [PlaylistSearchCondition] = []
+    private var rowsEnabled = true
     private var subscriptions: Set<AnyCancellable> = []
     private var needsRefresh = false
     private var needsListRefresh = false
@@ -41,6 +46,8 @@ final class PlaylistSearchLibraryViewController: NSViewController {
 
         segments.selectedSegment = section
         segments.controlSize = .small
+        // SwiftUI's segmented Picker gives every segment the widest one's width.
+        segments.segmentDistribution = .fillEqually
         segments.font = .systemFont(ofSize: 11)
         segments.target = self
         segments.action = #selector(changeSection)
@@ -60,24 +67,27 @@ final class PlaylistSearchLibraryViewController: NSViewController {
         let buttonRow = NSStackView(views: [primaryButton, NSView(), clearButton])
         buttonRow.orientation = .horizontal
 
-        listStack.orientation = .vertical
-        listStack.alignment = .leading
-        listStack.spacing = 8
-        listStack.translatesAutoresizingMaskIntoConstraints = false
-        let document = FlippedView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(listStack)
-        scrollView.documentView = document
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("entry"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.style = .plain
+        table.backgroundColor = .clear
+        table.selectionHighlightStyle = .none
+        table.refusesFirstResponder = true
+        table.intercellSpacing = .zero
+        table.usesAutomaticRowHeights = true
+        table.rowHeight = 30
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.dataSource = self
+        table.delegate = self
+        scrollView.documentView = table
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
-        NSLayoutConstraint.activate([
-            listStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
-            listStack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
-            listStack.topAnchor.constraint(equalTo: document.topAnchor),
-            listStack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
-            document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
-        ])
+
+        emptyLabel.font = .systemFont(ofSize: 11)
+        emptyLabel.textColor = .secondaryLabelColor
 
         // As SwiftUI drew the segmented Picker: its label, then segments sized to their titles.
         let sectionLabel = NSTextField(labelWithString: "Search Library")
@@ -85,10 +95,26 @@ final class PlaylistSearchLibraryViewController: NSViewController {
         let sectionRow = NSStackView(views: [sectionLabel, segments, NSView()])
         sectionRow.orientation = .horizontal
         sectionRow.spacing = 8
-        for subview in [sectionRow, errorLabel, retryButton, buttonRow, scrollView] as [NSView] {
+        // The empty message sits where the first entry would, over the list.
+        let list = NSView()
+        for subview in [scrollView, emptyLabel] as [NSView] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            list.addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: list.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: list.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: list.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: list.bottomAnchor),
+            emptyLabel.leadingAnchor.constraint(equalTo: list.leadingAnchor),
+            emptyLabel.topAnchor.constraint(equalTo: list.topAnchor),
+        ])
+        list.setContentHuggingPriority(.defaultLow, for: .vertical)
+        list.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        for subview in [sectionRow, errorLabel, retryButton, buttonRow, list] as [NSView] {
             root.addArrangedSubview(subview)
         }
-        for subview in [sectionRow, errorLabel, buttonRow, scrollView] as [NSView] {
+        for subview in [sectionRow, errorLabel, buttonRow, list] as [NSView] {
             subview.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24).isActive = true
         }
         scrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -167,48 +193,60 @@ final class PlaylistSearchLibraryViewController: NSViewController {
         if let shownList, shownList.content == content, shownList.enabled == enabled { return }
         shownList = (content, enabled)
         listBuildCount += 1
-        listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let rows: [PlaylistSearchLibraryRow]
-        if section == 0 {
-            listStack.spacing = 8
-            rows = model.preferences.locations.map { location in
-                PlaylistSearchLibraryRow(lines: [.init(location.path, weight: .regular, secondary: false,
-                                                       maxLines: 2, middle: true)],
-                    symbol: "folder", toolTip: location.path, removeHelp: "Remove bookmark",
-                    onSelect: { [weak self] in self?.model.selectLocation(location) },
-                    onRemove: { [weak self] in self?.model.removeLocation(location.id) })
-            }
-            if rows.isEmpty { listStack.addArrangedSubview(Self.emptyLabel("No bookmarked folders")) }
-        } else {
-            listStack.spacing = 10
-            let conditions = section == 1 ? model.preferences.recent : model.preferences.saved
-            let canRemove = section == 2
-            rows = conditions.map { condition in
-                PlaylistSearchLibraryRow(lines: [
-                    .init(condition.name, weight: .medium, secondary: false, maxLines: 2, middle: false),
-                    .init(condition.location.path, weight: .regular, secondary: true, maxLines: 1, middle: true),
-                    .init("\(Self.scopeTitle(condition.folderDepth)) · \(condition.sort.title)\(condition.descending ? " ↓" : " ↑")",
-                          weight: .regular, secondary: true, maxLines: 1, middle: false, size: 10),
-                ], symbol: nil, toolTip: condition.query + "\n" + condition.location.path,
-                    removeHelp: canRemove ? "Remove saved search" : nil,
-                    onSelect: { [weak self] in self?.model.apply(condition) },
-                    onRemove: { [weak self] in self?.model.removeSavedSearch(condition.id) })
-            }
-            if rows.isEmpty { listStack.addArrangedSubview(Self.emptyLabel("No searches yet")) }
+        rowsEnabled = enabled
+        switch content {
+        case .locations(let values):
+            locations = values
+            conditions = []
+            emptyLabel.stringValue = "No bookmarked folders"
+        case .conditions(_, let values):
+            locations = []
+            conditions = values
+            emptyLabel.stringValue = "No searches yet"
         }
-        for row in rows {
-            row.isEnabled = enabled
-            listStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
-        }
+        let isEmpty = locations.isEmpty && conditions.isEmpty
+        emptyLabel.isHidden = !isEmpty
+        table.reloadData()
     }
 
-    private static func emptyLabel(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 11)
-        label.textColor = .secondaryLabelColor
-        return label
+    // MARK: Table
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        section == 0 ? locations.count : conditions.count
     }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let isLocation = section == 0
+        let id = NSUserInterfaceItemIdentifier(isLocation ? "location" : "condition")
+        let cell = tableView.makeView(withIdentifier: id, owner: nil) as? PlaylistSearchLibraryRow
+            ?? PlaylistSearchLibraryRow(identifier: id, symbol: isLocation ? "folder" : nil,
+                                        lineCount: isLocation ? 1 : 3)
+        if isLocation {
+            let location = locations[row]
+            cell.configure(lines: [.init(location.path, weight: .regular, secondary: false,
+                                         maxLines: 2, middle: true)],
+                toolTip: location.path, removeHelp: "Remove bookmark",
+                onSelect: { [weak self] in self?.model.selectLocation(location) },
+                onRemove: { [weak self] in self?.model.removeLocation(location.id) })
+        } else {
+            let condition = conditions[row]
+            cell.configure(lines: [
+                .init(condition.name, weight: .medium, secondary: false, maxLines: 2, middle: false),
+                .init(condition.location.path, weight: .regular, secondary: true, maxLines: 1, middle: true),
+                .init("\(Self.scopeTitle(condition.folderDepth)) · \(condition.sort.title)\(condition.descending ? " ↓" : " ↑")",
+                      weight: .regular, secondary: true, maxLines: 1, middle: false, size: 10),
+            ], toolTip: condition.query + "\n" + condition.location.path,
+                removeHelp: section == 2 ? "Remove saved search" : nil,
+                onSelect: { [weak self] in self?.model.apply(condition) },
+                onRemove: { [weak self] in self?.model.removeSavedSearch(condition.id) })
+        }
+        // The stack's spacing between entries, below every entry but the last.
+        cell.bottomSpacing = row == numberOfRows(in: tableView) - 1 ? 0 : (isLocation ? 8 : 10)
+        cell.isEnabled = rowsEnabled
+        return cell
+    }
+
+    var tableView: NSTableView { table }
 
     static func scopeTitle(_ depth: Int) -> String {
         switch depth {
@@ -259,12 +297,8 @@ final class PlaylistSearchLibraryViewController: NSViewController {
     }
 }
 
-private final class FlippedView: NSView {
-    override var isFlipped: Bool { true }
-}
-
-/// One clickable library entry, with an optional remove button.
-private final class PlaylistSearchLibraryRow: NSView {
+/// One clickable library entry, with an optional remove button; reused as the table scrolls.
+private final class PlaylistSearchLibraryRow: NSTableCellView {
     struct Line {
         let text: String
         let weight: NSFont.Weight
@@ -286,31 +320,32 @@ private final class PlaylistSearchLibraryRow: NSView {
     var isEnabled = true {
         didSet { alphaValue = isEnabled ? 1 : 0.5 }
     }
-    private let onSelect: () -> Void
-    private let onRemove: () -> Void
+    var bottomSpacing: CGFloat = 0 {
+        didSet { bottomConstraint.constant = -bottomSpacing }
+    }
+    private var onSelect: () -> Void = {}
+    private var onRemove: () -> Void = {}
+    private var labels: [NSTextField] = []
+    private let removeButton = NSButton(image: SymbolImageCache.image("minus.circle", pointSize: 11) ?? NSImage(),
+                                        target: nil, action: nil)
+    private var bottomConstraint: NSLayoutConstraint!
 
-    init(lines: [Line], symbol: String?, toolTip: String, removeHelp: String?,
-         onSelect: @escaping () -> Void, onRemove: @escaping () -> Void) {
-        self.onSelect = onSelect
-        self.onRemove = onRemove
+    init(identifier: NSUserInterfaceItemIdentifier, symbol: String?, lineCount: Int) {
         super.init(frame: .zero)
-        self.toolTip = toolTip
+        self.identifier = identifier
 
         let textStack = NSStackView()
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 3
-        for line in lines {
-            let label = NSTextField(wrappingLabelWithString: line.text)
-            label.font = .systemFont(ofSize: line.size, weight: line.weight)
-            label.textColor = line.secondary ? .secondaryLabelColor : .labelColor
-            label.maximumNumberOfLines = line.maxLines
-            label.lineBreakMode = line.middle && line.maxLines == 1 ? .byTruncatingMiddle : .byTruncatingTail
+        for _ in 0..<lineCount {
+            let label = NSTextField(wrappingLabelWithString: "")
             label.cell?.truncatesLastVisibleLine = true
             label.isSelectable = false
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             textStack.addArrangedSubview(label)
             label.widthAnchor.constraint(equalTo: textStack.widthAnchor).isActive = true
+            labels.append(label)
         }
 
         var views: [NSView] = []
@@ -321,14 +356,11 @@ private final class PlaylistSearchLibraryRow: NSView {
             views.append(icon)
         }
         views.append(textStack)
-        if let removeHelp {
-            let remove = NSButton(image: SymbolImageCache.image("minus.circle", pointSize: 11) ?? NSImage(),
-                                  target: self, action: #selector(remove))
-            remove.isBordered = false
-            remove.toolTip = removeHelp
-            remove.setContentHuggingPriority(.required, for: .horizontal)
-            views.append(remove)
-        }
+        removeButton.target = self
+        removeButton.action = #selector(remove)
+        removeButton.isBordered = false
+        removeButton.setContentHuggingPriority(.required, for: .horizontal)
+        views.append(removeButton)
         // The text takes the room there is, keeping the remove button at the trailing edge.
         textStack.setHuggingPriority(.defaultLow, for: .horizontal)
         let row = NSStackView(views: views)
@@ -338,15 +370,32 @@ private final class PlaylistSearchLibraryRow: NSView {
         row.distribution = .fill
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
+        bottomConstraint = row.bottomAnchor.constraint(equalTo: bottomAnchor)
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor),
             row.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.topAnchor.constraint(equalTo: topAnchor),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            bottomConstraint,
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(lines: [Line], toolTip: String, removeHelp: String?,
+                   onSelect: @escaping () -> Void, onRemove: @escaping () -> Void) {
+        self.onSelect = onSelect
+        self.onRemove = onRemove
+        self.toolTip = toolTip
+        for (label, line) in zip(labels, lines) {
+            label.stringValue = line.text
+            label.font = .systemFont(ofSize: line.size, weight: line.weight)
+            label.textColor = line.secondary ? .secondaryLabelColor : .labelColor
+            label.maximumNumberOfLines = line.maxLines
+            label.lineBreakMode = line.middle && line.maxLines == 1 ? .byTruncatingMiddle : .byTruncatingTail
+        }
+        removeButton.isHidden = removeHelp == nil
+        removeButton.toolTip = removeHelp
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard isEnabled, let hit = super.hitTest(point) else { return nil }

@@ -175,6 +175,33 @@ final class PlaylistSearchViewTests: XCTestCase {
         XCTAssertEqual(library.listBuildCount, builds + 1)
     }
 
+    func testALongSavedListBuildsOnlyTheRowsInView() async throws {
+        let scope = Scope()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = scope.model
+        model.selectLocation(try PlaylistSearchLocation(url: root))
+        try await waitUntil { !model.isIndexing }
+        for index in 0..<200 {
+            model.query = "query \(index)"
+            model.saveSearch(named: "Saved \(index)")
+        }
+        XCTAssertEqual(model.preferences.saved.count, 200)
+        let library = PlaylistSearchLibraryViewController(model: model)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: PlaylistSearchLibraryViewController.contentSize),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        library.loadView()
+        window.contentView = library.view
+        defer { window.contentView = nil }
+        library.select(section: 2)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let table = library.tableView
+        XCTAssertEqual(table.numberOfRows, 200)
+        XCTAssertLessThan(table.subviews.count, 20, "rows outside the view are not built")
+        XCTAssertGreaterThan(table.rect(ofRow: 0).height, 40, "a saved search shows three lines")
+    }
+
     func testTypingOnlyUpdatesTheLibraryButtons() async throws {
         let scope = Scope()
         let library = PlaylistSearchLibraryViewController(model: scope.model)
