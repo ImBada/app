@@ -161,6 +161,20 @@ final class PlaylistItemsTableTests: XCTestCase {
         XCTAssertEqual(refilled.displayedTitle, "A2")
     }
 
+    func testControlClickOpensTheMenuInsteadOfPressingADeckButton() throws {
+        func event(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        XCTAssertTrue(try event(.rightMouseDown).opensContextMenu)
+        XCTAssertTrue(try event(.leftMouseDown, .control).opensContextMenu)
+        XCTAssertTrue(try event(.leftMouseUp, .control).opensContextMenu)
+        XCTAssertFalse(try event(.leftMouseDown).opensContextMenu)
+        XCTAssertFalse(try event(.leftMouseDown, .command).opensContextMenu)
+    }
+
     func testContextMenuMatchesTheRow() {
         let local = PlaylistItem(id: UUID(), bookmark: Data(), fileName: "Clip", fileExtension: "mov")
         let full = PlaylistItemRow.testRow(local, deckNumbers: [1, 2], canRemove: true, canRename: true)

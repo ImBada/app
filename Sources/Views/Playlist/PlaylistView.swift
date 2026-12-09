@@ -247,6 +247,9 @@ struct PlaylistView: View {
         .onChange(of: rows.ids) { _, itemIDs in
             guard vm.selectedPlaylistID == playlist.id else { return }
             selection.formIntersection(Set(itemIDs))
+            // The row being renamed was removed: its field is gone, so end the rename
+            // or the shortcuts it turns off stay off.
+            if let editingItemID, !itemIDs.contains(editingItemID) { cancelItemRename() }
         }
         .onDrop(of: [.playlistSearchFiles, .fileURL], isTargeted: nil) { providers in
             guard let playlistID = vm.selectedPlaylistID,

@@ -57,6 +57,17 @@ struct PlaylistItemRow {
     }
 }
 
+extension NSEvent {
+    /// A right click, or a Control-click, which macOS treats as one.
+    var opensContextMenu: Bool {
+        switch type {
+        case .rightMouseDown, .rightMouseUp: return true
+        case .leftMouseDown, .leftMouseUp: return modifierFlags.contains(.control)
+        default: return false
+        }
+    }
+}
+
 /// A menu item that runs a closure.
 final class PlaylistMenuItem: NSMenuItem {
     private let handler: () -> Void
@@ -249,10 +260,9 @@ final class PlaylistItemCell: NSTableCellView, NSTextFieldDelegate {
         guard let hit = super.hitTest(point) else { return nil }
         // The rename field keeps every click, including its own text menu on a right click.
         if hit.isDescendant(of: renameBox) { return hit }
-        // Other right clicks go to NSTableView, which shows the row's context menu.
-        let isContextClick = NSApp.currentEvent?.type == .rightMouseDown
-            || NSApp.currentEvent?.type == .rightMouseUp
-        guard !isContextClick else { return nil }
+        // Other context clicks go to NSTableView, which shows the row's context menu.
+        // A Control-click on a deck button must not load the row into that deck.
+        guard NSApp.currentEvent?.opensContextMenu != true else { return nil }
         return hit.isDescendant(of: deckButtons) ? hit : nil
     }
 
