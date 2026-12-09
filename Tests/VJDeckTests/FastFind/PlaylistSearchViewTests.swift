@@ -76,6 +76,17 @@ final class PlaylistSearchResultCellLayoutTests: XCTestCase {
         cell.layoutSubtreeIfNeeded()
         XCTAssertGreaterThan(cell.sizeFrame.width, 0)
         XCTAssertLessThanOrEqual(cell.badgeFrame.maxX, cell.sizeFrame.minX)
+        XCTAssertGreaterThan(cell.titleFrame.width, 20, "the filename keeps room")
+    }
+
+    func testDeckButtonsHaveTheirSizeBeforeLayout() {
+        let entries = PlaylistSearchTestRows.tallEntries(1)
+        let cell = PlaylistSearchResultCell(frame: NSRect(x: 0, y: 0, width: 400, height: 63))
+        for count in [2, 4, 1] {
+            cell.apply(.plain(entries, 0, deckNumbers: Array(1...count)))
+            XCTAssertEqual(cell.deckButtons.frame.size, PlaylistDeckButtonsView.size(deckCount: count),
+                           "its buttons' constraints fit as they arrive")
+        }
     }
 
     func testTagsShowTheirOwnTextAndAllTagsAround() throws {
@@ -140,6 +151,28 @@ final class PlaylistSearchViewTests: XCTestCase {
             XCTAssertLessThanOrEqual(view.sortButton.alignmentRect(forFrame: view.sortButton.frame).maxX,
                                      width - 8 + 0.5)
         }
+    }
+
+    func testHistoryLeavesAnotherLibrarySectionAlone() async throws {
+        let scope = Scope()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = scope.model
+        model.selectLocation(try PlaylistSearchLocation(url: root))
+        try await waitUntil { !model.isIndexing }
+        let library = PlaylistSearchLibraryViewController(model: model)
+        library.loadView()
+        library.select(section: 2)
+        let builds = library.listBuildCount
+        model.query = "clip"
+        model.rememberSearch(explicit: true)
+        XCTAssertEqual(model.preferences.recent.count, 1)
+        try await nextTurn()
+        XCTAssertEqual(library.listBuildCount, builds, "Saved is not rebuilt for Recent")
+        model.saveSearch(named: "Clips")
+        try await nextTurn()
+        XCTAssertEqual(library.listBuildCount, builds + 1)
     }
 
     func testTypingOnlyUpdatesTheLibraryButtons() async throws {

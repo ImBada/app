@@ -48,6 +48,7 @@ final class PlaylistSearchResultCell: NSTableCellView {
 
     var displayedTitle: String { titleLabel.stringValue }
     var badgeFrame: NSRect { badge.frame }
+    var titleFrame: NSRect { titleLabel.frame }
     var sizeFrame: NSRect { sizeLabel.frame }
     var tags: PlaylistSearchTagsView { tagsView }
 
@@ -98,6 +99,8 @@ final class PlaylistSearchResultCell: NSTableCellView {
         tagsView.update(tags: data.tags, row: newRow)
         deckButtons.isHidden = !newRow.showsDeckButtons
         if newRow.showsDeckButtons {
+            // The buttons' constraints need room for them before they arrive; `layout()` places it.
+            deckButtons.setFrameSize(PlaylistDeckButtonsView.size(deckCount: newRow.deckNumbers.count))
             deckButtons.update(deckNumbers: newRow.deckNumbers, loaded: newRow.loadedDeckNumbers)
         }
         toolTip = entry.id
@@ -165,7 +168,13 @@ final class PlaylistSearchResultCell: NSTableCellView {
             badgeSize = PlaylistSearchBadgeView.size(for: text)
         }
         let titleIdeal = ceil(title(data, row: row).size().width)
-        let titleWidth = max(0, min(titleIdeal, lineEnd - x - (badgeSize.width > 0 ? badgeSize.width + spacing : 0)))
+        let available = max(0, lineEnd - x)
+        if badgeSize.width > 0 {
+            // A long extension gives way before the title shrinks below half the line.
+            let titleReserve = min(titleIdeal, (available / 2).rounded(.down))
+            badgeSize.width = max(0, min(badgeSize.width, available - titleReserve - spacing))
+        }
+        let titleWidth = max(0, min(titleIdeal, available - (badgeSize.width > 0 ? badgeSize.width + spacing : 0)))
         frames.title = NSRect(x: x - labelInset, y: 0, width: titleWidth + 2 * labelInset, height: titleHeight)
         if badgeSize.width > 0 {
             // A long extension truncates rather than running into the size label.

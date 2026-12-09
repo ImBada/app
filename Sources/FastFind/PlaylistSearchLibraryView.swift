@@ -153,7 +153,19 @@ final class PlaylistSearchLibraryViewController: NSViewController {
         }
     }
 
+    /// What the list shows, so an update to another section (a search entering Recent while
+    /// Saved is open) leaves its rows alone.
+    private enum ListContent: Equatable {
+        case locations([PlaylistSearchLocation])
+        case conditions(section: Int, [PlaylistSearchCondition])
+    }
+    private var shownList: (content: ListContent, enabled: Bool)?
+
     private func rebuildList(enabled: Bool) {
+        let content: ListContent = section == 0 ? .locations(model.preferences.locations)
+            : .conditions(section: section, section == 1 ? model.preferences.recent : model.preferences.saved)
+        if let shownList, shownList.content == content, shownList.enabled == enabled { return }
+        shownList = (content, enabled)
         listBuildCount += 1
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let rows: [PlaylistSearchLibraryRow]
