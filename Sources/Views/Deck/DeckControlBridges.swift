@@ -41,6 +41,7 @@ struct DeckTitleRow: NSViewRepresentable {
                 guard let player else { return }
                 DeckWebBrowser.show(for: player)
             },
+            showWebBrowserWindow: { WebBrowserWindowController.shared.showWindow() },
             newDeck: { AppDelegate.openNewDeck() },
             showPlaylist: { PlaylistWindowController.shared.showWindow() },
             showMasterOutput: { MasterOutputWindowController.shared.showWindow() },

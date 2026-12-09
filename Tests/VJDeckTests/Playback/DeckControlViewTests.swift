@@ -207,6 +207,23 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertFalse(row.cueButton.acceptsPresses)
         XCTAssertFalse(row.loopButton.isEnabled)
         XCTAssertEqual(shape(row.cueButton).minX, 72)
+
+        // At its minimum width nothing overlaps: the spacer keeps its 4 points.
+        row.frame.size.width = DeckControlsRowView.minimumWidth(isPDF: false)
+        row.layoutSubtreeIfNeeded()
+        XCTAssertEqual(shape(row.mappingButton).minX, shape(row.hotCueButton).maxX + 12)
+        XCTAssertEqual(shape(row.syncButton).maxX, row.bounds.width)
+    }
+
+    func testStillImageControlsFitTheirMinimumWidth() {
+        let controls = DeckStillImageControlsView(player: makePlayer())
+        controls.frame = NSRect(x: 0, y: 0, width: DeckStillImageControlsView.minimumWidth, height: 60)
+        controls.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(controls.zoom.frame.maxX, controls.bounds.width - 10)
+        // A narrow section shortens its title rather than run it into the value.
+        let section = controls.rotation
+        XCTAssertEqual(section.frame.width, 90)
+        XCTAssertLessThan(shape(section.titleLabel).maxX, shape(section.valueLabel).minX)
     }
 
     func testPDFShowsPageButtonsInPlaceOfCueAndLoop() async throws {
@@ -226,6 +243,11 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(row.pageLabel.stringValue, "1/2")
         XCTAssertEqual(shape(row.previousPageButton), NSRect(x: 72, y: 2, width: 22, height: 22))
         XCTAssertEqual(shape(row.nextPageButton).minX, 72 + 22 + 4 + 36 + 4)
+
+        row.frame.size.width = DeckControlsRowView.minimumWidth(isPDF: true)
+        row.layoutSubtreeIfNeeded()
+        XCTAssertEqual(shape(row.mappingButton).minX, shape(row.hotCueButton).maxX + 12)
+        XCTAssertEqual(shape(row.syncButton).maxX, row.bounds.width)
     }
 
     // MARK: Rate fader
@@ -250,6 +272,18 @@ final class DeckControlViewTests: XCTestCase {
 
         fader.rightMouseDown(with: mouseEvent(.rightMouseDown))
         XCTAssertEqual(player.basePlaybackRate, DeckPlaybackRate.defaultRate)
+    }
+
+    func testRateFaderTrackTakesTheMouseOnceTheHintIsHidden() {
+        let fader = DeckRateFaderView(player: makePlayer(), midi: makeMIDI(), settings: .shared)
+        fader.frame = NSRect(x: 0, y: 0, width: DeckRateFaderView.width, height: 100)
+        fader.layoutSubtreeIfNeeded()
+        let point = NSPoint(x: fader.track.frame.midX, y: fader.track.frame.midY)
+
+        fader.hint.setShown(true, animated: false)
+        XCTAssertFalse(fader.hitTest(point) === fader.track)
+        fader.hint.setShown(false, animated: false)
+        XCTAssertTrue(fader.hitTest(point) === fader.track)
     }
 
     func testRateFaderMappingModeShowsTheResetTarget() {
@@ -363,6 +397,16 @@ final class DeckControlViewTests: XCTestCase {
         row.isURLImportPresented = true
         await nextTurn()
         XCTAssertEqual(row.inputButton.borderColor, .systemCyan.withAlphaComponent(0.4))
+
+        // More → Web Browser brings the window forward; only the globe button picks a tab.
+        var shownWindow = 0, shownTab = 0
+        row.actions.showWebBrowserWindow = { shownWindow += 1 }
+        row.actions.showWebBrowser = { shownTab += 1 }
+        let more = row.moreButton.menuForPopUp()
+        let webBrowser = try XCTUnwrap(more.items.first { $0.title == "Web Browser" })
+        _ = (webBrowser.target as? NSObject)?.perform(webBrowser.action)
+        XCTAssertEqual(shownWindow, 1)
+        XCTAssertEqual(shownTab, 0)
     }
 
     func testInputMenuLeavesOutThisDecksOwnOutputAndMaster() {
@@ -383,7 +427,7 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(button.menuForPopUp().items.last?.submenu?.items.count, 2)
     }
 
-    /// A button's rounded shape: its frame without the border that reaches past it.
+    /// A view's own box: its frame without what reaches past it (a button's border, a label's insets).
     private func shape(_ view: NSView) -> NSRect {
         view.alignmentRect(forFrame: view.frame)
     }

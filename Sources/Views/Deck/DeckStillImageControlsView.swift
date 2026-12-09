@@ -38,6 +38,9 @@ final class DeckStillImageControlsView: DeckModelView {
         flipButton.isMirrored = player.stillImageIsMirrored
     }
 
+    /// The narrowest the panel can be: both sections at their minimum width.
+    static let minimumWidth: CGFloat = 10 * 2 + 90 * 2 + 38 + 1 * 2 + 10 * 4
+
     override func layout() {
         super.layout()
         background.frame = bounds
@@ -78,8 +81,8 @@ final class DeckStillImageControlsView: DeckModelView {
 /// A labelled mini slider: an icon and title with the value at the trailing edge, the slider below.
 final class DeckStillImageSliderSection: NSView {
     private let icon = NSImageView()
-    private let titleLabel: DeckPassiveLabel
-    private let valueLabel = DeckPassiveLabel(font: .monospacedSystemFont(ofSize: 9, weight: .medium),
+    let titleLabel: DeckPassiveLabel
+    let valueLabel = DeckPassiveLabel(font: .monospacedSystemFont(ofSize: 9, weight: .medium),
                                               color: .systemCyan.withAlphaComponent(0.9))
     let slider = NSSlider()
     private let step: Double
@@ -90,6 +93,8 @@ final class DeckStillImageSliderSection: NSView {
         titleLabel = DeckPassiveLabel(title, font: .systemFont(ofSize: 9, weight: .semibold),
                                       color: .white.withAlphaComponent(0.55))
         super.init(frame: .zero)
+        // In a narrow deck the title gives way to the value.
+        titleLabel.lineBreakMode = .byTruncatingTail
         icon.image = SymbolImageCache.image(symbol, pointSize: 9, weight: .semibold)
         icon.contentTintColor = .white.withAlphaComponent(0.55)
         slider.controlSize = .mini
@@ -140,12 +145,14 @@ final class DeckStillImageSliderSection: NSView {
         let alignment = icon.image?.alignmentRect ?? .zero
         icon.frame = NSRect(x: -alignment.minX, y: ((header - iconSize.height) / 2).rounded(),
                             width: iconSize.width, height: iconSize.height)
-        let title = titleLabel.textSize
-        placeLabel(titleLabel, textRect: NSRect(x: alignment.width + 4, y: (header - title.height) / 2,
-                                                width: title.width, height: title.height))
         let value = valueLabel.textSize
-        placeLabel(valueLabel, textRect: NSRect(x: bounds.width - value.width, y: (header - value.height) / 2,
+        let valueX = bounds.width - value.width
+        placeLabel(valueLabel, textRect: NSRect(x: valueX, y: (header - value.height) / 2,
                                                 width: value.width, height: value.height))
+        let title = titleLabel.textSize
+        let titleX = alignment.width + 4
+        placeLabel(titleLabel, textRect: NSRect(x: titleX, y: (header - title.height) / 2,
+                                                width: max(0, min(title.width, valueX - 2 - titleX)), height: title.height))
         let sliderHeight = slider.fittingSize.height
         slider.frame = NSRect(x: 0, y: header + 3, width: bounds.width, height: sliderHeight)
     }

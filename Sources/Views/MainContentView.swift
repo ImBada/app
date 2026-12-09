@@ -23,8 +23,13 @@ struct MainContentView: View {
         // AppKit window geometry and SwiftUI state arrive on separate passes.
         // Keep the existing panel independent of both during the reveal.
         let availH = hotCuePanelHeight ?? (geo.size.height - 20)
-        // Fit 16:9 video within 45% width AND full height
-        let videoW = min(availW * 0.45, availH * 16.0 / 9.0)
+        // Fit 16:9 video within 45% width AND full height, leaving a still image's or PDF's
+        // controls (and the rate fader beside them) room to fit.
+        let controlsMinW = playerViewModel.isStillImage
+            ? max(DeckStillImageControlsView.minimumWidth,
+                  DeckControlsRowView.minimumWidth(isPDF: playerViewModel.isPDF)) + 10 + DeckRateFaderView.width
+            : 0
+        let videoW = max(0, min(availW * 0.45, availH * 16.0 / 9.0, availW - 10 - controlsMinW))
         let videoH = videoW * 9.0 / 16.0
 
         VStack(spacing: 0) {

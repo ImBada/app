@@ -146,6 +146,16 @@ final class DeckControlsRowView: DeckModelView {
         needsLayout = true
     }
 
+    /// The narrowest a still image's or PDF's row can be with nothing overlapping. A video's
+    /// row has fewer buttons and fits the narrowest deck.
+    static func minimumWidth(isPDF: Bool) -> CGFloat {
+        let button = RoundedControlButton.defaultSize.width
+        // Play, reset, then the page controls or CUE and loop, then the hot cue chevron.
+        let leading: [CGFloat] = isPDF ? [button, button, 22, 36, 22, 18] : [button, button, 36, button, 18]
+        let trailingWidth = button * 3 + spacing * 2
+        return leading.reduce(0, +) + spacing * CGFloat(leading.count) + spacing * 2 + trailingWidth
+    }
+
     override func layout() {
         super.layout()
         let height = bounds.height

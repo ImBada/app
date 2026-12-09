@@ -10,7 +10,10 @@ final class DeckTitleRowView: DeckModelView {
     /// What the row asks the app to do; the deck fills these in.
     struct Actions {
         var toggleURLImport: () -> Void = {}
+        /// The globe button: the deck's routed tab, or a fresh one.
         var showWebBrowser: () -> Void = {}
+        /// More → Web Browser: brings the window forward as it is.
+        var showWebBrowserWindow: () -> Void = {}
         var newDeck: () -> Void = {}
         var showPlaylist: () -> Void = {}
         var showMasterOutput: () -> Void = {}
@@ -424,7 +427,7 @@ final class DeckMoreMenuButton: RoundedControlButton {
         menu.addItem(item("New Deck", symbol: "plus.rectangle", perform: actions.newDeck))
         menu.addItem(item("Playlist", symbol: "list.bullet", perform: actions.showPlaylist))
         menu.addItem(item("Master Output", symbol: "tv", perform: actions.showMasterOutput))
-        menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowser))
+        menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowserWindow))
         menu.addItem(.separator())
         menu.addItem(item("Settings…", symbol: "gearshape", perform: actions.showSettings))
         return menu

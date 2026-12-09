@@ -16,7 +16,7 @@ final class DeckRateFaderView: DeckModelView {
     let track: DeckRateTrackView
     let hint = DeckHintOverlayView(cornerRadius: 0, opacity: 0.88)
     /// Hides the hint in input mapping mode without changing whether it is shown.
-    private let hintHost = DeckModelView()
+    private let hintHost = DeckPassThroughView()
     private let background = DeckPanelBackgroundView(cornerRadius: 6, fill: .black.withAlphaComponent(0.22),
                                                      border: .white.withAlphaComponent(0.07))
     private var hoverArea: NSTrackingArea?
@@ -356,5 +356,14 @@ final class DeckRateResetMappingButton: RoundedControlButton {
         let base = NSFont.systemFont(ofSize: size, weight: .bold)
         guard let rounded = base.fontDescriptor.withDesign(.rounded) else { return base }
         return NSFont(descriptor: rounded, size: size) ?? base
+    }
+}
+
+/// Holds views over others and takes no clicks itself: a click reaches what is under it
+/// unless it lands on one of its subviews.
+final class DeckPassThroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
     }
 }
