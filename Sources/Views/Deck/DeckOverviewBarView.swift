@@ -688,11 +688,7 @@ final class DeckHintColumnsView: NSView {
         let columnWidth = max(0, (bounds.width - CGFloat(dividers.count)) / CGFloat(max(1, columns.count)))
         var x: CGFloat = 0
         for (index, column) in columns.enumerated() {
-            let sizes = column.labels.map { label -> NSSize in
-                let size = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: columnWidth,
-                                                                  height: .greatestFiniteMagnitude)) ?? .zero
-                return NSSize(width: min(ceil(size.width), columnWidth), height: ceil(size.height))
-            }
+            let sizes = Self.fit(column, width: columnWidth, height: bounds.height)
             let totalHeight = sizes.map(\.height).reduce(0, +) + column.spacing * CGFloat(max(0, sizes.count - 1))
             var y = ((bounds.height - totalHeight) / 2).rounded()
             for (label, size) in zip(column.labels, sizes) {
@@ -708,6 +704,36 @@ final class DeckHintColumnsView: NSView {
         }
     }
 
+    /// Sizes a column's labels the way a SwiftUI `VStack` of `Text` does: every label gets one
+    /// line, and a label wraps onto more lines only while the height left over allows. The last
+    /// line that fits ends with an ellipsis.
+    private static func fit(_ column: Column, width: CGFloat, height: CGFloat) -> [NSSize] {
+        func size(_ label: NSTextField, lines: Int) -> NSSize {
+            if label.maximumNumberOfLines != lines { label.maximumNumberOfLines = lines }
+            // One line cuts mid-word with an ellipsis, as SwiftUI does; more lines wrap by word.
+            let mode: NSLineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
+            if label.lineBreakMode != mode { label.lineBreakMode = mode }
+            let size = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width,
+                                                              height: .greatestFiniteMagnitude)) ?? .zero
+            return NSSize(width: min(ceil(size.width), width), height: ceil(size.height))
+        }
+        var sizes = column.labels.map { size($0, lines: 1) }
+        var remaining = height - column.spacing * CGFloat(max(0, sizes.count - 1)) - sizes.map(\.height).reduce(0, +)
+        for (index, label) in column.labels.enumerated() {
+            var lines = 1
+            while true {
+                let taller = size(label, lines: lines + 1)
+                let extra = taller.height - sizes[index].height
+                guard extra > 0, extra <= remaining else { break }
+                remaining -= extra
+                sizes[index] = taller
+                lines += 1
+            }
+            if label.maximumNumberOfLines != lines { _ = size(label, lines: lines) }
+        }
+        return sizes
+    }
+
     /// Lines stacked and centered, each wrapping to the column like SwiftUI `Text`.
     static func column(_ lines: [(String, NSFont, NSColor)], spacing: CGFloat) -> Column {
         Column(labels: lines.map { text, font, color in
@@ -716,6 +742,7 @@ final class DeckHintColumnsView: NSView {
             label.textColor = color
             // SwiftUI lines up wrapped lines on the leading edge and centers the block.
             label.alignment = .left
+            label.cell?.truncatesLastVisibleLine = true
             return label
         }, spacing: spacing)
     }

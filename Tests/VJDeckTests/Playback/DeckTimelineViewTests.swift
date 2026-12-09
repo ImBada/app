@@ -202,6 +202,22 @@ final class DeckTimelineViewTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(middle.frame.minX, columnWidth)
         XCTAssertLessThanOrEqual(middle.frame.maxX, columnWidth * 2 + 1)
         XCTAssertGreaterThan(middle.frame.height, 20, "the long line wraps")
+
+        // At the default deck size SwiftUI fit the side notes on one truncated line.
+        strip.frame.size = NSSize(width: 249, height: 44)
+        strip.layoutSubtreeIfNeeded()
+        columns.layoutSubtreeIfNeeded()
+        XCTAssertEqual(columns.columns[0].labels[1].maximumNumberOfLines, 1)
+        XCTAssertEqual(columns.columns[2].labels[1].maximumNumberOfLines, 1)
+        XCTAssertEqual(middle.maximumNumberOfLines, 2)
+
+        // A strip at its 15-point minimum: one truncated line.
+        strip.frame.size.height = DeckWaveformStripView.minimumHeight
+        strip.layoutSubtreeIfNeeded()
+        columns.layoutSubtreeIfNeeded()
+        XCTAssertEqual(middle.maximumNumberOfLines, 1)
+        XCTAssertLessThanOrEqual(middle.frame.height, 16)
+        XCTAssertLessThanOrEqual(middle.frame.width, columnWidth)
     }
 
     // MARK: Status line
