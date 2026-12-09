@@ -32,7 +32,7 @@ final class PlaylistSessionStateTests: XCTestCase {
         let selection = Selection()
         selection.ids = [first[2].id, first[4].id]
         let a = content(firstID, first, selection, session.page(for: firstID).viewport)
-        let coordinator = a.makeCoordinator()
+        let coordinator = PlaylistItemsTable.Coordinator(a)
         let table = makeTable(coordinator)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 150))
         scroll.documentView = table

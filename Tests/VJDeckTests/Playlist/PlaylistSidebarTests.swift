@@ -133,7 +133,7 @@ final class PlaylistSidebarTests: XCTestCase {
         sidebar.clearContents()
         sidebar.writeObjects([file as NSURL])
         guard case .files = PlaylistSidebarView.content(of: sidebar) else { return XCTFail("expected files") }
-        XCTAssertEqual(PlaylistSidebarView.fileURLs(on: sidebar), [file])
+        XCTAssertEqual(PlaylistFileDrop.urls(on: sidebar), [file])
     }
 
     // MARK: View

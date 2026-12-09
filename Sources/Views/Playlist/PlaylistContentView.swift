@@ -1,0 +1,564 @@
+import AppKit
+import Combine
+import SwiftUI
+
+enum PlaylistWindowLayout {
+    /// Leading space the title-bar traffic lights take. Toolbars that start
+    /// at the window's left edge (sidebar hidden) begin after it.
+    static let trafficLightInset: CGFloat = 78
+    /// Narrowest sidebar that still fits the traffic lights beside its header buttons.
+    static let minSidebarWidth: CGFloat = 150
+}
+
+/// Takes file drops anywhere over the playlist's entries.
+final class PlaylistItemsDropView: NSView {
+    var canAccept: (NSPasteboard) -> Bool = { _ in false }
+    var onDrop: (NSPasteboard) -> Bool = { _ in false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes(PlaylistFileDrop.types)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        canAccept(sender.draggingPasteboard) ? .copy : []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        canAccept(sender.draggingPasteboard) ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onDrop(sender.draggingPasteboard)
+    }
+}
+
+/// The pane beside the sidebar: toolbar, filter field, the selected playlist's entries
+/// and the bottom bar. It follows the view model the way `PlaylistSidebarView` does:
+/// `@Published` values and `libraryDidChange`, coalesced into one `reconcile()` on the
+/// next main-queue turn, while its own actions reconcile right away.
+final class PlaylistContentView: NSView {
+    static let toolbarHeight: CGFloat = 31
+    static let bottomBarHeight: CGFloat = 42
+
+    let vm: PlaylistViewModel
+    let searchBar = PlaylistSearchBar()
+    let itemsCoordinator: PlaylistItemsTable.Coordinator
+    let itemsScrollView: NSScrollView
+    var itemsTable: NSTableView { itemsScrollView.documentView as! NSTableView }
+
+    /// The entry being renamed, and the playlist it is in.
+    private(set) var editingItemID: UUID?
+    private var editingItemPlaylistID: UUID?
+    private(set) var itemEditName = ""
+
+    private let sidebarButton = NSButton()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let readOnlyButton = NSButton()
+    private let dividers = (0..<3).map { _ in PlaylistDivider() }
+    private let listArea = PlaylistItemsDropView()
+    let noResultsLabel = NSTextField(labelWithString: "No results")
+    private let emptyView = NSView()
+    private let emptyIcon = NSImageView()
+    let emptyLabel = NSTextField(labelWithString: "")
+    let addButton = NSButton()
+    let removeButton = NSButton()
+    private let prevButton: MappableControlButton
+    private let nextButton: MappableControlButton
+    let deckLoadButtons: [MappableControlButton]
+    let linkButton = DarkControlButton(symbol: "link", activeColor: .systemOrange)
+
+    private var subscriptions: Set<AnyCancellable> = []
+    private var needsReconcile = false
+    /// The playlist and entry IDs the table showed last.
+    private var shownPlaylistID: UUID?
+    private var shownItemIDs: [UUID] = []
+    private var isShowingItems = false
+    private var isSidebarVisible = true
+
+    init(vm: PlaylistViewModel) {
+        self.vm = vm
+        let coordinator = PlaylistItemsTable.Coordinator(PlaylistItemsTable(
+            playlistID: UUID(), items: [], selection: .constant([]), canDrag: false, canReorder: false,
+            onMove: { _, _ in }, onDoubleClick: { _ in }, row: { _ in fatalError("no rows") }
+        ))
+        itemsCoordinator = coordinator
+        itemsScrollView = PlaylistItemsTable.makeScrollView(coordinator: coordinator)
+        let midi = vm.midiViewModel
+        prevButton = MappableControlButton(action: .playlistPrev, midi: midi) { [weak vm] in vm?.moveCursorPrevious() }
+        nextButton = MappableControlButton(action: .playlistNext, midi: midi) { [weak vm] in vm?.moveCursorNext() }
+        deckLoadButtons = [
+            (MIDIAction.playlistLoadDeck1, 1), (.playlistLoadDeck2, 2),
+            (.playlistLoadDeck3, 3), (.playlistLoadDeck4, 4),
+        ].map { action, deck in
+            MappableControlButton(action: action, midi: midi) { [weak vm] in vm?.loadCurrentItem(toDeck: deck) }
+        }
+        super.init(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
+        buildViews()
+        subscribe()
+        reconcile()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+
+    // MARK: Views
+
+    private func buildViews() {
+        configureSymbolButton(sidebarButton, symbol: "sidebar.left", size: 12, weight: .medium,
+                              tint: .white.withAlphaComponent(0.5), action: #selector(toggleSidebar))
+        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        titleLabel.textColor = .white.withAlphaComponent(0.7)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+
+        let orange = NSColor.systemOrange.withAlphaComponent(0.8)
+        readOnlyButton.image = SymbolImageCache.image("exclamationmark.triangle.fill", pointSize: 10, weight: .semibold)
+        readOnlyButton.imagePosition = .imageLeading
+        readOnlyButton.attributedTitle = NSAttributedString(string: "Read Only", attributes: [
+            .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: orange,
+        ])
+        readOnlyButton.contentTintColor = orange
+        readOnlyButton.isBordered = false
+        readOnlyButton.refusesFirstResponder = true
+        readOnlyButton.toolTip = "Show playlist storage status"
+        readOnlyButton.target = self
+        readOnlyButton.action = #selector(showPersistenceStatus)
+
+        searchBar.onTextChange = { [weak self] text in
+            guard let self else { return }
+            if self.vm.searchText != text { self.vm.searchText = text }
+            self.reconcile()
+        }
+
+        listArea.addSubview(itemsScrollView)
+        noResultsLabel.font = .systemFont(ofSize: 11)
+        noResultsLabel.textColor = .white.withAlphaComponent(0.3)
+        noResultsLabel.alignment = .center
+        noResultsLabel.isHidden = true
+        listArea.addSubview(noResultsLabel)
+        listArea.canAccept = { [weak self] pasteboard in
+            self?.acceptingDropPlaylistID() != nil && PlaylistFileDrop.hasFiles(pasteboard)
+        }
+        listArea.onDrop = { [weak self] pasteboard in self?.dropFiles(from: pasteboard) ?? false }
+
+        emptyIcon.image = SymbolImageCache.image("music.note.list", pointSize: 32)
+        emptyIcon.contentTintColor = .white.withAlphaComponent(0.2)
+        emptyLabel.font = .systemFont(ofSize: 12)
+        emptyLabel.textColor = .white.withAlphaComponent(0.3)
+        emptyLabel.alignment = .center
+        emptyView.addSubview(emptyIcon)
+        emptyView.addSubview(emptyLabel)
+        emptyView.isHidden = true
+
+        configureSymbolButton(addButton, symbol: "plus.circle", size: 11, weight: .medium,
+                              tint: .white.withAlphaComponent(0.7), action: #selector(addFiles))
+        configureSymbolButton(removeButton, symbol: "minus.circle", size: 11, weight: .medium,
+                              tint: .systemRed.withAlphaComponent(0.8), action: #selector(removeSelectedItems))
+        for (index, button) in deckLoadButtons.enumerated() {
+            button.setText("\(index + 1)", font: .monospacedSystemFont(ofSize: 10, weight: .bold))
+            button.isHidden = true
+        }
+        prevButton.setSymbol("chevron.up", pointSize: 10)
+        nextButton.setSymbol("chevron.down", pointSize: 10)
+        linkButton.onPress = { [weak self] in
+            self?.vm.midiViewModel.toggleMappingMode()
+            self?.reconcile()
+        }
+
+        let views: [NSView] = [sidebarButton, titleLabel, readOnlyButton, searchBar, listArea, emptyView,
+                               addButton, removeButton, prevButton, nextButton] + deckLoadButtons + [linkButton]
+        views.forEach(addSubview)
+        dividers.forEach(addSubview)
+    }
+
+    private func configureSymbolButton(_ button: NSButton, symbol: String, size: CGFloat, weight: NSFont.Weight,
+                                       tint: NSColor, action: Selector) {
+        button.image = SymbolImageCache.image(symbol, pointSize: size, weight: weight)
+        button.imagePosition = .imageOnly
+        button.contentTintColor = tint
+        button.isBordered = false
+        button.refusesFirstResponder = true
+        button.target = self
+        button.action = action
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        let toolbarHeight = Self.toolbarHeight
+        // The toolbar's row sits 10 points down and is as tall as its title.
+        let rowMidY: CGFloat = 10 + 7.5
+        var x = isSidebarVisible ? 10 : PlaylistWindowLayout.trafficLightInset
+        place(sidebarButton, x: x, midY: rowMidY)
+        x += sidebarButton.intrinsicContentSize.width + 6
+        var trailing = width - 10
+        if !readOnlyButton.isHidden {
+            let size = readOnlyButton.intrinsicContentSize
+            place(readOnlyButton, x: trailing - size.width, midY: rowMidY)
+            trailing -= size.width + 6
+        }
+        // Left-aligned in all the room there is: sized to its text, it could cut off the last
+        // characters when the window's scale measures the text a little wider.
+        place(titleLabel, x: x, midY: rowMidY, width: max(0, trailing - x))
+
+        var y = toolbarHeight
+        dividers[0].frame = NSRect(x: 0, y: y, width: width, height: 1)
+        y += 1
+        searchBar.frame = NSRect(x: 0, y: y, width: width, height: PlaylistSearchBar.height)
+        y += PlaylistSearchBar.height
+        dividers[1].frame = NSRect(x: 0, y: y, width: width, height: 1)
+        y += 1
+
+        let bottomY = bounds.height - Self.bottomBarHeight
+        dividers[2].frame = NSRect(x: 0, y: bottomY - 1, width: width, height: 1)
+        let listFrame = NSRect(x: 0, y: y, width: width, height: max(0, bottomY - 1 - y))
+        listArea.frame = listFrame
+        emptyView.frame = listFrame
+        itemsScrollView.frame = listArea.bounds
+        let noResultsHeight = noResultsLabel.intrinsicContentSize.height
+        noResultsLabel.frame = NSRect(x: 0, y: ((listFrame.height - noResultsHeight) / 2).rounded(),
+                                      width: listFrame.width, height: noResultsHeight)
+        layoutEmptyState()
+        layoutBottomBar(y: bottomY)
+    }
+
+    private func layoutEmptyState() {
+        let bounds = emptyView.bounds
+        let iconSize = emptyIcon.intrinsicContentSize
+        let labelHeight = emptyLabel.intrinsicContentSize.height
+        let top = ((bounds.height - iconSize.height - 8 - labelHeight) / 2).rounded()
+        // `emptyView` is not flipped: y grows upward.
+        emptyLabel.frame = NSRect(x: 0, y: top, width: bounds.width, height: labelHeight)
+        emptyIcon.frame = emptyIcon.frame(forAlignmentRect: NSRect(
+            x: ((bounds.width - iconSize.width) / 2).rounded(), y: top + labelHeight + 8,
+            width: iconSize.width, height: iconSize.height
+        ))
+    }
+
+    private func layoutBottomBar(y: CGFloat) {
+        let midY = y + Self.bottomBarHeight / 2
+        // SwiftUI drew these icons as labels, a little below the bar's middle.
+        let iconMidY = midY + 2.5
+        place(addButton, x: 10, midY: iconMidY)
+        if !removeButton.isHidden {
+            place(removeButton, x: 10 + addButton.intrinsicContentSize.width + 8, midY: iconMidY)
+        }
+        var trailing = bounds.width - 10
+        let size = RoundedControlButton.defaultSize
+        var rightButtons: [RoundedControlButton] = [prevButton, nextButton]
+        rightButtons.append(contentsOf: deckLoadButtons.filter { !$0.isHidden })
+        rightButtons.append(linkButton)
+        for button in rightButtons.reversed() {
+            button.frame = NSRect(x: trailing - size.width, y: (midY - size.height / 2).rounded(),
+                                  width: size.width, height: size.height)
+            trailing = button.frame.minX - 8
+        }
+    }
+
+    /// Places a view by its alignment rectangle, which for a symbol is the glyph without its margins.
+    private func place(_ view: NSView, x: CGFloat, midY: CGFloat, width: CGFloat? = nil) {
+        let size = view.intrinsicContentSize
+        view.frame = view.frame(forAlignmentRect: NSRect(
+            x: x, y: (midY - size.height / 2).rounded(), width: width ?? size.width, height: size.height
+        ))
+    }
+
+    // MARK: View model
+
+    private func subscribe() {
+        let refresh: (Any) -> Void = { [weak self] _ in self?.setNeedsReconcile() }
+        vm.libraryDidChange.sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.$allPlaylist.sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.$selectedPlaylistID.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.$selectedItemIDs.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.$searchText.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.$isSidebarVisible.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.$activeDecks.map { Array($0.keys) }.removeDuplicates().dropFirst()
+            .sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.$deckLoadedURLs.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.$isLibraryReadOnly.removeDuplicates().dropFirst().sink { [weak self] isReadOnly in
+            guard let self else { return }
+            if isReadOnly { self.cancelItemRename() }
+            self.setNeedsReconcile()
+        }.store(in: &subscriptions)
+        vm.midiViewModel.$store
+            .map { $0.$isMappingMode }
+            .switchToLatest()
+            .removeDuplicates()
+            .dropFirst()
+            .sink(receiveValue: refresh)
+            .store(in: &subscriptions)
+    }
+
+    /// `@Published` sends before the value is stored, so the update reads it on the next turn.
+    private func setNeedsReconcile() {
+        guard !needsReconcile else { return }
+        needsReconcile = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.needsReconcile else { return }
+            self.reconcile()
+        }
+    }
+
+    /// Brings everything shown up to date with the view model. The table inserts and redraws
+    /// only what changed (see `PlaylistItemsTable.Coordinator.update`).
+    func reconcile() {
+        needsReconcile = false
+        let playlistID = vm.selectedPlaylistID
+        // A rename in progress is kept when the playlist changes.
+        if playlistID != shownPlaylistID { commitItemRename(refresh: false) }
+
+        let sidebarVisible = vm.isSidebarVisible
+        let title = vm.selectedPlaylist?.name ?? ""
+        let isReadOnly = vm.isLibraryReadOnly
+        if sidebarVisible != isSidebarVisible || titleLabel.stringValue != title
+            || readOnlyButton.isHidden != !isReadOnly {
+            isSidebarVisible = sidebarVisible
+            titleLabel.stringValue = title
+            readOnlyButton.isHidden = !isReadOnly
+            needsLayout = true
+        }
+        if searchBar.text != vm.searchText { searchBar.text = vm.searchText }
+
+        if vm.isFastFindSelected {
+            // FastFind shows its own pane in place of this one.
+            hideItems()
+        } else if let playlist = vm.selectedPlaylist {
+            showItems(of: playlist)
+        } else {
+            hideItems()
+            emptyLabel.stringValue = playlistID == nil ? "Select or create a playlist"
+                : vm.isSelectedPlaylistAll ? "No items in playlists" : "Drag files here to add"
+            needsLayout = true
+        }
+        emptyView.isHidden = isShowingItems || vm.isFastFindSelected
+        shownPlaylistID = playlistID
+        updateBottomBar()
+    }
+
+    private func showItems(of playlist: Playlist) {
+        let rows = vm.visibleRows
+        let ids = rows.ids
+        if ids != shownItemIDs {
+            shownItemIDs = ids
+            let visible = Set(ids)
+            if !vm.selectedItemIDs.isSubset(of: visible) { vm.selectedItemIDs.formIntersection(visible) }
+            // The row being renamed is gone, and with it its field: end the rename,
+            // or the shortcuts it turns off stay off.
+            if let editingItemID, !visible.contains(editingItemID) { cancelItemRename(refresh: false) }
+        }
+        isShowingItems = true
+        listArea.isHidden = false
+        itemsCoordinator.update(itemsTableContent(for: playlist, rows: rows), table: itemsTable)
+        noResultsLabel.isHidden = !(vm.isSearchActive && rows.items.isEmpty)
+    }
+
+    /// Hides the entries. The table keeps where it was scrolled to for when the playlist comes back.
+    private func hideItems() {
+        guard isShowingItems || !listArea.isHidden else { return }
+        isShowingItems = false
+        shownItemIDs = []
+        itemsCoordinator.viewportTracker.detach()
+        listArea.isHidden = true
+    }
+
+    private func itemsTableContent(for playlist: Playlist, rows: PlaylistVisibleRows) -> PlaylistItemsTable {
+        let playlistID = playlist.id
+        let canEdit = vm.canEditPlaylist(playlistID)
+        let canRename = vm.canRenameItems(in: playlistID)
+        let deckNumbers = vm.sortedDeckNumbers
+        let vm = self.vm
+        let renameText = Binding<String>(
+            get: { [weak self] in self?.itemEditName ?? "" },
+            set: { [weak self] in self?.itemEditName = $0 }
+        )
+        let editingID = editingItemPlaylistID == playlistID ? editingItemID : nil
+
+        return PlaylistItemsTable(
+            playlistID: playlistID,
+            items: rows.items,
+            selection: Binding(get: { vm.selectedItemIDs }, set: { vm.selectedItemIDs = $0 }),
+            canDrag: !vm.isLibraryReadOnly && editingItemID == nil,
+            canReorder: canEdit && !vm.isSearchActive,
+            onMove: { [weak self] source, destination in
+                guard vm.selectedPlaylistID == playlistID else { return }
+                vm.moveItems(from: source, to: destination)
+                vm.selectedItemIDs.removeAll()
+                self?.reconcile()
+            },
+            onDoubleClick: { [weak self] item in
+                if canRename { self?.beginItemRename(item, in: playlistID) }
+            },
+            viewport: vm.session.page(for: playlistID).viewport,
+            row: { [weak self] row in
+                let item = rows.items[row]
+                return PlaylistItemRow(
+                    item: item,
+                    index: rows.indices[row] + 1,
+                    deckNumbers: deckNumbers,
+                    loadedDeckNumbers: Set(deckNumbers.filter { vm.isItemLoaded(item, inDeck: $0) }),
+                    canRemove: canEdit,
+                    canRename: canRename,
+                    isRenaming: editingID == item.id,
+                    renameText: renameText,
+                    onLoadToDeck: { deckNumber in vm.loadToDeck(item: item, deckNumber: deckNumber) },
+                    onRemove: {
+                        vm.removeItems(ids: [item.id])
+                        vm.selectedItemIDs.remove(item.id)
+                        self?.reconcile()
+                    },
+                    onBeginRename: { self?.beginItemRename(item, in: playlistID) },
+                    onCommitRename: { self?.commitItemRename() },
+                    onCancelRename: { self?.cancelItemRename() }
+                )
+            }
+        )
+    }
+
+    private func updateBottomBar() {
+        let canAdd = vm.selectedPlaylistID != nil && !vm.isSelectedPlaylistAll
+            && !vm.isSelectedPlaylistHistory && !vm.isLibraryReadOnly
+        addButton.isEnabled = canAdd
+        let showsRemove = !vm.selectedItemIDs.isEmpty && vm.canEditSelectedPlaylist
+        let isMappingMode = vm.midiViewModel.isMappingMode
+        if removeButton.isHidden == showsRemove || deckLoadButtons[0].isHidden == isMappingMode {
+            removeButton.isHidden = !showsRemove
+            deckLoadButtons.forEach { $0.isHidden = !isMappingMode }
+            needsLayout = true
+        }
+        linkButton.isActive = isMappingMode
+    }
+
+    // MARK: Actions
+
+    @objc private func toggleSidebar() {
+        vm.isSidebarVisible.toggle()
+    }
+
+    @objc private func showPersistenceStatus() {
+        vm.presentPersistenceStatus()
+    }
+
+    @objc private func addFiles() {
+        vm.addFiles()
+    }
+
+    @objc func removeSelectedItems() {
+        vm.removeItems(ids: vm.selectedItemIDs)
+        vm.selectedItemIDs.removeAll()
+        reconcile()
+    }
+
+    func beginRenamingSelectedItem() {
+        guard vm.selectedItemIDs.count == 1,
+              let itemID = vm.selectedItemIDs.first,
+              let playlist = vm.selectedPlaylist,
+              let item = playlist.items.first(where: { $0.id == itemID }) else { return }
+        beginItemRename(item, in: playlist.id)
+    }
+
+    func beginItemRename(_ item: PlaylistItem, in playlistID: UUID) {
+        guard vm.canRenameItems(in: playlistID) else { return }
+        if editingItemID != nil { commitItemRename(refresh: false) }
+        vm.selectedItemIDs = [item.id]
+        editingItemID = item.id
+        editingItemPlaylistID = playlistID
+        itemEditName = item.displayTitle
+        reconcile()
+    }
+
+    /// Renames the entry being edited to what its field holds, then ends the rename.
+    func commitItemRename(refresh: Bool = true) {
+        guard let itemID = editingItemID,
+              let playlistID = editingItemPlaylistID else { return }
+        let newTitle = itemEditName
+        cancelItemRename(refresh: false)
+        vm.renameItem(id: itemID, in: playlistID, to: newTitle)
+        if refresh { reconcile() }
+    }
+
+    /// Ends the rename without renaming.
+    func cancelItemRename(refresh: Bool = true) {
+        guard editingItemID != nil else { return }
+        editingItemID = nil
+        editingItemPlaylistID = nil
+        itemEditName = ""
+        if refresh { reconcile() }
+    }
+
+    /// The window is closing: keep the rename in progress and where the list was scrolled to.
+    func windowWillClose() {
+        commitItemRename()
+        itemsCoordinator.viewportTracker.detach()
+    }
+
+    // MARK: Keyboard
+
+    /// Command-Delete removes the selected entries and Return renames the selected one,
+    /// except while text is being typed anywhere in the window.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard !isHidden, event.type == .keyDown, !(window?.firstResponder is NSText) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        if event.keyCode == 51, flags == .command,
+           vm.canEditSelectedPlaylist, editingItemID == nil {
+            removeSelectedItems()
+            return true
+        }
+        if event.keyCode == 36, flags.isEmpty,
+           vm.canRenameSelectedItems, vm.selectedItemIDs.count == 1, editingItemID == nil {
+            beginRenamingSelectedItem()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    // MARK: File drops
+
+    /// The playlist dropped files would go into, if the selected one takes files.
+    private func acceptingDropPlaylistID() -> UUID? {
+        guard let playlistID = vm.selectedPlaylistID, vm.selectedPlaylist != nil,
+              !vm.isLibraryReadOnly, !vm.isAllPlaylist(playlistID),
+              !vm.isHistoryPlaylist(playlistID) else { return nil }
+        return playlistID
+    }
+
+    @discardableResult
+    func dropFiles(from pasteboard: NSPasteboard) -> Bool {
+        guard let playlistID = acceptingDropPlaylistID() else { return false }
+        let isFromFastFind = pasteboard.types?.contains(PlaylistFileDrop.searchFilesType) == true
+        let urls = PlaylistFileDrop.urls(on: pasteboard)
+        guard !urls.isEmpty else { return false }
+        // FastFind's results can include folders, which are skipped as before.
+        PlaylistFileDrop.add(urls, to: playlistID, vm: vm, skipFolders: isFromFastFind)
+        return true
+    }
+}
+
+/// A one-point line like SwiftUI's `Divider().opacity(0.3)`.
+final class PlaylistDivider: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        alphaValue = 0.3
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.separatorColor.cgColor
+    }
+}

@@ -18,7 +18,7 @@ final class PlaylistItemsTableTests: XCTestCase {
         let selection = Selection()
         let ended = expectation(description: "drag ended in the default run loop")
         let initial = content(sourceID, items: original, selection: selection)
-        let coordinator = initial.makeCoordinator()
+        let coordinator = PlaylistItemsTable.Coordinator(initial)
         let table = table(coordinator)
         coordinator.update(initial, table: table)
         coordinator.beginDrag()
@@ -41,7 +41,7 @@ final class PlaylistItemsTableTests: XCTestCase {
         let items = [item("First"), item("Second"), item("Third")]
         let selection = Selection()
         let value = content(PlaylistLibrary.allPlaylistID, items: items, selection: selection)
-        let coordinator = value.makeCoordinator()
+        let coordinator = PlaylistItemsTable.Coordinator(value)
         let table = table(coordinator)
         coordinator.update(value, table: table)
         table.selectRowIndexes(IndexSet([0, 2]), byExtendingSelection: false)
@@ -57,7 +57,7 @@ final class PlaylistItemsTableTests: XCTestCase {
         let selection = Selection()
         selection.ids = [items[1].id]
         let initial = content(PlaylistLibrary.allPlaylistID, items: items, selection: selection)
-        let coordinator = initial.makeCoordinator()
+        let coordinator = PlaylistItemsTable.Coordinator(initial)
         let table = table(coordinator)
         coordinator.update(initial, table: table)
         XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: 1))
@@ -68,7 +68,7 @@ final class PlaylistItemsTableTests: XCTestCase {
 
     func testDisabledDraggingDoesNotPublishAWriter() {
         let value = content(UUID(), items: [item("First")], selection: Selection(), canDrag: false)
-        let coordinator = value.makeCoordinator()
+        let coordinator = PlaylistItemsTable.Coordinator(value)
         let table = table(coordinator)
         coordinator.update(value, table: table)
         XCTAssertNil(coordinator.tableView(table, pasteboardWriterForRow: 0))
@@ -80,7 +80,7 @@ final class PlaylistItemsTableTests: XCTestCase {
         let payload = PlaylistItemDragPayload(sourcePlaylistID: id, itemIDs: [items[2].id, items[0].id])
         let value = content(id, items: items, selection: Selection(), canReorder: true,
                             onMove: { items.move(fromOffsets: $0, toOffset: $1) })
-        XCTAssertTrue(value.makeCoordinator().reorder(payload, to: -1))
+        XCTAssertTrue(PlaylistItemsTable.Coordinator(value).reorder(payload, to: -1))
         XCTAssertEqual(items.map(\.fileName), ["Second", "Fourth", "First", "Third"])
     }
 
@@ -89,9 +89,9 @@ final class PlaylistItemsTableTests: XCTestCase {
         let items = [item("First")]
         let payload = PlaylistItemDragPayload(sourcePlaylistID: id, itemIDs: items.map(\.id))
         let readOnly = content(id, items: items, selection: Selection())
-        XCTAssertFalse(readOnly.makeCoordinator().reorder(payload, to: 1))
+        XCTAssertFalse(PlaylistItemsTable.Coordinator(readOnly).reorder(payload, to: 1))
         let writable = content(UUID(), items: items, selection: Selection(), canReorder: true)
-        XCTAssertFalse(writable.makeCoordinator().reorder(payload, to: 1))
+        XCTAssertFalse(PlaylistItemsTable.Coordinator(writable).reorder(payload, to: 1))
     }
 
     func testCellsRedrawOnlyWhenTheirDisplayChanges() throws {
@@ -99,7 +99,7 @@ final class PlaylistItemsTableTests: XCTestCase {
         var items = [item("First"), item("Second"), item("Third")]
         let selection = Selection()
         func value() -> PlaylistItemsTable { content(id, items: items, selection: selection) }
-        let coordinator = value().makeCoordinator()
+        let coordinator = PlaylistItemsTable.Coordinator(value())
         let table = table(coordinator)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 150))
         table.rowHeight = 30
@@ -126,7 +126,7 @@ final class PlaylistItemsTableTests: XCTestCase {
         let long = (1...6).map { item("A\($0)") }
         var shown = long
         func value(_ id: UUID) -> PlaylistItemsTable { content(id, items: shown, selection: Selection()) }
-        let coordinator = value(UUID()).makeCoordinator()
+        let coordinator = PlaylistItemsTable.Coordinator(value(UUID()))
         let table = table(coordinator)
         table.headerView = nil
         table.rowHeight = 30
