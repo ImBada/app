@@ -336,22 +336,53 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertFalse(overlay.audioControlsShown.output)
     }
 
-    func testHoverFadesTheOutputButtonInWithTheRowWhereItEndsUp() {
+    func testHoverFadesTheAudioControlsInAndOutWhereTheyAre() {
         let player = makePlayer()
-        let overlay = DeckVideoOverlayView(player: player, midi: makeMIDI())
-        defer { overlay.stop() }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 135), styleMask: .borderless,
-                              backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-        overlay.frame = window.contentLayoutRect
-        window.contentView = overlay
-        overlay.layoutSubtreeIfNeeded()
+        let (overlay, window) = displayedOverlay(player: player)
+        defer { overlay.stop(); window.close() }
         XCTAssertTrue(overlay.outputButton.isHidden)
 
         overlay.setHovering(true)
-        XCTAssertEqual(overlay.outputButton.frame.midY, overlay.muteButton.frame.midY, accuracy: 0.5,
-                       "it starts in the mute button's row rather than sliding from the middle")
+        XCTAssertEqual(overlay.outputButton.frame.midY, overlay.muteButton.frame.midY, accuracy: 0.5)
+        let shown = [overlay.volumeFader, overlay.muteButton, overlay.outputButton] as [NSView]
+        let frames = shown.map(\.frame)
+        for view in shown {
+            XCTAssertEqual(view.layer?.animation(forKey: "position"), nil, "\(type(of: view)) fades in without sliding")
+        }
+
+        RunLoop.main.run(until: Date().addingTimeInterval(DeckVideoOverlayView.fadeDuration + 0.1))
+        overlay.setHovering(false)
+        XCTAssertEqual(shown.map(\.frame), frames, "they fade out where they are")
+        for view in shown {
+            XCTAssertEqual(view.layer?.animation(forKey: "position"), nil, "\(type(of: view)) fades out without sliding")
+        }
+    }
+
+    func testHoverSlidesAMutedDecksRowUpUnderTheFader() {
+        let player = makePlayer()
+        player.isMuted = true
+        let (overlay, window) = displayedOverlay(player: player)
+        defer { overlay.stop(); window.close() }
+        XCTAssertFalse(overlay.muteButton.isHidden)
+        XCTAssertTrue(overlay.outputButton.isHidden)
+
+        overlay.setHovering(true)
+        XCTAssertNotNil(overlay.muteButton.layer?.animation(forKey: "position"))
+        XCTAssertNotNil(overlay.outputButton.layer?.animation(forKey: "position"), "it joins the row and slides with it")
+        XCTAssertEqual(overlay.volumeFader.layer?.animation(forKey: "position"), nil)
+    }
+
+    private func displayedOverlay(player: PlayerViewModel) -> (DeckVideoOverlayView, NSWindow) {
+        let overlay = DeckVideoOverlayView(player: player, midi: makeMIDI())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 135), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        overlay.frame = window.contentLayoutRect
+        window.contentView = overlay
+        nextTurn()
+        overlay.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        return (overlay, window)
     }
 
     func testVolumeFaderSetsTheVolumeFromTheTop() {

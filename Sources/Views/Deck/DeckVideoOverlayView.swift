@@ -4,7 +4,7 @@ import Combine
 /// The deck's video preview with what is drawn over it: the deck number, rate and audio badges,
 /// and, under the pointer, the volume fader with the mute and audio output buttons.
 final class DeckVideoOverlayView: DeckModelView {
-    private static let fadeDuration: TimeInterval = 0.2
+    static let fadeDuration: TimeInterval = 0.2
 
     private let player: PlayerViewModel
     private let midi: MIDIViewModel
@@ -165,20 +165,21 @@ final class DeckVideoOverlayView: DeckModelView {
             outputButton.isHidden = !output
             outputButton.alphaValue = output ? 1 : 0
         }
+        // Views already showing slide to the new layout; ones appearing fade in where they end up.
+        let sliding = Set(fades.filter { view, shown in shown && !view.isHidden && view.alphaValue > 0 }
+            .map { ObjectIdentifier($0.0) })
         for (view, shown) in fades where shown { view.isHidden = false }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Self.fadeDuration
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            context.allowsImplicitAnimation = true
             for (view, shown) in fades { view.animator().alphaValue = shown ? 1 : 0 }
-            layoutAudioControls(animated: true)
+            layoutAudioControls(sliding: sliding)
         } completionHandler: { [weak self] in
             guard let self else { return }
-            for (view, shown) in [(self.volumeFader, self.faderShown), (self.muteButton, self.controlsShown),
-                                  (self.outputButton, self.controlsShown && self.outputShown)] as [(NSView, Bool)]
-                where !shown && view.alphaValue == 0 {
+            for (view, shown) in self.audioControlStates where !shown && view.alphaValue == 0 {
                 view.isHidden = true
             }
+            self.needsLayout = true
         }
     }
 
@@ -258,8 +259,13 @@ final class DeckVideoOverlayView: DeckModelView {
         layoutAudioControls()
     }
 
+    private var audioControlStates: [(NSView, Bool)] {
+        [(volumeFader, faderShown), (muteButton, controlsShown), (outputButton, controlsShown && outputShown)]
+    }
+
     /// The fader above the mute row, centered on the video's height, 8 points from its trailing edge.
-    private func layoutAudioControls(animated: Bool = false) {
+    /// Views in `sliding` animate there; a view still fading out stays where it is.
+    private func layoutAudioControls(sliding: Set<ObjectIdentifier> = []) {
         let faderHeight = min(bounds.height * 0.55, 100)
         let rowHeight: CGFloat = 26
         let stackHeight = faderShown ? faderHeight + (controlsShown ? 4 + rowHeight : 0)
@@ -272,14 +278,13 @@ final class DeckVideoOverlayView: DeckModelView {
         let muteFrame = NSRect(x: trailing - 32, y: y, width: 32, height: rowHeight)
         let outputFrame = NSRect(x: muteFrame.minX - 2 - DeckAudioOutputButton.size.width, y: y,
                                  width: DeckAudioOutputButton.size.width, height: rowHeight)
-        let frames: [(NSView, NSRect)] = [(volumeFader, faderFrame), (muteButton, muteFrame), (outputButton, outputFrame)]
-        for (view, frame) in frames {
+        let frames = [faderFrame, muteFrame, outputFrame]
+        for ((view, shown), frame) in zip(audioControlStates, frames) where shown || view.isHidden {
             var aligned = pixelAlignedFrame(frame)
             if view is RoundedControlButton {
                 aligned = aligned.insetBy(dx: -RoundedControlButton.outset, dy: -RoundedControlButton.outset)
             }
-            // A view fading in starts where it ends up; one already shown slides there.
-            if animated, !view.isHidden, view.alphaValue > 0 {
+            if sliding.contains(ObjectIdentifier(view)) {
                 view.animator().frame = aligned
             } else {
                 view.frame = aligned
