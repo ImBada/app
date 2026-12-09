@@ -7,7 +7,6 @@ struct MainContentView: View {
     @StateObject private var syncViewModel = SyncViewModel()
     @StateObject private var midiViewModel = MIDIViewModel(deck: 1)
     @StateObject private var midiHoldState = DeckMIDIHoldState()
-    @ObservedObject private var syphonBrowser = SyphonServerBrowser.shared
     @State private var isWebVideoImportPresented = false
     @State private var webVideoURLText = ""
     /// Disclosure only controls the button row, never hot-cue playback or MIDI.
