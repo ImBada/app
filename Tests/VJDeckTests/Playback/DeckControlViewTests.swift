@@ -336,6 +336,24 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertFalse(overlay.audioControlsShown.output)
     }
 
+    func testHoverFadesTheOutputButtonInWithTheRowWhereItEndsUp() {
+        let player = makePlayer()
+        let overlay = DeckVideoOverlayView(player: player, midi: makeMIDI())
+        defer { overlay.stop() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 135), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        overlay.frame = window.contentLayoutRect
+        window.contentView = overlay
+        overlay.layoutSubtreeIfNeeded()
+        XCTAssertTrue(overlay.outputButton.isHidden)
+
+        overlay.setHovering(true)
+        XCTAssertEqual(overlay.outputButton.frame.midY, overlay.muteButton.frame.midY, accuracy: 0.5,
+                       "it starts in the mute button's row rather than sliding from the middle")
+    }
+
     func testVolumeFaderSetsTheVolumeFromTheTop() {
         let player = makePlayer()
         let midi = makeMIDI()

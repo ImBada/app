@@ -144,6 +144,7 @@ final class DeckVideoOverlayView: DeckModelView {
         let output = !isStill && !player.browserInputActive && (isHovering || mapping || hasCustomOutput || popover)
         guard fader != faderShown || controls != controlsShown || output != outputShown else { return }
         let outputChanged = output != outputShown
+        let rowWasShown = controlsShown
         faderShown = fader
         controlsShown = controls
         outputShown = output
@@ -158,8 +159,9 @@ final class DeckVideoOverlayView: DeckModelView {
             layoutAudioControls()
             return
         }
-        // The output button joins or leaves the mute button's row at once; the row fades.
-        if outputChanged, controls {
+        // The output button joins or leaves a showing mute button's row at once; a row that appears
+        // or goes fades with it.
+        if outputChanged, rowWasShown, controls {
             outputButton.isHidden = !output
             outputButton.alphaValue = output ? 1 : 0
         }
@@ -392,6 +394,15 @@ final class DeckBadgeView: NSView {
     private let label = NSTextField(labelWithString: "")
     private var leading: NSView?
     private var leadingSpacing: CGFloat = 0
+    private var spinner: NSProgressIndicator?
+
+    /// A spinner turns only while its badge shows.
+    override var isHidden: Bool {
+        didSet {
+            guard let spinner else { return }
+            if isHidden { spinner.stopAnimation(nil) } else { spinner.startAnimation(nil) }
+        }
+    }
 
     var text: String {
         get { label.stringValue }
@@ -424,7 +435,8 @@ final class DeckBadgeView: NSView {
         spinner.controlSize = .mini
         spinner.sizeToFit()
         spinner.isDisplayedWhenStopped = true
-        spinner.startAnimation(nil)
+        if !isHidden { spinner.startAnimation(nil) }
+        self.spinner = spinner
         setLeading(spinner, spacing: 4)
         setText(text, font: font, color: color)
     }
