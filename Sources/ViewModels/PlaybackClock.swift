@@ -4,12 +4,14 @@ import Combine
 /// overview playhead and the time label). Kept out of `PlayerViewModel` so
 /// time passing during playback does not redraw the rest of the deck.
 @MainActor
-final class PlaybackClock: ObservableObject {
+final class PlaybackClock {
     private(set) var seconds: Double = 0
+    /// Sent after the time changed in a way views show; read `seconds` right away.
+    let changes = PassthroughSubject<Void, Never>()
     private var shownText = ""
     private var tickCount = 0
 
-    /// Time moved by playback. Observers hear about it when the shown second
+    /// Time moved by playback. Views hear about it when the shown second
     /// changes and on every fourth tick, which moves the overview playhead
     /// about 15 times a second on the 60 Hz UI timer. A paused deck stays quiet.
     func advance(to seconds: Double) {
@@ -20,16 +22,16 @@ final class PlaybackClock: ObservableObject {
             self.seconds = seconds
             return
         }
-        objectWillChange.send()
         self.seconds = seconds
         shownText = text
+        changes.send()
     }
 
     /// A jump (seek, load, unload) that observers should show at once.
     func jump(to seconds: Double) {
-        objectWillChange.send()
         self.seconds = seconds
         shownText = TimeFormatter.format(seconds: seconds)
+        changes.send()
     }
 
     func normalizedPosition(duration: Double) -> Double {

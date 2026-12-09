@@ -280,7 +280,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
 final class PlaybackClockTests: XCTestCase {
     private func notifications(from clock: PlaybackClock, _ body: () -> Void) -> Int {
         var count = 0
-        let subscription = clock.objectWillChange.sink { count += 1 }
+        let subscription = clock.changes.sink { count += 1 }
         body()
         subscription.cancel()
         return count
@@ -302,6 +302,16 @@ final class PlaybackClockTests: XCTestCase {
         XCTAssertEqual(notifications(from: clock) {
             for _ in 0..<8 { clock.advance(to: 2) }
         }, 0)
+    }
+
+    func testViewsReadTheNewTimeWhenNotified() {
+        let clock = PlaybackClock()
+        var seen: [Double] = []
+        let subscription = clock.changes.sink { seen.append(clock.seconds) }
+        clock.jump(to: 4)
+        clock.advance(to: 5)
+        subscription.cancel()
+        XCTAssertEqual(seen, [4, 5])
     }
 
     func testJumpAlwaysNotifies() {

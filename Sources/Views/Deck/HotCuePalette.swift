@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The same slot colors are used by buttons, the overview, and the Metal waveform.
@@ -22,5 +23,12 @@ enum HotCuePalette {
     static func color(for index: Int) -> Color {
         let rgb = rgb(for: index)
         return Color(red: Double(rgb.x), green: Double(rgb.y), blue: Double(rgb.z))
+    }
+}
+
+extension HotCuePalette {
+    static func nsColor(for index: Int) -> NSColor {
+        let rgb = rgb(for: index)
+        return NSColor(srgbRed: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
     }
 }
