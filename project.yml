@@ -300,8 +300,7 @@ targets:
     # MIDI/cache hooks. Inherit DEBUG in Debug; Release only adds VJDECK_TESTING.
     # Whole layers are pulled in by folder so new non-UI files are picked up automatically.
     # Left out: app entry points (App/), views and view-only state (Views/ except the AppKit
-    # playlist views and control buttons, WaveformViewModel, FastFind's SwiftUI views and the
-    # window view that hosts them, WebBrowser/Views), and
+    # playlist views and control buttons, WaveformViewModel, WebBrowser/Views), and
     # anything that calls into CEF (WebBrowser/CEF/*.mm, WebBrowserBrowsingData), since the test
     # bundle does not link libcef. A new file in an included folder must build without those.
     sources:
@@ -316,9 +315,6 @@ targets:
         excludes:
           - WaveformViewModel.swift
       - path: Sources/FastFind
-        excludes:
-          - PlaylistSearchView.swift
-          - PlaylistSearchLibraryView.swift
       - path: Sources/Views/Components/ControlButtons.swift
       - path: Sources/Views/Playlist/PlaylistContentView.swift
       - path: Sources/Views/Playlist/PlaylistItemCell.swift
@@ -328,6 +324,7 @@ targets:
       - path: Sources/Views/Playlist/PlaylistSearchBar.swift
       - path: Sources/Views/Playlist/PlaylistSidebarView.swift
       - path: Sources/Views/Playlist/PlaylistViewportTracker.swift
+      - path: Sources/Views/Playlist/PlaylistWindowView.swift
       - path: Sources/ThirdParty/signalsmith
         excludes:
           - "*.txt"

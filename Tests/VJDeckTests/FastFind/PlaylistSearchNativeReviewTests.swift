@@ -21,8 +21,8 @@ final class PlaylistSearchNativeReviewTests: XCTestCase {
         var ids = Set<String>()
         let binding = Binding<Set<String>>(get: { ids }, set: { ids = $0 })
         let value = PlaylistSearchResultsTable(entries: entries, revision: 1, selection: binding,
-            deckNumbers: [], loadedURLs: [:], onPreview: {}, onDragEnded: {}, rowContent: { _ in AnyView(EmptyView()) })
-        let coordinator = value.makeCoordinator()
+            deckNumbers: [], loadedURLs: [:], onPreview: {}, onDragEnded: {}, row: { .plain(entries, $0) })
+        let coordinator = PlaylistSearchResultsTable.Coordinator(value)
         let table = PlaylistSearchResultsTable.makeTable(coordinator: coordinator)
         coordinator.update(value, table: table)
         table.selectRowIndexes(IndexSet(integersIn: 0..<count), byExtendingSelection: false)

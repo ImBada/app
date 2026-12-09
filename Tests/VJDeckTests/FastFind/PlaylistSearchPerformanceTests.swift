@@ -44,7 +44,7 @@ final class PlaylistSearchPerformanceTests: XCTestCase {
                 let row = PlaylistSearchRowData.cached(url: entry.url, isDirectory: false, convertFullWidth: true)
                 for text in [entry.url.lastPathComponent, row.title] + row.tags.map(\.text) {
                     formattedCharacters += PlaylistSearchHighlight.text(text, tokens: ["clip"],
-                        convertFullWidth: true).characters.count
+                        convertFullWidth: true).string.count
                 }
             }
             print("SEARCH_BENCH optimized_formatting_1000_pass\(pass)_ms=\(Date().timeIntervalSince(start) * 1000)")

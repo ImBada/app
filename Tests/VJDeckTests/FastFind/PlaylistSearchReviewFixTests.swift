@@ -1,5 +1,4 @@
 import XCTest
-import SwiftUI
 
 @MainActor
 final class PlaylistSearchReviewFixTests: XCTestCase {
@@ -129,9 +128,8 @@ final class PlaylistSearchReviewFixTests: XCTestCase {
         }
     }
 
-    private func highlighted(_ text: AttributedString) -> String {
-        text.runs.filter { $0.backgroundColor == .yellow }
-            .map { String(text[$0.range].characters) }.joined()
+    private func highlighted(_ text: NSAttributedString) -> String {
+        PlaylistSearchHighlight.highlightedText(text)
     }
 
     private func withFixture(initialData: Data? = nil,

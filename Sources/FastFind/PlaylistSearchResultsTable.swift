@@ -1,9 +1,10 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Use the same AppKit selection/keyboard behavior as PlaylistItemsTable.
-/// SwiftUI only draws cells; NSTableView owns focus, arrows, range selection and drag tracking.
-struct PlaylistSearchResultsTable: NSViewRepresentable {
+/// FastFind results, with the same selection and keyboard behavior as PlaylistItemsTable.
+/// Rows vary in height with their tags; visible rows are measured, others use an estimate.
+struct PlaylistSearchResultsTable {
     let entries: [PlaylistSearchEntry]
     let revision: UInt
     @Binding var selection: Set<String>
@@ -12,20 +13,24 @@ struct PlaylistSearchResultsTable: NSViewRepresentable {
     let onPreview: () -> Void
     let onDragEnded: () -> Void
     var viewport: PlaylistViewportState? = nil
-    let rowContent: (Int) -> AnyView
+    /// Context menu items for a clicked row index.
+    var menuItems: (Int) -> [NSMenuItem] = { _ in [] }
+    /// The row model for an index into `entries`. A cell redraws only when what it shows changed.
+    let row: (Int) -> PlaylistSearchResultRow
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeNSView(context: Context) -> NSScrollView {
+    /// The scroll view and table the coordinator drives.
+    @MainActor
+    static func makeScrollView(coordinator: Coordinator) -> ScrollView {
         let scroll = ScrollView()
-        scroll.onManualScroll = { context.coordinator.cancelSelectionReveal() }
+        scroll.onManualScroll = { [weak coordinator] in coordinator?.cancelSelectionReveal() }
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        scroll.documentView = Self.makeTable(coordinator: context.coordinator)
+        scroll.documentView = makeTable(coordinator: coordinator)
         return scroll
     }
 
+    @MainActor
     static func makeTable(coordinator: Coordinator) -> Table {
         let table = Table()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("result"))
@@ -40,25 +45,20 @@ struct PlaylistSearchResultsTable: NSViewRepresentable {
         table.focusRingType = .none
         table.allowsMultipleSelection = true
         // Estimate compact rows; measured cell heights expand only tags that wrap.
-        table.rowHeight = 42
+        table.rowHeight = PlaylistSearchResultCell.estimatedHeight
         table.usesAutomaticRowHeights = false
         table.intercellSpacing = .zero
         table.dataSource = coordinator
         table.delegate = coordinator
-        table.onPreview = { coordinator.parent.onPreview() }
-        table.onCopy = { coordinator.copyFilenames() }
+        table.onPreview = { [weak coordinator] in coordinator?.parent.onPreview() }
+        table.onCopy = { [weak coordinator] in coordinator?.copyFilenames() }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.delegate = coordinator
+        table.menu = menu
         table.setDraggingSourceOperationMask(.copy, forLocal: true)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         return table
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let table = scroll.documentView as? Table else { return }
-        context.coordinator.update(self, table: table)
-    }
-
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
-        coordinator.viewportTracker.detach()
     }
 
     final class ScrollView: NSScrollView {
@@ -105,86 +105,7 @@ struct PlaylistSearchResultsTable: NSViewRepresentable {
         @objc func copy(_ sender: Any?) { onCopy?() }
     }
 
-    final class Cell: NSTableCellView {
-        let controller = NSHostingController(rootView: AnyView(EmptyView()))
-        private var host: NSView { controller.view }
-        private var contentWidth: CGFloat = 0
-        private var measuredHeight: CGFloat?
-        var trailingButtonWidth: CGFloat = 0
-
-        func setContent(_ content: AnyView, width: CGFloat) {
-            controller.rootView = content
-            contentWidth = max(0, width - 16)
-            measuredHeight = nil
-            invalidateIntrinsicContentSize()
-        }
-
-        private var contentHeight: CGFloat {
-            if let measuredHeight { return measuredHeight }
-            guard contentWidth > 0 else { return 42 }
-            let size = controller.sizeThatFits(in: NSSize(width: contentWidth, height: .greatestFiniteMagnitude))
-            let height = max(30, ceil(size.height) + 4)
-            measuredHeight = height
-            return height
-        }
-
-        override var intrinsicContentSize: NSSize {
-            NSSize(width: NSView.noIntrinsicMetric, height: contentHeight)
-        }
-
-        override var fittingSize: NSSize {
-            NSSize(width: contentWidth + 16, height: contentHeight)
-        }
-
-        override func setFrameSize(_ newSize: NSSize) {
-            let width = max(0, newSize.width - 16)
-            let changed = width != contentWidth
-            super.setFrameSize(newSize)
-            if changed {
-                contentWidth = width
-                measuredHeight = nil
-                invalidateIntrinsicContentSize()
-            }
-        }
-
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            let localPoint = convert(point, from: superview)
-            let contextClick = Self.isContextClick(NSApp.currentEvent)
-            guard contextClick || (trailingButtonWidth > 0 && localPoint.x >= bounds.width - trailingButtonWidth) else {
-                return nil
-            }
-            return super.hitTest(point)
-        }
-
-        static func isContextClick(_ event: NSEvent?) -> Bool {
-            guard let event else { return false }
-            switch event.type {
-            case .rightMouseDown, .rightMouseUp:
-                return true
-            case .leftMouseDown, .leftMouseUp:
-                return event.modifierFlags.contains(.control)
-            default:
-                return false
-            }
-        }
-
-        override init(frame frameRect: NSRect) {
-            super.init(frame: frameRect)
-            controller.sizingOptions = []
-            host.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(host)
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-                host.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-                host.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-                host.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
-            ])
-        }
-
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    }
-
-    @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         var parent: PlaylistSearchResultsTable
         private var latest: PlaylistSearchResultsTable
         private var isDragging = false
@@ -195,6 +116,7 @@ struct PlaylistSearchResultsTable: NSViewRepresentable {
         private var hasAppliedContent = false
         private var rowHeights: [Int: CGFloat] = [:]
         private var pendingRevealID: String?
+        private weak var table: NSTableView?
         let viewportTracker = PlaylistViewportTracker()
 
         init(_ parent: PlaylistSearchResultsTable) {
@@ -204,6 +126,7 @@ struct PlaylistSearchResultsTable: NSViewRepresentable {
 
         func update(_ value: PlaylistSearchResultsTable, table: NSTableView) {
             latest = value
+            self.table = table
             guard !isDragging else { return }
             let changedRows = !hasAppliedContent || parent.revision != value.revision || table.numberOfRows != value.entries.count
             viewportTracker.beginUpdate(table: table, state: value.viewport, ids: value.entries.map(\.id), contentsChanged: changedRows,
@@ -227,7 +150,7 @@ struct PlaylistSearchResultsTable: NSViewRepresentable {
                 let visible = table.rows(in: table.visibleRect)
                 if visible.location != NSNotFound {
                     for row in visible.location..<NSMaxRange(visible) where value.entries.indices.contains(row) {
-                        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? Cell {
+                        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? PlaylistSearchResultCell {
                             configure(cell, row: row, width: table.tableColumns.first?.width ?? table.bounds.width)
                         }
                     }
@@ -270,7 +193,7 @@ struct PlaylistSearchResultsTable: NSViewRepresentable {
                     if visible.location != NSNotFound {
                         for row in visible.location..<NSMaxRange(visible) where self.parent.entries.indices.contains(row) {
                             if let cell = table.view(atColumn: 0, row: row,
-                                makeIfNecessary: self.pendingRevealID != nil || self.viewportTracker.isRestoring) as? Cell {
+                                makeIfNecessary: self.pendingRevealID != nil || self.viewportTracker.isRestoring) as? PlaylistSearchResultCell {
                                 self.configure(cell, row: row, width: width)
                                 measuredRows.insert(row)
                             }
@@ -331,7 +254,7 @@ struct PlaylistSearchResultsTable: NSViewRepresentable {
             }
             var measuredRows = measuredRows
             if !measuredRows.contains(row),
-               let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? Cell {
+               let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? PlaylistSearchResultCell {
                 configure(cell, row: row, width: width)
                 measuredRows.insert(row)
                 table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
@@ -359,24 +282,34 @@ struct PlaylistSearchResultsTable: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
             // Never request table views while AppKit is asking for their height.
             // Visible cells populate this cache; unmeasured rows use the estimate.
-            rowHeights[row] ?? 42
+            rowHeights[row] ?? PlaylistSearchResultCell.estimatedHeight
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard parent.entries.indices.contains(row) else { return nil }
             let identifier = NSUserInterfaceItemIdentifier("searchResult")
-            let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? Cell ?? Cell()
+            let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? PlaylistSearchResultCell
+                ?? PlaylistSearchResultCell()
             cell.identifier = identifier
             configure(cell, row: row, width: tableView.tableColumns.first?.width ?? tableView.bounds.width)
             scheduleHeightUpdate(in: tableView)
             return cell
         }
 
-        private func configure(_ cell: Cell, row: Int, width: CGFloat) {
-            cell.trailingButtonWidth = !parent.entries[row].isDirectory && !parent.deckNumbers.isEmpty
-                ? CGFloat(parent.deckNumbers.count * 25 - 3) + 8 : 0
-            cell.setContent(parent.rowContent(row), width: width)
-            rowHeights[row] = cell.fittingSize.height
+        private func configure(_ cell: PlaylistSearchResultCell, row: Int, width: CGFloat) {
+            let model = parent.row(row)
+            cell.apply(model)
+            rowHeights[row] = PlaylistSearchResultCell.height(of: model, width: width)
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let table else { return }
+            menuItems(forRow: table.clickedRow).forEach(menu.addItem)
+        }
+
+        func menuItems(forRow row: Int) -> [NSMenuItem] {
+            parent.entries.indices.contains(row) ? parent.menuItems(row) : []
         }
 
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {

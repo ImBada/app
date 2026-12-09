@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import SwiftUI
 
 /// The strip between the sidebar and the playlist that drags the sidebar's width.
 final class PlaylistSidebarResizeHandle: NSView {
@@ -23,13 +22,14 @@ final class PlaylistSidebarResizeHandle: NSView {
 }
 
 /// The Playlist window's content: sidebar, resize handle, and either the playlist pane
-/// or FastFind. FastFind is still SwiftUI, hosted only while it is selected.
+/// or FastFind. The FastFind pane exists only while it is selected, as its search state
+/// (Quick Look, the library popover) belongs to one visit.
 final class PlaylistWindowView: NSView {
     let vm: PlaylistViewModel
     let sidebar: PlaylistSidebarView
     let content: PlaylistContentView
     private let resizeHandle = PlaylistSidebarResizeHandle()
-    private(set) var fastFindView: NSView?
+    private(set) var fastFindView: PlaylistSearchView?
     private(set) var sidebarWidth: CGFloat = 180
     private weak var persistenceAlert: NSAlert?
     private var subscriptions: Set<AnyCancellable> = []
@@ -120,30 +120,28 @@ final class PlaylistWindowView: NSView {
     private func updateFastFind() {
         let showsFastFind = vm.isFastFindSelected
         if showsFastFind, fastFindView == nil {
-            // Like the rest of the window, FastFind runs under the transparent title bar.
-            let host = NSHostingView(rootView: PlaylistSearchView(model: vm.fastFind, playlist: vm)
-                .preferredColorScheme(.dark)
-                .ignoresSafeArea())
-            fastFindView = host
-            addSubview(host)
+            let pane = PlaylistSearchView(model: vm.fastFind, playlist: vm)
+            fastFindView = pane
+            addSubview(pane)
             needsLayout = true
-        } else if !showsFastFind, let host = fastFindView {
-            removeFastFind(host)
+        } else if !showsFastFind, let pane = fastFindView {
+            removeFastFind(pane)
         }
         content.isHidden = showsFastFind
     }
 
-    /// Removing the SwiftUI view runs its `onDisappear`, which saves the search.
-    private func removeFastFind(_ host: NSView) {
-        host.removeFromSuperview()
+    /// Closes Quick Look and the library popover, and saves the search.
+    private func removeFastFind(_ pane: PlaylistSearchView) {
+        pane.detach()
+        pane.removeFromSuperview()
         fastFindView = nil
     }
 
-    /// The window is closing: keep edits in progress and close FastFind's SwiftUI view.
+    /// The window is closing: keep edits in progress and close FastFind.
     func windowWillClose() {
         content.windowWillClose()
         sidebar.commitPendingEdit()
-        if let host = fastFindView { removeFastFind(host) }
+        if let pane = fastFindView { removeFastFind(pane) }
     }
 
     override func viewDidMoveToWindow() {
