@@ -538,7 +538,13 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
     func perform(_ drop: PlaylistSidebarDrop, on target: PlaylistSidebarRow, pasteboard: NSPasteboard) -> Bool {
         switch drop {
         case .copyItems(let itemIDs, let sourcePlaylistID):
-            return vm.copyItems(ids: itemIDs, from: sourcePlaylistID, to: target.id)
+            // Like file imports below, the copy waits until AppKit has finished the drag.
+            let playlistID = target.id
+            DispatchQueue.main.async { [weak self] in
+                guard let vm = self?.vm, vm.canEditPlaylist(playlistID) else { return }
+                vm.copyItems(ids: itemIDs, from: sourcePlaylistID, to: playlistID)
+            }
+            return true
         case .addFiles:
             let urls = Self.fileURLs(on: pasteboard)
             guard !urls.isEmpty else { return false }

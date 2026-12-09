@@ -208,6 +208,29 @@ final class PlaylistSidebarTests: XCTestCase {
         XCTAssertEqual(scope.vm.library.playlists[newID]?.name, name, "a duplicate name is refused")
     }
 
+    func testDroppedEntriesAreCopiedAfterTheDragFinishes() throws {
+        let scope = try LibraryScope()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("sidebar-\(UUID().uuidString).mp4")
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        scope.vm.addDroppedURLs([file], to: scope.playlistID)
+        let itemIDs = try XCTUnwrap(scope.vm.library.playlists[scope.playlistID]?.items.map(\.id))
+        XCTAssertEqual(itemIDs.count, 1)
+        let targetID = try XCTUnwrap(scope.vm.createPlaylist(name: "Sidebar \(UUID().uuidString)"))
+        defer { scope.vm.deletePlaylist(id: targetID) }
+        scope.view.reconcile()
+        let target = try XCTUnwrap(scope.view.rows.first { $0.id == targetID })
+
+        XCTAssertTrue(scope.view.perform(
+            .copyItems(itemIDs: itemIDs, sourcePlaylistID: scope.playlistID), on: target, pasteboard: .general
+        ))
+        XCTAssertEqual(scope.vm.library.playlists[targetID]?.items.count, 0, "nothing is copied inside the drop")
+        let copied = expectation(description: "the copy ran on the next turn")
+        DispatchQueue.main.async { copied.fulfill() }
+        wait(for: [copied], timeout: 1)
+        XCTAssertEqual(scope.vm.library.playlists[targetID]?.items.count, 1)
+    }
+
     func testContextMenus() throws {
         let scope = try LibraryScope()
         let view = scope.view
