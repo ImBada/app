@@ -139,6 +139,62 @@ final class DeckTimelineViewTests: XCTestCase {
         XCTAssertNil(player.playbackRange)
     }
 
+    func testPausingDuringAnOverviewDragKeepsTheDragAsAPausedScrub() async throws {
+        let player = makePlayer()
+        try await loadFixture(player)
+        let bar = DeckOverviewBarView(player: player, sync: makeSync(), waveform: noWaveform())
+        bar.frame = NSRect(x: 0, y: 0, width: 200, height: DeckOverviewBarView.height)
+        bar.reconcile()
+
+        player.playbackState = .playing
+        bar.beginDrag(atX: 100)
+        XCTAssertEqual(bar.dragPosition ?? 0, 0.5, accuracy: 1e-9)
+        player.playbackState = .paused  // e.g. a MIDI Play/Pause while the mouse is held
+        XCTAssertNil(bar.dragPosition, "the preview seek is committed")
+
+        bar.continueDrag(toX: 140)
+        XCTAssertEqual(bar.dragPosition ?? 0, 0.7, accuracy: 1e-9, "the same drag goes on")
+        XCTAssertEqual(player.normalizedPosition, 0.7, accuracy: 1e-3)
+        bar.endDrag(atX: 140)
+        XCTAssertNil(bar.dragPosition)
+    }
+
+    // MARK: Hints
+
+    func testHintDismissesOnlyOnAReleaseInsideIt() {
+        let hint = DeckHintOverlayView(cornerRadius: 4, opacity: 0.75)
+        hint.frame = NSRect(x: 0, y: 0, width: 200, height: 40)
+        var clicks = 0
+        hint.onClick = { clicks += 1 }
+        func up(_ x: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: x, y: 20), modifierFlags: [],
+                               timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                               clickCount: 1, pressure: 0)!
+        }
+        hint.mouseUp(with: up(300))
+        XCTAssertEqual(clicks, 0, "dragged off the hint")
+        hint.mouseUp(with: up(100))
+        XCTAssertEqual(clicks, 1)
+    }
+
+    func testStripHintTextWrapsToItsColumn() throws {
+        let strip = DeckWaveformStripView(
+            player: makePlayer(),
+            midi: MIDIViewModel(deck: 1, liveInputsEnabled: false),
+            waveform: noWaveform()
+        )
+        strip.frame = NSRect(x: 0, y: 0, width: 330, height: 60)
+        strip.layoutSubtreeIfNeeded()
+        let columns = try XCTUnwrap(strip.hint.subviews.first as? DeckHintColumnsView)
+        columns.layoutSubtreeIfNeeded()
+        let columnWidth = (columns.bounds.width - 2) / 3
+        let middle = try XCTUnwrap(columns.columns[1].labels.first)
+        XCTAssertLessThanOrEqual(middle.frame.width, columnWidth)
+        XCTAssertGreaterThanOrEqual(middle.frame.minX, columnWidth)
+        XCTAssertLessThanOrEqual(middle.frame.maxX, columnWidth * 2 + 1)
+        XCTAssertGreaterThan(middle.frame.height, 20, "the long line wraps")
+    }
+
     // MARK: Status line
 
     func testStatusLineShowsTimeDurationAndTheStatusThatOutranksTheOthers() {

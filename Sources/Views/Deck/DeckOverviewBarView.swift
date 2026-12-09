@@ -456,12 +456,13 @@ final class DeckOverviewBarView: NSView {
         }
     }
 
+    /// Ends a preview seek when playback stops or the bar goes away. A drag still in progress
+    /// carries on as a paused scrub, as the SwiftUI gesture did.
     private func commitPreviewSeekIfNeeded() {
         guard isPreviewSeeking else { return }
         player.commitPreviewSeek()
         isPreviewSeeking = false
         dragPosition = nil
-        if dragTarget == .seek { dragTarget = nil }
         updateMovingLayers()
     }
 
@@ -620,7 +621,10 @@ final class DeckHintOverlayView: NSView {
 
     override func mouseDown(with event: NSEvent) {}
 
-    override func mouseUp(with event: NSEvent) { onClick() }
+    /// Like a tap: only a release inside the hint dismisses it.
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() }
+    }
 
     // The hint covers the controls under it, right-clicks included.
     override func rightMouseDown(with event: NSEvent) {}
@@ -639,12 +643,17 @@ final class DeckHintOverlayView: NSView {
     }
 }
 
-/// Columns of hint text, each centered, divided by thin lines.
+/// Columns of hint text, each centered, divided by thin lines. Lines wrap to their column.
 final class DeckHintColumnsView: NSView {
-    private let columns: [NSView]
+    struct Column {
+        let labels: [NSTextField]
+        let spacing: CGFloat
+    }
+
+    let columns: [Column]
     private let dividers: [NSView]
 
-    init(columns: [NSView]) {
+    init(columns: [Column]) {
         self.columns = columns
         dividers = (0..<max(0, columns.count - 1)).map { _ in
             let line = NSView()
@@ -653,7 +662,8 @@ final class DeckHintColumnsView: NSView {
             return line
         }
         super.init(frame: .zero)
-        (columns + dividers).forEach(addSubview)
+        columns.flatMap(\.labels).forEach(addSubview)
+        dividers.forEach(addSubview)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -665,10 +675,18 @@ final class DeckHintColumnsView: NSView {
         let columnWidth = max(0, (bounds.width - CGFloat(dividers.count)) / CGFloat(max(1, columns.count)))
         var x: CGFloat = 0
         for (index, column) in columns.enumerated() {
-            let size = column.fittingSize
-            column.frame = NSRect(x: (x + (columnWidth - size.width) / 2).rounded(),
-                                  y: ((bounds.height - size.height) / 2).rounded(),
-                                  width: min(size.width, columnWidth), height: size.height)
+            let sizes = column.labels.map { label -> NSSize in
+                let size = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: columnWidth,
+                                                                  height: .greatestFiniteMagnitude)) ?? .zero
+                return NSSize(width: min(ceil(size.width), columnWidth), height: ceil(size.height))
+            }
+            let totalHeight = sizes.map(\.height).reduce(0, +) + column.spacing * CGFloat(max(0, sizes.count - 1))
+            var y = ((bounds.height - totalHeight) / 2).rounded()
+            for (label, size) in zip(column.labels, sizes) {
+                label.frame = NSRect(x: (x + (columnWidth - size.width) / 2).rounded(), y: y,
+                                     width: size.width, height: size.height)
+                y += size.height + column.spacing
+            }
             x += columnWidth
             if index < dividers.count {
                 dividers[index].frame = NSRect(x: x, y: 0, width: 1, height: bounds.height)
@@ -677,18 +695,15 @@ final class DeckHintColumnsView: NSView {
         }
     }
 
-    /// Lines stacked and centered.
-    static func column(_ lines: [(String, NSFont, NSColor)], spacing: CGFloat) -> NSView {
-        let stack = NSStackView(views: lines.map { text, font, color in
-            let label = NSTextField(labelWithString: text)
+    /// Lines stacked and centered, each wrapping to the column like SwiftUI `Text`.
+    static func column(_ lines: [(String, NSFont, NSColor)], spacing: CGFloat) -> Column {
+        Column(labels: lines.map { text, font, color in
+            let label = NSTextField(wrappingLabelWithString: text)
             label.font = font
             label.textColor = color
-            label.alignment = .center
+            // SwiftUI lines up wrapped lines on the leading edge and centers the block.
+            label.alignment = .left
             return label
-        })
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = spacing
-        return stack
+        }, spacing: spacing)
     }
 }
