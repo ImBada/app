@@ -84,13 +84,13 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         header.addArrangedSubview(spacer)
-        for (symbol, label, action) in [
-            ("square.and.arrow.down", "Import M3U", #selector(importPlaylist)),
-            ("folder.badge.plus", "New Folder", #selector(addGroup)),
-            ("plus", "New Playlist", #selector(addPlaylist)),
+        for (symbol, action) in [
+            ("square.and.arrow.down", #selector(importPlaylist)),
+            ("folder.badge.plus", #selector(addGroup)),
+            ("plus", #selector(addPlaylist)),
         ] {
             let button = NSButton()
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
             button.contentTintColor = .white.withAlphaComponent(0.4)
             button.isBordered = false
@@ -275,10 +275,6 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
         cell.onAddPlaylist = { [weak self] groupID in self?.createPlaylistInline(inGroup: groupID) }
         cell.onCommitEdit = { [weak self] name in self?.commitEdit(name) }
         cell.onCancelEdit = { [weak self] in self?.endEditing() }
-        cell.onPress = { [weak self] id in
-            guard let self, let row = self.rows.firstIndex(where: { $0.id == id }) else { return }
-            self.activate(row: row)
-        }
         return cell
     }
 
