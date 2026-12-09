@@ -19,10 +19,11 @@ final class StandardEditMenuTests: XCTestCase {
             XCTAssertEqual(item.keyEquivalentModifierMask, modifiers)
             XCTAssertEqual(item.action, action)
             XCTAssertNil(item.target)
+            XCTAssertTrue(item.allowsKeyEquivalentWhenHidden)
         }
     }
 
-    func testInstallKeepsSingleEditMenuImmediatelyAfterAppMenu() {
+    func testInstallKeepsSingleHiddenEditMenuImmediatelyAfterAppMenu() {
         let mainMenu = NSMenu(title: "Main")
         let appItem = NSMenuItem(title: "VJDeck", action: nil, keyEquivalent: "")
         appItem.submenu = NSMenu(title: "VJDeck")
@@ -33,5 +34,6 @@ final class StandardEditMenuTests: XCTestCase {
 
         XCTAssertEqual(mainMenu.items.filter { $0.submenu?.title == "Edit" }.count, 1)
         XCTAssertEqual(mainMenu.items[1].submenu?.title, "Edit")
+        XCTAssertTrue(mainMenu.items[1].isHidden)
     }
 }

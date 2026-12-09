@@ -1,7 +1,8 @@
 import Cocoa
 import SwiftUI
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let savedFramesKey = "savedDeckWindowFrames"
     static let deckWindowTag = NSUserInterfaceItemIdentifier("VJDeck.deck")
     static let deckMinWidth: CGFloat = 578
@@ -38,25 +39,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         OSCService.shared.bind(to: AppSettings.shared)
 
         NSWindow.allowsAutomaticWindowTabbing = false
-        stripMenus()
-        configureAllWindows()
+        let mainMenu = makeMainMenu()
+        NSApplication.shared.mainMenu = mainMenu
+        // AppKit adds Writing Tools, AutoFill, Dictation and Emoji items (and their shortcuts) to the
+        // Edit menu that exists when the main menu is assigned, so the hidden Edit menu goes in afterwards.
+        StandardEditMenu.install(in: mainMenu)
 
-        // Re-strip after macOS finishes adding default menus
-        DispatchQueue.main.async { self.stripMenus() }
-
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(windowDidBecomeKey(_:)),
-            name: NSWindow.didBecomeKeyNotification,
-            object: nil
-        )
-
-        DispatchQueue.main.async { [self] in
-            restoreDecks()
+        restoreDecks()
+        DispatchQueue.main.async {
             PlaylistWindowController.shared.restoreIfNeeded()
             MasterOutputWindowController.shared.restoreIfNeeded()
             WebBrowserWindowController.shared.restoreIfNeeded()
         }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            PlaylistViewModel.shared.handleDeepLink(url)
+        }
+    }
+
+    /// Clicking the Dock icon after every deck window was closed opens a new deck.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard Self.deckWindows().allSatisfy({ !$0.isVisible && !$0.isMiniaturized }) else { return true }
+        Self.openDeckWindow(frame: Self.defaultDeckFrame())
+        return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -118,50 +125,76 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         visibleDeckWindows().isEmpty
     }
 
-    // MARK: - Window Configuration
+    // MARK: - Deck Windows
 
-    @objc private func windowDidBecomeKey(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
-        configureWindow(window)
-        stripMenus()
-    }
+    static let maxDeckWindows = 4
 
-    private func configureAllWindows() {
-        for window in NSApplication.shared.windows {
-            configureWindow(window)
-        }
-    }
-
-    private func configureWindow(_ window: NSWindow) {
-        guard isDeckWindowCandidate(window) else { return }
-        // Skip windows already configured — avoids repeated modification
-        // and prevents re-touching internal state on windowDidBecomeKey
-        guard window.identifier != Self.deckWindowTag else { return }
-
-        window.identifier = Self.deckWindowTag
-        Self.applyDeckStyle(window)
-    }
-
-    static func applyDeckStyle(_ window: NSWindow) {
+    /// Every deck window is created here: launch restore, Open > New Deck, the deck toolbar and Dock reopen.
+    @discardableResult
+    static func openDeckWindow(frame: NSRect) -> NSWindow {
+        let window = NSWindow(
+            contentRect: frame,
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = AppUpdater.appName
+        window.identifier = deckWindowTag
+        window.isReleasedWhenClosed = false
+        window.delegate = WindowCloseDelegate.shared
         window.minSize = NSSize(width: deckMinWidth, height: deckMinHeight)
         window.standardWindowButton(.closeButton)?.isHidden = true
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window.standardWindowButton(.zoomButton)?.isHidden = true
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.toolbar = nil
-        window.isMovableByWindowBackground = false
         window.styleMask.insert(.fullSizeContentView)
         window.tabbingMode = .disallowed
         window.isRestorable = false
+        window.contentView = NSHostingView(rootView: MainContentView().preferredColorScheme(.dark).ignoresSafeArea())
+        window.setFrame(frame, display: false)
+        window.makeKeyAndOrderFront(nil)
+        return window
+    }
+
+    /// Opens another deck offset from the key (or frontmost) deck, up to `maxDeckWindows`.
+    static func openNewDeck() {
+        guard deckWindows().count < maxDeckWindows else { return }
+        let keyDeck = NSApplication.shared.keyWindow.flatMap { $0.identifier == deckWindowTag ? $0 : nil }
+        let anchor = keyDeck ?? NSApplication.shared.orderedWindows.first {
+            $0.identifier == deckWindowTag && $0.isVisible
+        }
+        guard let anchor else {
+            openDeckWindow(frame: defaultDeckFrame())
+            return
+        }
+        let current = DeckWindowGeometry.frameForPersistence(of: anchor, minimumHeight: deckMinHeight)
+        openDeckWindow(frame: current.offsetBy(dx: 30, dy: -30))
+    }
+
+    static func deckWindows() -> [NSWindow] {
+        NSApplication.shared.windows.filter { $0.identifier == deckWindowTag }
+    }
+
+    /// Default deck size, centered on the main screen.
+    static func defaultDeckFrame() -> NSRect {
+        let size = NSSize(width: deckDefaultWidth, height: deckDefaultHeight)
+        guard let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else {
+            return NSRect(origin: .zero, size: size)
+        }
+        return NSRect(
+            x: visible.midX - size.width / 2,
+            y: visible.midY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
     }
 
     // MARK: - Deck State Save/Restore
 
-    @MainActor private func saveDecks() {
+    private func saveDecks() {
         // Don't filter by isVisible — windows may already be hiding during termination
-        let windows = allDeckWindows()
-        let frames = windows.map { w -> [Double] in
+        let frames = Self.deckWindows().map { w -> [Double] in
             let f = DeckWindowGeometry.frameForPersistence(of: w, minimumHeight: Self.deckMinHeight)
             return [f.origin.x, f.origin.y, f.size.width, f.size.height]
         }
@@ -184,81 +217,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        let targetCount = max(saved.count, 1)
-
-        var existing = allDeckWindows()
-
-        // Hide (don't close) extra windows — closing SwiftUI-managed windows can
-        // trigger internal assertions on some macOS versions (26.3.1+)
-        while existing.count > targetCount {
-            existing.last?.orderOut(nil)
-            existing.removeLast()
+        let frames = saved.compactMap(rectFrom).prefix(Self.maxDeckWindows)
+        guard !frames.isEmpty else {
+            Self.openDeckWindow(frame: Self.defaultDeckFrame())
+            return
         }
-
-        // Apply saved frames to existing windows
-        for (i, window) in existing.enumerated() where i < saved.count {
-            guard let rect = rectFrom(saved[i]) else { continue }
-            if isOnScreen(rect) {
-                window.setFrame(rect, display: true)
-            }
-        }
-
-        // Create new deck windows for remaining saved frames
-        for i in existing.count ..< max(existing.count, saved.count) {
-            guard var rect = rectFrom(saved[i]) else { continue }
+        for (i, frame) in frames.enumerated() {
+            var rect = frame
             if !isOnScreen(rect) {
                 rect.origin = NSPoint(x: 100 + CGFloat(i) * 30, y: 100)
             }
-            let window = NSWindow(
-                contentRect: rect,
-                styleMask: [.titled, .closable, .resizable, .miniaturizable],
-                backing: .buffered,
-                defer: false
-            )
-            window.isReleasedWhenClosed = false
-            window.delegate = WindowCloseDelegate.shared
-            configureWindow(window)
-            window.contentView = NSHostingView(rootView: MainContentView().preferredColorScheme(.dark).ignoresSafeArea())
-            window.setFrame(rect, display: true)
-            window.makeKeyAndOrderFront(nil)
-        }
-
-        // Safety net: hide any untagged deck-like windows that arrived late
-        // Use orderOut instead of close — closing SwiftUI-managed windows can
-        // trigger internal assertions on macOS 26.3.1
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
-            for window in NSApplication.shared.windows where isDeckWindowCandidate(window) && window.identifier != Self.deckWindowTag {
-                window.orderOut(nil)
-            }
+            Self.openDeckWindow(frame: rect)
         }
     }
 
     // MARK: - Helpers
 
-    private static let nonDeckWindowTitles: Set<String> = [
-        MasterOutputWindowController.windowTitle,
-        PlaylistWindowController.windowTitle,
-        SettingsWindowController.windowTitle,
-        WebBrowserWindowController.windowTitle,
-    ]
-
-    /// Window notifications and the launch-time passes that call this all run on the main thread.
-    private func isDeckWindowCandidate(_ window: NSWindow) -> Bool {
-        MainActor.assumeIsolated {
-            DeckWindowGeometry.isDeckWindowCandidate(window, excludingTitles: Self.nonDeckWindowTitles)
-        }
-    }
-
-    private func isDeckWindow(_ window: NSWindow) -> Bool {
-        window.identifier == Self.deckWindowTag
-    }
-
-    private func allDeckWindows() -> [NSWindow] {
-        NSApplication.shared.windows.filter { isDeckWindow($0) }
-    }
-
     private func visibleDeckWindows() -> [NSWindow] {
-        NSApplication.shared.windows.filter { $0.isVisible && isDeckWindow($0) }
+        Self.deckWindows().filter(\.isVisible)
     }
 
     private func rectFrom(_ f: [Double]) -> NSRect? {
@@ -270,91 +246,94 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSScreen.screens.contains { $0.visibleFrame.intersects(frame) }
     }
 
-    private func stripMenus() {
-        guard let mainMenu = NSApplication.shared.mainMenu else { return }
-        let itemsToRemove = mainMenu.items.dropFirst()
-        for item in itemsToRemove { mainMenu.removeItem(item) }
+    // MARK: - Main Menu
 
-        // Text controls rely on standard responder-chain menu actions for
-        // Command-Z/X/C/V/A even when the menu bar is otherwise minimized.
-        StandardEditMenu.install(in: mainMenu)
+    private func makeMainMenu() -> NSMenu {
+        let appName = AppUpdater.appName
+        let mainMenu = NSMenu(title: "Main")
 
-        // Add Open menu
-        if let existing = mainMenu.items.first(where: { $0.submenu?.title == "Open" }) {
-            mainMenu.removeItem(existing)
-        }
+        let appMenu = NSMenu(title: appName)
+        appMenu.addItem(
+            withTitle: "About \(appName)",
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: ""
+        )
+        appMenu.addItem(.separator())
+        appMenu.addItem(menuItem("Settings…", action: #selector(openSettings), key: ","))
+        appMenu.addItem(.separator())
+        let servicesMenu = NSMenu(title: "Services")
+        NSApplication.shared.servicesMenu = servicesMenu
+        let servicesItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        servicesItem.submenu = servicesMenu
+        appMenu.addItem(servicesItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(
+            withTitle: "Hide \(appName)",
+            action: #selector(NSApplication.hide(_:)),
+            keyEquivalent: "h"
+        )
+        appMenu.addItem(
+            withTitle: "Hide Others",
+            action: #selector(NSApplication.hideOtherApplications(_:)),
+            keyEquivalent: "h"
+        ).keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(
+            withTitle: "Show All",
+            action: #selector(NSApplication.unhideAllApplications(_:)),
+            keyEquivalent: ""
+        )
+        appMenu.addItem(.separator())
+        appMenu.addItem(
+            withTitle: "Quit \(appName)",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        let appItem = NSMenuItem(title: appName, action: nil, keyEquivalent: "")
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
         let openMenu = NSMenu(title: "Open")
-        let newDeckItem = NSMenuItem(title: "New Deck", action: #selector(openNewDeck), keyEquivalent: "n")
-        newDeckItem.keyEquivalentModifierMask = .command
-        newDeckItem.target = self
-        openMenu.addItem(newDeckItem)
+        openMenu.addItem(menuItem("New Deck", action: #selector(openNewDeck), key: "n"))
+        openMenu.addItem(menuItem("Playlist", action: #selector(openPlaylist), key: "p"))
+        openMenu.addItem(menuItem("Master Output", action: #selector(openMasterOutput), key: "m"))
+        openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
+        let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
+        openItem.submenu = openMenu
+        mainMenu.addItem(openItem)
 
-        let playlistItem = NSMenuItem(title: "Playlist", action: #selector(openPlaylist), keyEquivalent: "p")
-        playlistItem.keyEquivalentModifierMask = .command
-        playlistItem.target = self
-        openMenu.addItem(playlistItem)
-
-        let masterItem = NSMenuItem(title: "Master Output", action: #selector(openMasterOutput), keyEquivalent: "m")
-        masterItem.keyEquivalentModifierMask = .command
-        masterItem.target = self
-        openMenu.addItem(masterItem)
-
-        let browserItem = NSMenuItem(title: "Web Browser", action: #selector(openWebBrowser), keyEquivalent: "b")
-        browserItem.keyEquivalentModifierMask = .command
-        browserItem.target = self
-        openMenu.addItem(browserItem)
-
-        let openMenuItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
-        openMenuItem.submenu = openMenu
-        mainMenu.addItem(openMenuItem)
-
-        // Add Support menu with Bug Report
-        if let existing = mainMenu.items.first(where: { $0.submenu?.title == "Support" }) {
-            mainMenu.removeItem(existing)
-        }
         let supportMenu = NSMenu(title: "Support")
-        let bugItem = NSMenuItem(title: "Bug Report...", action: #selector(openBugReport), keyEquivalent: "")
-        bugItem.target = self
-        supportMenu.addItem(bugItem)
+        supportMenu.addItem(menuItem("Bug Report...", action: #selector(openBugReport), key: ""))
+        let supportItem = NSMenuItem(title: "Support", action: nil, keyEquivalent: "")
+        supportItem.submenu = supportMenu
+        mainMenu.addItem(supportItem)
 
-        let supportMenuItem = NSMenuItem(title: "Support", action: nil, keyEquivalent: "")
-        supportMenuItem.submenu = supportMenu
-        mainMenu.addItem(supportMenuItem)
+        return mainMenu
     }
 
-    @MainActor @objc private func openPlaylist() {
+    private func menuItem(_ title: String, action: Selector, key: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        return item
+    }
+
+    @objc private func openSettings() {
+        SettingsWindowController.shared.showWindow()
+    }
+
+    @objc private func openPlaylist() {
         PlaylistWindowController.shared.showWindow()
     }
 
-    @MainActor @objc private func openMasterOutput() {
+    @objc private func openMasterOutput() {
         MasterOutputWindowController.shared.showWindow()
     }
 
-    @MainActor @objc private func openWebBrowser() {
+    @objc private func openWebBrowser() {
         WebBrowserWindowController.shared.showWindow()
     }
 
-    @MainActor @objc private func openNewDeck() {
-        let deckCount = NSApplication.shared.windows.filter { $0.identifier == Self.deckWindowTag }.count
-        guard deckCount < 4 else { return }
-
-        let currentFrame = NSApplication.shared.keyWindow.map {
-            DeckWindowGeometry.frameForPersistence(of: $0, minimumHeight: Self.deckMinHeight)
-        } ?? NSRect(x: 0, y: 0, width: Self.deckDefaultWidth, height: Self.deckDefaultHeight)
-
-        let window = NSWindow(
-            contentRect: .zero,
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.delegate = WindowCloseDelegate.shared
-        configureWindow(window)
-        window.contentView = NSHostingView(rootView: MainContentView().preferredColorScheme(.dark).ignoresSafeArea())
-        window.setFrame(NSRect(x: currentFrame.origin.x + 30, y: currentFrame.origin.y - 30,
-                               width: currentFrame.width, height: currentFrame.height), display: true)
-        window.makeKeyAndOrderFront(nil)
+    @objc private func openNewDeck() {
+        Self.openNewDeck()
     }
 
     @objc private func openBugReport() {

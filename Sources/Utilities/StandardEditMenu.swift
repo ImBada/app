@@ -1,5 +1,7 @@
 import AppKit
 
+/// A hidden Edit menu. VJDeck shows no Edit menu, but text fields still need its responder-chain
+/// actions for Command-Z/X/C/V/A: without a matching menu item those shortcuts do nothing.
 enum StandardEditMenu {
     static let title = "Edit"
 
@@ -10,6 +12,7 @@ enum StandardEditMenu {
 
         let rootItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         rootItem.submenu = makeMenu()
+        rootItem.isHidden = true
         mainMenu.insertItem(rootItem, at: min(1, mainMenu.items.count))
     }
 
@@ -39,6 +42,7 @@ enum StandardEditMenu {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.keyEquivalentModifierMask = modifiers
         item.target = nil
+        item.allowsKeyEquivalentWhenHidden = true
         return item
     }
 }

@@ -87,6 +87,9 @@ final class PlaylistViewModel: ObservableObject {
 
     /// Subscriptions to each deck's loadedVideoURL.
     private var deckObservers: [Int: AnyCancellable] = [:]
+    /// A `vjdeck://load` link that launches the app arrives before its deck view registers.
+    private var pendingDeepLinks: [Int: (file: URL, received: Date)] = [:]
+    private static let pendingDeepLinkLifetime: TimeInterval = 10
 
     var selectedPlaylist: Playlist? {
         guard let id = selectedPlaylistID else { return nil }
@@ -646,6 +649,11 @@ final class PlaylistViewModel: ObservableObject {
                     )
                 }
             }
+
+        if let pending = pendingDeepLinks.removeValue(forKey: number),
+           Date().timeIntervalSince(pending.received) < Self.pendingDeepLinkLifetime {
+            viewModel.loadVideo(url: pending.file)
+        }
     }
 
     func unregisterDeck(_ number: Int) {
@@ -669,19 +677,25 @@ final class PlaylistViewModel: ObservableObject {
     // MARK: - Deep Link
 
     /// Handle `vjdeck://load?deck=1&file=/path/to/video.mp4`
-    /// Silently ignores if the deck is not active or the file doesn't exist.
+    /// Silently ignores if the file doesn't exist or the deck is not active. A link that launches the
+    /// app arrives before any deck view registers; it waits up to `pendingDeepLinkLifetime` for its deck.
     func handleDeepLink(_ url: URL) {
         guard url.scheme == "vjdeck", url.host == "load" else { return }
 
         let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         guard let deckStr = params?.first(where: { $0.name == "deck" })?.value,
-              let deckNumber = Int(deckStr),
-              let playerVM = activeDecks[deckNumber] else { return }
+              let deckNumber = Int(deckStr) else { return }
 
         guard let filePath = params?.first(where: { $0.name == "file" })?.value else { return }
         let fileURL = URL(fileURLWithPath: filePath)
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
 
+        guard let playerVM = activeDecks[deckNumber] else {
+            if activeDecks.isEmpty {
+                pendingDeepLinks[deckNumber] = (fileURL, Date())
+            }
+            return
+        }
         playerVM.loadVideo(url: fileURL)
     }
 
