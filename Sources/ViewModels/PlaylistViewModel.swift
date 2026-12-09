@@ -18,8 +18,9 @@ final class PlaylistViewModel: ObservableObject {
     /// which fires before the change and for every property.
     let libraryDidChange = PassthroughSubject<Void, Never>()
     /// Folder expansion is saved in `library`, but only the sidebar shows it, so a
-    /// toggle skips `objectWillChange` and the SwiftUI views that read the library.
-    private var isTogglingGroup = false
+    /// toggle skips `objectWillChange`, and views that show entries ignore the
+    /// `libraryDidChange` sent while this is set.
+    private(set) var isTogglingGroup = false
     @Published var selectedPlaylistID: UUID? {
         didSet {
             guard selectedPlaylistID != oldValue else { return }

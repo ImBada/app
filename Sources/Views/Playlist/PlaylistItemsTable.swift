@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -15,11 +16,58 @@ struct PlaylistItemDragPayload: Codable {
     let itemIDs: [UUID]
 }
 
+/// Files dropped on a playlist, from Finder or from FastFind's results.
+@MainActor
+enum PlaylistFileDrop {
+    static let searchFilesType = NSPasteboard.PasteboardType(UTType.playlistSearchFiles.identifier)
+    static let types: [NSPasteboard.PasteboardType] = [searchFilesType, .fileURL]
+
+    /// FastFind's ordered manifest when present, otherwise the plain file URLs.
+    static func urls(on pasteboard: NSPasteboard) -> [URL] {
+        for item in pasteboard.pasteboardItems ?? [] {
+            if let data = item.data(forType: searchFilesType), let urls = try? PlaylistSearchDrag.decode(data) {
+                return urls
+            }
+        }
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        return ((urls as? [URL]) ?? []).map(\.standardizedFileURL)
+    }
+
+    static func hasFiles(_ pasteboard: NSPasteboard) -> Bool {
+        let types = pasteboard.types ?? []
+        return types.contains(searchFilesType) || types.contains(.fileURL)
+    }
+
+    /// Adds the files once AppKit has finished the drag, so checking and bookmarking
+    /// a large drop does not hold the drag itself. Folders are left out when
+    /// `skipFolders` is set; a drop with nothing else left reports that in FastFind.
+    static func add(_ urls: [URL], to playlistID: UUID, vm: PlaylistViewModel, skipFolders: Bool) {
+        DispatchQueue.main.async { [weak vm] in
+            guard let vm, vm.canEditPlaylist(playlistID) else { return }
+            guard skipFolders else {
+                vm.addDroppedURLs(urls, to: playlistID)
+                return
+            }
+            let files = urls.filter {
+                (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == false
+            }
+            guard !files.isEmpty else {
+                vm.fastFind.errorMessage = "No available files were found in the drop."
+                return
+            }
+            vm.addDroppedURLs(files, to: playlistID)
+        }
+    }
+}
+
 // MARK: - Native Playlist Table
 
 /// One AppKit table owns selection, reordering, the context menu and the complete drag session.
 /// Rows are AppKit cells (`PlaylistItemCell`); they update only after native mouse tracking has ended.
-struct PlaylistItemsTable: NSViewRepresentable {
+///
+/// This value is what the table shows. Its owner keeps one `Coordinator`, gives it a new
+/// value whenever something shown changed, and the coordinator updates only what differs.
+struct PlaylistItemsTable {
     let playlistID: UUID
     let items: [PlaylistItem]
     @Binding var selection: Set<UUID>
@@ -34,9 +82,9 @@ struct PlaylistItemsTable: NSViewRepresentable {
     /// so selection and cursor moves leave row content alone.
     let row: (Int) -> PlaylistItemRow
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeNSView(context: Context) -> NSScrollView {
+    /// The scroll view and table the coordinator drives.
+    @MainActor
+    static func makeScrollView(coordinator: Coordinator) -> NSScrollView {
         let table = NSTableView()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("track"))
         column.resizingMask = .autoresizingMask
@@ -51,9 +99,9 @@ struct PlaylistItemsTable: NSViewRepresentable {
         table.intercellSpacing = .zero
         table.allowsMultipleSelection = true
         table.focusRingType = .none
-        table.dataSource = context.coordinator
-        table.delegate = context.coordinator
-        table.target = context.coordinator
+        table.dataSource = coordinator
+        table.delegate = coordinator
+        table.target = coordinator
         table.doubleAction = #selector(Coordinator.doubleClick(_:))
         table.registerForDraggedTypes([Coordinator.itemType])
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
@@ -61,7 +109,7 @@ struct PlaylistItemsTable: NSViewRepresentable {
         let menu = NSMenu()
         // Items set their own enabled state (Rename is off while that row is being renamed).
         menu.autoenablesItems = false
-        menu.delegate = context.coordinator
+        menu.delegate = coordinator
         table.menu = menu
 
         let scrollView = NSScrollView()
@@ -70,15 +118,6 @@ struct PlaylistItemsTable: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.documentView = table
         return scrollView
-    }
-
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let table = scrollView.documentView as? NSTableView else { return }
-        context.coordinator.update(self, table: table)
-    }
-
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
-        coordinator.viewportTracker.detach()
     }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
@@ -136,8 +175,8 @@ struct PlaylistItemsTable: NSViewRepresentable {
 
         /// Reloading detaches and rebuilds every cell. Keep the cells in place and give them their new rows.
         private func replaceRows(in table: NSTableView) {
-            // SwiftUI updates inside an animation group, which would animate the
-            // table's height over several frames when the new playlist is shorter.
+            // An enclosing animation group would animate the table's height
+            // over several frames when the new playlist is shorter.
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 context.allowsImplicitAnimation = false

@@ -1,0 +1,190 @@
+import AppKit
+import Combine
+import SwiftUI
+
+/// The strip between the sidebar and the playlist that drags the sidebar's width.
+final class PlaylistSidebarResizeHandle: NSView {
+    static let width: CGFloat = 9
+    /// Called with the pointer's x in the window while dragging.
+    var onDrag: (CGFloat) -> Void = { _ in }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.withAlphaComponent(0.06).setFill()
+        NSRect(x: 3, y: 0, width: 3, height: bounds.height).fill()
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        onDrag(event.locationInWindow.x)
+    }
+}
+
+/// The Playlist window's content: sidebar, resize handle, and either the playlist pane
+/// or FastFind. FastFind is still SwiftUI, hosted only while it is selected.
+final class PlaylistWindowView: NSView {
+    let vm: PlaylistViewModel
+    let sidebar: PlaylistSidebarView
+    let content: PlaylistContentView
+    private let resizeHandle = PlaylistSidebarResizeHandle()
+    private(set) var fastFindView: NSView?
+    private(set) var sidebarWidth: CGFloat = 180
+    private weak var persistenceAlert: NSAlert?
+    private var subscriptions: Set<AnyCancellable> = []
+    private var needsReconcile = false
+
+    init(vm: PlaylistViewModel) {
+        self.vm = vm
+        sidebar = PlaylistSidebarView(vm: vm)
+        content = PlaylistContentView(vm: vm)
+        super.init(frame: NSRect(x: 0, y: 0, width: 560, height: 500))
+        appearance = NSAppearance(named: .darkAqua)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(red: 0.09, green: 0.09, blue: 0.11, alpha: 1).cgColor
+        resizeHandle.onDrag = { [weak self] x in self?.dragSidebar(to: x) }
+        [sidebar, resizeHandle, content].forEach(addSubview)
+        subscribe()
+        reconcile()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+
+    // MARK: Layout
+
+    /// The widest the sidebar may be at the current window width.
+    private var maxSidebarWidth: CGFloat { min(300, bounds.width - 320) }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        // The content starts one point below the top edge, under the title bar.
+        let top: CGFloat = 1
+        let height = max(0, bounds.height - top)
+        var x: CGFloat = 0
+        if vm.isSidebarVisible {
+            let width = max(0, min(sidebarWidth, maxSidebarWidth))
+            sidebar.frame = NSRect(x: 0, y: top, width: width, height: height)
+            resizeHandle.frame = NSRect(x: width, y: top, width: PlaylistSidebarResizeHandle.width, height: height)
+            x = resizeHandle.frame.maxX
+        }
+        let mainFrame = NSRect(x: x, y: top, width: max(0, bounds.width - x), height: height)
+        content.frame = mainFrame
+        fastFindView?.frame = mainFrame
+    }
+
+    private func dragSidebar(to x: CGFloat) {
+        sidebarWidth = max(PlaylistWindowLayout.minSidebarWidth, min(maxSidebarWidth, x))
+        needsLayout = true
+    }
+
+    // MARK: View model
+
+    private func subscribe() {
+        let refresh: (Any) -> Void = { [weak self] _ in self?.setNeedsReconcile() }
+        vm.$isSidebarVisible.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.$selectedPlaylistID.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.$persistenceErrorMessage.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+    }
+
+    private func setNeedsReconcile() {
+        guard !needsReconcile else { return }
+        needsReconcile = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.needsReconcile else { return }
+            self.reconcile()
+        }
+    }
+
+    func reconcile() {
+        needsReconcile = false
+        let showsSidebar = vm.isSidebarVisible
+        if sidebar.isHidden == showsSidebar {
+            // A rename in the sidebar is kept, as clicking elsewhere would keep it.
+            if !showsSidebar { sidebar.commitPendingEdit() }
+            sidebar.isHidden = !showsSidebar
+            resizeHandle.isHidden = !showsSidebar
+            needsLayout = true
+        }
+        updateFastFind()
+        updatePersistenceAlert()
+    }
+
+    private func updateFastFind() {
+        let showsFastFind = vm.isFastFindSelected
+        if showsFastFind, fastFindView == nil {
+            // Like the rest of the window, FastFind runs under the transparent title bar.
+            let host = NSHostingView(rootView: PlaylistSearchView(model: vm.fastFind, playlist: vm)
+                .preferredColorScheme(.dark)
+                .ignoresSafeArea())
+            fastFindView = host
+            addSubview(host)
+            needsLayout = true
+        } else if !showsFastFind, let host = fastFindView {
+            removeFastFind(host)
+        }
+        content.isHidden = showsFastFind
+    }
+
+    /// Removing the SwiftUI view runs its `onDisappear`, which saves the search.
+    private func removeFastFind(_ host: NSView) {
+        host.removeFromSuperview()
+        fastFindView = nil
+    }
+
+    /// The window is closing: keep edits in progress and close FastFind's SwiftUI view.
+    func windowWillClose() {
+        content.windowWillClose()
+        sidebar.commitPendingEdit()
+        if let host = fastFindView { removeFastFind(host) }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { reconcile() }
+    }
+
+    // MARK: Persistence alert
+
+    private func updatePersistenceAlert() {
+        guard let message = vm.persistenceErrorMessage else {
+            if let alert = persistenceAlert { window?.endSheet(alert.window) }
+            return
+        }
+        guard persistenceAlert == nil, let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Playlist Library Is Read-Only"
+        alert.informativeText = message
+        let hasBackup = vm.recoveryBackupURL != nil
+        if hasBackup {
+            alert.addButton(withTitle: "Reveal Backup")
+            alert.addButton(withTitle: "Start New Library").hasDestructiveAction = true
+            alert.addButton(withTitle: "Keep Read Only").keyEquivalent = "\u{1b}"
+        } else {
+            alert.addButton(withTitle: "OK")
+        }
+        persistenceAlert = alert
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.persistenceAlert = nil
+            let vm = self.vm
+            // Dismissed first: starting a new library can fail with a new message,
+            // which then gets its own alert instead of being cleared with this one.
+            vm.dismissPersistenceError()
+            if hasBackup {
+                switch response {
+                case .alertFirstButtonReturn: vm.revealRecoveryBackup()
+                case .alertSecondButtonReturn: vm.startNewLibraryAfterRecovery()
+                default: break
+                }
+            }
+        }
+    }
+}

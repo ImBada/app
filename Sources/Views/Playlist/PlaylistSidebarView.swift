@@ -1,16 +1,6 @@
 import AppKit
 import Combine
-import SwiftUI
 import UniformTypeIdentifiers
-
-/// Hosts the AppKit sidebar in the SwiftUI playlist window. The sidebar subscribes to
-/// the view model itself, so SwiftUI updates pass nothing through here.
-struct PlaylistSidebar: NSViewRepresentable {
-    let vm: PlaylistViewModel
-
-    func makeNSView(context: Context) -> PlaylistSidebarView { PlaylistSidebarView(vm: vm) }
-    func updateNSView(_ view: PlaylistSidebarView, context: Context) {}
-}
 
 /// Ends highlighting when a drag leaves the sidebar, which the data source is not told.
 final class PlaylistSidebarTableView: NSTableView {
@@ -37,7 +27,6 @@ final class PlaylistSidebarTableView: NSTableView {
 final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     static let sidebarItemType = NSPasteboard.PasteboardType("com.bada.vjdeck.sidebar-item")
     private static let itemsType = NSPasteboard.PasteboardType(UTType.playlistItems.identifier)
-    private static let searchFilesType = NSPasteboard.PasteboardType(UTType.playlistSearchFiles.identifier)
     private static let cellID = NSUserInterfaceItemIdentifier("PlaylistSidebarCell")
 
     private enum EditType { case playlist, group }
@@ -153,7 +142,7 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
         table.doubleAction = #selector(doubleClick)
         table.setDraggingSourceOperationMask(.move, forLocal: true)
         table.setDraggingSourceOperationMask([], forLocal: false)
-        table.registerForDraggedTypes([Self.sidebarItemType, Self.itemsType, Self.searchFilesType, .fileURL])
+        table.registerForDraggedTypes([Self.sidebarItemType, Self.itemsType] + PlaylistFileDrop.types)
         table.onDragExit = { [weak self] in self?.setDropTarget(nil) }
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -421,7 +410,7 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     /// Commits the rename in progress, if any, with what the field holds now.
-    private func commitPendingEdit() {
+    func commitPendingEdit() {
         guard let editingID else { return }
         commitEdit(cell(forRowWith: editingID)?.editedName ?? editingInitialName)
     }
@@ -530,7 +519,7 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
                   let payload = try? JSONDecoder().decode(PlaylistItemDragPayload.self, from: data) else { return nil }
             return .playlistItems(payload)
         }
-        if types.contains(searchFilesType) || types.contains(.fileURL) { return .files }
+        if PlaylistFileDrop.hasFiles(pasteboard) { return .files }
         return nil
     }
 
@@ -546,22 +535,9 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
             }
             return true
         case .addFiles:
-            let urls = Self.fileURLs(on: pasteboard)
+            let urls = PlaylistFileDrop.urls(on: pasteboard)
             guard !urls.isEmpty else { return false }
-            // Checking and bookmarking the files waits until AppKit has finished the drag,
-            // so a large drop does not hold the drag itself.
-            let playlistID = target.id
-            DispatchQueue.main.async { [weak self] in
-                guard let vm = self?.vm, vm.canEditPlaylist(playlistID) else { return }
-                let files = urls.filter {
-                    (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == false
-                }
-                guard !files.isEmpty else {
-                    vm.fastFind.errorMessage = "No available files were found in the drop."
-                    return
-                }
-                vm.addDroppedURLs(files, to: playlistID)
-            }
+            PlaylistFileDrop.add(urls, to: target.id, vm: vm, skipFolders: true)
             return true
         case .moveSidebarItem(let sourceID):
             let sourceIsGroup = vm.library.group(for: sourceID) != nil
@@ -575,17 +551,6 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
             reconcile()
             return true
         }
-    }
-
-    /// FastFind's ordered manifest when present, otherwise the plain file URLs.
-    static func fileURLs(on pasteboard: NSPasteboard) -> [URL] {
-        for item in pasteboard.pasteboardItems ?? [] {
-            if let data = item.data(forType: searchFilesType), let urls = try? PlaylistSearchDrag.decode(data) {
-                return urls
-            }
-        }
-        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-        return (urls as? [URL]) ?? []
     }
 
     private func setDropTarget(_ target: (id: UUID, highlight: PlaylistSidebarDropHighlight)?) {

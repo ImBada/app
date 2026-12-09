@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// Manages the singleton playlist window.
 @MainActor
@@ -7,11 +6,8 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
     static let shared = PlaylistWindowController()
     nonisolated static let windowTitle = "Playlist"
     nonisolated static let stateKey = "playlistWindowState"
-    /// Leading space the title-bar traffic lights take. Toolbars that start
-    /// at the window's left edge (sidebar hidden) begin after it.
-    nonisolated static let trafficLightInset: CGFloat = 78
-    /// Narrowest sidebar that still fits the traffic lights beside its header buttons.
-    nonisolated static let minSidebarWidth: CGFloat = 150
+    nonisolated static let trafficLightInset = PlaylistWindowLayout.trafficLightInset
+    nonisolated static let minSidebarWidth = PlaylistWindowLayout.minSidebarWidth
 
     private var window: NSWindow?
 
@@ -58,15 +54,11 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
         // The green button zooms instead of entering full screen, which would hide the
         // traffic lights while the toolbar still leaves room for them.
         newWindow.collectionBehavior.insert(.fullScreenNone)
-        newWindow.contentView = NSHostingView(
-            rootView: PlaylistView()
-                .preferredColorScheme(.dark)
-                .padding(.top, 1)
-                .background(Color(red: 0.09, green: 0.09, blue: 0.11))
-                .ignoresSafeArea()
-        )
+        newWindow.appearance = NSAppearance(named: .darkAqua)
+        newWindow.contentView = PlaylistWindowView(vm: .shared)
         newWindow.isReleasedWhenClosed = false
-        newWindow.minSize = NSSize(width: 320, height: 250)
+        // The smallest size the SwiftUI window allowed.
+        newWindow.contentMinSize = NSSize(width: 500, height: 333)
         newWindow.delegate = self
         newWindow.center()
         newWindow.makeKeyAndOrderFront(nil)
@@ -75,6 +67,7 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        (window?.contentView as? PlaylistWindowView)?.windowWillClose()
         PlaylistViewModel.shared.midiViewModel.cancelMapping()
     }
 

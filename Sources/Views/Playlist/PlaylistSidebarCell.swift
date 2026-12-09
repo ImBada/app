@@ -139,16 +139,9 @@ final class PlaylistSidebarCell: NSTableCellView, NSTextFieldDelegate {
         renameField.frame = renameBox.bounds.insetBy(dx: 4, dy: 2)
     }
 
-    private static var symbols: [String: NSImage] = [:]
-
     /// Symbol images are shared: building one per cell was a visible part of a folder toggle.
     private static func symbol(_ name: String, size: CGFloat, weight: NSFont.Weight) -> NSImage? {
-        let key = "\(name)|\(size)|\(weight.rawValue)"
-        if let image = symbols[key] { return image }
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: size, weight: weight))
-        symbols[key] = image
-        return image
+        SymbolImageCache.image(name, pointSize: size, weight: weight)
     }
 
     private func configureRenameField() {
