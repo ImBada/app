@@ -202,6 +202,65 @@ final class PlaylistSearchViewTests: XCTestCase {
         XCTAssertGreaterThan(table.rect(ofRow: 0).height, 40, "a saved search shows three lines")
     }
 
+    func testLibraryEntriesWrapKeepPathEndsAndStartAtTheTop() async throws {
+        let scope = Scope()
+        let long = FileManager.default.temporaryDirectory
+            .appendingPathComponent("A folder with a rather long name for the library popover test \(UUID().uuidString)")
+            .appendingPathComponent("Another deeply nested folder that keeps going and going")
+            .appendingPathComponent("Final folder")
+        try FileManager.default.createDirectory(at: long, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: long.deletingLastPathComponent().deletingLastPathComponent()) }
+        let model = scope.model
+        model.selectLocation(try PlaylistSearchLocation(url: long))
+        try await waitUntil { !model.isIndexing }
+        model.addCurrentLocation()
+        for index in 0..<20 {
+            model.query = "recent \(index)"
+            model.rememberSearch(explicit: true)
+        }
+        model.query = "short"
+        model.saveSearch(named: "Short")
+        model.query = "long"
+        model.saveSearch(named: "Visual loops for the opening set and closing ceremony, with additional takes for the projector")
+        for index in 0..<30 {
+            model.query = "saved \(index)"
+            model.saveSearch(named: "Saved \(index)")
+        }
+
+        let library = PlaylistSearchLibraryViewController(model: model)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: PlaylistSearchLibraryViewController.contentSize),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        library.loadView()
+        window.contentView = library.view
+        defer { window.contentView = nil }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let table = library.tableView
+
+        // A long bookmarked path takes two lines and keeps the folder it names.
+        let path = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        let pathText = try XCTUnwrap(Self.labels(in: path).first?.stringValue)
+        XCTAssertTrue(pathText.hasSuffix("Final folder"), pathText)
+        XCTAssertTrue(pathText.contains("…"), pathText)
+
+        // A long saved name takes two lines; the gap below an entry is not part of it.
+        library.select(section: 2)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(table.rect(ofRow: 1).height, table.rect(ofRow: 0).height + 10)
+        let cell = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        XCTAssertLessThan(cell.frame.height, table.rect(ofRow: 0).height)
+
+        // Another list starts at its top.
+        table.scrollRowToVisible(31)
+        XCTAssertGreaterThan(table.visibleRect.minY, 0)
+        library.select(section: 1)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(table.visibleRect.minY, 0)
+    }
+
+    private static func labels(in view: NSView) -> [NSTextField] {
+        view.subviews.flatMap { ($0 as? NSTextField).map { [$0] } ?? labels(in: $0) }
+    }
+
     func testTypingOnlyUpdatesTheLibraryButtons() async throws {
         let scope = Scope()
         let library = PlaylistSearchLibraryViewController(model: scope.model)

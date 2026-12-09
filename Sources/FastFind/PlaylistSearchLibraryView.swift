@@ -21,6 +21,8 @@ final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDa
     private var locations: [PlaylistSearchLocation] = []
     private var conditions: [PlaylistSearchCondition] = []
     private var rowsEnabled = true
+    /// Pulls the list up by the half gap the table puts above its first row.
+    private var listTop: NSLayoutConstraint!
     private var subscriptions: Set<AnyCancellable> = []
     private var needsRefresh = false
     private var needsListRefresh = false
@@ -97,6 +99,7 @@ final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDa
         sectionRow.spacing = 8
         // The empty message sits where the first entry would, over the list.
         let list = NSView()
+        listTop = scrollView.topAnchor.constraint(equalTo: list.topAnchor)
         for subview in [scrollView, emptyLabel] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             list.addSubview(subview)
@@ -104,7 +107,7 @@ final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDa
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: list.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: list.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: list.topAnchor),
+            listTop,
             scrollView.bottomAnchor.constraint(equalTo: list.bottomAnchor),
             emptyLabel.leadingAnchor.constraint(equalTo: list.leadingAnchor),
             emptyLabel.topAnchor.constraint(equalTo: list.topAnchor),
@@ -184,6 +187,13 @@ final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDa
     private enum ListContent: Equatable {
         case locations([PlaylistSearchLocation])
         case conditions(section: Int, [PlaylistSearchCondition])
+
+        var list: Int {
+            switch self {
+            case .locations: return 0
+            case .conditions(let section, _): return section
+            }
+        }
     }
     private var shownList: (content: ListContent, enabled: Bool)?
 
@@ -191,6 +201,7 @@ final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDa
         let content: ListContent = section == 0 ? .locations(model.preferences.locations)
             : .conditions(section: section, section == 1 ? model.preferences.recent : model.preferences.saved)
         if let shownList, shownList.content == content, shownList.enabled == enabled { return }
+        let switchedList = shownList.map { $0.content.list != content.list } ?? true
         shownList = (content, enabled)
         listBuildCount += 1
         rowsEnabled = enabled
@@ -206,7 +217,13 @@ final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDa
         }
         let isEmpty = locations.isEmpty && conditions.isEmpty
         emptyLabel.isHidden = !isEmpty
+        // The gap between entries is the table's, so a click there selects nothing.
+        let spacing: CGFloat = section == 0 ? 8 : 10
+        table.intercellSpacing = NSSize(width: 0, height: spacing)
+        listTop.constant = -spacing / 2
         table.reloadData()
+        // Another list starts at its top, as SwiftUI's did; the same list keeps its place.
+        if switchedList { table.scroll(.zero) }
     }
 
     // MARK: Table
@@ -217,6 +234,7 @@ final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDa
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let isLocation = section == 0
+        let width = tableColumn?.width ?? tableView.bounds.width
         let id = NSUserInterfaceItemIdentifier(isLocation ? "location" : "condition")
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? PlaylistSearchLibraryRow
             ?? PlaylistSearchLibraryRow(identifier: id, symbol: isLocation ? "folder" : nil,
@@ -225,7 +243,7 @@ final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDa
             let location = locations[row]
             cell.configure(lines: [.init(location.path, weight: .regular, secondary: false,
                                          maxLines: 2, middle: true)],
-                toolTip: location.path, removeHelp: "Remove bookmark",
+                toolTip: location.path, removeHelp: "Remove bookmark", width: width,
                 onSelect: { [weak self] in self?.model.selectLocation(location) },
                 onRemove: { [weak self] in self?.model.removeLocation(location.id) })
         } else {
@@ -236,17 +254,17 @@ final class PlaylistSearchLibraryViewController: NSViewController, NSTableViewDa
                 .init("\(Self.scopeTitle(condition.folderDepth)) · \(condition.sort.title)\(condition.descending ? " ↓" : " ↑")",
                       weight: .regular, secondary: true, maxLines: 1, middle: false, size: 10),
             ], toolTip: condition.query + "\n" + condition.location.path,
-                removeHelp: section == 2 ? "Remove saved search" : nil,
+                removeHelp: section == 2 ? "Remove saved search" : nil, width: width,
                 onSelect: { [weak self] in self?.model.apply(condition) },
                 onRemove: { [weak self] in self?.model.removeSavedSearch(condition.id) })
         }
-        // The stack's spacing between entries, below every entry but the last.
-        cell.bottomSpacing = row == numberOfRows(in: tableView) - 1 ? 0 : (isLocation ? 8 : 10)
         cell.isEnabled = rowsEnabled
         return cell
     }
 
     var tableView: NSTableView { table }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
 
     static func scopeTitle(_ depth: Int) -> String {
         switch depth {
@@ -320,15 +338,12 @@ private final class PlaylistSearchLibraryRow: NSTableCellView {
     var isEnabled = true {
         didSet { alphaValue = isEnabled ? 1 : 0.5 }
     }
-    var bottomSpacing: CGFloat = 0 {
-        didSet { bottomConstraint.constant = -bottomSpacing }
-    }
     private var onSelect: () -> Void = {}
     private var onRemove: () -> Void = {}
     private var labels: [NSTextField] = []
     private let removeButton = NSButton(image: SymbolImageCache.image("minus.circle", pointSize: 11) ?? NSImage(),
                                         target: nil, action: nil)
-    private var bottomConstraint: NSLayoutConstraint!
+    private var iconWidth: CGFloat?
 
     init(identifier: NSUserInterfaceItemIdentifier, symbol: String?, lineCount: Int) {
         super.init(frame: .zero)
@@ -353,6 +368,7 @@ private final class PlaylistSearchLibraryRow: NSTableCellView {
             let icon = NSImageView(image: SymbolImageCache.image(symbol, pointSize: 11) ?? NSImage())
             icon.contentTintColor = .labelColor
             icon.setContentHuggingPriority(.required, for: .horizontal)
+            iconWidth = icon.intrinsicContentSize.width
             views.append(icon)
         }
         views.append(textStack)
@@ -370,31 +386,69 @@ private final class PlaylistSearchLibraryRow: NSTableCellView {
         row.distribution = .fill
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
-        bottomConstraint = row.bottomAnchor.constraint(equalTo: bottomAnchor)
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor),
             row.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.topAnchor.constraint(equalTo: topAnchor),
-            bottomConstraint,
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(lines: [Line], toolTip: String, removeHelp: String?,
+    /// Fills the row for a column `width` wide.
+    func configure(lines: [Line], toolTip: String, removeHelp: String?, width: CGFloat,
                    onSelect: @escaping () -> Void, onRemove: @escaping () -> Void) {
         self.onSelect = onSelect
         self.onRemove = onRemove
         self.toolTip = toolTip
+        removeButton.isHidden = removeHelp == nil
+        removeButton.toolTip = removeHelp
+        var textWidth = width
+        if let iconWidth { textWidth -= iconWidth + 8 }
+        if removeHelp != nil { textWidth -= removeButton.intrinsicContentSize.width + 8 }
+        textWidth = max(0, textWidth)
         for (label, line) in zip(labels, lines) {
-            label.stringValue = line.text
             label.font = .systemFont(ofSize: line.size, weight: line.weight)
             label.textColor = line.secondary ? .secondaryLabelColor : .labelColor
             label.maximumNumberOfLines = line.maxLines
-            label.lineBreakMode = line.middle && line.maxLines == 1 ? .byTruncatingMiddle : .byTruncatingTail
+            if line.maxLines > 1 {
+                // A truncating line break mode would keep the label to one line; wrap, and let
+                // the last line truncate. A path keeps its end, as SwiftUI's middle truncation did.
+                label.lineBreakMode = line.middle ? .byCharWrapping : .byWordWrapping
+                label.preferredMaxLayoutWidth = textWidth
+                label.stringValue = line.text
+                if line.middle { Self.fitMiddle(line.text, in: label, width: textWidth, lines: line.maxLines) }
+            } else {
+                label.lineBreakMode = line.middle ? .byTruncatingMiddle : .byTruncatingTail
+                label.preferredMaxLayoutWidth = 0
+                label.stringValue = line.text
+            }
         }
-        removeButton.isHidden = removeHelp == nil
-        removeButton.toolTip = removeHelp
+    }
+
+    /// Shortens `text` in the middle until it fits `lines` lines of `label` at `width`.
+    private static func fitMiddle(_ text: String, in label: NSTextField, width: CGFloat, lines: Int) {
+        guard let cell = label.cell, let font = label.font else { return }
+        let limit = ceil(font.ascender - font.descender + font.leading) * CGFloat(lines) + 1
+        func fits(_ candidate: String) -> Bool {
+            label.stringValue = candidate
+            label.maximumNumberOfLines = 0
+            defer { label.maximumNumberOfLines = lines }
+            return cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000)).height <= limit
+        }
+        let characters = Array(text)
+        func shortened(_ kept: Int) -> String {
+            let head = kept / 2
+            return String(characters.prefix(head)) + "…" + String(characters.suffix(kept - head))
+        }
+        guard !fits(text) else { label.stringValue = text; return }
+        var low = 0, high = characters.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if fits(shortened(mid)) { low = mid } else { high = mid - 1 }
+        }
+        label.stringValue = shortened(low)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
