@@ -332,11 +332,22 @@ final class DeckInputMenuButton: RoundedControlButton {
 
     /// ⌘O opens a file while the deck's window is key, as the menu's item says.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard window?.isKeyWindow == true, modifiers == .command,
-              event.charactersIgnoringModifiers == "o" else { return super.performKeyEquivalent(with: event) }
+        guard window?.isKeyWindow == true, Self.isOpenFileShortcut(event) else {
+            return super.performKeyEquivalent(with: event)
+        }
         openFile()
         return true
+    }
+
+    /// ⌘O with Caps Lock on or off. A non-Latin input source (Korean 2-Set types `ㅐ`) matches by the O key;
+    /// Latin layouts match by the character, so a layout that moves O keeps its own key.
+    static func isOpenFileShortcut(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        guard event.type == .keyDown, modifiers == .command else { return false }
+        let typed = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if typed == "o" { return true }
+        return !typed.unicodeScalars.contains { $0.isASCII } && event.keyCode == 0x1F
     }
 
     @objc private func openFile() { player.openFile() }

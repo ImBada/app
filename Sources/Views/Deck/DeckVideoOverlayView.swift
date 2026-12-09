@@ -25,6 +25,9 @@ final class DeckVideoOverlayView: DeckModelView {
     let muteButton: MappableControlButton
     let outputButton = DeckAudioOutputButton()
     private var outputPopover: NSPopover?
+    /// The mouse-down that closed the transient popover, when it landed on the output button:
+    /// that click's action must not open the popover again.
+    private var outputClosingClick: TimeInterval?
     /// Makes the audio output picker; it calls its argument once a choice closes it.
     var makeAudioOutputPicker: (_ dismiss: @escaping () -> Void) -> NSViewController? = { _ in nil }
 
@@ -214,8 +217,12 @@ final class DeckVideoOverlayView: DeckModelView {
             outputPopover.performClose(nil)
             return
         }
-        guard let picker = makeAudioOutputPicker({ [weak self] in self?.outputPopover?.performClose(nil) }) else { return }
+        if let closingClick = outputClosingClick, closingClick == outputButton.pressTimestamp {
+            outputClosingClick = nil
+            return
+        }
         let popover = NSPopover()
+        guard let picker = makeAudioOutputPicker({ [weak popover] in popover?.performClose(nil) }) else { return }
         popover.behavior = .transient
         popover.contentViewController = picker
         popover.delegate = self
@@ -286,7 +293,20 @@ final class DeckVideoOverlayView: DeckModelView {
 }
 
 extension DeckVideoOverlayView: NSPopoverDelegate {
+    /// A transient popover closes on the mouse-down outside it and lets the click through; remembers
+    /// a click on the output button so its action closes the popover rather than reopening it.
+    func popoverWillClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, popover === outputPopover else { return }
+        if let event = NSApp.currentEvent, event.type == .leftMouseDown, event.window === window,
+           outputButton.bounds.contains(outputButton.convert(event.locationInWindow, from: nil)) {
+            outputClosingClick = event.timestamp
+        } else {
+            outputClosingClick = nil
+        }
+    }
+
     func popoverDidClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, popover === outputPopover else { return }
         outputPopover = nil
         reconcile()
     }
@@ -610,6 +630,14 @@ final class DeckAudioOutputButton: RoundedControlButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var intrinsicContentSize: NSSize { Self.size }
+
+    /// When the current or last click on the button went down.
+    private(set) var pressTimestamp: TimeInterval?
+
+    override func mouseDown(with event: NSEvent) {
+        pressTimestamp = event.timestamp
+        super.mouseDown(with: event)
+    }
 
     override func hoverDidChange() { refresh() }
 

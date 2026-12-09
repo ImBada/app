@@ -409,6 +409,21 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(shownTab, 0)
     }
 
+    func testOpenFileShortcutIgnoresCapsLockAndMatchesTheOKeyOnKoreanInput() throws {
+        func key(_ characters: String, code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                           windowNumber: 0, context: nil, characters: characters,
+                                           charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        }
+        XCTAssertTrue(DeckInputMenuButton.isOpenFileShortcut(try key("o", code: 0x1F, .command)))
+        XCTAssertTrue(DeckInputMenuButton.isOpenFileShortcut(try key("O", code: 0x1F, [.command, .capsLock])))
+        XCTAssertTrue(DeckInputMenuButton.isOpenFileShortcut(try key("ㅐ", code: 0x1F, .command)), "Korean 2-Set")
+        XCTAssertTrue(DeckInputMenuButton.isOpenFileShortcut(try key("o", code: 0x01, .command)), "Dvorak's O")
+        XCTAssertFalse(DeckInputMenuButton.isOpenFileShortcut(try key("r", code: 0x1F, .command)), "Dvorak's R key")
+        XCTAssertFalse(DeckInputMenuButton.isOpenFileShortcut(try key("o", code: 0x1F, [.command, .shift])))
+        XCTAssertFalse(DeckInputMenuButton.isOpenFileShortcut(try key("o", code: 0x1F, [])))
+    }
+
     func testInputMenuLeavesOutThisDecksOwnOutputAndMaster() {
         let player = makePlayer()
         let ownApp = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "VJDeck"
