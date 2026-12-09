@@ -102,9 +102,9 @@ final class PlaylistSessionStateTests: XCTestCase {
     private func content(_ id: UUID, _ items: [PlaylistItem], _ selection: Selection,
                          _ viewport: PlaylistViewportState) -> PlaylistItemsTable {
         PlaylistItemsTable(playlistID: id, items: items, selection: selection.binding,
-            renamingItemID: nil, deckButtonCount: 0, canDrag: false, canReorder: false,
+            canDrag: false, canReorder: false,
             onDragStarted: {}, onDragEnded: {}, onMove: { _, _ in }, onDoubleClick: { _ in },
-            viewport: viewport, rowContent: { AnyView(Text(items[$0].fileName)) })
+            viewport: viewport, row: { PlaylistItemRow.testRow(items[$0], index: $0 + 1) })
     }
 
     private func makeTable(_ coordinator: PlaylistItemsTable.Coordinator) -> NSTableView {

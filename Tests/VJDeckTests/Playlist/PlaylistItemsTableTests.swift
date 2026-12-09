@@ -94,56 +94,38 @@ final class PlaylistItemsTableTests: XCTestCase {
         XCTAssertFalse(writable.makeCoordinator().reorder(payload, to: 1))
     }
 
-    func testKeyedRowsRebuildOnlyWhenTheirDisplayChanges() {
+    func testCellsRedrawOnlyWhenTheirDisplayChanges() throws {
         let id = UUID()
-        let items = [item("First"), item("Second"), item("Third")]
+        var items = [item("First"), item("Second"), item("Third")]
         let selection = Selection()
-        var titles = items.map(\.fileName)
-        var builtRows: [Int] = []
-        func value() -> PlaylistItemsTable {
-            PlaylistItemsTable(
-                playlistID: id, items: items, selection: selection.binding,
-                renamingItemID: nil, deckButtonCount: 0, canDrag: true, canReorder: false,
-                onDragStarted: {}, onDragEnded: {}, onMove: { _, _ in }, onDoubleClick: { _ in },
-                rowKey: { AnyHashable(titles[$0]) },
-                rowContent: { row in
-                    builtRows.append(row)
-                    return AnyView(Text(titles[row]))
-                }
-            )
-        }
+        func value() -> PlaylistItemsTable { content(id, items: items, selection: selection) }
         let coordinator = value().makeCoordinator()
         let table = table(coordinator)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 150))
         table.rowHeight = 30
         scroll.documentView = table
         coordinator.update(value(), table: table)
-        for row in items.indices { _ = table.view(atColumn: 0, row: row, makeIfNecessary: true) }
+        let cells = try items.indices.map { row in
+            try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true) as? PlaylistItemCell)
+        }
+        let redraws = cells.map(\.displayUpdateCount)
 
-        builtRows.removeAll()
         selection.ids = [items[1].id]
         coordinator.update(value(), table: table)
         XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: 1))
-        XCTAssertEqual(builtRows, [])
+        XCTAssertEqual(cells.map(\.displayUpdateCount), redraws)
 
-        titles[2] = "Renamed"
+        items[2] = PlaylistItem(id: items[2].id, bookmark: Data(), fileName: "Renamed", fileExtension: "mp4")
         coordinator.update(value(), table: table)
-        XCTAssertEqual(builtRows, [2])
+        XCTAssertEqual(cells.map(\.displayUpdateCount), [redraws[0], redraws[1], redraws[2] + 1])
+        XCTAssertEqual(cells[2].displayedTitle, "Renamed")
     }
 
     func testSwitchingPlaylistsRefillsTheExistingCellsWithoutAnimating() throws {
         let short = [item("B1"), item("B2")]
         let long = (1...6).map { item("A\($0)") }
         var shown = long
-        func value(_ id: UUID) -> PlaylistItemsTable {
-            PlaylistItemsTable(
-                playlistID: id, items: shown, selection: Selection().binding,
-                renamingItemID: nil, deckButtonCount: 0, canDrag: true, canReorder: false,
-                onDragStarted: {}, onDragEnded: {}, onMove: { _, _ in }, onDoubleClick: { _ in },
-                rowKey: { [shown] in AnyHashable(shown[$0].fileName) },
-                rowContent: { [shown] in AnyView(Text(shown[$0].fileName)) }
-            )
-        }
+        func value(_ id: UUID) -> PlaylistItemsTable { content(id, items: shown, selection: Selection()) }
         let coordinator = value(UUID()).makeCoordinator()
         let table = table(coordinator)
         table.headerView = nil
@@ -153,7 +135,7 @@ final class PlaylistItemsTableTests: XCTestCase {
         scroll.documentView = table
         coordinator.update(value(UUID()), table: table)
         let cells = try (0..<4).map { row in
-            try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true) as? PlaylistItemsTable.Cell)
+            try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true) as? PlaylistItemCell)
         }
 
         // SwiftUI applies updates inside an animation group.
@@ -167,16 +149,47 @@ final class PlaylistItemsTableTests: XCTestCase {
         // A short table fills the 120pt visible area; an animated resize would still be 180pt tall.
         XCTAssertEqual(table.frame.height, 120, "the shorter playlist must not animate the table's height")
         for row in 0..<2 {
-            let cell = try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: false) as? PlaylistItemsTable.Cell)
+            let cell = try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: false) as? PlaylistItemCell)
             XCTAssertIdentical(cell, cells[row])
-            XCTAssertEqual(cell.key, AnyHashable(short[row].fileName))
+            XCTAssertEqual(cell.displayedTitle, short[row].fileName)
         }
 
         shown = long
         coordinator.update(value(UUID()), table: table)
         XCTAssertEqual(coordinator.numberOfRows(in: table), 6)
-        let refilled = try XCTUnwrap(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? PlaylistItemsTable.Cell)
-        XCTAssertEqual(refilled.key, AnyHashable("A2"))
+        let refilled = try XCTUnwrap(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? PlaylistItemCell)
+        XCTAssertEqual(refilled.displayedTitle, "A2")
+    }
+
+    func testContextMenuMatchesTheRow() {
+        let local = PlaylistItem(id: UUID(), bookmark: Data(), fileName: "Clip", fileExtension: "mov")
+        let full = PlaylistItemRow.testRow(local, deckNumbers: [1, 2], canRemove: true, canRename: true)
+        XCTAssertEqual(full.contextMenuItems().map(\.title),
+                       ["Load to Deck 1", "Load to Deck 2", "", "Show in Finder", "", "Rename", "Remove from Playlist"])
+
+        let missing = PlaylistItemRow.testRow(item("Gone"), deckNumbers: [1], canRemove: true, canRename: false)
+        XCTAssertEqual(missing.contextMenuItems().map(\.title), ["Remove from Playlist"])
+
+        let renaming = PlaylistItemRow.testRow(local, deckNumbers: [], canRename: true, isRenaming: true)
+        let rename = renaming.contextMenuItems().first { $0.title == "Rename" }
+        XCTAssertEqual(rename?.isEnabled, false)
+    }
+
+    func testRenameFieldCommitsOnReturnAndCancelsOnEscape() {
+        var commits = 0, cancels = 0
+        let cell = PlaylistItemCell()
+        cell.apply(PlaylistItemRow.testRow(item("Clip"), isRenaming: true,
+                                           onCommit: { commits += 1 }, onCancel: { cancels += 1 }))
+        let field = NSTextField()
+        XCTAssertTrue(cell.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertTrue(cell.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        XCTAssertEqual(commits, 1)
+        XCTAssertEqual(cancels, 1)
+
+        // Once the row is no longer renaming, ending the edit must not commit again.
+        cell.apply(PlaylistItemRow.testRow(item("Clip"), onCommit: { commits += 1 }))
+        cell.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification))
+        XCTAssertEqual(commits, 1)
     }
 
     private func item(_ name: String) -> PlaylistItem {
@@ -190,11 +203,10 @@ final class PlaylistItemsTableTests: XCTestCase {
     ) -> PlaylistItemsTable {
         PlaylistItemsTable(
             playlistID: id, items: items, selection: selection.binding,
-            renamingItemID: nil, deckButtonCount: 0,
             canDrag: canDrag, canReorder: canReorder,
             onDragStarted: {}, onDragEnded: onEnd,
             onMove: onMove,
-            onDoubleClick: { _ in }, rowContent: { row in AnyView(Text(items[row].fileName)) }
+            onDoubleClick: { _ in }, row: { PlaylistItemRow.testRow(items[$0], index: $0 + 1) }
         )
     }
 
@@ -213,5 +225,21 @@ final class PlaylistItemsTableTests: XCTestCase {
         let writer = try XCTUnwrap(coordinator.tableView(table, pasteboardWriterForRow: row) as? NSPasteboardItem)
         let data = try XCTUnwrap(writer.data(forType: PlaylistItemsTable.Coordinator.itemType))
         return try JSONDecoder().decode(PlaylistItemDragPayload.self, from: data)
+    }
+}
+
+extension PlaylistItemRow {
+    static func testRow(
+        _ item: PlaylistItem, index: Int = 1, deckNumbers: [Int] = [], canRemove: Bool = false,
+        canRename: Bool = false, isRenaming: Bool = false,
+        onCommit: @escaping () -> Void = {}, onCancel: @escaping () -> Void = {}
+    ) -> PlaylistItemRow {
+        PlaylistItemRow(
+            item: item, index: index, deckNumbers: deckNumbers, loadedDeckNumbers: [],
+            canRemove: canRemove, canRename: canRename, isRenaming: isRenaming,
+            renameText: .constant(item.displayTitle),
+            onLoadToDeck: { _ in }, onRemove: {}, onBeginRename: {},
+            onCommitRename: onCommit, onCancelRename: onCancel
+        )
     }
 }

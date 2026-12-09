@@ -17,14 +17,12 @@ struct PlaylistItemDragPayload: Codable {
 
 // MARK: - Native Playlist Table
 
-/// One AppKit table owns selection, reordering and the complete drag session.
-/// SwiftUI row content can update only after native mouse tracking has ended.
+/// One AppKit table owns selection, reordering, the context menu and the complete drag session.
+/// Rows are AppKit cells (`PlaylistItemCell`); they update only after native mouse tracking has ended.
 struct PlaylistItemsTable: NSViewRepresentable {
     let playlistID: UUID
     let items: [PlaylistItem]
     @Binding var selection: Set<UUID>
-    let renamingItemID: UUID?
-    let deckButtonCount: Int
     let canDrag: Bool
     let canReorder: Bool
     let onDragStarted: () -> Void
@@ -32,11 +30,9 @@ struct PlaylistItemsTable: NSViewRepresentable {
     let onMove: (IndexSet, Int) -> Void
     let onDoubleClick: (PlaylistItem) -> Void
     var viewport: PlaylistViewportState? = nil
-    /// Everything a row displays. When set, an update that keeps the same rows
-    /// rebuilds only the visible rows whose key changed, so selection and cursor
-    /// moves leave row content alone.
-    var rowKey: ((Int) -> AnyHashable)? = nil
-    let rowContent: (Int) -> AnyView
+    /// The row model for an index into `items`. A cell redraws only when what it shows changed,
+    /// so selection and cursor moves leave row content alone.
+    let row: (Int) -> PlaylistItemRow
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -62,6 +58,11 @@ struct PlaylistItemsTable: NSViewRepresentable {
         table.registerForDraggedTypes([Coordinator.itemType])
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         table.setDraggingSourceOperationMask([], forLocal: false)
+        let menu = NSMenu()
+        // Items set their own enabled state (Rename is off while that row is being renamed).
+        menu.autoenablesItems = false
+        menu.delegate = context.coordinator
+        table.menu = menu
 
         let scrollView = NSScrollView()
         scrollView.drawsBackground = false
@@ -80,49 +81,14 @@ struct PlaylistItemsTable: NSViewRepresentable {
         coordinator.viewportTracker.detach()
     }
 
-    final class Cell: NSTableCellView {
-        let host = NSHostingView(rootView: AnyView(EmptyView()))
-        var key: AnyHashable?
-        var isRenaming = false
-        var trailingButtonWidth: CGFloat = 0
-
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            let localPoint = convert(point, from: superview)
-            let isContextClick = NSApp.currentEvent?.type == .rightMouseDown
-                || NSApp.currentEvent?.type == .rightMouseUp
-            // Noninteractive row content must reach NSTableView's mouseDown,
-            // which owns range selection and starts/ends the native drag.
-            guard isRenaming || isContextClick
-                    || (trailingButtonWidth > 0 && localPoint.x >= bounds.width - trailingButtonWidth) else {
-                return nil
-            }
-            return super.hitTest(point)
-        }
-
-        override init(frame frameRect: NSRect) {
-            super.init(frame: frameRect)
-            // The row height is fixed, so skip measuring content on every update.
-            host.sizingOptions = []
-            host.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(host)
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-                host.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-                host.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-                host.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
-            ])
-        }
-
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    }
-
-    @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         static let itemType = NSPasteboard.PasteboardType(UTType.playlistItems.identifier)
         private static let cellID = NSUserInterfaceItemIdentifier("trackCell")
         private var parent: PlaylistItemsTable
         private var latest: PlaylistItemsTable
         private var isDragging = false
         private var applyingSelection = false
+        private weak var table: NSTableView?
         let viewportTracker = PlaylistViewportTracker()
 
         init(_ parent: PlaylistItemsTable) {
@@ -132,6 +98,7 @@ struct PlaylistItemsTable: NSViewRepresentable {
 
         func update(_ value: PlaylistItemsTable, table: NSTableView) {
             latest = value
+            self.table = table
             // In particular, copying from ALL can replace its representative IDs.
             // Never reload the source table while AppKit is tracking that drag.
             guard !isDragging else { return }
@@ -146,13 +113,12 @@ struct PlaylistItemsTable: NSViewRepresentable {
             if changedRows || table.numberOfRows != value.items.count {
                 replaceRows(in: table)
             } else {
-                let visible = table.rows(in: table.visibleRect)
-                if visible.location != NSNotFound {
-                    for row in visible.location..<NSMaxRange(visible) where value.items.indices.contains(row) {
-                        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? Cell {
-                            configure(cell, row: row, reusingUnchangedContent: true)
-                        }
-                    }
+                // Includes rows prepared just outside the visible area, which scroll in without
+                // asking for a view again. Unchanged cells skip redrawing.
+                table.enumerateAvailableRowViews { rowView, row in
+                    guard value.items.indices.contains(row),
+                          let cell = rowView.view(atColumn: 0) as? PlaylistItemCell else { return }
+                    cell.apply(value.row(row))
                 }
             }
             let selectedRows = changedPlaylist && value.viewport == nil ? IndexSet()
@@ -168,8 +134,7 @@ struct PlaylistItemsTable: NSViewRepresentable {
             }
         }
 
-        /// Reloading detaches every cell and rebuilds its hosting view, which made each
-        /// playlist switch hitch. Keep the cells in place and give them their new rows.
+        /// Reloading detaches and rebuilds every cell. Keep the cells in place and give them their new rows.
         private func replaceRows(in table: NSTableView) {
             // SwiftUI updates inside an animation group, which would animate the
             // table's height over several frames when the new playlist is shorter.
@@ -182,8 +147,8 @@ struct PlaylistItemsTable: NSViewRepresentable {
             // scroll into view still showing the previous rows.
             table.enumerateAvailableRowViews { rowView, row in
                 guard self.parent.items.indices.contains(row),
-                      let cell = rowView.view(atColumn: 0) as? Cell else { return }
-                self.configure(cell, row: row)
+                      let cell = rowView.view(atColumn: 0) as? PlaylistItemCell else { return }
+                cell.apply(self.parent.row(row))
             }
         }
 
@@ -191,22 +156,18 @@ struct PlaylistItemsTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard parent.items.indices.contains(row) else { return nil }
-            let cell = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? Cell ?? Cell()
+            let cell = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? PlaylistItemCell
+                ?? PlaylistItemCell()
             cell.identifier = Self.cellID
-            configure(cell, row: row)
+            cell.apply(parent.row(row))
             return cell
         }
 
-        private func configure(_ cell: Cell, row: Int, reusingUnchangedContent: Bool = false) {
-            let item = parent.items[row]
-            cell.isRenaming = parent.renamingItemID == item.id
-            cell.trailingButtonWidth = !item.isMissing && parent.deckButtonCount > 0
-                ? CGFloat(parent.deckButtonCount * 25 - 3) + 8 : 0
-            // Replacing the root makes SwiftUI rebuild and lay out the row.
-            let key = parent.rowKey?(row)
-            if reusingUnchangedContent, let key, key == cell.key { return }
-            cell.key = key
-            cell.host.rootView = parent.rowContent(row)
+        /// The clicked row's menu. NSTableView outlines that row while the menu is open.
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let table, parent.items.indices.contains(table.clickedRow) else { return }
+            parent.row(table.clickedRow).contextMenuItems().forEach(menu.addItem)
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
@@ -261,7 +222,7 @@ struct PlaylistItemsTable: NSViewRepresentable {
                     self.latest.onDragEnded()
                     self.update(self.latest, table: tableView)
                 }
-}
+            }
         }
 
         func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
