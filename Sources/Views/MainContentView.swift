@@ -70,7 +70,7 @@ struct MainContentView: View {
 
                     DeckWebBrowserButton(playerViewModel: playerViewModel)
 
-                    DeckToolbarMenu(onNewDeck: openNewWindow)
+                    DeckToolbarMenu(onNewDeck: { AppDelegate.openNewDeck() })
 
                     WindowCloseButton()
                 }
@@ -696,31 +696,6 @@ struct MainContentView: View {
             action: .nudgeFast,
             isOn: player.activeNudgeRate.map { $0 > 1.0 } ?? false
         )
-    }
-
-    private func openNewWindow() {
-        let deckCount = NSApplication.shared.windows.filter { $0.identifier == AppDelegate.deckWindowTag }.count
-        guard deckCount < 4 else { return }
-
-        let currentFrame = NSApplication.shared.keyWindow.map {
-            DeckWindowGeometry.frameForPersistence(of: $0, minimumHeight: AppDelegate.deckMinHeight)
-        } ?? NSRect(x: 0, y: 0, width: AppDelegate.deckDefaultWidth, height: AppDelegate.deckDefaultHeight)
-
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: currentFrame.width, height: currentFrame.height),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.delegate = WindowCloseDelegate.shared
-        window.identifier = AppDelegate.deckWindowTag
-        AppDelegate.applyDeckStyle(window)
-
-        window.contentView = NSHostingView(rootView: MainContentView().preferredColorScheme(.dark).ignoresSafeArea())
-        window.setFrame(NSRect(x: currentFrame.origin.x + 30, y: currentFrame.origin.y - 30,
-                               width: currentFrame.width, height: currentFrame.height), display: true)
-        window.makeKeyAndOrderFront(nil)
     }
 }
 

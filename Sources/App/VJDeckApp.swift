@@ -1,34 +1,12 @@
-import SwiftUI
+import AppKit
 
+/// AppKit entry point. `AppDelegate` builds the main menu and every deck window.
 @main
-struct VJDeckApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+enum VJDeckApp {
+    @MainActor private static let delegate = AppDelegate()
 
-    var body: some Scene {
-        Window("VJDeck", id: "main") {
-            MainContentView()
-                .preferredColorScheme(.dark)
-                .ignoresSafeArea()
-                .onOpenURL { url in
-                    PlaylistViewModel.shared.handleDeepLink(url)
-                }
-        }
-        .defaultSize(width: AppDelegate.deckDefaultWidth, height: AppDelegate.deckDefaultHeight)
-        .windowResizability(.contentMinSize)
-        .windowStyle(.hiddenTitleBar)
-        .windowToolbarStyle(.unifiedCompact)
-        .commands {
-            CommandGroup(replacing: .appSettings) {
-                Button("Settings…") {
-                    SettingsWindowController.shared.showWindow()
-                }
-                .keyboardShortcut(",", modifiers: .command)
-            }
-            CommandGroup(replacing: .newItem) {}
-            CommandGroup(replacing: .saveItem) {}
-            CommandGroup(replacing: .printItem) {}
-            CommandGroup(replacing: .textFormatting) {}
-            CommandGroup(replacing: .help) {}
-        }
+    @MainActor static func main() {
+        NSApplication.shared.delegate = delegate
+        _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
     }
 }
