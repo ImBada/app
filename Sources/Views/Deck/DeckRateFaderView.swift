@@ -1,0 +1,360 @@
+import AppKit
+import Combine
+
+/// The deck's pitch fader: the rate offset in percent over a vertical track, centered at 0%.
+/// A right-click resets it. In input mapping mode a RESET target replaces the readout and a
+/// click on the track picks the fader for the next MIDI or OSC input.
+final class DeckRateFaderView: DeckModelView {
+    static let width: CGFloat = 38
+    private static let hintShownKey = DeckTutorialState.shownKey
+
+    private let player: PlayerViewModel
+    private let midi: MIDIViewModel
+    private let settings: AppSettings
+    private let percentLabel = DeckPassiveLabel(font: .monospacedSystemFont(ofSize: 8, weight: .semibold), color: .white)
+    let resetTarget: DeckRateResetMappingButton
+    let track: DeckRateTrackView
+    let hint = DeckHintOverlayView(cornerRadius: 0, opacity: 0.88)
+    /// Hides the hint in input mapping mode without changing whether it is shown.
+    private let hintHost = DeckModelView()
+    private let background = DeckPanelBackgroundView(cornerRadius: 6, fill: .black.withAlphaComponent(0.22),
+                                                     border: .white.withAlphaComponent(0.07))
+    private var hoverArea: NSTrackingArea?
+
+    init(player: PlayerViewModel, midi: MIDIViewModel, settings: AppSettings) {
+        self.player = player
+        self.midi = midi
+        self.settings = settings
+        resetTarget = DeckRateResetMappingButton(midi: midi)
+        track = DeckRateTrackView(player: player, midi: midi, settings: settings)
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: 100))
+
+        percentLabel.alignment = .center
+        hint.setContent(Self.hintText())
+        hint.onClick = { [weak self] in self?.dismissHint() }
+        hint.onRightClick = { [weak self] in
+            self?.resetRate()
+            self?.dismissHint()
+        }
+        hintHost.addSubview(hint)
+        for view in [background, percentLabel, resetTarget, track, hintHost] as [NSView] { addSubview(view) }
+        hint.setShown(!UserDefaults.standard.bool(forKey: Self.hintShownKey), animated: false)
+
+        observe(player.$basePlaybackRate)
+        observe(settings.$playbackRateRangePercent)
+        observe(midi.mappingChanges)
+        let center = NotificationCenter.default
+        center.publisher(for: .showWaveformHint).sink { [weak self] _ in
+            self?.hint.setShown(true, animated: true)
+            self?.setNeedsReconcile()
+        }.store(in: &subscriptions)
+        center.publisher(for: .dismissWaveformHint).sink { [weak self] _ in
+            self?.hint.setShown(false, animated: true)
+        }.store(in: &subscriptions)
+        reconcile()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// RATE FADER, a short rule, then RIGHT CLICK RESET with RESET in orange.
+    private static func hintText() -> NSView {
+        let font = NSFont.monospacedSystemFont(ofSize: 8, weight: .bold)
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 1
+        for (text, color) in [("RATE", NSColor.white), ("FADER", .white)] {
+            stack.addArrangedSubview(DeckPassiveLabel(text, font: font, color: color))
+        }
+        let rule = NSBox()
+        rule.boxType = .custom
+        rule.borderWidth = 0
+        rule.fillColor = .white.withAlphaComponent(0.25)
+        rule.translatesAutoresizingMaskIntoConstraints = false
+        rule.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        stack.addArrangedSubview(rule)
+        // The rule has 2 points of padding above and below.
+        stack.setCustomSpacing(3, after: stack.arrangedSubviews[1])
+        stack.setCustomSpacing(3, after: rule)
+        for (text, color) in [("RIGHT", NSColor.white), ("CLICK", .white), ("RESET", .systemOrange)] {
+            stack.addArrangedSubview(DeckPassiveLabel(text, font: font, color: color))
+        }
+        return stack
+    }
+
+    private var pitchPercent: Float {
+        (player.basePlaybackRate - DeckPlaybackRate.defaultRate) * 100
+    }
+
+    override func reconcile() {
+        super.reconcile()
+        let isMappingMode = midi.isMappingMode
+        let percent = pitchPercent
+        setPercentText(String(format: "%+.1f%%", percent))
+        percentLabel.textColor = abs(percent) < 0.05 ? .white.withAlphaComponent(0.7) : .systemOrange
+        percentLabel.isHidden = isMappingMode
+        resetTarget.isHidden = !isMappingMode
+        resetTarget.refresh()
+        hintHost.isHidden = isMappingMode
+        track.refresh()
+        let reach = DeckPlaybackRate.reachLabel(for: settings.playbackRateRange)
+        let help = "Playback rate \(reach) · Right-click to reset to 0%"
+        if toolTip != help { toolTip = help }
+        needsLayout = true
+    }
+
+    private static let percentFontSize: CGFloat = 8
+
+    /// Shrinks the readout to fit the fader, down to 75%, like SwiftUI's minimum scale factor.
+    private func setPercentText(_ text: String) {
+        guard text != percentLabel.stringValue else { return }
+        percentLabel.stringValue = text
+        let available = Self.width - 10
+        percentLabel.font = .monospacedSystemFont(ofSize: Self.percentFontSize, weight: .semibold)
+        let width = percentLabel.textSize.width
+        if width > available {
+            let size = max(Self.percentFontSize * 0.75, Self.percentFontSize * available / width)
+            percentLabel.font = .monospacedSystemFont(ofSize: size, weight: .semibold)
+        }
+    }
+
+    private func resetRate() {
+        player.setBasePlaybackRate(DeckPlaybackRate.defaultRate)
+    }
+
+    private func dismissHint() {
+        hint.setShown(false, animated: true)
+        UserDefaults.standard.set(true, forKey: Self.hintShownKey)
+        NotificationCenter.default.post(name: .dismissWaveformHint, object: nil)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        resetRate()
+    }
+
+    // MARK: Hover
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                  owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { track.isHovering = true }
+    override func mouseExited(with event: NSEvent) { track.isHovering = false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            track.isHovering = false
+            track.endEditing()
+        }
+    }
+
+    // MARK: Layout
+
+    override func layout() {
+        super.layout()
+        let inset: CGFloat = 5
+        let content = bounds.insetBy(dx: inset, dy: inset)
+        // The readout is a line of 8-point text; the RESET target is 14 points tall.
+        // SwiftUI gives this line of text a point more than AppKit and draws it that much lower
+        // (measured against the SwiftUI fader).
+        let topHeight: CGFloat = midi.isMappingMode ? 14 : ceil(percentLabel.textSize.height) + 1
+        resetTarget.place(in: NSRect(x: content.minX, y: content.minY, width: content.width, height: 14))
+        let size = percentLabel.textSize
+        placeLabel(percentLabel, textRect: NSRect(x: content.midX - min(size.width, content.width) / 2, y: content.minY + 1,
+                                                  width: min(size.width, content.width), height: size.height))
+        let trackTop = content.minY + topHeight + 2
+        track.frame = NSRect(x: content.minX, y: trackTop, width: content.width, height: max(0, content.maxY - trackTop))
+        background.frame = bounds
+        hintHost.frame = bounds
+        hint.frame = bounds
+    }
+
+}
+
+/// The fader's track and knob. A drag sets the rate; in input mapping mode a click picks the fader.
+final class DeckRateTrackView: NSView {
+    private static let knobHeight: CGFloat = 6
+
+    private let player: PlayerViewModel
+    private let midi: MIDIViewModel
+    private let settings: AppSettings
+    var isHovering = false { didSet { if isHovering != oldValue { needsDisplay = true } } }
+    private(set) var isEditing = false
+    /// Stroked on the track's edge, half outside it.
+    let mappingOutline = DeckPanelBackgroundView(cornerRadius: 4, fill: .clear, border: .clear)
+
+    init(player: PlayerViewModel, midi: MIDIViewModel, settings: AppSettings) {
+        self.player = player
+        self.midi = midi
+        self.settings = settings
+        super.init(frame: .zero)
+        mappingOutline.isHidden = true
+        addSubview(mappingOutline)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+
+    /// Redraws and updates the tooltip after the rate or the mappings change.
+    func refresh() {
+        needsDisplay = true
+        let store = midi.store
+        let action = MIDIAction.playbackRate
+        mappingOutline.showMappingOutline(for: action, store: store)
+        let help: String
+        if store.pendingAction == action {
+            help = "Move a MIDI CC or OSC control to assign..."
+        } else if store.isMappingMode {
+            help = "Click to assign MIDI CC/OSC → \(action.rawValue)"
+        } else if let mapping = store.displayString(for: action) {
+            help = "\(action.rawValue) — \(mapping)"
+        } else {
+            help = action.rawValue
+        }
+        if toolTip != help { toolTip = help }
+    }
+
+    /// Ends a drag the track can no longer finish.
+    func endEditing() {
+        guard isEditing else { return }
+        isEditing = false
+        midi.setLocalEditing(.playbackRate, isEditing: false)
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if midi.isMappingMode {
+            midi.selectActionForMapping(.playbackRate)
+            return
+        }
+        drag(to: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isEditing else { return }
+        drag(to: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        endEditing()
+    }
+
+    func drag(toY locationY: CGFloat) {
+        if !isEditing {
+            isEditing = true
+            midi.setLocalEditing(.playbackRate, isEditing: true)
+            needsDisplay = true
+        }
+        let usableHeight = max(bounds.height - Self.knobHeight, 1)
+        let y = min(usableHeight, max(0, locationY - Self.knobHeight / 2))
+        let position = Float(y / usableHeight)
+        player.setBasePlaybackRate(DeckPlaybackRate.rate(forNormalizedPosition: position, in: settings.playbackRateRange))
+    }
+
+    private func drag(to event: NSEvent) {
+        drag(toY: convert(event.locationInWindow, from: nil).y)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let size = bounds.size
+        let knobHeight = Self.knobHeight
+        let normalized = DeckPlaybackRate.normalizedPosition(for: player.basePlaybackRate, in: settings.playbackRateRange)
+        let knobY = CGFloat(normalized) * (size.height - knobHeight)
+        let centerY = size.height / 2
+
+        let track = NSRect(x: size.width / 2 - 3, y: knobHeight / 2, width: 6, height: size.height - knobHeight)
+        let trackPath = NSBezierPath(roundedRect: track, xRadius: 3, yRadius: 3)
+        NSColor.black.withAlphaComponent(0.5).setFill()
+        trackPath.fill()
+        NSColor.white.withAlphaComponent(0.14).setStroke()
+        trackPath.lineWidth = 1
+        trackPath.stroke()
+
+        drawMark(y: size.height * 0.25, opacity: 0.12)
+        drawMark(y: size.height * 0.75, opacity: 0.12)
+        drawMark(y: centerY, opacity: 0.3, fullWidth: true)
+
+        if abs(normalized - 0.5) > 0.001 {
+            let knobCenter = knobY + knobHeight / 2
+            let fill = NSRect(x: size.width / 2 - 2, y: min(centerY, knobCenter), width: 4, height: abs(centerY - knobCenter))
+            NSColor.systemOrange.withAlphaComponent(0.55).setFill()
+            NSBezierPath(roundedRect: fill, xRadius: 2, yRadius: 2).fill()
+        }
+
+        let knob = NSBezierPath(roundedRect: NSRect(x: 2, y: knobY, width: size.width - 4, height: knobHeight),
+                                xRadius: 2, yRadius: 2)
+        (isHovering || isEditing ? NSColor.systemOrange : NSColor.white.withAlphaComponent(0.82)).setFill()
+        knob.fill()
+        NSColor.black.withAlphaComponent(0.65).setStroke()
+        knob.lineWidth = 1
+        knob.stroke()
+    }
+
+    private func drawMark(y: CGFloat, opacity: CGFloat, fullWidth: Bool = false) {
+        let inset: CGFloat = fullWidth ? 2 : bounds.width / 2 - 7
+        let mark = NSBezierPath()
+        mark.move(to: NSPoint(x: inset, y: y))
+        mark.line(to: NSPoint(x: bounds.width - inset, y: y))
+        mark.lineWidth = 1
+        NSColor.white.withAlphaComponent(opacity).setStroke()
+        mark.stroke()
+    }
+}
+
+/// In input mapping mode, picks the rate reset for the next MIDI, OSC or key input.
+final class DeckRateResetMappingButton: RoundedControlButton {
+    let midi: MIDIViewModel
+
+    init(midi: MIDIViewModel) {
+        self.midi = midi
+        super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 14))
+        cornerRadius = 3
+        onPress = { [weak midi] in midi?.selectActionForMapping(.playbackRateReset) }
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hoverDidChange() { refresh() }
+
+    func refresh() {
+        let store = midi.store
+        let pending = store.pendingAction == .playbackRateReset
+        let mapped = store.hasMapping(for: .playbackRateReset)
+        setText("RESET", font: Self.font(7), color: .white.withAlphaComponent(0.8))
+        if pending {
+            fillColor = .systemOrange.withAlphaComponent(0.3)
+            borderColor = .systemOrange
+        } else if mapped {
+            fillColor = .systemGreen.withAlphaComponent(isHovering ? 0.25 : 0.12)
+            borderColor = .systemGreen.withAlphaComponent(0.6)
+        } else {
+            fillColor = .systemOrange.withAlphaComponent(isHovering ? 0.15 : 0.08)
+            borderColor = .systemOrange.withAlphaComponent(0.4)
+        }
+        borderWidth = pending ? 2 : 1
+        let help: String
+        if pending {
+            help = "Press a MIDI button, OSC control, or keyboard key to assign..."
+        } else if let mapping = store.displayString(for: .playbackRateReset) {
+            help = "Rate Reset — \(mapping)"
+        } else {
+            help = "Click to assign MIDI/OSC/Key → Rate Reset"
+        }
+        if toolTip != help { toolTip = help }
+    }
+
+    private static func font(_ size: CGFloat) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: .bold)
+        guard let rounded = base.fontDescriptor.withDesign(.rounded) else { return base }
+        return NSFont(descriptor: rounded, size: size) ?? base
+    }
+}

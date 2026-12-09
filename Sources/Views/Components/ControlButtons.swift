@@ -13,10 +13,14 @@ class RoundedControlButton: NSButton {
     var fillColor: NSColor = .white.withAlphaComponent(0.06) { didSet { needsDisplay = true } }
     var borderColor: NSColor = .white.withAlphaComponent(0.08) { didSet { needsDisplay = true } }
     var borderWidth: CGFloat = 1 { didSet { needsDisplay = true } }
+    var cornerRadius: CGFloat = 5 { didSet { needsDisplay = true } }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         isBordered = false
+        title = ""
+        // Disabled buttons dim the way their SwiftUI counterparts did, not the cell's way.
+        (cell as? NSButtonCell)?.imageDimsWhenDisabled = false
         focusRingType = .none
         refusesFirstResponder = true
         target = self
@@ -27,15 +31,75 @@ class RoundedControlButton: NSButton {
 
     override var intrinsicContentSize: NSSize { Self.defaultSize }
 
-    /// Shows an SF Symbol in the middle.
+    /// SwiftUI strokes a border on the frame's edge, half outside it, so the view reaches
+    /// this far past the frame it is placed in to draw that half.
+    static let outset: CGFloat = 1
+
+    /// Strokes the border inside the shape, as a SwiftUI `strokeBorder` does, instead of on its edge.
+    /// The button then draws nothing past its frame.
+    var bordersInside = false {
+        didSet { needsDisplay = true }
+    }
+
+    private var shapeOutset: CGFloat { bordersInside ? 0 : Self.outset }
+
+    override var alignmentRectInsets: NSEdgeInsets {
+        NSEdgeInsets(top: shapeOutset, left: shapeOutset, bottom: shapeOutset, right: shapeOutset)
+    }
+
+    /// Places the button so its rounded shape fills `rect`, as a SwiftUI frame would.
+    func place(in rect: NSRect) {
+        frame = rect.insetBy(dx: -shapeOutset, dy: -shapeOutset)
+    }
+
+    /// The rounded shape: the frame the button was placed in.
+    var shapeRect: NSRect { bounds.insetBy(dx: shapeOutset, dy: shapeOutset) }
+
+    private struct Symbol: Equatable {
+        let name: String
+        let pointSize: CGFloat
+        let weight: NSFont.Weight
+    }
+    private var symbol: Symbol?
+
+    /// The SF Symbol shown in the middle, if any.
+    var symbolName: String? { symbol?.name }
+
+    /// Whether the symbol is centered on its alignment width, as SwiftUI does, or on its
+    /// image width, as an AppKit button does.
+    var centersSymbolOnAlignmentWidth = true { didSet { needsDisplay = true } }
+
+    /// Whether the symbol dims while the button is held, as a plain SwiftUI button's label does.
+    var dimsSymbolWhilePressed = true
+
+    /// How opaque the button is while disabled: a disabled SwiftUI button draws at half opacity.
+    var disabledAlpha: CGFloat = 0.5 {
+        didSet { if !isEnabled { alphaValue = disabledAlpha } }
+    }
+
+    override var isEnabled: Bool {
+        didSet { alphaValue = isEnabled ? 1 : disabledAlpha }
+    }
+
+    override var contentTintColor: NSColor? {
+        didSet { if symbol != nil { needsDisplay = true } }
+    }
+
+    /// Shows an SF Symbol in the middle, in `contentTintColor`. The button draws it itself:
+    /// NSButton centers a symbol on its image width, half a point off where SwiftUI puts it.
     func setSymbol(_ name: String, pointSize: CGFloat, weight: NSFont.Weight = .regular) {
-        image = SymbolImageCache.image(name, pointSize: pointSize, weight: weight)
-        imagePosition = .imageOnly
+        let symbol = Symbol(name: name, pointSize: pointSize, weight: weight)
+        guard symbol != self.symbol else { return }
+        self.symbol = symbol
+        image = nil
+        imagePosition = .noImage
         title = ""
+        needsDisplay = true
     }
 
     /// Shows text in the middle.
     func setText(_ text: String, font: NSFont, color: NSColor = .labelColor) {
+        symbol = nil
         image = nil
         imagePosition = .noImage
         attributedTitle = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
@@ -81,14 +145,28 @@ class RoundedControlButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let inset = borderWidth / 2
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: 5, yRadius: 5)
+        drawShape()
+        if let symbol {
+            let color = (contentTintColor ?? .labelColor).usingColorSpace(.sRGB) ?? .labelColor
+            let dims = isHighlighted && dimsSymbolWhilePressed
+            SymbolImageCache.draw(symbol.name, pointSize: symbol.pointSize, weight: symbol.weight,
+                                  color: dims ? color.withAlphaComponent(color.alphaComponent * 0.73) : color,
+                                  centeredIn: bounds, scale: window?.backingScaleFactor ?? 2,
+                                  onAlignmentWidth: centersSymbolOnAlignmentWidth)
+        }
+        super.draw(dirtyRect)
+    }
+
+    /// The background filling the shape and the border centered on its edge.
+    func drawShape() {
+        let inset = bordersInside ? borderWidth / 2 : 0
+        let path = NSBezierPath(roundedRect: shapeRect.insetBy(dx: inset, dy: inset), xRadius: cornerRadius, yRadius: cornerRadius)
         fillColor.setFill()
         path.fill()
+        guard borderWidth > 0 else { return }
         path.lineWidth = borderWidth
         borderColor.setStroke()
         path.stroke()
-        super.draw(dirtyRect)
     }
 }
 
@@ -129,7 +207,11 @@ final class MappableControlButton: RoundedControlButton {
         didSet { if isActive != oldValue { refresh() } }
     }
     var activeBorderColor: NSColor = .systemCyan {
-        didSet { refresh() }
+        didSet { if activeBorderColor != oldValue { refresh() } }
+    }
+    /// The tooltip outside input mapping mode, in place of the action's name and mapping.
+    var help: String? {
+        didSet { if help != oldValue { refresh() } }
     }
     private var subscriptions: Set<AnyCancellable> = []
     private var needsRefresh = false
@@ -201,17 +283,19 @@ final class MappableControlButton: RoundedControlButton {
         }
         borderWidth = isPending ? 2 : 1
 
-        let help: String
+        let text: String
         if isPending {
-            help = "Press a MIDI button, OSC control, or keyboard key to assign..."
+            text = "Press a MIDI button, OSC control, or keyboard key to assign..."
         } else if isMappingMode {
-            help = "Click to assign MIDI/OSC/Key → \(mappingAction.rawValue)"
+            text = "Click to assign MIDI/OSC/Key → \(mappingAction.rawValue)"
+        } else if let help = self.help {
+            text = help
         } else if let displayString = store.displayString(for: mappingAction) {
-            help = "\(mappingAction.rawValue) — \(displayString)"
+            text = "\(mappingAction.rawValue) — \(displayString)"
         } else {
-            help = mappingAction.rawValue
+            text = mappingAction.rawValue
         }
-        if toolTip != help { toolTip = help }
+        if toolTip != text { toolTip = text }
     }
 }
 
@@ -250,4 +334,50 @@ enum SymbolImageCache {
         images[key] = image
         return image
     }
+
+    /// Draws the symbol in `color` centered in `rect` on device pixels, as SwiftUI places it.
+    /// The color's alpha is applied while drawing: a translucent palette color comes out darker.
+    @MainActor
+    static func draw(_ name: String, pointSize: CGFloat, weight: NSFont.Weight = .regular, color: NSColor,
+                     centeredIn rect: NSRect, scale: CGFloat, onAlignmentWidth: Bool = true) {
+        // Resolved first, so a system color's alpha in this appearance is the one applied.
+        let color = color.usingColorSpace(.sRGB) ?? color
+        let image = tinted(name, pointSize: pointSize, weight: weight, color: color.withAlphaComponent(1))
+        let origin = centeredOrigin(of: image, in: rect, scale: scale, onAlignmentWidth: onAlignmentWidth)
+        image.draw(in: NSRect(origin: origin, size: image.size),
+                   from: .zero, operation: .sourceOver, fraction: color.alphaComponent, respectFlipped: true, hints: nil)
+    }
+
+    /// Where SwiftUI draws an image centered in `rect`: across, it centers the symbol's
+    /// alignment width, which can be half a point narrower than the image; down, the image.
+    /// Both round to device pixels, a half pixel toward the trailing and bottom edges.
+    static func centeredOrigin(of image: NSImage, in rect: NSRect, scale: CGFloat,
+                               onAlignmentWidth: Bool = true) -> NSPoint {
+        let alignment = onAlignmentWidth && image.alignmentRect.width > 0
+            ? image.alignmentRect : NSRect(origin: .zero, size: image.size)
+        return NSPoint(x: ((rect.midX - alignment.width / 2) * scale).rounded() / scale - alignment.minX,
+                       y: ((rect.midY - image.size.height / 2) * scale).rounded() / scale)
+    }
+
+    /// The symbol drawn in one color. The size and the color go in one configuration:
+    /// configuring a sized symbol again with only a color drops its size.
+    @MainActor
+    static func tinted(_ name: String, pointSize: CGFloat, weight: NSFont.Weight = .regular, color: NSColor) -> NSImage {
+        let key = TintedKey(name: name, pointSize: pointSize, weight: weight.rawValue, color: color)
+        if let image = tintedImages[key] { return image }
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+            .applying(.init(paletteColors: [color]))
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) ?? NSImage()
+        if tintedImages.count > 256 { tintedImages.removeAll() }
+        tintedImages[key] = image
+        return image
+    }
+
+    private struct TintedKey: Hashable {
+        let name: String
+        let pointSize: CGFloat
+        let weight: CGFloat
+        let color: NSColor
+    }
+    @MainActor private static var tintedImages: [TintedKey: NSImage] = [:]
 }

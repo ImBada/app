@@ -540,6 +540,7 @@ final class DeckLayerHostView: NSView {
 /// The first-use hint drawn over a deck control: a dark panel that fades out when clicked.
 final class DeckHintOverlayView: NSView {
     var onClick: () -> Void = {}
+    var onRightClick: () -> Void = {}
     private let fill: NSColor
     private let radius: CGFloat
     private var content: NSView?
@@ -640,7 +641,7 @@ final class DeckHintOverlayView: NSView {
     }
 
     // The hint covers the controls under it, right-clicks included.
-    override func rightMouseDown(with event: NSEvent) {}
+    override func rightMouseDown(with event: NSEvent) { onRightClick() }
 
     /// Text runs side by side, 4 points apart.
     static func inlineText(_ runs: [(String, NSFont, NSColor)]) -> NSView {

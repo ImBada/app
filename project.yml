@@ -300,7 +300,7 @@ targets:
     # MIDI/cache hooks. Inherit DEBUG in Debug; Release only adds VJDECK_TESTING.
     # Whole layers are pulled in by folder so new non-UI files are picked up automatically.
     # Left out: app entry points (App/), views and view-only state (Views/ except the AppKit
-    # playlist views, the deck timeline views and control buttons, WaveformViewModel, WebBrowser/Views), and
+    # playlist views, the AppKit deck views and control buttons, WaveformViewModel, WebBrowser/Views), and
     # anything that calls into CEF (WebBrowser/CEF/*.mm, WebBrowserBrowsingData), since the test
     # bundle does not link libcef. A new file in an included folder must build without those.
     sources:
@@ -316,8 +316,14 @@ targets:
           - WaveformViewModel.swift
       - path: Sources/FastFind
       - path: Sources/Views/Components/ControlButtons.swift
+      - path: Sources/Views/Deck/DeckControlsRowView.swift
+      - path: Sources/Views/Deck/DeckModelView.swift
       - path: Sources/Views/Deck/DeckOverviewBarView.swift
+      - path: Sources/Views/Deck/DeckRateFaderView.swift
       - path: Sources/Views/Deck/DeckStatusLineView.swift
+      - path: Sources/Views/Deck/DeckStillImageControlsView.swift
+      - path: Sources/Views/Deck/DeckTitleRowView.swift
+      - path: Sources/Views/Deck/DeckVideoOverlayView.swift
       - path: Sources/Views/Deck/DeckWaveformStripView.swift
       - path: Sources/Views/Deck/HotCuePalette.swift
       - path: Sources/Views/Deck/VideoPreviewView.swift

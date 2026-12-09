@@ -1,0 +1,477 @@
+import AppKit
+import Combine
+
+/// The deck's title row: what is loaded, which also drags the window, then eject, the input
+/// menu, the Web Browser and "More" buttons, and the close button at the trailing edge.
+final class DeckTitleRowView: DeckModelView {
+    static let height: CGFloat = 26
+    private static let spacing: CGFloat = 6
+
+    /// What the row asks the app to do; the deck fills these in.
+    struct Actions {
+        var toggleURLImport: () -> Void = {}
+        var showWebBrowser: () -> Void = {}
+        var newDeck: () -> Void = {}
+        var showPlaylist: () -> Void = {}
+        var showMasterOutput: () -> Void = {}
+        var showSettings: () -> Void = {}
+        var closeWindow: () -> Void = {}
+    }
+
+    private let player: PlayerViewModel
+    private let updater: AppUpdater
+    var actions = Actions()
+    /// Whether the URL importer is open; the deck owns the state.
+    var isURLImportPresented = false {
+        didSet { if isURLImportPresented != oldValue { setNeedsReconcile() } }
+    }
+
+    let titleLabel = DeckWindowDragLabel()
+    let ejectButton = DeckEjectButton()
+    let inputButton: DeckInputMenuButton
+    let webBrowserButton = DarkControlButton(symbol: "globe")
+    let moreButton = DeckMoreMenuButton()
+    let closeButton = DeckWindowCloseButton()
+
+    init(player: PlayerViewModel, servers: AnyPublisher<[SyphonServerInfo], Never>, updater: AppUpdater) {
+        self.player = player
+        self.updater = updater
+        inputButton = DeckInputMenuButton(player: player)
+        super.init(frame: NSRect(x: 0, y: 0, width: 300, height: Self.height))
+
+        ejectButton.onPress = { [weak player] in
+            guard let player else { return }
+            if player.syphonInputActive { player.disconnectSyphonInput() }
+            if player.browserInputActive { player.disconnectBrowserInput() }
+            player.unloadVideo()
+        }
+        inputButton.toggleURLImport = { [weak self] in self?.actions.toggleURLImport() }
+        webBrowserButton.onPress = { [weak self] in self?.actions.showWebBrowser() }
+        moreButton.updater = updater
+        moreButton.actions = { [weak self] in self?.actions ?? Actions() }
+        closeButton.onPress = { [weak self] in self?.actions.closeWindow() }
+
+        for view in [titleLabel, ejectButton, inputButton, webBrowserButton, moreButton, closeButton] as [NSView] {
+            addSubview(view)
+        }
+
+        servers
+            .sink { [weak self] servers in
+                self?.inputButton.servers = servers
+            }
+            .store(in: &subscriptions)
+        observe(player.$videoTitle)
+        observe(player.$syphonInputActive)
+        observe(player.$syphonInputServerName)
+        observe(player.$browserInputActive)
+        observe(player.$browserInputTitle)
+        observe(player.$isVideoLoaded)
+        observe(player.$isMediaLoadLocked)
+        observe(player.$playbackState)
+        observe(player.$webVideoDownloadState)
+        observe(player.$syphonInstanceNumber)
+        observe(updater.$availableRelease)
+        reconcile()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func reconcile() {
+        super.reconcile()
+        let title: String
+        if player.syphonInputActive {
+            title = "[Syphon] \(player.syphonInputServerName ?? "")"
+        } else if player.browserInputActive {
+            title = "[Browser] \(player.browserInputTitle)"
+        } else {
+            title = player.videoTitle
+        }
+        if titleLabel.stringValue != title {
+            titleLabel.stringValue = title
+            needsLayout = true
+        }
+
+        let blocked = player.isMediaChangeBlocked
+        ejectButton.isEnabled = (player.isVideoLoaded || player.syphonInputActive || player.browserInputActive) && !blocked
+        ejectButton.toolTip = blocked ? "Pause playback or unlock to eject" : "Eject media"
+
+        inputButton.isURLImportPresented = isURLImportPresented
+        inputButton.update()
+
+        let browserActive = player.browserInputActive
+        webBrowserButton.isActive = browserActive
+        webBrowserButton.toolTip = browserActive ? "Show Connected Web Browser Tab" : "Open Web Browser in New Tab"
+
+        moreButton.hasUpdate = updater.availableVersion != nil
+    }
+
+    override func layout() {
+        super.layout()
+        let height = bounds.height
+        var x = bounds.width
+        func placeTrailing(_ view: NSView, size: NSSize) {
+            x -= size.width
+            view.setFrame(shape: NSRect(x: x, y: ((height - size.height) / 2).rounded(), width: size.width, height: size.height))
+            x -= Self.spacing
+        }
+        placeTrailing(closeButton, size: DeckWindowCloseButton.size)
+        placeTrailing(moreButton, size: RoundedControlButton.defaultSize)
+        placeTrailing(webBrowserButton, size: RoundedControlButton.defaultSize)
+        placeTrailing(inputButton, size: RoundedControlButton.defaultSize)
+        placeTrailing(ejectButton, size: DeckEjectButton.size)
+
+        // The title takes what is left after a spacer, truncating in the middle.
+        let available = max(0, x - 8 - Self.spacing)
+        let size = titleLabel.textSize
+        let width = min(size.width, available)
+        placeLabel(titleLabel, textRect: NSRect(x: 0, y: (height - size.height) / 2, width: width, height: size.height))
+    }
+}
+
+// MARK: - Title
+
+/// The deck's title. Dragging it moves the window.
+final class DeckWindowDragLabel: NSTextField {
+    convenience init() {
+        self.init(labelWithString: "")
+        font = .systemFont(ofSize: 12, weight: .medium)
+        textColor = .white.withAlphaComponent(0.7)
+        lineBreakMode = .byTruncatingMiddle
+        cell?.truncatesLastVisibleLine = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+
+    override var mouseDownCanMoveWindow: Bool { true }
+}
+
+// MARK: - Buttons
+
+/// Ejects what the deck holds: a file, a Syphon input or a Web Browser tab.
+final class DeckEjectButton: RoundedControlButton {
+    static let size = NSSize(width: 24, height: 26)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
+        setSymbol("eject", pointSize: 10, weight: .semibold)
+        fillColor = .clear
+        borderColor = .clear
+        borderWidth = 0
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize { Self.size }
+
+    override var isEnabled: Bool {
+        didSet { if isEnabled != oldValue { refresh() } }
+    }
+
+    override func hoverDidChange() { refresh() }
+
+    private func refresh() {
+        let alpha: CGFloat = isEnabled ? (isHovering ? 0.7 : 0.5) : 0.2
+        contentTintColor = .white.withAlphaComponent(alpha)
+    }
+}
+
+/// Opens files, online video URLs and live Syphon inputs from a menu. It lights cyan while
+/// the deck shows a live input or the URL importer, and shows a web video's download progress.
+final class DeckInputMenuButton: RoundedControlButton {
+    private let player: PlayerViewModel
+    var servers: [SyphonServerInfo] = []
+    var isURLImportPresented = false
+    var toggleURLImport: () -> Void = {}
+    private let progressTrack = CALayer()
+    private let progressFill = CALayer()
+    /// nil when idle; a fraction for determinate downloads, -1 for indeterminate work.
+    private(set) var loadProgress: Double?
+    private(set) var isLit = false
+
+    init(player: PlayerViewModel) {
+        self.player = player
+        super.init(frame: NSRect(origin: .zero, size: Self.defaultSize))
+        wantsLayer = true
+        toolTip = "Open File, URL or Syphon"
+        // A SwiftUI menu's label shows only its first image, in the label color and regular
+        // weight: no chevron, no tint, no font weight.
+        setSymbol("folder", pointSize: 13, weight: .regular)
+        // The label is an AppKit pop-up button: it centers the whole image and stays lit
+        // while its menu is open.
+        centersSymbolOnAlignmentWidth = false
+        dimsSymbolWhilePressed = false
+        contentTintColor = .labelColor
+        progressTrack.backgroundColor = NSColor.white.withAlphaComponent(0.15).cgColor
+        progressFill.backgroundColor = NSColor.systemCyan.cgColor
+        for layer in [progressTrack, progressFill] {
+            layer.cornerRadius = 1
+            layer.isHidden = true
+            self.layer?.addSublayer(layer)
+        }
+        progressTrack.actions = ["hidden": NSNull(), "position": NSNull(), "bounds": NSNull()]
+        progressFill.actions = ["hidden": NSNull(), "position": NSNull(), "opacity": NSNull()]
+        update()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hoverDidChange() { update() }
+
+    func update() {
+        switch player.webVideoDownloadState {
+        case .downloading(let progress) where progress.fractionCompleted != nil:
+            loadProgress = min(max(progress.fractionCompleted ?? 0, 0), 1)
+        case .validating, .downloading, .processing:
+            loadProgress = -1
+        case .idle, .failed:
+            loadProgress = nil
+        }
+        let highlighted = player.syphonInputActive || player.browserInputActive || isURLImportPresented
+            || loadProgress != nil
+        isLit = highlighted
+        fillColor = .white.withAlphaComponent(isHovering ? 0.12 : 0.06)
+        borderColor = highlighted ? .systemCyan.withAlphaComponent(0.4) : .white.withAlphaComponent(0.08)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        guard let loadProgress else {
+            progressTrack.isHidden = true
+            progressFill.isHidden = true
+            return
+        }
+        let shape = shapeRect
+        let inset: CGFloat = 4
+        let width = shape.width - inset * 2
+        // The button is flipped: the bar's middle sits 3 points above its bottom edge.
+        let y = shape.maxY - 3 - 1
+        progressTrack.isHidden = false
+        progressFill.isHidden = false
+        progressTrack.frame = CGRect(x: shape.minX + inset, y: y, width: width, height: 2)
+        // Validating and processing have no fraction: a dimmed full bar.
+        let fraction = loadProgress >= 0 ? loadProgress : 1
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.2)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear))
+        progressFill.frame = CGRect(x: shape.minX + inset, y: y, width: width * fraction, height: 2)
+        CATransaction.commit()
+        progressFill.opacity = loadProgress >= 0 ? 1 : 0.45
+    }
+
+    // MARK: Menu
+
+    override func pressed() {
+        // Where the SwiftUI menu opened: under the folder, 4 points in.
+        menuForPopUp().popUp(positioning: nil, at: NSPoint(x: shapeRect.minX + 4, y: shapeRect.maxY + 4), in: self)
+    }
+
+    /// Other decks' and other apps' Syphon servers: this deck's own output and Master are left out.
+    var visibleServers: [SyphonServerInfo] {
+        let ownApp = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "VJDeck"
+        let ownName = player.syphonFullName
+        return servers.filter { server in
+            guard server.appName == ownApp else { return true }
+            return server.serverName != ownName && server.serverName != "Master"
+        }
+    }
+
+    func menuForPopUp() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let openFile = item("Open File…", symbol: "doc", action: #selector(openFile))
+        openFile.keyEquivalent = "o"
+        openFile.keyEquivalentModifierMask = .command
+        menu.addItem(openFile)
+        menu.addItem(item("Open URL…", symbol: "link", action: #selector(openURL)))
+        if player.browserInputActive {
+            menu.addItem(item("Disconnect Web Browser", symbol: "globe", action: #selector(disconnectBrowser)))
+        }
+        menu.addItem(.separator())
+
+        let syphon = NSMenu()
+        syphon.autoenablesItems = false
+        let servers = visibleServers
+        if servers.isEmpty {
+            let empty = NSMenuItem(title: "No Syphon servers", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            syphon.addItem(empty)
+        }
+        let connectedID = player.syphonInputActive ? player.syphonInputServerUUID : nil
+        for server in servers {
+            let entry = item(server.displayName, symbol: nil, action: #selector(toggleServer(_:)))
+            entry.representedObject = server
+            if server.id == connectedID {
+                entry.image = SymbolImageCache.image("checkmark", pointSize: 13)
+            }
+            syphon.addItem(entry)
+        }
+        if player.syphonInputActive {
+            syphon.addItem(.separator())
+            syphon.addItem(item("Disconnect", symbol: nil, action: #selector(disconnectSyphon)))
+        }
+        let syphonItem = NSMenuItem(title: "Syphon", action: nil, keyEquivalent: "")
+        syphonItem.image = NSImage(named: "SyphonIcon")
+        syphonItem.submenu = syphon
+        menu.addItem(syphonItem)
+        return menu
+    }
+
+    private func item(_ title: String, symbol: String?, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+        return item
+    }
+
+    /// ⌘O opens a file while the deck's window is key, as the menu's item says.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard window?.isKeyWindow == true, modifiers == .command,
+              event.charactersIgnoringModifiers == "o" else { return super.performKeyEquivalent(with: event) }
+        openFile()
+        return true
+    }
+
+    @objc private func openFile() { player.openFile() }
+    @objc private func openURL() { toggleURLImport() }
+    @objc private func disconnectBrowser() { player.disconnectBrowserInput() }
+    @objc private func disconnectSyphon() { player.disconnectSyphonInput() }
+
+    @objc private func toggleServer(_ sender: NSMenuItem) {
+        guard let server = sender.representedObject as? SyphonServerInfo else { return }
+        if player.syphonInputActive, player.syphonInputServerUUID == server.id {
+            player.disconnectSyphonInput()
+        } else {
+            player.connectSyphonInput(server)
+        }
+    }
+}
+
+/// The "⋯" menu: software update, the other windows, and Settings. A red dot marks an update.
+final class DeckMoreMenuButton: RoundedControlButton {
+    var updater: AppUpdater?
+    var actions: () -> DeckTitleRowView.Actions = { DeckTitleRowView.Actions() }
+    private let badge = CALayer()
+    var hasUpdate = false {
+        didSet { badge.isHidden = !hasUpdate }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: NSRect(origin: .zero, size: Self.defaultSize))
+        setSymbol("ellipsis", pointSize: 13, weight: .regular)
+        centersSymbolOnAlignmentWidth = false
+        dimsSymbolWhilePressed = false
+        // A SwiftUI menu's label ignores its color and font weight: label color, regular weight.
+        contentTintColor = .labelColor
+        toolTip = "More"
+        wantsLayer = true
+        layer?.masksToBounds = false
+        badge.backgroundColor = NSColor.systemRed.cgColor
+        badge.cornerRadius = 3.5
+        badge.isHidden = true
+        badge.actions = ["hidden": NSNull(), "position": NSNull(), "bounds": NSNull()]
+        layer?.addSublayer(badge)
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hoverDidChange() { refresh() }
+
+    private func refresh() {
+        fillColor = .white.withAlphaComponent(isHovering ? 0.12 : 0.06)
+    }
+
+    override func layout() {
+        super.layout()
+        // In the top-trailing corner, nudged 2 points out.
+        let shape = shapeRect
+        badge.frame = CGRect(x: shape.maxX - 7 + 2, y: shape.minY - 2, width: 7, height: 7)
+    }
+
+    override func pressed() {
+        // Where the SwiftUI menu opened: under the ellipsis, 6 points in.
+        menuForPopUp().popUp(positioning: nil, at: NSPoint(x: shapeRect.minX + 6, y: shapeRect.maxY + 4), in: self)
+    }
+
+    func menuForPopUp() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if let updater, let version = updater.availableVersion {
+            if updater.readyVersion != nil {
+                menu.addItem(item("Restart to Update (\(version))", symbol: "arrow.down.circle") { updater.restartToUpdate() })
+            } else if updater.isDownloading {
+                // The download installs itself; nothing to do until it finishes.
+                let downloading = item("Downloading \(version)…", symbol: "arrow.down.circle") {}
+                downloading.isEnabled = false
+                menu.addItem(downloading)
+            } else {
+                menu.addItem(item("Download \(version)…", symbol: "arrow.down.circle") { updater.openDownloadPage() })
+                // Why it isn't installing itself, e.g. VJDeck is not in Applications.
+                if let message = updater.updateMessage {
+                    let note = NSMenuItem(title: message, action: nil, keyEquivalent: "")
+                    note.isEnabled = false
+                    menu.addItem(note)
+                }
+            }
+            menu.addItem(.separator())
+        }
+        let actions = actions()
+        menu.addItem(item("New Deck", symbol: "plus.rectangle", perform: actions.newDeck))
+        menu.addItem(item("Playlist", symbol: "list.bullet", perform: actions.showPlaylist))
+        menu.addItem(item("Master Output", symbol: "tv", perform: actions.showMasterOutput))
+        menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowser))
+        menu.addItem(.separator())
+        menu.addItem(item("Settings…", symbol: "gearshape", perform: actions.showSettings))
+        return menu
+    }
+
+    private func item(_ title: String, symbol: String, perform: @escaping () -> Void) -> NSMenuItem {
+        let item = DeckClosureMenuItem(title: title, perform: perform)
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        return item
+    }
+}
+
+/// A menu item that runs a closure.
+final class DeckClosureMenuItem: NSMenuItem {
+    private let perform: () -> Void
+
+    init(title: String, perform: @escaping () -> Void) {
+        self.perform = perform
+        super.init(title: title, action: #selector(run), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func run() { perform() }
+}
+
+/// Closes the deck's window: a red dot that shows an × under the pointer.
+final class DeckWindowCloseButton: RoundedControlButton {
+    static let size = NSSize(width: 14, height: 14)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize { Self.size }
+
+    override func hoverDidChange() { needsDisplay = true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let circle = NSBezierPath(ovalIn: shapeRect)
+        (isHovering ? NSColor(srgbRed: 1, green: 0.4, blue: 0.4, alpha: 1) : NSColor.systemRed.withAlphaComponent(0.5)).setFill()
+        circle.fill()
+        guard isHovering else { return }
+        SymbolImageCache.draw("xmark", pointSize: 7, weight: .bold, color: .black.withAlphaComponent(0.7),
+                              centeredIn: shapeRect, scale: window?.backingScaleFactor ?? 2)
+    }
+}

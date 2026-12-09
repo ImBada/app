@@ -1,0 +1,390 @@
+import AppKit
+import Combine
+import XCTest
+
+/// The AppKit deck controls: the transport row, title row, rate fader and video overlay.
+@MainActor
+final class DeckControlViewTests: XCTestCase {
+    private var players: [PlayerViewModel] = []
+    private var temporaryFiles: [URL] = []
+
+    override func tearDown() {
+        players.forEach { $0.cleanup() }
+        players = []
+        temporaryFiles.forEach { try? FileManager.default.removeItem(at: $0) }
+        temporaryFiles = []
+        super.tearDown()
+    }
+
+    private func makePlayer() -> PlayerViewModel {
+        let player = PlayerViewModel()
+        players.append(player)
+        return player
+    }
+
+    private func makeMIDI() -> MIDIViewModel {
+        MIDIViewModel(deck: 1, liveInputsEnabled: false)
+    }
+
+    /// Never touches a microphone.
+    private final class IdleOrchestrator: AudioSyncOrchestrating {
+        var latencyCompensation: Double = 0
+        func prepareVideoAudio(url: URL) async -> Bool { false }
+        func resetPreparedVideoAudio() {}
+        func setInputDevice(_ selection: AudioDeviceSelection) {}
+        func startListening() async throws -> AsyncStream<AudioSyncEvent> { AsyncStream { $0.finish() } }
+        func updateLocalTrackingEstimate(_ estimate: AudioSyncClockEstimate?) {}
+        func activitySnapshot() -> AudioSyncActivitySnapshot? { nil }
+        func reportRuntimeFailure(_ message: String) {}
+        func stopListening() {}
+    }
+
+    private func makeSync() -> SyncViewModel {
+        SyncViewModel(orchestrator: IdleOrchestrator(), inputDevice: Empty().eraseToAnyPublisher())
+    }
+
+    private func makeRow(_ player: PlayerViewModel, midi: MIDIViewModel? = nil,
+                         reveal: AnyPublisher<CGFloat, Never> = Just(0).eraseToAnyPublisher()) -> DeckControlsRowView {
+        let row = DeckControlsRowView(player: player, midi: midi ?? makeMIDI(), sync: makeSync(), revealProgress: reveal)
+        row.frame = NSRect(x: 0, y: 0, width: 260, height: DeckControlsRowView.height)
+        row.layoutSubtreeIfNeeded()
+        return row
+    }
+
+    private func nextTurn() {
+        let turn = expectation(description: "next main-queue turn")
+        DispatchQueue.main.async { turn.fulfill() }
+        wait(for: [turn], timeout: 1)
+    }
+
+    private func nextTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    private func waitUntil(_ condition: () -> Bool, _ message: String) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while !condition() && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(condition(), message)
+    }
+
+    private func loadFixture(_ player: PlayerViewModel) async throws {
+        XCTAssertTrue(player.loadVideo(url: TestPaths.fixture("core-red-silent.mp4"), displayTitle: "Red"))
+        try await waitUntil({ player.isVideoLoaded && player.durationSeconds > 0 }, "fixture did not load")
+    }
+
+    private func temporaryURL(_ ext: String) -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vjdeck-controls-\(UUID().uuidString).\(ext)")
+        temporaryFiles.append(url)
+        return url
+    }
+
+    private func writePNG() throws -> URL {
+        let url = temporaryURL("png")
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8,
+                                   samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: url)
+        return url
+    }
+
+    private func writePDF(pages: Int) throws -> URL {
+        let url = temporaryURL("pdf")
+        var box = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &box, nil))
+        for _ in 0..<pages {
+            context.beginPDFPage(nil)
+            context.setFillColor(NSColor.red.cgColor)
+            context.fill(box)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return url
+    }
+
+    private func mouseEvent(_ type: NSEvent.EventType) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                           context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+
+    // MARK: Controls row
+
+    func testControlsRowFollowsLoopAndLockAndKeepsTheTrailingButtonsAtTheEdge() {
+        let player = makePlayer()
+        let row = makeRow(player)
+
+        XCTAssertEqual(shape(row.syncButton).maxX, 260)
+        XCTAssertEqual(shape(row.lockButton).maxX, shape(row.syncButton).minX - 4)
+        XCTAssertEqual(shape(row.playButton), NSRect(x: 0, y: 0, width: 32, height: 26))
+        XCTAssertEqual(shape(row.cueButton).minX, 36)
+        XCTAssertEqual(shape(row.hotCueButton).size, NSSize(width: 18, height: 26))
+        XCTAssertTrue(row.resetButton.isHidden)
+        XCTAssertTrue(row.previousPageButton.isHidden)
+
+        player.isLooping = false
+        nextTurn()
+        XCTAssertEqual(row.loopButton.contentTintColor, .white.withAlphaComponent(0.5))
+        player.isLooping = true
+        nextTurn()
+        XCTAssertEqual(row.loopButton.contentTintColor, .systemCyan)
+
+        row.lockButton.performClick(nil)
+        XCTAssertTrue(player.isMediaLoadLocked)
+        nextTurn()
+        XCTAssertTrue(row.lockButton.isActive)
+        XCTAssertEqual(row.lockButton.toolTip, "Media changes are locked during playback")
+    }
+
+    func testAutoSyncButtonIsDisabledWithoutAudioAndSaysWhy() {
+        let player = makePlayer()
+        let row = makeRow(player)
+        XCTAssertFalse(row.syncButton.isEnabled)
+        XCTAssertEqual(row.syncButton.toolTip, "Auto Sync: no audio to match against")
+    }
+
+    func testCueHoldsWhilePressedAndPicksTheActionInMappingMode() {
+        let player = makePlayer()
+        let midi = makeMIDI()
+        let row = makeRow(player, midi: midi)
+        var log: [String] = []
+        row.cueButton.onPress = { log.append("press") }
+        row.cueButton.onRelease = { log.append("release") }
+
+        row.cueButton.mouseDown(with: mouseEvent(.leftMouseDown))
+        XCTAssertTrue(row.cueButton.isPressed)
+        row.cueButton.mouseUp(with: mouseEvent(.leftMouseUp))
+        XCTAssertEqual(log, ["press", "release"])
+
+        midi.toggleMappingMode()
+        row.cueButton.mouseDown(with: mouseEvent(.leftMouseDown))
+        row.cueButton.mouseUp(with: mouseEvent(.leftMouseUp))
+        XCTAssertEqual(log, ["press", "release"], "a mapping press neither previews nor returns")
+        XCTAssertEqual(midi.pendingAction, .cue)
+        midi.toggleMappingMode()
+
+        // A press still held when the button goes away is released.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 40), styleMask: [],
+                              backing: .buffered, defer: true)
+        window.contentView?.addSubview(row)
+        row.cueButton.mouseDown(with: mouseEvent(.leftMouseDown))
+        row.removeFromSuperview()
+        XCTAssertEqual(log, ["press", "release", "press", "release"])
+        XCTAssertFalse(row.cueButton.isPressed)
+    }
+
+    func testHotCueDisclosureTogglesAndTurnsWithTheReveal() {
+        let player = makePlayer()
+        let reveal = PassthroughSubject<CGFloat, Never>()
+        let row = makeRow(player, reveal: reveal.eraseToAnyPublisher())
+        var toggles = 0
+        row.onToggleHotCues = { toggles += 1 }
+
+        row.hotCueButton.performClick(nil)
+        XCTAssertEqual(toggles, 1)
+        row.isHotCueExpanded = true
+        XCTAssertTrue(row.hotCueButton.isExpanded)
+        XCTAssertEqual(row.hotCueButton.toolTip,
+                       "Hide hot cue buttons. MIDI controls and timeline cues remain active.")
+        reveal.send(0.5)
+        XCTAssertEqual(row.hotCueButton.progress, 0.5)
+    }
+
+    func testStillImageShowsResetAndDisablesCueAndLoop() async throws {
+        let player = makePlayer()
+        let row = makeRow(player)
+        XCTAssertTrue(player.loadVideo(url: try writePNG(), displayTitle: "Still"))
+        try await waitUntil({ player.isStillImage }, "still image did not load")
+        await nextTurn()
+        row.layoutSubtreeIfNeeded()
+
+        XCTAssertFalse(row.resetButton.isHidden)
+        XCTAssertEqual(shape(row.resetButton).minX, 36)
+        XCTAssertFalse(row.cueButton.acceptsPresses)
+        XCTAssertFalse(row.loopButton.isEnabled)
+        XCTAssertEqual(shape(row.cueButton).minX, 72)
+    }
+
+    func testPDFShowsPageButtonsInPlaceOfCueAndLoop() async throws {
+        let player = makePlayer()
+        let row = makeRow(player)
+        XCTAssertTrue(player.loadVideo(url: try writePDF(pages: 2), displayTitle: "Pages"))
+        try await waitUntil({ player.isPDF && player.pdfPageCount == 2 && !player.isPDFPageLoading },
+                            "PDF did not load")
+        await nextTurn()
+        row.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(row.cueButton.isHidden)
+        XCTAssertTrue(row.loopButton.isHidden)
+        XCTAssertFalse(row.previousPageButton.isHidden)
+        XCTAssertFalse(row.previousPageButton.isEnabled)
+        XCTAssertTrue(row.nextPageButton.isEnabled)
+        XCTAssertEqual(row.pageLabel.stringValue, "1/2")
+        XCTAssertEqual(shape(row.previousPageButton), NSRect(x: 72, y: 2, width: 22, height: 22))
+        XCTAssertEqual(shape(row.nextPageButton).minX, 72 + 22 + 4 + 36 + 4)
+    }
+
+    // MARK: Rate fader
+
+    func testRateFaderDragsRightClickResetsAndShowsThePercent() {
+        let player = makePlayer()
+        let midi = makeMIDI()
+        let settings = AppSettings.shared
+        let fader = DeckRateFaderView(player: player, midi: midi, settings: settings)
+        fader.frame = NSRect(x: 0, y: 0, width: DeckRateFaderView.width, height: 100)
+        fader.layoutSubtreeIfNeeded()
+        let track = fader.track
+
+        // The top of the track is the slowest rate.
+        track.drag(toY: 0)
+        XCTAssertTrue(midi.isLocallyEditing(.playbackRate))
+        track.endEditing()
+        XCTAssertEqual(player.basePlaybackRate,
+                       DeckPlaybackRate.rate(forNormalizedPosition: 0, in: settings.playbackRateRange))
+        nextTurn()
+        XCTAssertEqual(fader.toolTip, "Playback rate \(DeckPlaybackRate.reachLabel(for: settings.playbackRateRange)) · Right-click to reset to 0%")
+
+        fader.rightMouseDown(with: mouseEvent(.rightMouseDown))
+        XCTAssertEqual(player.basePlaybackRate, DeckPlaybackRate.defaultRate)
+    }
+
+    func testRateFaderMappingModeShowsTheResetTarget() {
+        let player = makePlayer()
+        let midi = makeMIDI()
+        let fader = DeckRateFaderView(player: player, midi: midi, settings: .shared)
+        fader.frame = NSRect(x: 0, y: 0, width: DeckRateFaderView.width, height: 100)
+        XCTAssertTrue(fader.resetTarget.isHidden)
+
+        midi.toggleMappingMode()
+        nextTurn()
+        XCTAssertFalse(fader.resetTarget.isHidden)
+        fader.track.mouseDown(with: mouseEvent(.leftMouseDown))
+        XCTAssertEqual(midi.pendingAction, .playbackRate)
+        XCTAssertEqual(player.basePlaybackRate, DeckPlaybackRate.defaultRate, "a mapping click doesn't move the fader")
+        fader.resetTarget.performClick(nil)
+        XCTAssertEqual(midi.pendingAction, .playbackRateReset)
+        midi.toggleMappingMode()
+    }
+
+    // MARK: Video overlay
+
+    func testAudioControlsShowUnderThePointerAndStayWhileMuted() {
+        let player = makePlayer()
+        let midi = makeMIDI()
+        let overlay = DeckVideoOverlayView(player: player, midi: midi)
+        defer { overlay.stop() }
+        overlay.frame = NSRect(x: 0, y: 0, width: 240, height: 135)
+        overlay.layoutSubtreeIfNeeded()
+        XCTAssertFalse(overlay.audioControlsShown.fader)
+        XCTAssertFalse(overlay.audioControlsShown.mute)
+
+        overlay.setHovering(true)
+        XCTAssertTrue(overlay.audioControlsShown.fader)
+        XCTAssertTrue(overlay.audioControlsShown.mute)
+        XCTAssertTrue(overlay.audioControlsShown.output)
+        overlay.layoutSubtreeIfNeeded()
+        // The fader sits above the mute button, both 8 points from the trailing edge.
+        XCTAssertEqual(shape(overlay.muteButton).maxX, 232)
+        XCTAssertEqual(overlay.volumeFader.frame.maxX, 232)
+        XCTAssertEqual(overlay.volumeFader.frame.maxY + 4, shape(overlay.muteButton).minY, accuracy: 0.5)
+        XCTAssertEqual(shape(overlay.outputButton).maxX, shape(overlay.muteButton).minX - 2)
+
+        overlay.muteButton.performClick(nil)
+        XCTAssertTrue(player.isMuted)
+        nextTurn()
+        overlay.setHovering(false)
+        XCTAssertFalse(overlay.audioControlsShown.fader)
+        XCTAssertTrue(overlay.audioControlsShown.mute, "muted, the mute button stays")
+        XCTAssertFalse(overlay.audioControlsShown.output)
+    }
+
+    func testVolumeFaderSetsTheVolumeFromTheTop() {
+        let player = makePlayer()
+        let midi = makeMIDI()
+        let fader = DeckVolumeFaderView(player: player, midi: midi)
+        fader.frame = NSRect(x: 0, y: 0, width: DeckVolumeFaderView.width, height: 100)
+        fader.drag(toY: 25)
+        XCTAssertEqual(player.volume, 0.75, accuracy: 1e-6)
+        XCTAssertTrue(midi.isLocallyEditing(.volume))
+        fader.endEditing()
+        fader.drag(toY: 140)
+        XCTAssertEqual(player.volume, 0)
+        fader.endEditing()
+
+        midi.toggleMappingMode()
+        fader.mouseDown(with: mouseEvent(.leftMouseDown))
+        XCTAssertEqual(midi.pendingAction, .volume)
+        XCTAssertEqual(player.volume, 0, "a mapping click doesn't move the fader")
+        midi.toggleMappingMode()
+    }
+
+    func testRateBadgeShowsAnOffsetRateOnAPlayableTimeline() async throws {
+        let player = makePlayer()
+        let overlay = DeckVideoOverlayView(player: player, midi: makeMIDI())
+        defer { overlay.stop() }
+        overlay.frame = NSRect(x: 0, y: 0, width: 240, height: 135)
+        try await loadFixture(player)
+        player.setBasePlaybackRate(1.05)
+        await nextTurn()
+        let badge = try XCTUnwrap(overlay.subviews.compactMap { $0 as? DeckBadgeView }.first { $0.text == "x1.05" })
+        XCTAssertFalse(badge.isHidden)
+    }
+
+    // MARK: Title row
+
+    func testTitleRowNamesTheInputAndEjectsOnlyWhatIsLoaded() async throws {
+        let player = makePlayer()
+        let servers = CurrentValueSubject<[SyphonServerInfo], Never>([])
+        let row = DeckTitleRowView(player: player, servers: servers.eraseToAnyPublisher(), updater: .shared)
+        row.frame = NSRect(x: 0, y: 0, width: 300, height: DeckTitleRowView.height)
+        row.layoutSubtreeIfNeeded()
+        XCTAssertEqual(row.titleLabel.stringValue, player.videoTitle)
+        XCTAssertFalse(row.ejectButton.isEnabled)
+        XCTAssertEqual(shape(row.closeButton).maxX, 300)
+        XCTAssertEqual(shape(row.closeButton).size, NSSize(width: 14, height: 14))
+        XCTAssertEqual(shape(row.ejectButton).maxX, 300 - 14 - 6 - 3 * (32 + 6))
+
+        try await loadFixture(player)
+        await nextTurn()
+        XCTAssertEqual(row.titleLabel.stringValue, "Red")
+        XCTAssertTrue(row.ejectButton.isEnabled)
+
+        var toggled = 0
+        row.actions.toggleURLImport = { toggled += 1 }
+        let menu = row.inputButton.menuForPopUp()
+        XCTAssertEqual(menu.items.map(\.title), ["Open File…", "Open URL…", "", "Syphon"])
+        let openURL = try XCTUnwrap(menu.items[1].target as? NSObject)
+        _ = openURL.perform(menu.items[1].action)
+        XCTAssertEqual(toggled, 1)
+        row.isURLImportPresented = true
+        await nextTurn()
+        XCTAssertEqual(row.inputButton.borderColor, .systemCyan.withAlphaComponent(0.4))
+    }
+
+    func testInputMenuLeavesOutThisDecksOwnOutputAndMaster() {
+        let player = makePlayer()
+        let ownApp = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "VJDeck"
+        let button = DeckInputMenuButton(player: player)
+        func server(_ id: String, _ app: String, _ name: String) -> SyphonServerInfo {
+            SyphonServerInfo([SyphonServerDescriptionUUIDKey: id, SyphonServerDescriptionAppNameKey: app,
+                              SyphonServerDescriptionNameKey: name])
+        }
+        button.servers = [
+            server("a", ownApp, player.syphonFullName),
+            server("b", ownApp, "Master"),
+            server("c", ownApp, "Deck 9"),
+            server("d", "Resolume", "Master"),
+        ]
+        XCTAssertEqual(button.visibleServers.map(\.id), ["c", "d"])
+        XCTAssertEqual(button.menuForPopUp().items.last?.submenu?.items.count, 2)
+    }
+
+    /// A button's rounded shape: its frame without the border that reaches past it.
+    private func shape(_ view: NSView) -> NSRect {
+        view.alignmentRect(forFrame: view.frame)
+    }
+}

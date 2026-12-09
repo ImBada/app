@@ -166,6 +166,8 @@ final class PlaylistContentView: NSView {
         }
         prevButton.setSymbol("chevron.up", pointSize: 10)
         nextButton.setSymbol("chevron.down", pointSize: 10)
+        // These buttons fill their frames, border included.
+        for button in [prevButton, nextButton, linkButton] + deckLoadButtons { button.bordersInside = true }
         linkButton.onPress = { [weak self] in
             self?.vm.midiViewModel.toggleMappingMode()
             self?.reconcile()
