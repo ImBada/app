@@ -48,6 +48,11 @@ final class PlaylistContentViewTests: XCTestCase {
         XCTAssertEqual(scope.playlist?.items.last?.displayTitle, "Renamed")
         XCTAssertEqual(cell.row?.isRenaming, false)
 
+        view.cancelItemRename()
+        XCTAssertTrue(view.performKeyEquivalent(with: key(76)), "the keypad's Enter renames too")
+        XCTAssertEqual(view.editingItemID, beta.id)
+        view.cancelItemRename()
+
         XCTAssertTrue(view.performKeyEquivalent(with: key(51, .command)))
         XCTAssertEqual(scope.playlist?.items.map(\.id), [scope.items[0].id])
         XCTAssertTrue(scope.vm.selectedItemIDs.isEmpty)
@@ -97,6 +102,12 @@ final class PlaylistContentViewTests: XCTestCase {
         XCTAssertEqual(midi.pendingAction, .playlistLoadDeck2, "in mapping mode a click picks the action")
         XCTAssertEqual(view.deckLoadButtons[1].borderWidth, 2)
 
+        view.frame.size.width = 311  // the pane beside the sidebar in the narrowest window
+        view.layoutSubtreeIfNeeded()
+        let firstMapped = try XCTUnwrap(view.subviews.compactMap { $0 as? MappableControlButton }
+            .filter { !$0.isHidden }.map(\.frame.minX).min())
+        XCTAssertLessThanOrEqual(view.removeButton.frame.maxX, firstMapped, "mapping buttons never cover −")
+
         midi.cancelMapping()
         nextTurn()
         XCTAssertTrue(view.deckLoadButtons.allSatisfy(\.isHidden))
@@ -105,6 +116,22 @@ final class PlaylistContentViewTests: XCTestCase {
         scope.vm.selectedPlaylistID = PlaylistLibrary.allPlaylistID
         nextTurn()
         XCTAssertFalse(view.addButton.isEnabled, "nothing is added to ALL")
+    }
+
+    func testOpeningASidebarFolderLeavesTheEntriesAlone() throws {
+        let scope = try Scope(itemNames: ["Alpha"])
+        let groupID = try XCTUnwrap(scope.vm.createGroup(name: "Content \(UUID().uuidString)"))
+        defer { scope.vm.deleteGroup(id: groupID, deletePlaylists: true) }
+        nextTurn()
+        let count = scope.view.reconcileCount
+
+        scope.vm.toggleGroupExpanded(id: groupID)
+        nextTurn()
+        XCTAssertEqual(scope.view.reconcileCount, count)
+
+        scope.vm.renameItem(id: scope.items[0].id, in: scope.playlistID, to: "Renamed")
+        nextTurn()
+        XCTAssertEqual(scope.view.reconcileCount, count + 1, "other library changes still arrive")
     }
 
     func testDroppedFilesAreAddedAfterTheDragAndNotToAll() throws {
@@ -135,8 +162,8 @@ final class PlaylistContentViewTests: XCTestCase {
 
     private func key(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
-                         context: nil, characters: keyCode == 36 ? "\r" : "\u{8}",
-                         charactersIgnoringModifiers: keyCode == 36 ? "\r" : "\u{8}",
+                         context: nil, characters: keyCode == 51 ? "\u{8}" : "\r",
+                         charactersIgnoringModifiers: keyCode == 51 ? "\u{8}" : "\r",
                          isARepeat: false, keyCode: keyCode)!
     }
 

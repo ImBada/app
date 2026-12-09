@@ -72,6 +72,8 @@ final class PlaylistContentView: NSView {
 
     private var subscriptions: Set<AnyCancellable> = []
     private var needsReconcile = false
+    /// How many times the pane caught up with the view model; tests check what is skipped.
+    private(set) var reconcileCount = 0
     /// The playlist and entry IDs the table showed last.
     private var shownPlaylistID: UUID?
     private var shownItemIDs: [UUID] = []
@@ -249,18 +251,21 @@ final class PlaylistContentView: NSView {
         // SwiftUI drew these icons as labels, a little below the bar's middle.
         let iconMidY = midY + 2.5
         place(addButton, x: 10, midY: iconMidY)
+        var leadingEnd = 10 + addButton.intrinsicContentSize.width
         if !removeButton.isHidden {
-            place(removeButton, x: 10 + addButton.intrinsicContentSize.width + 8, midY: iconMidY)
+            place(removeButton, x: leadingEnd + 8, midY: iconMidY)
+            leadingEnd += 8 + removeButton.intrinsicContentSize.width
         }
-        var trailing = bounds.width - 10
         let size = RoundedControlButton.defaultSize
         var rightButtons: [RoundedControlButton] = [prevButton, nextButton]
         rightButtons.append(contentsOf: deckLoadButtons.filter { !$0.isHidden })
         rightButtons.append(linkButton)
-        for button in rightButtons.reversed() {
-            button.frame = NSRect(x: trailing - size.width, y: (midY - size.height / 2).rounded(),
-                                  width: size.width, height: size.height)
-            trailing = button.frame.minX - 8
+        // Right-aligned, but never over + and −: in a narrow window the row runs off the right edge.
+        let rowWidth = CGFloat(rightButtons.count) * (size.width + 8) - 8
+        var x = max(bounds.width - 10 - rowWidth, leadingEnd + 8)
+        for button in rightButtons {
+            button.frame = NSRect(x: x, y: (midY - size.height / 2).rounded(), width: size.width, height: size.height)
+            x += size.width + 8
         }
     }
 
@@ -276,7 +281,9 @@ final class PlaylistContentView: NSView {
 
     private func subscribe() {
         let refresh: (Any) -> Void = { [weak self] _ in self?.setNeedsReconcile() }
-        vm.libraryDidChange.sink(receiveValue: refresh).store(in: &subscriptions)
+        // Opening or closing a sidebar folder changes the library but not any entry.
+        vm.libraryDidChange.filter { [weak vm] in vm?.isTogglingGroup != true }
+            .sink(receiveValue: refresh).store(in: &subscriptions)
         vm.$allPlaylist.sink(receiveValue: refresh).store(in: &subscriptions)
         vm.$selectedPlaylistID.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
         vm.$selectedItemIDs.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
@@ -313,6 +320,7 @@ final class PlaylistContentView: NSView {
     /// only what changed (see `PlaylistItemsTable.Coordinator.update`).
     func reconcile() {
         needsReconcile = false
+        reconcileCount += 1
         let playlistID = vm.selectedPlaylistID
         // A rename in progress is kept when the playlist changes.
         if playlistID != shownPlaylistID { commitItemRename(refresh: false) }
@@ -516,7 +524,8 @@ final class PlaylistContentView: NSView {
             removeSelectedItems()
             return true
         }
-        if event.keyCode == 36, flags.isEmpty,
+        // Return or the keypad's Enter, as the SwiftUI shortcut took both.
+        if event.keyCode == 36 || event.keyCode == 76, flags.isEmpty,
            vm.canRenameSelectedItems, vm.selectedItemIDs.count == 1, editingItemID == nil {
             beginRenamingSelectedItem()
             return true

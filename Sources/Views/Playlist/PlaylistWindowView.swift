@@ -175,6 +175,9 @@ final class PlaylistWindowView: NSView {
             guard let self else { return }
             self.persistenceAlert = nil
             let vm = self.vm
+            // Dismissed first: starting a new library can fail with a new message,
+            // which then gets its own alert instead of being cleared with this one.
+            vm.dismissPersistenceError()
             if hasBackup {
                 switch response {
                 case .alertFirstButtonReturn: vm.revealRecoveryBackup()
@@ -182,7 +185,6 @@ final class PlaylistWindowView: NSView {
                 default: break
                 }
             }
-            vm.dismissPersistenceError()
         }
     }
 }
