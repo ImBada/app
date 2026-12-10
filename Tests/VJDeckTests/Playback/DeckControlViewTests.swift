@@ -528,9 +528,10 @@ final class DeckControlViewTests: XCTestCase {
         row.layoutSubtreeIfNeeded()
         XCTAssertEqual(row.titleLabel.stringValue, player.videoTitle)
         XCTAssertFalse(row.ejectButton.isEnabled)
-        XCTAssertEqual(shape(row.closeButton).maxX, 300)
+        XCTAssertEqual(row.ejectButton.contentTintColor, .white.withAlphaComponent(ToolbarButtonLook.disabledIconAlpha))
+        XCTAssertEqual(shape(row.closeButton).maxX, 300 - 3)
         XCTAssertEqual(shape(row.closeButton).size, NSSize(width: 14, height: 14))
-        XCTAssertEqual(shape(row.ejectButton).maxX, 300 - 14 - 6 - 3 * (32 + 6))
+        XCTAssertEqual(shape(row.ejectButton).maxX, 300 - 3 - 14 - 6 - 3 * (28 + 2))
 
         try await loadFixture(player)
         await nextTurn()
@@ -546,7 +547,12 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(toggled, 1)
         row.isURLImportPresented = true
         await nextTurn()
-        XCTAssertEqual(row.inputButton.borderColor, .systemCyan.withAlphaComponent(0.4))
+        XCTAssertTrue(row.inputButton.isActive)
+        XCTAssertEqual(row.inputButton.borderWidth, 0)
+        XCTAssertEqual(row.inputButton.fillColor, .systemCyan.withAlphaComponent(ToolbarButtonLook.activeFillAlpha))
+        XCTAssertEqual(row.inputButton.contentTintColor, .systemCyan)
+        XCTAssertEqual(row.webBrowserButton.fillColor, .clear, "Borderless at rest")
+        XCTAssertEqual(row.webBrowserButton.contentTintColor, .white.withAlphaComponent(ToolbarButtonLook.iconAlpha))
 
         // More → Web Browser brings the window forward; only the globe button picks a tab.
         var shownWindow = 0, shownTab = 0

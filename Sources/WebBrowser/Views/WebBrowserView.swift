@@ -163,7 +163,7 @@ struct WebBrowserView: View {
     }
 
     private func toolbar(height: CGFloat, leadingInset: CGFloat) -> some View {
-        HStack(spacing: 2) {
+        HStack(spacing: ToolbarButtonLook.spacing) {
             WebBrowserToolbarButton(
                 icon: "arrow.left",
                 disabled: !viewModel.canGoBack,

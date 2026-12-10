@@ -19,7 +19,7 @@ enum WebBrowserChromePalette {
     static let controlHover = Color.white.opacity(0.12)
 
     /// One corner radius for the address bar, tabs and button highlights.
-    static let cornerRadius: CGFloat = 8
+    static let cornerRadius = ToolbarButtonLook.cornerRadius
     static let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     /// For the small buttons inside a tab (speaker, close).
     static let smallShape = RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -67,22 +67,24 @@ private struct ToolbarButtonBody: View {
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
 
+    private let look = ToolbarButtonLook.self
+
     private var fill: Color {
         guard isEnabled else { return .clear }
-        if configuration.isPressed { return Color.white.opacity(0.18) }
-        if isActive { return activeColor.opacity(isHovering ? 0.24 : 0.16) }
-        return isHovering ? Color.white.opacity(0.10) : .clear
+        if configuration.isPressed { return Color.white.opacity(look.pressedFillAlpha) }
+        if isActive { return activeColor.opacity(isHovering ? look.activeHoverFillAlpha : look.activeFillAlpha) }
+        return isHovering ? Color.white.opacity(look.hoverFillAlpha) : .clear
     }
 
     private var foreground: Color {
-        guard isEnabled else { return .white.opacity(0.28) }
-        return isActive ? activeColor : .white.opacity(0.86)
+        guard isEnabled else { return .white.opacity(look.disabledIconAlpha) }
+        return isActive ? activeColor : .white.opacity(look.iconAlpha)
     }
 
     var body: some View {
         configuration.label
             .foregroundColor(foreground)
-            .frame(width: 28, height: height)
+            .frame(width: look.width, height: height)
             .background(WebBrowserChromePalette.shape.fill(fill))
             .contentShape(WebBrowserChromePalette.shape)
             .onHover { isHovering = $0 }

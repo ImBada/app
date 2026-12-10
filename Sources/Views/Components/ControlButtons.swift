@@ -72,6 +72,9 @@ class RoundedControlButton: NSButton {
     /// Whether the symbol dims while the button is held, as a plain SwiftUI button's label does.
     var dimsSymbolWhilePressed = true
 
+    /// Turns the symbol a quarter turn about the button's middle, e.g. `ellipsis` into "⋮".
+    var rotatesSymbolQuarterTurn = false { didSet { needsDisplay = true } }
+
     /// How opaque the button is while disabled: a disabled SwiftUI button draws at half opacity.
     var disabledAlpha: CGFloat = 0.5 {
         didSet { if !isEnabled { alphaValue = disabledAlpha } }
@@ -113,6 +116,16 @@ class RoundedControlButton: NSButton {
     /// Called when the hover state changes.
     func hoverDidChange() {}
 
+    /// Reads again whether the pointer is over the button: while a menu tracks the mouse the
+    /// button never hears it leave.
+    func updateHoverFromPointer() {
+        guard let window else { return }
+        let inside = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        guard inside != isHovering else { return }
+        isHovering = inside
+        hoverDidChange()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
@@ -149,10 +162,24 @@ class RoundedControlButton: NSButton {
         if let symbol {
             let color = (contentTintColor ?? .labelColor).usingColorSpace(.sRGB) ?? .labelColor
             let dims = isHighlighted && dimsSymbolWhilePressed
+            let scale = window?.backingScaleFactor ?? 2
+            if rotatesSymbolQuarterTurn {
+                // About the middle on a device pixel, so the turned symbol stays on pixels.
+                let center = NSPoint(x: (bounds.midX * scale).rounded() / scale, y: (bounds.midY * scale).rounded() / scale)
+                NSGraphicsContext.saveGraphicsState()
+                let turn = NSAffineTransform()
+                turn.translateX(by: center.x, yBy: center.y)
+                turn.rotate(byDegrees: 90)
+                turn.translateX(by: -center.x, yBy: -center.y)
+                turn.concat()
+            }
+            // A turned symbol centers its whole image: an alignment offset would turn into a
+            // vertical one off the pixel grid.
             SymbolImageCache.draw(symbol.name, pointSize: symbol.pointSize, weight: symbol.weight,
                                   color: dims ? color.withAlphaComponent(color.alphaComponent * 0.73) : color,
-                                  centeredIn: bounds, scale: window?.backingScaleFactor ?? 2,
-                                  onAlignmentWidth: centersSymbolOnAlignmentWidth)
+                                  centeredIn: bounds, scale: scale,
+                                  onAlignmentWidth: centersSymbolOnAlignmentWidth && !rotatesSymbolQuarterTurn)
+            if rotatesSymbolQuarterTurn { NSGraphicsContext.restoreGraphicsState() }
         }
         super.draw(dirtyRect)
     }
@@ -167,6 +194,103 @@ class RoundedControlButton: NSButton {
         path.lineWidth = borderWidth
         borderColor.setStroke()
         path.stroke()
+    }
+}
+
+/// The borderless toolbar button's look, one set of numbers for the Web Browser's SwiftUI
+/// toolbar (`WebBrowserToolbarButtonStyle`) and the deck's AppKit title row (`ToolbarControlButton`).
+enum ToolbarButtonLook {
+    static let width: CGFloat = 28
+    /// The gap between neighboring buttons.
+    static let spacing: CGFloat = 2
+    /// Also the Web Browser chrome's corner radius, for its address bar and tabs.
+    static let cornerRadius: CGFloat = 8
+    /// White icon opacity: enabled and disabled. An active button's icon takes its active color.
+    static let iconAlpha: CGFloat = 0.86
+    static let disabledIconAlpha: CGFloat = 0.28
+    /// White highlight opacity under the pointer, and while pressed or its menu is open.
+    static let hoverFillAlpha: CGFloat = 0.10
+    static let pressedFillAlpha: CGFloat = 0.18
+    /// Active color highlight opacity, at rest and under the pointer.
+    static let activeFillAlpha: CGFloat = 0.16
+    static let activeHoverFillAlpha: CGFloat = 0.24
+}
+
+/// A borderless icon button, as in the Web Browser's toolbar: nothing behind the icon at rest,
+/// a rounded highlight under the pointer and while pressed or its menu is open, and the active
+/// color while on. For buttons that can't be mapped to MIDI, OSC or keys; mappable ones keep
+/// their bordered look.
+class ToolbarControlButton: RoundedControlButton, NSMenuDelegate {
+    static let size = NSSize(width: ToolbarButtonLook.width, height: 26)
+
+    var activeColor: NSColor = .systemCyan {
+        didSet { if activeColor != oldValue { refresh() } }
+    }
+    var isActive = false {
+        didSet { if isActive != oldValue { refresh() } }
+    }
+    /// Keeps the pressed highlight while the button's menu is open.
+    private var isMenuOpen = false {
+        didSet { needsDisplay = true }
+    }
+
+    init(symbol: String, pointSize: CGFloat = 13, weight: NSFont.Weight = .regular) {
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
+        bordersInside = true
+        borderWidth = 0
+        borderColor = .clear
+        cornerRadius = ToolbarButtonLook.cornerRadius
+        // The disabled look comes from the icon's color, as in the Web Browser.
+        disabledAlpha = 1
+        dimsSymbolWhilePressed = false
+        setSymbol(symbol, pointSize: pointSize, weight: weight)
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize { Self.size }
+
+    override var isEnabled: Bool {
+        didSet { if isEnabled != oldValue { refresh() } }
+    }
+
+    override func hoverDidChange() { refresh() }
+
+    func refresh() {
+        let look = ToolbarButtonLook.self
+        if !isEnabled {
+            contentTintColor = .white.withAlphaComponent(look.disabledIconAlpha)
+            fillColor = .clear
+        } else if isActive {
+            contentTintColor = activeColor
+            fillColor = activeColor.withAlphaComponent(isHovering ? look.activeHoverFillAlpha : look.activeFillAlpha)
+        } else {
+            contentTintColor = .white.withAlphaComponent(look.iconAlpha)
+            fillColor = isHovering ? .white.withAlphaComponent(look.hoverFillAlpha) : .clear
+        }
+    }
+
+    override func drawShape() {
+        guard isEnabled, isHighlighted || isMenuOpen else { return super.drawShape() }
+        NSColor.white.withAlphaComponent(ToolbarButtonLook.pressedFillAlpha).setFill()
+        NSBezierPath(roundedRect: shapeRect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+    }
+
+    /// Pops up `menu` with its top-left corner at `point`, lit until it closes. The menu may
+    /// return only after its item's action, e.g. a modal open panel, so closing ends the light.
+    func popUp(_ menu: NSMenu, at point: NSPoint) {
+        isMenuOpen = true
+        displayIfNeeded()
+        menu.delegate = self
+        menu.popUp(positioning: nil, at: point, in: self)
+        menuDidClose(menu)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard isMenuOpen else { return }
+        isMenuOpen = false
+        updateHoverFromPointer()
     }
 }
 
