@@ -65,13 +65,14 @@ private struct ToolbarButtonBody: View {
     let activeColor: Color
     let height: CGFloat
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isToolbarMenuOpen) private var isMenuOpen
     @State private var isHovering = false
 
     private let look = ToolbarButtonLook.self
 
     private var fill: Color {
         guard isEnabled else { return .clear }
-        if configuration.isPressed { return Color.white.opacity(look.pressedFillAlpha) }
+        if configuration.isPressed || isMenuOpen { return Color.white.opacity(look.pressedFillAlpha) }
         if isActive { return activeColor.opacity(isHovering ? look.activeHoverFillAlpha : look.activeFillAlpha) }
         return isHovering ? Color.white.opacity(look.hoverFillAlpha) : .clear
     }
@@ -91,34 +92,105 @@ private struct ToolbarButtonBody: View {
     }
 }
 
-// MARK: - Overflow Menu
+// MARK: - Pill Button
 
-/// "⋮" button that pops up an AppKit menu below itself, right-aligned like Chrome's app menu.
-/// The menu is built on each click and is not attached to any view while closed, so its key
-/// equivalents are only labels and never compete with the window's shortcut handling.
-struct WebBrowserOverflowMenuButton: View {
-    let help: String
-    let makeMenu: () -> NSMenu
+/// A text control with a quiet rounded fill, like the routing row's source switch: for
+/// controls whose label is text, which a borderless toolbar button would leave unmarked.
+struct ToolbarPillButtonStyle: ButtonStyle {
+    var height: CGFloat = 24
 
-    @State private var anchor = MenuAnchor()
+    func makeBody(configuration: Configuration) -> some View {
+        PillButtonBody(configuration: configuration, height: height)
+    }
+}
+
+private struct PillButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let height: CGFloat
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isToolbarMenuOpen) private var isMenuOpen
+    @State private var isHovering = false
+
+    private var fill: Color {
+        if configuration.isPressed || isMenuOpen { return Color.white.opacity(ToolbarButtonLook.pressedFillAlpha) }
+        return isHovering && isEnabled ? WebBrowserChromePalette.controlHover : WebBrowserChromePalette.control
+    }
 
     var body: some View {
-        Button(action: showMenu) {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .bold))
-                .rotationEffect(.degrees(90))
-        }
-        .buttonStyle(WebBrowserToolbarButtonStyle())
-        .background(MenuAnchorView(anchor: anchor))
-        .help(help)
+        configuration.label
+            .foregroundColor(.white.opacity(isEnabled ? 0.8 : ToolbarButtonLook.disabledIconAlpha))
+            .padding(.horizontal, 8)
+            .frame(height: height)
+            .background(WebBrowserChromePalette.shape.fill(fill))
+            .contentShape(WebBrowserChromePalette.shape)
+            .onHover { isHovering = $0 }
+    }
+}
+
+// MARK: - Menu Button
+
+/// A button that pops up an AppKit menu below itself and stays lit while it is open, as the
+/// AppKit `ToolbarControlButton` does: `.trailing` right-aligns it, like Chrome's app menu. The menu is built on each click and is not attached to any view while
+/// closed, so its key equivalents are only labels and never compete with the window's
+/// shortcut handling. A SwiftUI `Menu` would draw its own indicator and drop the label's
+/// background on macOS.
+struct ToolbarMenuButton<Label: View, Style: ButtonStyle>: View {
+    enum Alignment { case leading, trailing }
+
+    let style: Style
+    var alignment: Alignment = .leading
+    let makeMenu: () -> NSMenu
+    @ViewBuilder let label: () -> Label
+
+    @State private var anchor = MenuAnchor()
+    @State private var isMenuOpen = false
+
+    var body: some View {
+        Button(action: showMenu, label: label)
+            .buttonStyle(style)
+            .environment(\.isToolbarMenuOpen, isMenuOpen)
+            .background(MenuAnchorView(anchor: anchor))
     }
 
     private func showMenu() {
         guard let view = anchor.view else { return }
         let menu = makeMenu()
-        let x = view.bounds.maxX - menu.size.width
+        let x = alignment == .trailing ? view.bounds.maxX - menu.size.width : view.bounds.minX
         let y = view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4
-        menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: view)
+        // Lit first: the menu tracks the mouse until it closes, so the light has to be drawn
+        // on the turn before it opens.
+        isMenuOpen = true
+        DispatchQueue.main.async {
+            menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: view)
+            isMenuOpen = false
+        }
+    }
+}
+
+private struct ToolbarMenuOpenKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Whether the toolbar button's menu is open: its style draws the pressed fill meanwhile.
+    var isToolbarMenuOpen: Bool {
+        get { self[ToolbarMenuOpenKey.self] }
+        set { self[ToolbarMenuOpenKey.self] = newValue }
+    }
+}
+
+/// "⋮" button that pops up the Web Browser's menu, right-aligned like Chrome's app menu.
+struct WebBrowserOverflowMenuButton: View {
+    let help: String
+    let makeMenu: () -> NSMenu
+
+    var body: some View {
+        ToolbarMenuButton(style: WebBrowserToolbarButtonStyle(), alignment: .trailing, makeMenu: makeMenu) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .bold))
+                .rotationEffect(.degrees(90))
+        }
+        .help(help)
     }
 }
 
