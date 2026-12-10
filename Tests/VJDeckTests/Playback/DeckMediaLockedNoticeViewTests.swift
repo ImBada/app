@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import QuartzCore
 
 @MainActor
 final class DeckMediaLockedNoticeViewTests: XCTestCase {
@@ -14,8 +15,13 @@ final class DeckMediaLockedNoticeViewTests: XCTestCase {
         return (notice, window)
     }
 
-    private func wait(_ seconds: TimeInterval) {
-        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    /// Runs the main run loop until `condition` holds. A busy runner can stall the main thread past
+    /// a fixed wait, so the animation's end is waited for, not assumed after a set time.
+    private func waitUntil(_ condition: () -> Bool, timeout: TimeInterval = 5) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
     }
 
     func testFirstShowingFadesAndGrowsInForTheWholeDuration() {
@@ -28,11 +34,18 @@ final class DeckMediaLockedNoticeViewTests: XCTestCase {
         XCTAssertFalse(notice.isHidden)
         XCTAssertEqual(notice.alphaValue, 1)
         XCTAssertNotNil(notice.layer?.animation(forKey: "opacity"), "fades in")
-        wait(0.05)
-        XCTAssertNotNil(notice.layer?.animation(forKey: "scale"), "still growing partway through")
+        let growing = notice.layer?.animation(forKey: "scale")
+        XCTAssertNotNil(growing, "grows in")
 
-        wait(0.3)
+        // The growing starts when this transaction commits, so no earlier than `committed`. A stall
+        // only takes it away later; an empty fade would end the group, and the growing, at once.
+        notice.displayIfNeeded()
+        let committed = CACurrentMediaTime()
+        CATransaction.flush()
+        waitUntil { notice.layer?.animation(forKey: "scale") == nil }
         XCTAssertNil(notice.layer?.animation(forKey: "scale"))
+        XCTAssertGreaterThanOrEqual(CACurrentMediaTime() - committed, (growing?.duration ?? 1) - 0.01,
+                                    "grows for the whole duration")
         XCTAssertFalse(notice.isHidden)
     }
 
@@ -40,12 +53,12 @@ final class DeckMediaLockedNoticeViewTests: XCTestCase {
         let (notice, window) = displayedNotice()
         defer { window.close() }
         notice.setShown(true, animated: true)
-        wait(0.3)
+        waitUntil { notice.layer?.animation(forKey: "scale") == nil }
 
         notice.setShown(false, animated: true)
         XCTAssertFalse(notice.isHidden, "fading out")
         XCTAssertNotNil(notice.layer?.animation(forKey: "scale"))
-        wait(0.3)
+        waitUntil { notice.isHidden }
         XCTAssertTrue(notice.isHidden)
         XCTAssertEqual(notice.alphaValue, 0)
         XCTAssertNil(notice.layer?.animation(forKey: "scale"))
