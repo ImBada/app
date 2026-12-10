@@ -108,7 +108,12 @@ class RoundedControlButton: NSButton {
         attributedTitle = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
     }
 
-    @objc private func press() { pressed() }
+    @objc private func press() {
+        pressed()
+        // A click can move or hide the button, or run a modal panel that swallows the pointer
+        // leaving: none of those tell the button the pointer is gone.
+        updateHoverFromPointer()
+    }
 
     /// What a click does; subclasses that act differently override it.
     func pressed() { onPress() }
@@ -120,7 +125,8 @@ class RoundedControlButton: NSButton {
     /// button never hears it leave.
     func updateHoverFromPointer() {
         guard let window else { return }
-        let inside = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        let inside = !isHiddenOrHasHiddenAncestor
+            && visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
         guard inside != isHovering else { return }
         isHovering = inside
         hoverDidChange()
@@ -136,6 +142,8 @@ class RoundedControlButton: NSButton {
         )
         addTrackingArea(area)
         hoverArea = area
+        // A button that moved out from under a still pointer gets no exit from the new area.
+        if isHovering { updateHoverFromPointer() }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -155,6 +163,14 @@ class RoundedControlButton: NSButton {
             isHovering = false
             hoverDidChange()
         }
+    }
+
+    /// Hidden, directly or with an ancestor, the button never hears the pointer leave either.
+    override func viewDidHide() {
+        super.viewDidHide()
+        guard isHovering else { return }
+        isHovering = false
+        hoverDidChange()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -221,7 +237,9 @@ enum ToolbarButtonLook {
 /// color while on. For buttons that can't be mapped to MIDI, OSC or keys; mappable ones keep
 /// their bordered look.
 class ToolbarControlButton: RoundedControlButton, NSMenuDelegate {
+    /// The deck's size; the Playlist window uses smaller ones.
     static let size = NSSize(width: ToolbarButtonLook.width, height: 26)
+    let size: NSSize
 
     var activeColor: NSColor = .systemCyan {
         didSet { if activeColor != oldValue { refresh() } }
@@ -229,13 +247,18 @@ class ToolbarControlButton: RoundedControlButton, NSMenuDelegate {
     var isActive = false {
         didSet { if isActive != oldValue { refresh() } }
     }
+    /// The icon's color while enabled and not active, in place of the toolbar's white, e.g. red for a delete.
+    var restingTint: NSColor? {
+        didSet { if restingTint != oldValue { refresh() } }
+    }
     /// Keeps the pressed highlight while the button's menu is open.
     private var isMenuOpen = false {
         didSet { needsDisplay = true }
     }
 
-    init(symbol: String, pointSize: CGFloat = 13, weight: NSFont.Weight = .regular) {
-        super.init(frame: NSRect(origin: .zero, size: Self.size))
+    init(symbol: String, pointSize: CGFloat = 13, weight: NSFont.Weight = .regular, size: NSSize = ToolbarControlButton.size) {
+        self.size = size
+        super.init(frame: NSRect(origin: .zero, size: size))
         bordersInside = true
         borderWidth = 0
         borderColor = .clear
@@ -249,7 +272,7 @@ class ToolbarControlButton: RoundedControlButton, NSMenuDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var intrinsicContentSize: NSSize { Self.size }
+    override var intrinsicContentSize: NSSize { size }
 
     override var isEnabled: Bool {
         didSet { if isEnabled != oldValue { refresh() } }
@@ -266,7 +289,7 @@ class ToolbarControlButton: RoundedControlButton, NSMenuDelegate {
             contentTintColor = activeColor
             fillColor = activeColor.withAlphaComponent(isHovering ? look.activeHoverFillAlpha : look.activeFillAlpha)
         } else {
-            contentTintColor = .white.withAlphaComponent(look.iconAlpha)
+            contentTintColor = restingTint ?? .white.withAlphaComponent(look.iconAlpha)
             fillColor = isHovering ? .white.withAlphaComponent(look.hoverFillAlpha) : .clear
         }
     }

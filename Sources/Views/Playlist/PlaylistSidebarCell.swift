@@ -43,7 +43,9 @@ final class PlaylistSidebarCell: NSTableCellView, NSTextFieldDelegate {
     private let renameBox = NSView()
     private let renameField = NSTextField()
     private let countLabel = NSTextField(labelWithString: "")
-    private let addButton = NSButton()
+    /// A group's "New Playlist" +, drawn like the sidebar header's +.
+    private let addButton = ToolbarControlButton(symbol: "plus", pointSize: 10, weight: .medium,
+                                                 size: PlaylistWindowLayout.toolbarButtonSize)
     private let lockIcon = NSImageView()
     /// Where the row's content starts: playlists inside a folder are indented.
     private var leadingInset: CGFloat = 10
@@ -70,12 +72,7 @@ final class PlaylistSidebarCell: NSTableCellView, NSTextFieldDelegate {
         countLabel.font = .monospacedSystemFont(ofSize: 9, weight: .medium)
         countLabel.textColor = .white.withAlphaComponent(0.25)
 
-        addButton.image = Self.symbol("plus", size: 10, weight: .medium)
-        addButton.contentTintColor = .white.withAlphaComponent(0.4 * 0.6)
-        addButton.isBordered = false
-        addButton.imagePosition = .imageOnly
-        addButton.target = self
-        addButton.action = #selector(addPlaylist)
+        addButton.onPress = { [weak self] in self?.addPlaylist() }
         lockIcon.image = Self.symbol("lock.fill", size: 8, weight: .regular)
         lockIcon.contentTintColor = .white.withAlphaComponent(0.2)
 
@@ -126,8 +123,10 @@ final class PlaylistSidebarCell: NSTableCellView, NSTextFieldDelegate {
             trailing -= size.width
             place(countLabel, x: trailing, width: size.width, height: size.height)
         } else if !addButton.isHidden {
-            trailing -= 18
-            place(addButton, x: trailing, width: 18, height: 18)
+            // Centered where the 18-point button had its icon, 19 points in, under the count column.
+            let size = addButton.size
+            trailing = width - 19 - size.width / 2
+            place(addButton, x: trailing, width: size.width, height: size.height)
         } else if !lockIcon.isHidden {
             trailing -= 18
             place(lockIcon, x: trailing, width: 18, height: 18)

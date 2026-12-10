@@ -8,7 +8,7 @@ import SwiftUI
 /// coalesced into one `reconcile()` on the next main-queue turn.
 final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanelDelegate, NSMenuDelegate,
     NSPopoverDelegate {
-    static let toolbarHeight: CGFloat = 31
+    static let toolbarHeight = PlaylistWindowLayout.toolbarHeight
 
     let model: PlaylistSearchViewModel
     let playlist: PlaylistViewModel
@@ -17,7 +17,8 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
     let resultsScrollView: PlaylistSearchResultsTable.ScrollView
     var resultsTable: NSTableView { resultsScrollView.documentView as! NSTableView }
 
-    private let sidebarButton = NSButton()
+    private let sidebarButton = ToolbarControlButton(symbol: "sidebar.left", pointSize: 12, weight: .medium,
+                                                     size: PlaylistWindowLayout.toolbarButtonSize)
     private let titleLabel = NSTextField(labelWithString: "FastFind")
     private let dividers = (0..<4).map { _ in PlaylistDivider() }
     private let depthLabel = NSTextField(labelWithString: "Search in")
@@ -80,13 +81,7 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
     private static let font = NSFont.systemFont(ofSize: 11)
 
     private func buildViews() {
-        sidebarButton.image = SymbolImageCache.image("sidebar.left", pointSize: 12, weight: .medium)
-        sidebarButton.imagePosition = .imageOnly
-        sidebarButton.contentTintColor = .white.withAlphaComponent(0.5)
-        sidebarButton.isBordered = false
-        sidebarButton.refusesFirstResponder = true
-        sidebarButton.target = self
-        sidebarButton.action = #selector(toggleSidebar)
+        sidebarButton.onPress = { [weak self] in self?.toggleSidebar() }
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         titleLabel.textColor = .white.withAlphaComponent(0.7)
 
@@ -181,11 +176,14 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
     override func layout() {
         super.layout()
         let width = bounds.width
-        let rowMidY: CGFloat = 10 + 7.5
-        let x = isSidebarVisible ? 10 : PlaylistWindowLayout.trafficLightInset
-        place(sidebarButton, x: x, midY: rowMidY)
-        let titleX = x + sidebarButton.intrinsicContentSize.width + 6
-        place(titleLabel, x: titleX, midY: rowMidY, width: max(0, width - 10 - titleX))
+        // The playlist pane's toolbar: the sidebar toggle level with the sidebar header's buttons.
+        let buttonY = PlaylistWindowLayout.toolbarButtonInset
+        let rowMidY = buttonY + sidebarButton.size.height / 2
+        let x = isSidebarVisible ? 8 : PlaylistWindowLayout.trafficLightInset
+        sidebarButton.frame = NSRect(origin: NSPoint(x: x, y: buttonY), size: sidebarButton.size)
+        let titleX = x + sidebarButton.size.width + 4
+        place(titleLabel, x: titleX, midY: rowMidY - PlaylistWindowLayout.toolbarTitleRaise,
+              width: max(0, width - 10 - titleX))
 
         var y = Self.toolbarHeight
         dividers[0].frame = NSRect(x: 0, y: y, width: width, height: 1)
