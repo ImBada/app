@@ -1,32 +1,7 @@
 import SwiftUI
 
-struct TransportControlsView: View {
-    @ObservedObject var playerViewModel: PlayerViewModel
-
-    var body: some View {
-        HStack(spacing: 4) {
-            DarkButton(
-                icon: playerViewModel.playbackState == .playing ? "pause.fill" : "play.fill",
-                isActive: playerViewModel.playbackState == .playing
-            ) {
-                playerViewModel.togglePlayPause()
-            }
-            .keyboardShortcut(.space, modifiers: [])
-
-            DarkButton(icon: "stop.fill") {
-                playerViewModel.stop()
-            }
-
-            DarkButton(icon: "repeat", isActive: playerViewModel.isLooping) {
-                playerViewModel.isLooping.toggle()
-            }
-            .keyboardShortcut("l", modifiers: .command)
-        }
-    }
-}
-
-// MARK: - Custom dark button style
-
+/// A dark icon button that turns a color while active. The Master Output window uses it;
+/// the deck uses the AppKit `DarkControlButton`.
 struct DarkButton: View {
     let icon: String
     var isActive: Bool = false
