@@ -194,6 +194,107 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(row.hotCueButton.progress, 0.5)
     }
 
+    // MARK: Hot cues
+
+    private func makeHotCueRow(_ player: PlayerViewModel, midi: MIDIViewModel) -> DeckHotCueRowView {
+        let row = DeckHotCueRowView(player: player, midi: midi)
+        row.labelWidth = 200
+        row.frame = NSRect(x: 0, y: 0, width: 600, height: DeckHotCueRowView.height)
+        row.layoutSubtreeIfNeeded()
+        return row
+    }
+
+    func testHotCueRowPutsShiftAtTheVideosEdgeAndSharesTheRestAmongThePads() {
+        let row = makeHotCueRow(makePlayer(), midi: makeMIDI())
+        XCTAssertEqual(shape(row.shiftButton), NSRect(x: 158, y: 0, width: 42, height: 26))
+        XCTAssertEqual(row.pads.count, 8)
+        XCTAssertEqual(shape(row.pads[0]).minX, 210)
+        XCTAssertEqual(shape(row.pads[7]).maxX, 600)
+        for (left, right) in zip(row.pads, row.pads.dropFirst()) {
+            XCTAssertEqual(shape(right).minX - shape(left).maxX, 4, accuracy: 0.5)
+            XCTAssertEqual(shape(right).width, shape(left).width, accuracy: 0.5)
+        }
+        XCTAssertLessThanOrEqual(shape(row.titleLabel).maxX, shape(row.shiftButton).minX - 8)
+    }
+
+    func testHotCuePadsWaitForATimelineAndPickTheirActionInMappingMode() {
+        let player = makePlayer()
+        let midi = makeMIDI()
+        let row = makeHotCueRow(player, midi: midi)
+        let pad = row.pads[2]
+        XCTAssertEqual(pad.alphaValue, 0.5, "no timeline, the pads look disabled")
+        XCTAssertEqual(pad.toolTip, "Hot Cue 3 — Click to save the current position.")
+        pad.performClick(nil)
+        XCTAssertNil(player.hotCues[2])
+
+        player.restoreHotCues([nil, nil, 0.5, nil, nil, nil, nil, nil])
+        nextTurn()
+        XCTAssertTrue(pad.padState.isSet)
+        XCTAssertTrue(pad.toolTip?.hasPrefix("Hot Cue 3 — Jump to") == true)
+
+        midi.toggleMappingMode()
+        nextTurn()
+        XCTAssertEqual(pad.alphaValue, 1)
+        pad.performClick(nil)
+        XCTAssertEqual(midi.pendingAction, .hotCue3)
+        nextTurn()
+        XCTAssertTrue(pad.padState.isPending)
+        XCTAssertEqual(pad.borderWidth, 2)
+        midi.toggleMappingMode()
+    }
+
+    func testHotCueShiftHoldsWhilePressedAndLetsGoForMappingMode() {
+        let midi = makeMIDI()
+        let row = makeHotCueRow(makePlayer(), midi: midi)
+        let shift = row.shiftButton
+
+        shift.mouseDown(with: mouseEvent(.leftMouseDown))
+        XCTAssertTrue(midi.isHotCueShiftHeld)
+        shift.mouseUp(with: mouseEvent(.leftMouseUp))
+        XCTAssertFalse(midi.isHotCueShiftHeld)
+
+        shift.mouseDown(with: mouseEvent(.leftMouseDown))
+        midi.toggleMappingMode()
+        nextTurn()
+        XCTAssertFalse(midi.isHotCueShiftHeld, "mapping mode lets go of a held SHIFT")
+        XCTAssertFalse(shift.isPressed)
+        shift.mouseDown(with: mouseEvent(.leftMouseDown))
+        XCTAssertEqual(midi.pendingAction, .hotCueShift)
+        XCTAssertFalse(midi.isHotCueShiftHeld)
+        shift.mouseUp(with: mouseEvent(.leftMouseUp))
+        midi.toggleMappingMode()
+
+        // A press still held when the row goes away lets go.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 40), styleMask: [],
+                              backing: .buffered, defer: true)
+        window.contentView?.addSubview(row)
+        nextTurn()
+        shift.mouseDown(with: mouseEvent(.leftMouseDown))
+        XCTAssertTrue(midi.isHotCueShiftHeld)
+        row.removeFromSuperview()
+        XCTAssertFalse(midi.isHotCueShiftHeld)
+    }
+
+    func testHotCueRevealSlidesTheRowDownAndTakesClicksOnlyWhileExpanded() {
+        let presentation = HotCuePresentation()
+        let reveal = DeckHotCueRevealView(player: makePlayer(), midi: makeMIDI(), presentation: presentation)
+        reveal.frame = NSRect(x: 0, y: 0, width: 600, height: 0)
+        presentation.reveal(to: HotCuePresentation.expandedHeight / 2)
+        reveal.frame.size.height = presentation.revealHeight
+        reveal.layoutSubtreeIfNeeded()
+        XCTAssertEqual(reveal.row.frame.minY, 6)
+        XCTAssertEqual(reveal.alphaValue, 0.5)
+        XCTAssertNil(reveal.hitTest(NSPoint(x: 400, y: 12)), "folding, clicks pass through")
+
+        reveal.isExpanded = true
+        presentation.reveal(to: HotCuePresentation.expandedHeight)
+        reveal.frame.size.height = presentation.revealHeight
+        reveal.layoutSubtreeIfNeeded()
+        XCTAssertEqual(reveal.row.frame.minY, 10)
+        XCTAssertEqual(reveal.alphaValue, 1)
+        XCTAssertNotNil(reveal.hitTest(NSPoint(x: 400, y: 20)))
+    }
+
     func testStillImageShowsResetAndDisablesCueAndLoop() async throws {
         let player = makePlayer()
         let row = makeRow(player)
