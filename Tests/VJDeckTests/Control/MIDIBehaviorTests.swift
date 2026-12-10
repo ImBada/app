@@ -55,7 +55,7 @@ final class MIDIBehaviorTests: XCTestCase {
                 guard let viewModel, let index = action.hotCueIndex else { return }
                 if viewModel.isHotCueShiftHeld { positions[index] = nil }
                 else if positions[index] == nil { positions[index] = 0.75 }
-                // MainContentView updates the LED after dispatch even when a
+                // DeckController updates the LED after dispatch even when a
                 // jump leaves the restored bank unchanged.
                 viewModel.updateFeedback(action: action, isOn: positions[index] != nil)
             }

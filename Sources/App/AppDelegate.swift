@@ -142,7 +142,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.identifier = deckWindowTag
         window.isReleasedWhenClosed = false
         window.delegate = WindowCloseDelegate.shared
-        window.minSize = NSSize(width: deckMinWidth, height: deckMinHeight)
         window.standardWindowButton(.closeButton)?.isHidden = true
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window.standardWindowButton(.zoomButton)?.isHidden = true
@@ -151,10 +150,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.styleMask.insert(.fullSizeContentView)
         window.tabbingMode = .disallowed
         window.isRestorable = false
-        window.contentView = NSHostingView(rootView: MainContentView())
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = DeckWindowRootView(deck: DeckController())
+        let minimum = deckMinimumSize(for: window)
+        window.minSize = minimum
+        // A frame from before the minimum, or the default one, grows down to it.
+        var frame = frame
+        frame.size.width = max(frame.width, minimum.width)
+        frame.origin.y -= max(0, minimum.height - frame.height)
+        frame.size.height = max(frame.height, minimum.height)
         window.setFrame(frame, display: false)
         window.makeKeyAndOrderFront(nil)
         return window
+    }
+
+    /// The smallest a deck window gets: the deck's minimum under the title bar, which the deck
+    /// reaches under, and taller by the hot cue row while it is unfolded.
+    static func deckMinimumSize(for window: NSWindow, hotCueHeight: CGFloat = 0) -> NSSize {
+        let titleBarHeight = max(0, window.frame.height - window.contentLayoutRect.height)
+        return NSSize(width: deckMinWidth, height: deckMinHeight + titleBarHeight + hotCueHeight)
     }
 
     /// Opens another deck offset from the key (or frontmost) deck, up to `maxDeckWindows`.
