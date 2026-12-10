@@ -664,6 +664,14 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
         previewURL as NSURL?
     }
+
+    /// ↑ and ↓ move through the results, as in Finder; the preview follows the selection.
+    /// Every other key stays with Quick Look.
+    func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+        guard event.type == .keyDown, [125, 126].contains(event.keyCode) else { return false }
+        resultsTable.keyDown(with: event)
+        return true
+    }
 }
 
 /// "Index", "Reindex" or "Indexing…" on a colored rounded background.
