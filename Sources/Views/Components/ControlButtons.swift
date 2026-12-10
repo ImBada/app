@@ -2,7 +2,7 @@ import AppKit
 import Combine
 
 /// A borderless button on a rounded background that brightens under the pointer:
-/// the AppKit counterpart of the SwiftUI `MappableButton` and `DarkButton` look.
+/// the AppKit counterpart of the SwiftUI `MappableButton` look.
 class RoundedControlButton: NSButton {
     static let defaultSize = NSSize(width: 32, height: 26)
 
@@ -317,7 +317,9 @@ class ToolbarControlButton: RoundedControlButton, NSMenuDelegate {
     }
 }
 
-/// The SwiftUI `DarkButton` in AppKit: an icon that turns a color while active.
+/// A bordered icon button that turns a color while active, for unmappable buttons that sit
+/// among mappable ones: the deck's reset, input mapping and lock, and the Playlist window's
+/// input mapping.
 final class DarkControlButton: RoundedControlButton {
     private let activeColor: NSColor
     var isActive = false {

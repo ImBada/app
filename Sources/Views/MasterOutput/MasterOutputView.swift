@@ -8,79 +8,42 @@ struct MasterOutputView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top bar — blend mode + MIDI
-            HStack(spacing: 8) {
-                Menu {
-                    ForEach(MasterBlendMode.allCases) { mode in
-                        Button {
-                            viewModel.blendMode = mode
-                        } label: {
-                            if viewModel.blendMode == mode {
-                                Label(mode.label, systemImage: "checkmark")
-                            } else {
-                                Text(mode.label)
-                            }
-                        }
-                    }
-                } label: {
+            // Top bar — blend mode, fullscreen output, input mapping. None of them can be
+            // mapped, so they are borderless toolbar buttons, as in the Web Browser.
+            HStack(spacing: ToolbarButtonLook.spacing) {
+                ToolbarMenuButton(style: ToolbarPillButtonStyle(), makeMenu: blendModeMenu) {
                     HStack(spacing: 5) {
-                        Text(viewModel.blendMode.label)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        // As wide as the longest mode, so the pill and its chevron hold still.
+                        ZStack(alignment: .leading) {
+                            ForEach(MasterBlendMode.allCases) { Text($0.label).hidden() }
+                            Text(viewModel.blendMode.label)
+                        }
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8, weight: .bold))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.12))
-                    .foregroundColor(.white.opacity(0.75))
-                    .cornerRadius(4)
                 }
-                .menuStyle(.borderlessButton)
-                .frame(minWidth: 124, alignment: .leading)
+                .help("Blend Mode")
 
                 Spacer()
 
-                // Fullscreen output
-                Menu {
-                    if viewModel.isFullscreen {
-                        Button("Exit Fullscreen") {
-                            MasterOutputWindowController.shared.exitFullscreen()
-                        }
-                        Divider()
-                    }
-                    ForEach(Array(viewModel.availableScreens.enumerated()), id: \.offset) { idx, screen in
-                        let name = screen.localizedName
-                        let isCurrent = viewModel.fullscreenDisplayID == (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID)
-                        Button {
-                            if isCurrent {
-                                MasterOutputWindowController.shared.exitFullscreen()
-                            } else {
-                                MasterOutputWindowController.shared.goFullscreen(on: screen)
-                            }
-                        } label: {
-                            if isCurrent {
-                                Text("\(name) ✓")
-                            } else {
-                                Text(name)
-                            }
-                        }
-                    }
-                } label: {
+                ToolbarMenuButton(
+                    style: WebBrowserToolbarButtonStyle(isActive: viewModel.isFullscreen, height: 26),
+                    alignment: .trailing,
+                    makeMenu: fullscreenMenu
+                ) {
                     Image(systemName: viewModel.isFullscreen ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle")
-                        .font(.system(size: 11))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(viewModel.isFullscreen ? Color.cyan.opacity(0.3) : Color.white.opacity(0.08))
-                        .foregroundColor(viewModel.isFullscreen ? .cyan : .white.opacity(0.45))
-                        .cornerRadius(4)
+                        .font(.system(size: 13))
                 }
-                .menuStyle(.borderlessButton)
-                .frame(width: 32)
+                .help("Fullscreen Output")
 
-                DarkButton(
+                WebBrowserToolbarButton(
                     icon: "link",
+                    iconSize: 13,
                     isActive: midi.isMappingMode,
-                    activeColor: .orange
+                    activeColor: .orange,
+                    height: 26,
+                    help: "Input Mapping"
                 ) {
                     midi.toggleMappingMode()
                 }
@@ -187,6 +150,35 @@ struct MasterOutputView: View {
         }
         .background(Color.black)
         .preferredColorScheme(.dark)
+    }
+
+    private func blendModeMenu() -> NSMenu {
+        let menu = NSMenu()
+        for mode in MasterBlendMode.allCases {
+            let item = NSMenuItem.webBrowserAction(mode.label) { viewModel.blendMode = mode }
+            item.state = viewModel.blendMode == mode ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private func fullscreenMenu() -> NSMenu {
+        let menu = NSMenu()
+        let controller = MasterOutputWindowController.shared
+        if viewModel.isFullscreen {
+            menu.addItem(.webBrowserAction("Exit Fullscreen") { controller.exitFullscreen() })
+            menu.addItem(.separator())
+        }
+        for screen in viewModel.availableScreens {
+            let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+            let isCurrent = displayID != nil && viewModel.fullscreenDisplayID == displayID
+            let item = NSMenuItem.webBrowserAction(screen.localizedName) {
+                if isCurrent { controller.exitFullscreen() } else { controller.goFullscreen(on: screen) }
+            }
+            item.state = isCurrent ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
     }
 }
 
