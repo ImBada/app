@@ -565,6 +565,28 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(shownTab, 0)
     }
 
+    func testToolbarButtonTakesItsSizeAndTintAndDropsHoverWhenHidden() throws {
+        let size = NSSize(width: 22, height: 22)
+        let button = ToolbarControlButton(symbol: "minus", pointSize: 10, weight: .medium, size: size)
+        XCTAssertEqual(button.intrinsicContentSize, size)
+        button.restingTint = .systemRed
+        XCTAssertEqual(button.contentTintColor, .systemRed)
+        button.isEnabled = false
+        XCTAssertEqual(button.contentTintColor, .white.withAlphaComponent(ToolbarButtonLook.disabledIconAlpha))
+        button.isEnabled = true
+        XCTAssertEqual(button.fillColor, .clear)
+
+        let entered = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+                                                           timestamp: 0, windowNumber: 0, context: nil,
+                                                           eventNumber: 0, trackingNumber: 0, userData: nil))
+        button.mouseEntered(with: entered)
+        XCTAssertEqual(button.fillColor, .white.withAlphaComponent(ToolbarButtonLook.hoverFillAlpha))
+        button.isHidden = true
+        XCTAssertFalse(button.isHovering, "hidden under the pointer, it hears no exit")
+        button.isHidden = false
+        XCTAssertEqual(button.fillColor, .clear, "and comes back without a stale highlight")
+    }
+
     func testOpenFileShortcutIgnoresCapsLockAndMatchesTheOKeyOnKoreanInput() throws {
         func key(_ characters: String, code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
             try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,

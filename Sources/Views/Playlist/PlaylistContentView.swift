@@ -8,6 +8,15 @@ enum PlaylistWindowLayout {
     static let trafficLightInset: CGFloat = 78
     /// Narrowest sidebar that still fits the traffic lights beside its header buttons.
     static let minSidebarWidth: CGFloat = 150
+    /// The top bars of the sidebar and the pane beside it, down to their dividers: one height,
+    /// so the dividers line up. Toolbar buttons sit in their middle.
+    static let toolbarHeight: CGFloat = 34
+    /// The window's toolbar buttons: smaller than the deck's, close to the icons they replaced.
+    static let toolbarButtonSize = NSSize(width: 22, height: 22)
+    static let toolbarButtonInset = (toolbarHeight - toolbarButtonSize.height) / 2
+    /// How far the toolbar title rises from the buttons' middle: its box makes room for
+    /// descenders, so centered it puts the capitals below the sidebar toggle's icon.
+    static let toolbarTitleRaise: CGFloat = 1
 }
 
 /// Takes file drops anywhere over the playlist's entries.
@@ -40,7 +49,7 @@ final class PlaylistItemsDropView: NSView {
 /// `@Published` values and `libraryDidChange`, coalesced into one `reconcile()` on the
 /// next main-queue turn, while its own actions reconcile right away.
 final class PlaylistContentView: NSView {
-    static let toolbarHeight: CGFloat = 31
+    static let toolbarHeight = PlaylistWindowLayout.toolbarHeight
     static let bottomBarHeight: CGFloat = 42
 
     let vm: PlaylistViewModel
@@ -54,7 +63,8 @@ final class PlaylistContentView: NSView {
     private var editingItemPlaylistID: UUID?
     private(set) var itemEditName = ""
 
-    private let sidebarButton = NSButton()
+    private let sidebarButton = ToolbarControlButton(symbol: "sidebar.left", pointSize: 12, weight: .medium,
+                                                     size: PlaylistWindowLayout.toolbarButtonSize)
     private let titleLabel = NSTextField(labelWithString: "")
     private let readOnlyButton = NSButton()
     private let dividers = (0..<3).map { _ in PlaylistDivider() }
@@ -63,8 +73,11 @@ final class PlaylistContentView: NSView {
     private let emptyView = NSView()
     private let emptyIcon = NSImageView()
     let emptyLabel = NSTextField(labelWithString: "")
-    let addButton = NSButton()
-    let removeButton = NSButton()
+    /// + and −, drawn like the sidebar header's +.
+    let addButton = ToolbarControlButton(symbol: "plus", pointSize: 10, weight: .medium,
+                                         size: PlaylistWindowLayout.toolbarButtonSize)
+    let removeButton = ToolbarControlButton(symbol: "minus", pointSize: 10, weight: .medium,
+                                            size: PlaylistWindowLayout.toolbarButtonSize)
     private let prevButton: MappableControlButton
     private let nextButton: MappableControlButton
     let deckLoadButtons: [MappableControlButton]
@@ -110,8 +123,7 @@ final class PlaylistContentView: NSView {
     // MARK: Views
 
     private func buildViews() {
-        configureSymbolButton(sidebarButton, symbol: "sidebar.left", size: 12, weight: .medium,
-                              tint: .white.withAlphaComponent(0.5), action: #selector(toggleSidebar))
+        sidebarButton.onPress = { [weak self] in self?.toggleSidebar() }
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         titleLabel.textColor = .white.withAlphaComponent(0.7)
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -156,10 +168,9 @@ final class PlaylistContentView: NSView {
         emptyView.addSubview(emptyLabel)
         emptyView.isHidden = true
 
-        configureSymbolButton(addButton, symbol: "plus.circle", size: 11, weight: .medium,
-                              tint: .white.withAlphaComponent(0.7), action: #selector(addFiles))
-        configureSymbolButton(removeButton, symbol: "minus.circle", size: 11, weight: .medium,
-                              tint: .systemRed.withAlphaComponent(0.8), action: #selector(removeSelectedItems))
+        addButton.onPress = { [weak self] in self?.addFiles() }
+        removeButton.restingTint = .systemRed.withAlphaComponent(0.8)
+        removeButton.onPress = { [weak self] in self?.removeSelectedItems() }
         for (index, button) in deckLoadButtons.enumerated() {
             button.setText("\(index + 1)", font: .monospacedSystemFont(ofSize: 10, weight: .bold))
             button.isHidden = true
@@ -179,17 +190,6 @@ final class PlaylistContentView: NSView {
         dividers.forEach(addSubview)
     }
 
-    private func configureSymbolButton(_ button: NSButton, symbol: String, size: CGFloat, weight: NSFont.Weight,
-                                       tint: NSColor, action: Selector) {
-        button.image = SymbolImageCache.image(symbol, pointSize: size, weight: weight)
-        button.imagePosition = .imageOnly
-        button.contentTintColor = tint
-        button.isBordered = false
-        button.refusesFirstResponder = true
-        button.target = self
-        button.action = action
-    }
-
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         needsLayout = true
@@ -199,11 +199,12 @@ final class PlaylistContentView: NSView {
         super.layout()
         let width = bounds.width
         let toolbarHeight = Self.toolbarHeight
-        // The toolbar's row sits 10 points down and is as tall as its title.
-        let rowMidY: CGFloat = 10 + 7.5
-        var x = isSidebarVisible ? 10 : PlaylistWindowLayout.trafficLightInset
-        place(sidebarButton, x: x, midY: rowMidY)
-        x += sidebarButton.intrinsicContentSize.width + 6
+        // The sidebar toggle is a toolbar button level with the sidebar header's.
+        let buttonY = PlaylistWindowLayout.toolbarButtonInset
+        let rowMidY = buttonY + sidebarButton.size.height / 2
+        var x = isSidebarVisible ? 8 : PlaylistWindowLayout.trafficLightInset
+        sidebarButton.frame = NSRect(origin: NSPoint(x: x, y: buttonY), size: sidebarButton.size)
+        x += sidebarButton.size.width + 4
         var trailing = width - 10
         if !readOnlyButton.isHidden {
             let size = readOnlyButton.intrinsicContentSize
@@ -212,7 +213,7 @@ final class PlaylistContentView: NSView {
         }
         // Left-aligned in all the room there is: sized to its text, it could cut off the last
         // characters when the window's scale measures the text a little wider.
-        place(titleLabel, x: x, midY: rowMidY, width: max(0, trailing - x))
+        place(titleLabel, x: x, midY: rowMidY - PlaylistWindowLayout.toolbarTitleRaise, width: max(0, trailing - x))
 
         var y = toolbarHeight
         dividers[0].frame = NSRect(x: 0, y: y, width: width, height: 1)
@@ -250,13 +251,15 @@ final class PlaylistContentView: NSView {
 
     private func layoutBottomBar(y: CGFloat) {
         let midY = y + Self.bottomBarHeight / 2
-        // SwiftUI drew these icons as labels, a little below the bar's middle.
-        let iconMidY = midY + 2.5
-        place(addButton, x: 10, midY: iconMidY)
-        var leadingEnd = 10 + addButton.intrinsicContentSize.width
+        // + and − are toolbar buttons, on the same line as the mapping buttons.
+        let toolbarSize = PlaylistWindowLayout.toolbarButtonSize
+        let toolbarY = (midY - toolbarSize.height / 2).rounded()
+        addButton.frame = NSRect(origin: NSPoint(x: 8, y: toolbarY), size: toolbarSize)
+        var leadingEnd = addButton.frame.maxX
         if !removeButton.isHidden {
-            place(removeButton, x: leadingEnd + 8, midY: iconMidY)
-            leadingEnd += 8 + removeButton.intrinsicContentSize.width
+            removeButton.frame = NSRect(origin: NSPoint(x: leadingEnd + ToolbarButtonLook.spacing, y: toolbarY),
+                                        size: toolbarSize)
+            leadingEnd = removeButton.frame.maxX
         }
         let size = RoundedControlButton.defaultSize
         var rightButtons: [RoundedControlButton] = [prevButton, nextButton]

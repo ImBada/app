@@ -45,7 +45,7 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
     private var needsReconcile = false
     private var subscriptions: Set<AnyCancellable> = []
     private let scrollView = NSScrollView()
-    private var headerButtons: [NSButton] = []
+    private var headerButtons: [ToolbarControlButton] = []
 
     init(vm: PlaylistViewModel) {
         self.vm = vm
@@ -68,33 +68,30 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
     private func buildLayout() {
         let header = NSStackView()
         header.orientation = .horizontal
-        header.spacing = 4
-        header.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
+        // Toolbar buttons, as in the Web Browser and the deck's title row, in a header as tall as
+        // the pane's toolbar beside it.
+        let inset = PlaylistWindowLayout.toolbarButtonInset
+        // Touching, so the icons keep the places they had before and clear the traffic lights in
+        // the narrowest sidebar; only one highlight shows at a time.
+        header.spacing = 0
+        header.edgeInsets = NSEdgeInsets(top: inset, left: 10, bottom: inset, right: 8)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         header.addArrangedSubview(spacer)
         for (symbol, action) in [
-            ("square.and.arrow.down", #selector(importPlaylist)),
-            ("folder.badge.plus", #selector(addGroup)),
-            ("plus", #selector(addPlaylist)),
-        ] {
-            let button = NSButton()
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
-            button.contentTintColor = .white.withAlphaComponent(0.4)
-            button.isBordered = false
-            button.imagePosition = .imageOnly
-            button.target = self
-            button.action = action
-            button.widthAnchor.constraint(equalToConstant: 18).isActive = true
-            button.heightAnchor.constraint(equalToConstant: 18).isActive = true
+            ("square.and.arrow.down", { [weak self] in self?.importPlaylist() }),
+            ("folder.badge.plus", { [weak self] in self?.addGroup() }),
+            ("plus", { [weak self] in self?.addPlaylist() }),
+        ] as [(String, () -> Void)] {
+            let button = ToolbarControlButton(symbol: symbol, pointSize: 10, weight: .medium,
+                                              size: PlaylistWindowLayout.toolbarButtonSize)
+            button.onPress = action
             header.addArrangedSubview(button)
             headerButtons.append(button)
         }
 
-        let divider = NSView()
-        divider.wantsLayer = true
-        divider.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.2).cgColor
+        // The pane beside the sidebar draws the same divider at the same height.
+        let divider = PlaylistDivider()
 
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
