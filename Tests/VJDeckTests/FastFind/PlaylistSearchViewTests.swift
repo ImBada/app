@@ -366,8 +366,8 @@ final class PlaylistSearchViewTests: XCTestCase {
         model.selectedResultIDs = [model.results[0].id]
         try await nextTurn()
 
-        func key(_ code: UInt16, _ characters: String) -> NSEvent {
-            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        func key(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = [.numericPad, .function]) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                              windowNumber: window.windowNumber, context: nil, characters: characters,
                              charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
         }
@@ -381,6 +381,9 @@ final class PlaylistSearchViewTests: XCTestCase {
         XCTAssertEqual(scope.view.resultsTable.selectedRowIndexes, [0])
         XCTAssertFalse(scope.view.previewPanel(nil, handle: key(49, " ")), "Space still closes Quick Look")
         XCTAssertFalse(scope.view.previewPanel(nil, handle: key(53, "\u{1b}")), "so does Esc")
+        XCTAssertFalse(scope.view.previewPanel(nil, handle: key(125, down, [.shift, .numericPad, .function])),
+                       "Shift-↓ stays with Quick Look")
+        XCTAssertEqual(scope.view.resultsTable.selectedRowIndexes, [0])
     }
 
     func testErrorBannerShowsAndDismisses() async throws {
