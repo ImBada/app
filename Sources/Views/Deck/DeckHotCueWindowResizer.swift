@@ -100,7 +100,7 @@ final class DeckHotCueWindowResizer: NSView {
     func refreshPanelHeightIfIdle() {
         guard window != nil, !isAnimating,
               appliedExpansion == isExpanded, bounds.height > 0 else { return }
-        updatePanelHeight(max(0, bounds.height - 20 - revealHeight))
+        updatePanelHeight(max(0, bounds.height - DeckLayout.padding * 2 - revealHeight))
     }
 
     private func updatePanelHeight(_ height: CGFloat) {
@@ -115,7 +115,7 @@ final class DeckHotCueWindowResizer: NSView {
         stopAnimation()
         appliedExpansion = isExpanded
         let startHeight = revealHeight
-        let measuredPanelHeight = max(0, bounds.height - 20 - startHeight)
+        let measuredPanelHeight = max(0, bounds.height - DeckLayout.padding * 2 - startHeight)
         let startPanelHeight = reconcileWindow ? measuredPanelHeight : (panelHeight ?? measuredPanelHeight)
         updatePanelHeight(startPanelHeight)
         let targetHeight: CGFloat = isExpanded ? HotCuePresentation.expandedHeight : 0

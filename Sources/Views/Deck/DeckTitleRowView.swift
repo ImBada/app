@@ -6,6 +6,8 @@ import Combine
 final class DeckTitleRowView: DeckModelView {
     static let height: CGFloat = 26
     private static let spacing: CGFloat = 6
+    /// How far the close dot sits in from the trailing edge, so it doesn't hug the window's corner.
+    private static let closeInset: CGFloat = 3
 
     /// What the row asks the app to do; the deck fills these in.
     struct Actions {
@@ -32,7 +34,7 @@ final class DeckTitleRowView: DeckModelView {
     let titleLabel = DeckWindowDragLabel()
     let ejectButton = DeckEjectButton()
     let inputButton: DeckInputMenuButton
-    let webBrowserButton = DarkControlButton(symbol: "globe")
+    let webBrowserButton = ToolbarControlButton(symbol: "globe")
     let moreButton = DeckMoreMenuButton()
     let closeButton = DeckWindowCloseButton()
 
@@ -115,13 +117,16 @@ final class DeckTitleRowView: DeckModelView {
         func placeTrailing(_ view: NSView, size: NSSize) {
             x -= size.width
             view.setFrame(shape: NSRect(x: x, y: ((height - size.height) / 2).rounded(), width: size.width, height: size.height))
-            x -= Self.spacing
         }
+        x -= Self.closeInset
         placeTrailing(closeButton, size: DeckWindowCloseButton.size)
-        placeTrailing(moreButton, size: RoundedControlButton.defaultSize)
-        placeTrailing(webBrowserButton, size: RoundedControlButton.defaultSize)
-        placeTrailing(inputButton, size: RoundedControlButton.defaultSize)
-        placeTrailing(ejectButton, size: DeckEjectButton.size)
+        x -= Self.spacing
+        // Borderless toolbar buttons, spaced as in the Web Browser's toolbar: none of them can be mapped.
+        for (index, button) in [moreButton, webBrowserButton, inputButton, ejectButton].enumerated() {
+            if index > 0 { x -= ToolbarButtonLook.spacing }
+            placeTrailing(button, size: ToolbarControlButton.size)
+        }
+        x -= Self.spacing
 
         // The title takes what is left after a spacer, truncating in the middle.
         let available = max(0, x - 8 - Self.spacing)
@@ -153,37 +158,17 @@ final class DeckWindowDragLabel: NSTextField {
 // MARK: - Buttons
 
 /// Ejects what the deck holds: a file, a Syphon input or a Web Browser tab.
-final class DeckEjectButton: RoundedControlButton {
-    static let size = NSSize(width: 24, height: 26)
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: NSRect(origin: .zero, size: Self.size))
-        setSymbol("eject", pointSize: 10, weight: .semibold)
-        fillColor = .clear
-        borderColor = .clear
-        borderWidth = 0
-        refresh()
+final class DeckEjectButton: ToolbarControlButton {
+    init() {
+        super.init(symbol: "eject", pointSize: 11, weight: .medium)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var intrinsicContentSize: NSSize { Self.size }
-
-    override var isEnabled: Bool {
-        didSet { if isEnabled != oldValue { refresh() } }
-    }
-
-    override func hoverDidChange() { refresh() }
-
-    private func refresh() {
-        let alpha: CGFloat = isEnabled ? (isHovering ? 0.7 : 0.5) : 0.2
-        contentTintColor = .white.withAlphaComponent(alpha)
-    }
 }
 
 /// Opens files, online video URLs and live Syphon inputs from a menu. It lights cyan while
 /// the deck shows a live input or the URL importer, and shows a web video's download progress.
-final class DeckInputMenuButton: RoundedControlButton {
+final class DeckInputMenuButton: ToolbarControlButton {
     private let player: PlayerViewModel
     var servers: [SyphonServerInfo] = []
     var isURLImportPresented = false
@@ -192,21 +177,12 @@ final class DeckInputMenuButton: RoundedControlButton {
     private let progressFill = CALayer()
     /// nil when idle; a fraction for determinate downloads, -1 for indeterminate work.
     private(set) var loadProgress: Double?
-    private(set) var isLit = false
 
     init(player: PlayerViewModel) {
         self.player = player
-        super.init(frame: NSRect(origin: .zero, size: Self.defaultSize))
+        super.init(symbol: "folder")
         wantsLayer = true
         toolTip = "Open File, URL or Syphon"
-        // A SwiftUI menu's label shows only its first image, in the label color and regular
-        // weight: no chevron, no tint, no font weight.
-        setSymbol("folder", pointSize: 13, weight: .regular)
-        // The label is an AppKit pop-up button: it centers the whole image and stays lit
-        // while its menu is open.
-        centersSymbolOnAlignmentWidth = false
-        dimsSymbolWhilePressed = false
-        contentTintColor = .labelColor
         progressTrack.backgroundColor = NSColor.white.withAlphaComponent(0.15).cgColor
         progressFill.backgroundColor = NSColor.systemCyan.cgColor
         for layer in [progressTrack, progressFill] {
@@ -221,8 +197,6 @@ final class DeckInputMenuButton: RoundedControlButton {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func hoverDidChange() { update() }
-
     func update() {
         switch player.webVideoDownloadState {
         case .downloading(let progress) where progress.fractionCompleted != nil:
@@ -232,11 +206,8 @@ final class DeckInputMenuButton: RoundedControlButton {
         case .idle, .failed:
             loadProgress = nil
         }
-        let highlighted = player.syphonInputActive || player.browserInputActive || isURLImportPresented
+        isActive = player.syphonInputActive || player.browserInputActive || isURLImportPresented
             || loadProgress != nil
-        isLit = highlighted
-        fillColor = .white.withAlphaComponent(isHovering ? 0.12 : 0.06)
-        borderColor = highlighted ? .systemCyan.withAlphaComponent(0.4) : .white.withAlphaComponent(0.08)
         needsLayout = true
     }
 
@@ -268,8 +239,7 @@ final class DeckInputMenuButton: RoundedControlButton {
     // MARK: Menu
 
     override func pressed() {
-        // Where the SwiftUI menu opened: under the folder, 4 points in.
-        menuForPopUp().popUp(positioning: nil, at: NSPoint(x: shapeRect.minX + 4, y: shapeRect.maxY + 4), in: self)
+        popUp(menuForPopUp(), at: NSPoint(x: shapeRect.minX, y: shapeRect.maxY + 4))
     }
 
     /// Other decks' and other apps' Syphon servers: this deck's own output and Master are left out.
@@ -365,8 +335,8 @@ final class DeckInputMenuButton: RoundedControlButton {
     }
 }
 
-/// The "⋯" menu: software update, the other windows, and Settings. A red dot marks an update.
-final class DeckMoreMenuButton: RoundedControlButton {
+/// The "⋮" menu: software update, the other windows, and Settings. A red dot marks an update.
+final class DeckMoreMenuButton: ToolbarControlButton {
     var updater: AppUpdater?
     var actions: () -> DeckTitleRowView.Actions = { DeckTitleRowView.Actions() }
     private let badge = CALayer()
@@ -374,13 +344,11 @@ final class DeckMoreMenuButton: RoundedControlButton {
         didSet { badge.isHidden = !hasUpdate }
     }
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: NSRect(origin: .zero, size: Self.defaultSize))
-        setSymbol("ellipsis", pointSize: 13, weight: .regular)
-        centersSymbolOnAlignmentWidth = false
-        dimsSymbolWhilePressed = false
-        // A SwiftUI menu's label ignores its color and font weight: label color, regular weight.
-        contentTintColor = .labelColor
+    init() {
+        // A vertical "⋮" like the Web Browser's, a point smaller to suit the deck's row. SF Symbols
+        // has no vertical ellipsis, so it turns the horizontal one.
+        super.init(symbol: "ellipsis", weight: .bold)
+        rotatesSymbolQuarterTurn = true
         toolTip = "More"
         wantsLayer = true
         layer?.masksToBounds = false
@@ -389,27 +357,19 @@ final class DeckMoreMenuButton: RoundedControlButton {
         badge.isHidden = true
         badge.actions = ["hidden": NSNull(), "position": NSNull(), "bounds": NSNull()]
         layer?.addSublayer(badge)
-        refresh()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func hoverDidChange() { refresh() }
-
-    private func refresh() {
-        fillColor = .white.withAlphaComponent(isHovering ? 0.12 : 0.06)
-    }
-
     override func layout() {
         super.layout()
-        // In the top-trailing corner, nudged 2 points out.
+        // Beside the top dot: with no border there is no corner to sit on.
         let shape = shapeRect
-        badge.frame = CGRect(x: shape.maxX - 7 + 2, y: shape.minY - 2, width: 7, height: 7)
+        badge.frame = CGRect(x: (shape.midX + 2).rounded(), y: (shape.midY - 9).rounded(), width: 7, height: 7)
     }
 
     override func pressed() {
-        // Where the SwiftUI menu opened: under the ellipsis, 6 points in.
-        menuForPopUp().popUp(positioning: nil, at: NSPoint(x: shapeRect.minX + 6, y: shapeRect.maxY + 4), in: self)
+        popUp(menuForPopUp(), at: NSPoint(x: shapeRect.minX, y: shapeRect.maxY + 4))
     }
 
     func menuForPopUp() -> NSMenu {
