@@ -81,7 +81,9 @@ final class PlaylistContentView: NSView {
     private let prevButton: MappableControlButton
     private let nextButton: MappableControlButton
     let deckLoadButtons: [MappableControlButton]
-    let linkButton = DarkControlButton(symbol: "link", activeColor: .systemOrange)
+    /// Input mapping is a borderless toolbar button in every window, even among mappable ones.
+    let linkButton = ToolbarControlButton(symbol: "link", pointSize: 12, weight: .medium,
+                                          size: PlaylistWindowLayout.toolbarButtonSize)
 
     private var subscriptions: Set<AnyCancellable> = []
     private var needsReconcile = false
@@ -178,7 +180,8 @@ final class PlaylistContentView: NSView {
         prevButton.setSymbol("chevron.up", pointSize: 10)
         nextButton.setSymbol("chevron.down", pointSize: 10)
         // These buttons fill their frames, border included.
-        for button in [prevButton, nextButton, linkButton] + deckLoadButtons { button.bordersInside = true }
+        for button in [prevButton, nextButton] + deckLoadButtons { button.bordersInside = true }
+        linkButton.activeColor = .systemOrange
         linkButton.onPress = { [weak self] in
             self?.vm.midiViewModel.toggleMappingMode()
             self?.reconcile()
@@ -264,14 +267,14 @@ final class PlaylistContentView: NSView {
         let size = RoundedControlButton.defaultSize
         var rightButtons: [RoundedControlButton] = [prevButton, nextButton]
         rightButtons.append(contentsOf: deckLoadButtons.filter { !$0.isHidden })
-        rightButtons.append(linkButton)
         // Right-aligned, but never over + and −: in a narrow window the row runs off the right edge.
-        let rowWidth = CGFloat(rightButtons.count) * (size.width + 8) - 8
+        let rowWidth = CGFloat(rightButtons.count) * (size.width + 8) + toolbarSize.width
         var x = max(bounds.width - 10 - rowWidth, leadingEnd + 8)
         for button in rightButtons {
             button.frame = NSRect(x: x, y: (midY - size.height / 2).rounded(), width: size.width, height: size.height)
             x += size.width + 8
         }
+        linkButton.frame = NSRect(origin: NSPoint(x: x, y: toolbarY), size: toolbarSize)
     }
 
     /// Places a view by its alignment rectangle, which for a symbol is the glyph without its margins.

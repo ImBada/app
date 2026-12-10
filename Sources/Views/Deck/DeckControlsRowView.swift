@@ -27,7 +27,8 @@ final class DeckControlsRowView: DeckModelView {
     let cueButton: DeckCueButton
     let loopButton: MappableControlButton
     let hotCueButton = DeckHotCueDisclosureButton()
-    let mappingButton = DarkControlButton(symbol: "link", activeColor: .systemOrange)
+    /// Input mapping is a borderless toolbar button in every window, even among mappable ones.
+    let mappingButton = ToolbarControlButton(symbol: "link")
     let lockButton = DarkControlButton(symbol: "lock.open")
     let syncButton: MappableControlButton
     private let syncIcon = DeckAutoSyncIconView()
@@ -66,6 +67,7 @@ final class DeckControlsRowView: DeckModelView {
         cueButton.onPress = { [weak player] in player?.cuePress() }
         cueButton.onRelease = { [weak player] in player?.cueRelease() }
         hotCueButton.onPress = { [weak self] in self?.onToggleHotCues() }
+        mappingButton.activeColor = .systemOrange
         mappingButton.onPress = { [weak midi] in midi?.toggleMappingMode() }
         lockButton.onPress = { [weak player] in player?.toggleMediaLoadLock() }
         syncButton.addSubview(syncIcon)
@@ -152,7 +154,7 @@ final class DeckControlsRowView: DeckModelView {
         let button = RoundedControlButton.defaultSize.width
         // Play, reset, then the page controls or CUE and loop, then the hot cue chevron.
         let leading: [CGFloat] = isPDF ? [button, button, 22, 36, 22, 18] : [button, button, 36, button, 18]
-        let trailingWidth = button * 3 + spacing * 2
+        let trailingWidth = ToolbarControlButton.size.width + button * 2 + spacing * 2
         return leading.reduce(0, +) + spacing * CGFloat(leading.count) + spacing * 2 + trailingWidth
     }
 
@@ -182,9 +184,10 @@ final class DeckControlsRowView: DeckModelView {
         place(hotCueButton, width: 18)
 
         // A spacer at least 4 points wide, with the row's spacing either side, comes first.
-        let trailingWidth = size.width * 3 + Self.spacing * 2
+        let mappingWidth = ToolbarControlButton.size.width
+        let trailingWidth = mappingWidth + size.width * 2 + Self.spacing * 2
         x = max(x + Self.spacing * 2, bounds.width - trailingWidth)
-        place(mappingButton, width: size.width)
+        place(mappingButton, width: mappingWidth)
         place(lockButton, width: size.width)
         place(syncButton, width: size.width)
         let iconBounds = syncButton.bounds
