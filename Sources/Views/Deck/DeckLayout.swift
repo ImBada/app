@@ -4,7 +4,8 @@ import AppKit
 /// left, centered on the panel's height; the title row over the scene, timeline and controls on
 /// the right, with the rate fader beside them; the hot cue row unfolding underneath.
 struct DeckLayout: Equatable {
-    static let padding: CGFloat = 10
+    /// The window's edge inset, the Web Browser chrome's (`WebBrowserView.chromeInset`).
+    static let padding: CGFloat = 8
     static let spacing: CGFloat = 10
     static let rowSpacing: CGFloat = 5
     static let minimumPanelWidth: CGFloat = 200

@@ -352,7 +352,9 @@ final class DeckHotCueRevealView: NSView {
     override func layout() {
         super.layout()
         let progress = presentation.progress
-        row.frame = NSRect(x: 0, y: 10 - 8 * (1 - progress), width: bounds.width, height: DeckHotCueRowView.height)
+        // The parts' gap above the row; the window's padding below it.
+        row.frame = NSRect(x: 0, y: DeckLayout.spacing - 8 * (1 - progress), width: bounds.width,
+                           height: DeckHotCueRowView.height)
         alphaValue = progress
     }
 }
