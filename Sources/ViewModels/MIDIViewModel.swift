@@ -90,7 +90,7 @@ final class MIDIViewModel: ObservableObject {
     var isMappingMode: Bool { store.isMappingMode }
     var pendingAction: MIDIAction? { store.pendingAction }
 
-    /// Action handlers — set by MainContentView
+    /// Action handlers — set by DeckController
     var onAction: ((MIDIAction) -> Void)?
     /// Called when the final input for a held action is released.
     var onActionRelease: ((MIDIAction) -> Void)?

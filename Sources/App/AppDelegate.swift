@@ -151,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.styleMask.insert(.fullSizeContentView)
         window.tabbingMode = .disallowed
         window.isRestorable = false
-        window.contentView = NSHostingView(rootView: MainContentView().preferredColorScheme(.dark).ignoresSafeArea())
+        window.contentView = NSHostingView(rootView: MainContentView())
         window.setFrame(frame, display: false)
         window.makeKeyAndOrderFront(nil)
         return window

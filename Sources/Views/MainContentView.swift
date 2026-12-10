@@ -1,12 +1,25 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// The deck window's content. The deck's models and their wiring live in `DeckController`.
 struct MainContentView: View {
-    @StateObject private var playerViewModel = PlayerViewModel()
-    @StateObject private var waveformViewModel = WaveformViewModel()
-    @StateObject private var syncViewModel = SyncViewModel()
-    @StateObject private var midiViewModel = MIDIViewModel(deck: 1)
-    @StateObject private var midiHoldState = DeckMIDIHoldState()
+    @StateObject private var deck = DeckController()
+
+    var body: some View {
+        DeckContentView(deck: deck, playerViewModel: deck.player)
+            .preferredColorScheme(.dark)
+            .ignoresSafeArea()
+    }
+}
+
+/// The deck's layout. It follows only the player, for the still-image, PDF, preflight and
+/// lock notice changes that reshape it; the AppKit views follow their own values.
+private struct DeckContentView: View {
+    let deck: DeckController
+    @ObservedObject var playerViewModel: PlayerViewModel
+    private var waveformViewModel: WaveformViewModel { deck.waveform }
+    private var syncViewModel: SyncViewModel { deck.sync }
+    private var midiViewModel: MIDIViewModel { deck.midi }
     @State private var isWebVideoImportPresented = false
     @State private var webVideoURLText = ""
     /// Disclosure only controls the button row, never hot-cue playback or MIDI.
@@ -170,234 +183,15 @@ struct MainContentView: View {
         ))
     }
 
-    private var deckPlaybackBindings: some View {
+    var body: some View {
         deckLayout
-        .onAppear {
-            // Register this deck with playlist system
-            PlaylistViewModel.shared.registerDeck(playerViewModel.syphonInstanceNumber, viewModel: playerViewModel)
-
-            midiViewModel.onAction = {
-                [weak playerViewModel = playerViewModel, weak syncViewModel = syncViewModel,
-                 weak midiHoldState = midiHoldState, weak midiViewModel = midiViewModel] action in
-                guard let pvm = playerViewModel, let svm = syncViewModel,
-                      let holdState = midiHoldState else { return }
-                switch action {
-                case .hotCue1, .hotCue2, .hotCue3, .hotCue4,
-                     .hotCue5, .hotCue6, .hotCue7, .hotCue8:
-                    if let index = action.hotCueIndex {
-                        pvm.triggerHotCue(at: index, removing: midiViewModel?.isHotCueShiftHeld == true)
-                        // A jump does not change hotCues. Still synchronize the
-                        // LED now that this press has resolved its MIDI route.
-                        midiViewModel?.updateFeedback(action: action, isOn: pvm.hotCues[index] != nil)
-                    }
-                case .hotCueShift:
-                    break // MIDIViewModel tracks this momentary modifier.
-                case .playPause:
-                    if pvm.isCueHeld { pvm.cueLockPlay() } else { pvm.togglePlayPause() }
-                case .cue: pvm.cuePress()
-                case .stop: pvm.stop()
-                case .loopToggle:
-                    if !pvm.isStillImage { pvm.isLooping.toggle() }
-                case .muteToggle:
-                    if !pvm.isStillImage { pvm.isMuted.toggle() }
-                case .openFile: pvm.openFile()
-                case .autoSync:
-                    guard DeckAutoSync.canToggle(player: pvm, sync: svm) else { return }
-                    DeckAutoSync.toggle(player: pvm, sync: svm)
-                case .nudgeSlow:
-                    holdState.pressNudge(.nudgeSlow, on: pvm)
-                case .jogWheel, .jogRing:
-                    break // Handled by onRelativeCCValue
-                case .nudgeFast:
-                    holdState.pressNudge(.nudgeFast, on: pvm)
-                case .playbackRateReset:
-                    pvm.setBasePlaybackRate(DeckPlaybackRate.defaultRate)
-                case .volume, .playbackRate:
-                    break // Handled by onCCValue
-                case .playlistNext, .playlistPrev,
-                     .playlistLoadDeck1, .playlistLoadDeck2,
-                     .playlistLoadDeck3, .playlistLoadDeck4,
-                     .masterCrossfade, .masterCrossfadeA, .masterCrossfadeB,
-                     .masterOpacity, .masterToggle,
-                     .seekBackward, .seekForward:
-                    break // Handled by respective controllers
-                }
-            }
-            midiViewModel.onCCValue = { [weak playerViewModel = playerViewModel] action, value in
-                guard let pvm = playerViewModel else { return }
-                switch action {
-                case .volume where !pvm.isStillImage:
-                    pvm.volume = value
-                case .playbackRate:
-                    pvm.setBasePlaybackRate(
-                        DeckPlaybackRate.rate(
-                            forNormalizedPosition: value,
-                            in: AppSettings.shared.playbackRateRange
-                        )
-                    )
-                default:
-                    break
-                }
-            }
-            midiViewModel.onRelativeCCValue = {
-                [weak playerViewModel = playerViewModel,
-                 weak midiHoldState = midiHoldState] action, delta, mode in
-                guard action.isRelative, let pvm = playerViewModel,
-                      let holdState = midiHoldState else { return }
-                holdState.applyJogWheel(
-                    action: action,
-                    delta: delta,
-                    mode: mode,
-                    on: pvm
-                )
-            }
-            midiViewModel.onActionRelease = {
-                [weak playerViewModel = playerViewModel, weak midiHoldState = midiHoldState] action in
-                guard let pvm = playerViewModel, let holdState = midiHoldState else { return }
-                if action == .nudgeSlow || action == .nudgeFast {
-                    holdState.releaseNudge(action, on: pvm)
-                } else if action == .cue {
-                    pvm.cueRelease()
-                }
-            }
-            midiViewModel.onFeedbackSyncRequested = {
-                [weak midiViewModel = midiViewModel, weak playerViewModel = playerViewModel,
-                 weak syncViewModel = syncViewModel] in
-                guard let midi = midiViewModel, let player = playerViewModel,
-                      let sync = syncViewModel else { return }
-                Self.syncMIDIStateFeedback(midi: midi, player: player, sync: sync)
-            }
-            // Bind MIDI deck to syphon instance number
-            midiViewModel.updateDeck(playerViewModel.syphonInstanceNumber)
-            syncMIDIStateFeedback()
-        }
-        .onChange(of: playerViewModel.syphonInstanceNumber) { _, deck in
-            midiViewModel.updateDeck(deck)
-            PlaylistViewModel.shared.registerDeck(deck, viewModel: playerViewModel)
-            syncMIDIStateFeedback()
-        }
-        .onChange(of: playerViewModel.playbackState) { _, state in
-            midiViewModel.updateFeedback(action: .playPause, isOn: state == .playing)
-            if state != .playing && syncViewModel.isActive {
-                syncViewModel.stopSync()
-            }
-        }
-        .onChange(of: playerViewModel.isLooping) { _, on in
-            midiViewModel.updateFeedback(action: .loopToggle, isOn: on)
-        }
-        .onChange(of: playerViewModel.isCueHeld) { _, on in
-            midiViewModel.updateFeedback(action: .cue, isOn: on)
-        }
-        .onChange(of: playerViewModel.isMuted) { _, on in
-            midiViewModel.updateFeedback(action: .muteToggle, isOn: on)
-        }
-        .onChange(of: syncViewModel.isActive) { _, on in
-            midiViewModel.updateFeedback(action: .autoSync, isOn: on)
-            if on {
-                playerViewModel.beginSyncRateControl()
-            } else {
-                playerViewModel.endSyncRateControl()
-            }
-        }
-        .onChange(of: playerViewModel.activeNudgeRate) { oldRate, newRate in
-            let oldSlow = oldRate.map { $0 < 1.0 } ?? false
-            let newSlow = newRate.map { $0 < 1.0 } ?? false
-            if oldSlow != newSlow {
-                midiViewModel.updateFeedback(action: .nudgeSlow, isOn: newSlow)
-            }
-            let oldFast = oldRate.map { $0 > 1.0 } ?? false
-            let newFast = newRate.map { $0 > 1.0 } ?? false
-            if oldFast != newFast {
-                midiViewModel.updateFeedback(action: .nudgeFast, isOn: newFast)
-            }
-        }
-        .onChange(of: playerViewModel.basePlaybackRate) { _, _ in
-            syncMIDIStateFeedback()
-        }
-        .onChange(of: playerViewModel.hotCues) { _, hotCues in
-            midiViewModel.updateHotCueFeedback(hotCues)
-        }
+        .onAppear { deck.start() }
+        .onDisappear { deck.stop() }
         .onChange(of: isHotCueExpanded) { _, expanded in
             if !expanded { midiViewModel.setLocalHotCueShiftHeld(false) }
         }
-    }
-
-    var body: some View {
-        deckPlaybackBindings
         .onChange(of: playerViewModel.mediaLoadPreflight.isActive) { _, active in
             if active { isWebVideoImportPresented = false }
-        }
-        .onDisappear {
-            midiViewModel.cancelMapping()
-            midiHoldState.cancel(on: playerViewModel)
-            midiViewModel.onAction = nil
-            midiViewModel.onActionRelease = nil
-            midiViewModel.onCCValue = nil
-            midiViewModel.onRelativeCCValue = nil
-            midiViewModel.onFeedbackSyncRequested = nil
-            PlaylistViewModel.shared.unregisterDeck(playerViewModel.syphonInstanceNumber)
-            syncViewModel.stopSync()
-            playerViewModel.cleanup()
-        }
-        .onChange(of: playerViewModel.loadedVideoURL) { _, url in
-            syncViewModel.stopSync()
-            if url == nil {
-                resetFileSyncAudio()
-            }
-        }
-        .onChange(of: playerViewModel.browserSyncAudioURL) { _, url in
-            // Another video in the routed tab, or the tab is gone.
-            syncViewModel.stopSync()
-            if let url {
-                syncViewModel.prepareAudio(url: url)
-            } else if playerViewModel.earlyAudioURL == nil,
-                      playerViewModel.fallbackAudioSourceURL == nil {
-                syncViewModel.resetPreparedAudio()
-            }
-        }
-        .onChange(of: playerViewModel.isVideoLoaded) { _, loaded in
-            if !loaded {
-                waveformViewModel.clear()
-            }
-        }
-        .onReceive(AppSettings.shared.$normalizeAudio.dropFirst()) { enabled in
-            playerViewModel.setNormalize(enabled)
-        }
-        .onReceive(AppSettings.shared.$masterTempo.dropFirst()) { enabled in
-            playerViewModel.setMasterTempo(enabled)
-        }
-        .onChange(of: playerViewModel.fallbackAudioSourceURL) { _, url in
-            guard let url else {
-                resetFileSyncAudio()
-                return
-            }
-            if playerViewModel.earlyAudioURL != nil { return }
-            let originalURL = playerViewModel.markerSourceURL ?? url
-            waveformViewModel.loadWaveform(from: url, cacheKey: originalURL)
-            syncViewModel.prepareAudio(url: url)
-        }
-        .onChange(of: playerViewModel.earlyAudioURL) { _, url in
-            guard let url else {
-                resetFileSyncAudio()
-                return
-            }
-            let originalURL = playerViewModel.markerSourceURL ?? url
-            waveformViewModel.loadWaveform(from: url, cacheKey: originalURL)
-            syncViewModel.prepareAudio(url: url)
-        }
-        .onAppear {
-            waveformViewModel.cachedMarkersCallback = { markers in
-                playerViewModel.restoreMarkers(markers)
-            }
-            waveformViewModel.cachedCueCallback = { cue in
-                playerViewModel.restoreCuePoint(cue)
-            }
-            waveformViewModel.cachedHotCuesCallback = { hotCues in
-                playerViewModel.restoreHotCues(hotCues)
-            }
-            waveformViewModel.cachedPlaybackRangeCallback = { range in
-                playerViewModel.restorePlaybackRange(range)
-            }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             guard let provider = providers.first(where: {
@@ -407,8 +201,9 @@ struct MainContentView: View {
             guard let requestID = playerViewModel.beginPendingLoad() else {
                 return true
             }
-            FileDropURLLoader.load(from: provider) { result in
+            FileDropURLLoader.load(from: provider) { [weak playerViewModel] result in
                 Task { @MainActor in
+                    guard let playerViewModel else { return }
                     switch result {
                     case .success(let url):
                         playerViewModel.loadVideo(url: url, resolving: requestID)
@@ -420,44 +215,6 @@ struct MainContentView: View {
             }
             return true
         }
-    }
-
-    /// A file's audio went away. A routed web video's stays prepared.
-    private func resetFileSyncAudio() {
-        guard playerViewModel.browserSyncAudioURL == nil else { return }
-        syncViewModel.resetPreparedAudio()
-    }
-
-    private func syncMIDIStateFeedback() {
-        Self.syncMIDIStateFeedback(
-            midi: midiViewModel,
-            player: playerViewModel,
-            sync: syncViewModel
-        )
-    }
-
-    private static func syncMIDIStateFeedback(
-        midi: MIDIViewModel,
-        player: PlayerViewModel,
-        sync: SyncViewModel
-    ) {
-        midi.updateFeedback(
-            action: .playPause,
-            isOn: player.playbackState == .playing
-        )
-        midi.updateFeedback(action: .cue, isOn: player.isCueHeld)
-        midi.updateFeedback(action: .loopToggle, isOn: player.isLooping)
-        midi.updateFeedback(action: .muteToggle, isOn: player.isMuted)
-        midi.updateFeedback(action: .autoSync, isOn: sync.isActive)
-        midi.updateHotCueFeedback(player.hotCues)
-        midi.updateFeedback(
-            action: .nudgeSlow,
-            isOn: player.activeNudgeRate.map { $0 < 1.0 } ?? false
-        )
-        midi.updateFeedback(
-            action: .nudgeFast,
-            isOn: player.activeNudgeRate.map { $0 > 1.0 } ?? false
-        )
     }
 }
 
