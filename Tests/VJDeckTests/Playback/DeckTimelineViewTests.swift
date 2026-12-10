@@ -139,6 +139,32 @@ final class DeckTimelineViewTests: XCTestCase {
         XCTAssertNil(player.playbackRange)
     }
 
+    func testOverviewBarLetsGoOfADragWhenTheDeckTakesItAway() async throws {
+        let player = makePlayer()
+        try await loadFixture(player)
+        let bar = DeckOverviewBarView(player: player, sync: makeSync(), waveform: noWaveform())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: DeckOverviewBarView.height),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSView(frame: window.contentLayoutRect)
+        window.contentView = host
+        bar.frame = host.bounds
+        host.addSubview(bar)
+        bar.reconcile()
+
+        bar.beginDrag(atX: 100)
+        XCTAssertNotNil(bar.dragPosition)
+        // A still image loads from MIDI while the mouse is still held on the bar.
+        bar.removeFromSuperview()
+        XCTAssertNil(bar.dragPosition, "the playhead follows playback again")
+
+        host.addSubview(bar)
+        bar.continueDrag(toX: 160)
+        XCTAssertNil(bar.dragPosition, "the old drag is over")
+        XCTAssertEqual(player.normalizedPosition, 0.5, accuracy: 1e-3)
+    }
+
     func testPausingDuringAnOverviewDragKeepsTheDragAsAPausedScrub() async throws {
         let player = makePlayer()
         try await loadFixture(player)
@@ -326,6 +352,34 @@ final class DeckTimelineViewTests: XCTestCase {
         )
         strip.rightClick()
         XCTAssertEqual(player.markers, [0])
+    }
+
+    func testStripZoomLabelIsGoneWhenTheStripComesBack() {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: DeckWaveformStripView.zoomKey)
+        defer { defaults.set(saved, forKey: DeckWaveformStripView.zoomKey) }
+        let strip = DeckWaveformStripView(
+            player: makePlayer(),
+            midi: MIDIViewModel(deck: 1, liveInputsEnabled: false),
+            waveform: noWaveform()
+        )
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 330, height: 60), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSView(frame: window.contentLayoutRect)
+        host.wantsLayer = true
+        window.contentView = host
+        host.addSubview(strip)
+        strip.changeZoom(delta: -50)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(strip.zoomLabel.alphaValue, 1, "showing the zoom")
+
+        // Another scene takes the deck before the label fades, then the waveform returns.
+        strip.removeFromSuperview()
+        host.addSubview(strip)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(strip.zoomLabel.alphaValue, 0)
     }
 
     func testStripZoomStaysInItsRangeAndIsRemembered() {

@@ -316,6 +316,8 @@ targets:
       - path: Sources/Views/Components/ControlButtons.swift
       - path: Sources/Views/Deck/DeckControlsRowView.swift
       - path: Sources/Views/Deck/DeckHotCueRowView.swift
+      - path: Sources/Views/Deck/DeckLayout.swift
+      - path: Sources/Views/Deck/DeckMediaLockedNoticeView.swift
       - path: Sources/Views/Deck/DeckModelView.swift
       - path: Sources/Views/Deck/DeckOverviewBarView.swift
       - path: Sources/Views/Deck/DeckRateFaderView.swift

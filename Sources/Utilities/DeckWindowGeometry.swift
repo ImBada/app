@@ -8,8 +8,8 @@ enum DeckWindowGeometry {
         var normalFrame: NSRect?
     }
 
-    // Keep the small record until the window is released, even if SwiftUI has
-    // already dismantled its layout view when applicationWillTerminate runs.
+    // Keep the small record until the window is released, even if the deck has
+    // already left its window when applicationWillTerminate runs.
     private static let expansions = NSMapTable<NSWindow, HotCueExpansion>(
         keyOptions: .weakMemory,
         valueOptions: .strongMemory

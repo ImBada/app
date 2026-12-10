@@ -483,7 +483,21 @@ final class DeckOverviewBarView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { commitPreviewSeekIfNeeded() }
+        guard window == nil else { return }
+        commitPreviewSeekIfNeeded()
+        // The deck keeps the bar while a still image shows, and the bar never hears the
+        // pointer leave or a drag's mouse-up once it is out of the window. A new SwiftUI bar
+        // started without them.
+        var hadRangeCursor = hoveredRangeEdge != nil
+        if case .rangeEdge = dragTarget { hadRangeCursor = true }
+        dragTarget = nil
+        didMoveRangeEdge = false
+        hoveredRangeEdge = nil
+        if dragPosition != nil {
+            dragPosition = nil
+            updateMovingLayers()
+        }
+        if hadRangeCursor { NSCursor.arrow.set() }
     }
 
     // MARK: Cursor

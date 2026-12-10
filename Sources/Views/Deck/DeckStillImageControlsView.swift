@@ -39,7 +39,15 @@ final class DeckStillImageControlsView: DeckModelView {
     }
 
     /// The narrowest the panel can be: both sections at their minimum width.
-    static let minimumWidth: CGFloat = 10 * 2 + 90 * 2 + 38 + 1 * 2 + 10 * 4
+    static let minimumWidth: CGFloat = {
+        // Typed one by one: Xcode 16's type checker gives up on the literal sum.
+        let padding: CGFloat = 10 * 2
+        let sections: CGFloat = 90 * 2
+        let flip: CGFloat = 38
+        let dividers: CGFloat = 1 * 2
+        let spacing: CGFloat = 10 * 4
+        return padding + sections + flip + dividers + spacing
+    }()
 
     override func layout() {
         super.layout()
