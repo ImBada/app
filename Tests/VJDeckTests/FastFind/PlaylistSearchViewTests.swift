@@ -344,6 +344,48 @@ final class PlaylistSearchViewTests: XCTestCase {
         XCTAssertEqual(orders.items.first { $0.state == .on }?.title, model.sort.title)
     }
 
+    func testQuickLookArrowKeysMoveTheResultSelection() async throws {
+        let scope = Scope()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["Alpha clip.mov", "Beta clip.mov"] {
+            try Data("x".utf8).write(to: root.appendingPathComponent(name))
+        }
+        let model = scope.model
+        model.selectLocation(try PlaylistSearchLocation(url: root))
+        try await waitUntil { model.hasIndexed && !model.isIndexing }
+        scope.view.searchBar.field.stringValue = "clip"
+        scope.view.searchBar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        try await waitUntil { !model.isSearching && model.results.count == 2 }
+        let window = NSWindow(contentRect: scope.view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = scope.view
+        try await nextTurn()
+        model.selectedResultIDs = [model.results[0].id]
+        try await nextTurn()
+
+        func key(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = [.numericPad, .function]) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                             windowNumber: window.windowNumber, context: nil, characters: characters,
+                             charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        }
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        let up = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        XCTAssertTrue(scope.view.previewPanel(nil, handle: key(125, down)))
+        XCTAssertEqual(scope.view.resultsTable.selectedRowIndexes, [1])
+        try await nextTurn()
+        XCTAssertEqual(model.selectedResultIDs, [model.results[1].id], "the preview follows this selection")
+        XCTAssertTrue(scope.view.previewPanel(nil, handle: key(126, up)))
+        XCTAssertEqual(scope.view.resultsTable.selectedRowIndexes, [0])
+        XCTAssertFalse(scope.view.previewPanel(nil, handle: key(49, " ")), "Space still closes Quick Look")
+        XCTAssertFalse(scope.view.previewPanel(nil, handle: key(53, "\u{1b}")), "so does Esc")
+        XCTAssertFalse(scope.view.previewPanel(nil, handle: key(125, down, [.shift, .numericPad, .function])),
+                       "Shift-↓ stays with Quick Look")
+        XCTAssertEqual(scope.view.resultsTable.selectedRowIndexes, [0])
+    }
+
     func testErrorBannerShowsAndDismisses() async throws {
         let scope = Scope()
         scope.model.errorMessage = "Something went wrong"

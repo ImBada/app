@@ -500,8 +500,11 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
         let targets = selection.contains(clicked.id) ? entries.filter { selection.contains($0.id) } : [clicked]
         var items: [NSMenuItem] = [
             PlaylistMenuItem("Quick Look") { [weak self] in
-                self?.previewURL = targets.first?.url
-                self?.model.rememberSearch()
+                guard let self else { return }
+                // Select the clicked row, as Finder does, so ↑ and ↓ move on from it.
+                if !selection.contains(clicked.id) { model.selectedResultIDs = [clicked.id] }
+                previewURL = targets.first?.url
+                model.rememberSearch()
             },
             PlaylistMenuItem("Copy Full Path") { Self.copy(targets.map(\.url.path)) },
             PlaylistMenuItem("Copy Filename Only") { Self.copy(targets.map(\.url.lastPathComponent)) },
@@ -623,7 +626,9 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
     private func followSelectionInPreview() {
         guard previewURL != nil else { return }
         let selection = model.selectedResultIDs
-        previewURL = model.results.first { selection.contains($0.id) }?.url
+        let next = model.results.first { selection.contains($0.id) }?.url
+        // Reloading the same file would restart a playing clip.
+        if next != previewURL { previewURL = next }
     }
 
     private var isPreviewPanelOwner = false
@@ -663,6 +668,16 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
         previewURL as NSURL?
+    }
+
+    /// ↑ and ↓ move through the results, as in Finder; the preview follows the selection.
+    /// Every other key, and an arrow with a modifier, stays with Quick Look.
+    func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        guard event.type == .keyDown, flags.isEmpty, [125, 126].contains(event.keyCode) else { return false }
+        resultsTable.keyDown(with: event)
+        return true
     }
 }
 
