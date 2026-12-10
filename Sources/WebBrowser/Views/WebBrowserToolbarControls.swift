@@ -52,10 +52,11 @@ struct WebBrowserToolbarButton: View {
 struct WebBrowserToolbarButtonStyle: ButtonStyle {
     var isActive: Bool = false
     var activeColor: Color = .cyan
+    var width: CGFloat = ToolbarButtonLook.width
     var height: CGFloat = 28
 
     func makeBody(configuration: Configuration) -> some View {
-        ToolbarButtonBody(configuration: configuration, isActive: isActive, activeColor: activeColor, height: height)
+        ToolbarButtonBody(configuration: configuration, isActive: isActive, activeColor: activeColor, width: width, height: height)
     }
 }
 
@@ -63,6 +64,7 @@ private struct ToolbarButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let isActive: Bool
     let activeColor: Color
+    let width: CGFloat
     let height: CGFloat
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.isToolbarMenuOpen) private var isMenuOpen
@@ -85,7 +87,7 @@ private struct ToolbarButtonBody: View {
     var body: some View {
         configuration.label
             .foregroundColor(foreground)
-            .frame(width: look.width, height: height)
+            .frame(width: width, height: height)
             .background(WebBrowserChromePalette.shape.fill(fill))
             .contentShape(WebBrowserChromePalette.shape)
             .onHover { isHovering = $0 }

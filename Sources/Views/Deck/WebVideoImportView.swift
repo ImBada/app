@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct WebVideoImportView: View {
@@ -5,7 +6,8 @@ struct WebVideoImportView: View {
     @Binding var urlText: String
     @Binding var isPresented: Bool
 
-    @FocusState private var isURLFieldFocused: Bool
+    /// Asks the URL field to take the keyboard; the field clears it once it has.
+    @State private var urlFieldFocusRequested = false
     @State private var submittedRequest = false
 
     private var state: WebVideoDownloadState {
@@ -56,10 +58,8 @@ struct WebVideoImportView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WebBrowserToolbarButtonStyle(width: 20, height: 20))
             .help("Close")
         }
         .padding(.horizontal, 8)
@@ -75,8 +75,9 @@ struct WebVideoImportView: View {
             if !state.isActive {
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 220_000_000)
-                    guard isPresented, !state.isActive else { return }
-                    isURLFieldFocused = true
+                    // Only while the field shows: a request with no field would wait for the next one.
+                    guard isPresented, state == .idle else { return }
+                    urlFieldFocusRequested = true
                 }
             }
         }
@@ -137,13 +138,13 @@ struct WebVideoImportView: View {
                     playerViewModel.cancelWebVideoLoad()
                     Task { @MainActor in
                         await Task.yield()
-                        isURLFieldFocused = true
+                        urlFieldFocusRequested = true
                     }
                 } label: {
                     Image(systemName: "pencil")
                         .font(.system(size: 9, weight: .semibold))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WebBrowserToolbarButtonStyle(width: 20, height: 20))
                 .help("Edit URL")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -151,9 +152,8 @@ struct WebVideoImportView: View {
     }
 
     private var urlField: some View {
-        TextField("Paste Online Video URL", text: $urlText)
-            .textFieldStyle(.plain)
-            .font(.system(size: 11))
+        URLTextField(placeholder: "Paste Online Video URL", text: $urlText,
+                     focusRequested: $urlFieldFocusRequested, onSubmit: submit)
             .padding(.horizontal, 9)
             .frame(height: 28)
             .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 6))
@@ -161,8 +161,6 @@ struct WebVideoImportView: View {
                 RoundedRectangle(cornerRadius: 6)
                     .stroke(Color.white.opacity(0.08), lineWidth: 1)
             }
-            .focused($isURLFieldFocused)
-            .onSubmit(submit)
     }
 
     private func inlineStatus(label: String) -> some View {
@@ -215,5 +213,66 @@ struct WebVideoImportView: View {
 
     private static func byteCount(_ value: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+    }
+}
+
+/// A one-line AppKit text field. SwiftUI's `TextField` below 13 pt draws its text 1 pt lower
+/// than while editing, so the text jumps up as the field takes the keyboard; AppKit's own
+/// field draws it in the same place either way.
+private struct URLTextField: NSViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    @Binding var focusRequested: Bool
+    let onSubmit: () -> Void
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: text)
+        field.placeholderString = placeholder
+        field.font = .systemFont(ofSize: 11)
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.lineBreakMode = .byClipping
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text { field.stringValue = text }
+        guard focusRequested else { return }
+        // On the next turn: SwiftUI state can't change during a view update, and a field it
+        // has just made joins the window only after this call.
+        DispatchQueue.main.async {
+            field.window?.makeFirstResponder(field)
+            focusRequested = false
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
+        // An editable field has no width of its own (its intrinsic width is -1).
+        CGSize(width: proposal.width ?? 0, height: nsView.intrinsicContentSize.height)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: URLTextField
+
+        init(parent: URLTextField) { self.parent = parent }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+            parent.onSubmit()
+            return true
+        }
     }
 }
