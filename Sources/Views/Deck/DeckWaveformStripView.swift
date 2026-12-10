@@ -554,6 +554,9 @@ final class DeckJogMappingOverlayView: NSView {
         layer?.cornerRadius = 4
         slowButton.setText("◀ SLOW", font: .systemFont(ofSize: 11, weight: .bold))
         fastButton.setText("FAST ▶", font: .systemFont(ofSize: 11, weight: .bold))
+        // These buttons fill their frames, border included.
+        slowButton.bordersInside = true
+        fastButton.bordersInside = true
         ([slowButton, fastButton] + jogButtons).forEach(addSubview)
     }
 
@@ -598,6 +601,7 @@ final class DeckJogMappingButton: RoundedControlButton {
         titleText = title
         self.midi = midi
         super.init(frame: NSRect(x: 0, y: 0, width: 72, height: 18))
+        bordersInside = true
         midi.mappingChanges
             .sink { [weak self] in self?.setNeedsRefresh() }
             .store(in: &subscriptions)

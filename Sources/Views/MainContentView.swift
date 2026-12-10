@@ -7,7 +7,6 @@ struct MainContentView: View {
     @StateObject private var syncViewModel = SyncViewModel()
     @StateObject private var midiViewModel = MIDIViewModel(deck: 1)
     @StateObject private var midiHoldState = DeckMIDIHoldState()
-    @ObservedObject private var syphonBrowser = SyphonServerBrowser.shared
     @State private var isWebVideoImportPresented = false
     @State private var webVideoURLText = ""
     /// Disclosure only controls the button row, never hot-cue playback or MIDI.
@@ -23,57 +22,32 @@ struct MainContentView: View {
         // AppKit window geometry and SwiftUI state arrive on separate passes.
         // Keep the existing panel independent of both during the reveal.
         let availH = hotCuePanelHeight ?? (geo.size.height - 20)
-        // Fit 16:9 video within 45% width AND full height
-        let videoW = min(availW * 0.45, availH * 16.0 / 9.0)
+        // Fit 16:9 video within 45% width AND full height, leaving a still image's or PDF's
+        // controls (and the rate fader beside them) room to fit.
+        let controlsMinW = playerViewModel.isStillImage
+            ? max(DeckStillImageControlsView.minimumWidth,
+                  DeckControlsRowView.minimumWidth(isPDF: playerViewModel.isPDF)) + 10 + DeckRateFaderView.width
+            : 0
+        let videoW = max(0, min(availW * 0.45, availH * 16.0 / 9.0, availW - 10 - controlsMinW))
         let videoH = videoW * 9.0 / 16.0
 
         VStack(spacing: 0) {
         HStack(alignment: .center, spacing: 10) {
 
-            VideoOverlayView(
-                playerViewModel: playerViewModel,
-                videoW: videoW,
-                videoH: videoH,
-                midi: midiViewModel
-            )
+            DeckVideoOverlay(player: playerViewModel, midi: midiViewModel)
+                .frame(width: videoW, height: videoH)
 
             // Right panel - expands vertically, video follows
             VStack(alignment: .leading, spacing: 5) {
-                // Title row
-                HStack(spacing: 6) {
-                    WindowDragArea {
-                        Text(playerViewModel.syphonInputActive
-                             ? "[Syphon] \(playerViewModel.syphonInputServerName ?? "")"
-                             : playerViewModel.browserInputActive
-                                ? "[Browser] \(playerViewModel.browserInputTitle)"
-                                : playerViewModel.videoTitle)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white.opacity(0.7))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                DeckTitleRow(
+                    player: playerViewModel,
+                    isURLImportPresented: isWebVideoImportPresented
+                ) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isWebVideoImportPresented.toggle()
                     }
-
-                    Spacer()
-
-                    UnloadButton(playerViewModel: playerViewModel)
-
-                    LocalInputMenu(
-                        playerViewModel: playerViewModel,
-                        servers: syphonBrowser.servers,
-                        isURLImportPresented: isWebVideoImportPresented
-                    ) {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            isWebVideoImportPresented.toggle()
-                        }
-                    }
-                    .equatable()
-
-                    DeckWebBrowserButton(playerViewModel: playerViewModel)
-
-                    DeckToolbarMenu(onNewDeck: { AppDelegate.openNewDeck() })
-
-                    WindowCloseButton()
                 }
+                .frame(height: DeckTitleRowView.height)
                 .frame(maxWidth: .infinity)
 
                 // Keep the title/buttons row full-width. The rate fader only
@@ -95,8 +69,8 @@ struct MainContentView: View {
                                     removal: .move(edge: .trailing).combined(with: .opacity)
                                 ))
                             } else if playerViewModel.isStillImage {
-                                StillImageControlsView(playerViewModel: playerViewModel)
-                                    .frame(maxHeight: .infinity)
+                                DeckStillImageControls(player: playerViewModel)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .transition(.asymmetric(
                                         insertion: .move(edge: .leading).combined(with: .opacity),
                                         removal: .move(edge: .leading).combined(with: .opacity)
@@ -150,90 +124,22 @@ struct MainContentView: View {
                                 .frame(height: DeckStatusLineView.height)
                         }
 
-                        // Controls row
-                        HStack(spacing: 4) {
-                            MappableButton(action: .playPause, midi: midiViewModel) {
-                                if playerViewModel.isCueHeld {
-                                    playerViewModel.cueLockPlay()
-                                } else {
-                                    playerViewModel.togglePlayPause()
-                                }
-                            } label: {
-                                Image(systemName: (playerViewModel.playbackState == .playing && !playerViewModel.isCuePreviewing) ? "pause.fill" : "play.fill")
-                            }
-
-                            if playerViewModel.isStillImage {
-                                DarkButton(icon: "arrow.counterclockwise") {
-                                    playerViewModel.resetStillImagePlayback()
-                                }
-                                .help("Reset playback, rotation, and zoom")
-                            }
-
-                            if playerViewModel.isPDF {
-                                PDFPageControlsView(playerViewModel: playerViewModel)
-                            } else {
-                                CueButton(
-                                    midi: midiViewModel,
-                                    isActive: playerViewModel.isCueHeld,
-                                    onPress: { playerViewModel.cuePress() },
-                                    onRelease: { playerViewModel.cueRelease() }
-                                )
-                                .disabled(playerViewModel.isStillImage)
-
-                                // Stop button removed from UI — CUE now restores to the
-                                // saved cue point when pressed during playback.
-                                // PlayerViewModel.stop() and the .stop MIDI action remain
-                                // available for code-level use.
-
-                                MappableButton(action: .loopToggle, midi: midiViewModel) {
-                                    playerViewModel.isLooping.toggle()
-                                } label: {
-                                    Image(systemName: "repeat")
-                                        .foregroundColor(playerViewModel.isLooping ? .cyan : .white.opacity(0.5))
-                                }
-                                .disabled(playerViewModel.isStillImage)
-                            }
-
-                            hotCueDisclosureButton
-
-                            Spacer(minLength: 4)
-
-                            DarkButton(icon: "link", isActive: midiViewModel.isMappingMode, activeColor: .orange) {
-                                midiViewModel.toggleMappingMode()
-                            }
-
-                            DarkButton(
-                                icon: playerViewModel.isMediaLoadLocked ? "lock.fill" : "lock.open",
-                                isActive: playerViewModel.isMediaLoadLocked
-                            ) {
-                                playerViewModel.toggleMediaLoadLock()
-                            }
-                            .help(
-                                playerViewModel.isMediaLoadLocked
-                                    ? "Media changes are locked during playback"
-                                    : "Lock media changes during playback"
-                            )
-
-                            MappableButton(
-                                action: .autoSync,
-                                midi: midiViewModel,
-                                isActive: syncViewModel.isActive || syncViewModel.isFailed,
-                                activeBorderColor: AutoSyncButtonLabel.accentColor(for: syncViewModel.state)
-                            ) {
-                                Self.toggleAutoSync(player: playerViewModel, sync: syncViewModel)
-                            } label: {
-                                AutoSyncButtonLabel(state: syncViewModel.state)
-                            }
-                            .help(Self.autoSyncHelp(player: playerViewModel, sync: syncViewModel))
-                            .disabled(!Self.canToggleAutoSync(player: playerViewModel, sync: syncViewModel))
+                        DeckControlsRow(
+                            player: playerViewModel,
+                            midi: midiViewModel,
+                            sync: syncViewModel,
+                            presentation: hotCuePresentation,
+                            isHotCueExpanded: isHotCueExpanded
+                        ) {
+                            isHotCueExpanded.toggle()
                         }
+                        .frame(height: DeckControlsRowView.height)
                     }
                     .frame(maxWidth: .infinity)
 
-                    PlaybackRateFader(
-                        playerViewModel: playerViewModel,
-                        midi: midiViewModel
-                    )
+                    DeckRateFader(player: playerViewModel, midi: midiViewModel)
+                        .frame(width: DeckRateFaderView.width)
+                        .frame(maxHeight: .infinity)
                 }
                 .frame(maxHeight: .infinity)
             }
@@ -262,31 +168,6 @@ struct MainContentView: View {
             panelHeight: $hotCuePanelHeight,
             minimumHeight: $hotCueMinimumHeight
         ))
-    }
-
-    /// Auto Sync's note about the microphone it listens with, in Debug
-    /// builds only: the status line has little room. Release builds keep
-    /// the note in the logs.
-    private var hotCueDisclosureButton: some View {
-        Button {
-            isHotCueExpanded.toggle()
-        } label: {
-            HotCueDisclosureIcon(
-                presentation: hotCuePresentation,
-                isExpanded: isHotCueExpanded
-            )
-            .padding(.vertical, 2)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
-            .overlay {
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isHotCueExpanded ? "Hide Hot Cue Buttons" : "Show Hot Cue Buttons")
-        .help(isHotCueExpanded
-              ? "Hide hot cue buttons. MIDI controls and timeline cues remain active."
-              : "Show 8 hot cue buttons. Markers are recommended for everyday use.")
     }
 
     private var deckPlaybackBindings: some View {
@@ -321,8 +202,8 @@ struct MainContentView: View {
                     if !pvm.isStillImage { pvm.isMuted.toggle() }
                 case .openFile: pvm.openFile()
                 case .autoSync:
-                    guard Self.canToggleAutoSync(player: pvm, sync: svm) else { return }
-                    Self.toggleAutoSync(player: pvm, sync: svm)
+                    guard DeckAutoSync.canToggle(player: pvm, sync: svm) else { return }
+                    DeckAutoSync.toggle(player: pvm, sync: svm)
                 case .nudgeSlow:
                     holdState.pressNudge(.nudgeSlow, on: pvm)
                 case .jogWheel, .jogRing:
@@ -539,42 +420,6 @@ struct MainContentView: View {
             }
             return true
         }
-    }
-
-    /// Auto Sync matches against the loaded file's audio, or a routed web video's once its
-    /// waveform has been analyzed, after that audio is prepared. A running sync can always be stopped.
-    private static func canToggleAutoSync(player: PlayerViewModel, sync: SyncViewModel) -> Bool {
-        sync.isActive || (player.canAutoSync && sync.isReferenceReady)
-    }
-
-    private static func autoSyncHelp(player: PlayerViewModel, sync: SyncViewModel) -> String {
-        if sync.isOutsideRange {
-            return "Auto Sync: the audio is outside the playback range, which keeps looping until the audio returns"
-        }
-        guard !canToggleAutoSync(player: player, sync: sync) else { return "Auto Sync" }
-        switch sync.referenceAudio {
-        case .preparing:
-            return "Auto Sync: preparing the audio to match against"
-        case .ready:
-            // Only a routed web video can have its audio ready without a timeline to seek.
-            return "Auto Sync: this video can't seek"
-        case .none, .failed:
-            return "Auto Sync: no audio to match against"
-        }
-    }
-
-    /// Starts or stops Auto Sync on this Deck's file or routed web video.
-    private static func toggleAutoSync(player: PlayerViewModel, sync: SyncViewModel) {
-        if sync.isActive {
-            sync.stopSync()
-            return
-        }
-        sync.startSync(
-            currentTime: { [weak player] in player?.autoSyncPlaybackTime ?? 0 },
-            playbackRange: { [weak player] in player?.playbackRangeSeconds },
-            onSeek: { [weak player] time in player?.autoSyncSeek(to: time) ?? false },
-            onRateAdjust: { [weak player] rate in player?.setSyncPlaybackRate(rate) }
-        )
     }
 
     /// A file's audio went away. A routed web video's stays prepared.

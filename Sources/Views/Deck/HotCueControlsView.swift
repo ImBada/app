@@ -13,20 +13,6 @@ final class HotCuePresentation: ObservableObject {
     }
 }
 
-struct HotCueDisclosureIcon: View {
-    @ObservedObject var presentation: HotCuePresentation
-    let isExpanded: Bool
-
-    var body: some View {
-        Image(systemName: "chevron.down")
-            .font(.system(size: 10, weight: .semibold))
-            .rotationEffect(.degrees(180 * presentation.progress))
-            .foregroundStyle(isExpanded ? Color.cyan : .white.opacity(0.45))
-            .frame(width: 18, height: 22)
-            .contentShape(Rectangle())
-    }
-}
-
 struct HotCueRevealView: View {
     @ObservedObject var presentation: HotCuePresentation
     let player: PlayerViewModel
