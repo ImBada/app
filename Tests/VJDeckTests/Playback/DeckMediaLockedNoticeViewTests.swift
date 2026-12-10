@@ -1,5 +1,5 @@
 import XCTest
-@testable import VJDeck
+import AppKit
 
 @MainActor
 final class DeckMediaLockedNoticeViewTests: XCTestCase {
