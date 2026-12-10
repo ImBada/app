@@ -328,6 +328,34 @@ final class DeckTimelineViewTests: XCTestCase {
         XCTAssertEqual(player.markers, [0])
     }
 
+    func testStripZoomLabelIsGoneWhenTheStripComesBack() {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: DeckWaveformStripView.zoomKey)
+        defer { defaults.set(saved, forKey: DeckWaveformStripView.zoomKey) }
+        let strip = DeckWaveformStripView(
+            player: makePlayer(),
+            midi: MIDIViewModel(deck: 1, liveInputsEnabled: false),
+            waveform: noWaveform()
+        )
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 330, height: 60), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSView(frame: window.contentLayoutRect)
+        host.wantsLayer = true
+        window.contentView = host
+        host.addSubview(strip)
+        strip.changeZoom(delta: -50)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(strip.zoomLabel.alphaValue, 1, "showing the zoom")
+
+        // Another scene takes the deck before the label fades, then the waveform returns.
+        strip.removeFromSuperview()
+        host.addSubview(strip)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(strip.zoomLabel.alphaValue, 0)
+    }
+
     func testStripZoomStaysInItsRangeAndIsRemembered() {
         let defaults = UserDefaults.standard
         let saved = defaults.object(forKey: DeckWaveformStripView.zoomKey)

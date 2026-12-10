@@ -35,7 +35,7 @@ final class DeckWaveformStripView: NSView {
     private let slowIndicator = DeckWaveformStripView.indicator("◀")
     private let fastIndicator = DeckWaveformStripView.indicator("▶")
     let hint = DeckHintOverlayView(cornerRadius: 4, opacity: 0.75)
-    private let zoomLabel = NSTextField(labelWithString: "")
+    let zoomLabel = NSTextField(labelWithString: "")
     let zoomOutButton = DeckWaveformStripView.zoomButton("minus")
     let zoomInButton = DeckWaveformStripView.zoomButton("plus")
     private var zoomLabelHide: DispatchWorkItem?
@@ -344,8 +344,12 @@ final class DeckWaveformStripView: NSView {
         super.viewDidMoveToWindow()
         if window == nil {
             finishInteraction()
+            // The deck keeps the strip while another scene shows; it comes back without the
+            // zoom it last showed.
             zoomLabelHide?.cancel()
             zoomLabelHide = nil
+            zoomLabel.layer?.removeAllAnimations()
+            zoomLabel.alphaValue = 0
         }
     }
 }
