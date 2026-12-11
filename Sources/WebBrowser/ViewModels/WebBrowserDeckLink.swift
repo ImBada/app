@@ -268,9 +268,8 @@ final class WebBrowserDeckLink {
     }
 
     /// Seeks for scratching and playhead drags, throttled; the last one always lands.
-    func scrubSeek(toSeconds seconds: Double) {
+    func scrubSeek(toSeconds seconds: Double, now: CFTimeInterval = CACurrentMediaTime()) {
         jumpClock(to: seconds)
-        let now = CACurrentMediaTime()
         let elapsed = now - lastScrubSeekUptime
         if elapsed >= Self.scrubSeekInterval {
             pendingScrubSeek = nil

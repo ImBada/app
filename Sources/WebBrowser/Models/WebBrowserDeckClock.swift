@@ -71,10 +71,12 @@ final class WebBrowserDeckClock: Sendable {
         let base: Double
         var seconds: Double
         var rate: Double
+        let plays: Bool
         if !state.followsLink, let sample = samples.current {
             base = sample.mediaTime
             seconds = base
             rate = 0
+            plays = sample.isAdvancing
             if sample.isAdvancing, sample.rate.isFinite, sample.rate > 0 {
                 let elapsed = min(max(0, wallTime - sample.wallTime), Self.maxPreciseExtrapolation)
                 // A rate the Deck set after the page read this sample applies from then on.
@@ -90,6 +92,7 @@ final class WebBrowserDeckClock: Sendable {
             base = state.anchorTime
             seconds = base
             rate = 0
+            plays = state.isPlaying && !state.followsLink
             if state.isPlaying {
                 let elapsed = min(max(0, uptime - state.anchorUptime), Self.maxExtrapolation)
                 seconds += elapsed * state.rate
@@ -99,10 +102,11 @@ final class WebBrowserDeckClock: Sendable {
         }
         if state.duration > 0 {
             var limit = state.duration
-            // The page loops at the range end; like the Deck clock, do not run past it.
+            // The page loops (or stops) a playing video at the range end, though it may read a
+            // time a little past it first; only a paused video stays past it.
             if let range = state.playbackRange {
                 let end = range.end * state.duration
-                if base <= end + 0.05 { limit = end }
+                if plays || base <= end + 0.05 { limit = end }
             }
             if seconds >= limit {
                 seconds = limit
@@ -143,7 +147,8 @@ final class WebBrowserDeckClock: Sendable {
                 self.shown = reading.seconds
                 return reading.seconds
             }
-            let next = carried + difference * (1 - exp(-dt / Self.easingTime))
+            // Eased back by more than it carries on (a slow rate), it holds instead of stepping back.
+            let next = max(shown, carried + difference * (1 - exp(-dt / Self.easingTime)))
             self.shown = next
             return next
         }

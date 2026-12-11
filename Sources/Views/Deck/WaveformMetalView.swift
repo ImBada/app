@@ -267,6 +267,7 @@ final class WaveformMetalDriver {
         let heardTempo: Double
         let deckTempo = renderSnapshot?.tempo ?? 1
         if let state = playerViewModel?.playerService.audioDisplayState(at: targetTime, deckTempo: deckTempo) {
+            webClock = nil
             webClockSmoother.reset()
             playheadSeconds = state.seconds
             heardTempo = state.tempo
@@ -279,6 +280,7 @@ final class WaveformMetalDriver {
             playheadSeconds = webClockSmoother.seconds(for: reading, at: targetTime)
             heardTempo = deckTempo
         } else {
+            webClock = nil
             webClockSmoother.reset()
             playheadSeconds = (renderSnapshot?.normalizedPosition ?? 0) * mediaDuration
             heardTempo = deckTempo

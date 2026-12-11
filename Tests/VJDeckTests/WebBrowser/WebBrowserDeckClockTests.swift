@@ -93,9 +93,14 @@ final class WebBrowserDeckClockTests: XCTestCase {
         sample(35.95, at: 1000)
         XCTAssertEqual(read(wall: 1000.5), .init(seconds: 36, rate: 0))
 
-        // Past the range end already (the range was set behind it): the video's end.
-        sample(100, at: 1000)
-        XCTAssertEqual(try XCTUnwrap(read(wall: 1000.5)).seconds, 100.5, accuracy: 1e-9)
+        // Read a little past the end before the page looped: still the end.
+        sample(36.2, at: 1000)
+        XCTAssertEqual(read(wall: 1000.1), .init(seconds: 36, rate: 0))
+
+        // Paused past the range end: there, up to the video's end.
+        sample(100, at: 1000, advancing: false)
+        XCTAssertEqual(read(wall: 1000.5), .init(seconds: 100, rate: 0))
+        linked { $0.playbackRange = nil }
         sample(179.9, at: 1000)
         XCTAssertEqual(read(wall: 1000.5), .init(seconds: 180, rate: 0))
     }
@@ -127,6 +132,15 @@ final class WebBrowserDeckClockTests: XCTestCase {
         XCTAssertEqual(smoother.seconds(for: .init(seconds: 30, rate: 1), at: 0.05), 30, "a seek")
         XCTAssertEqual(smoother.seconds(for: .init(seconds: 29.9, rate: 1), at: 0.066), 29.9, "a short loop back")
         XCTAssertEqual(smoother.seconds(for: .init(seconds: 30.1, rate: 1), at: 1), 30.1, "after a gap")
+    }
+
+    func testASlowVideoEasedBackHoldsInsteadOfSteppingBack() {
+        var smoother = WebBrowserDeckClock.Smoother()
+        let frame = 1.0 / 60
+        XCTAssertEqual(smoother.seconds(for: .init(seconds: 10, rate: 0.5), at: 0), 10)
+        // At half speed, a sample 70 ms behind pulls back more than a frame carries on.
+        let shown = smoother.seconds(for: .init(seconds: 10 + 0.5 * frame - 0.07, rate: 0.5), at: frame)
+        XCTAssertEqual(shown, 10)
     }
 }
 
@@ -175,8 +189,9 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         report(playing: false, time: 31.0, precise: (31.0, Date().timeIntervalSince1970, false))
         let link = WebBrowserDeckLink(tab: tab) { _ in }
         defer { link.invalidate() }
-        link.scrubSeek(toSeconds: 40)
-        link.scrubSeek(toSeconds: 41)  // within the throttle: waits
+        let now = CACurrentMediaTime()
+        link.scrubSeek(toSeconds: 40, now: now)
+        link.scrubSeek(toSeconds: 41, now: now)  // within the throttle: waits
         // The page's report of the first seek arrives after the second.
         tab.recordPlaybackClockSample(
             WebBrowserPlaybackClockSample(mediaTime: 40, wallTime: Date().timeIntervalSince1970, rate: 1, isAdvancing: false),
