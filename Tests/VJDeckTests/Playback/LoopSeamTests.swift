@@ -78,7 +78,11 @@ final class LoopSeamTests: XCTestCase {
             return offline
         }
         player.isLooping = true
-        try await player.loadVideo(url: TestPaths.fixture("core-green-audio.mp4"))
+        // CI has no ffmpeg on the path; extract with the bundled one.
+        let fixture = TestPaths.fixture("core-green-audio.mp4")
+        FFmpegDecoder.setExecutableForTesting(try BundledFFmpegForTests.executablePath(), for: fixture)
+        defer { FFmpegDecoder.setExecutableForTesting(nil, for: fixture) }
+        try await player.loadVideo(url: fixture)
         let audio = try XCTUnwrap(engine)
         let pump = RealTimePump(engine: audio)
         player.play()
