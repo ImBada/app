@@ -42,6 +42,9 @@ final class PCMAudioEngineTests: XCTestCase {
         player.pause()
         let pausedPosition = player.offlinePositionSamples
         XCTAssertFalse(player.isPlaying)
+        let fadeOut = player.renderOffline(frameCount: 256)
+        XCTAssertGreaterThan(fadeOut[0], 0.1, "pause fades out instead of cutting")
+        XCTAssertLessThan(abs(fadeOut[255]), 0.01)
         XCTAssertTrue(player.renderOffline(frameCount: 128).allSatisfy { $0 == 0 })
         XCTAssertEqual(player.offlinePositionSamples, pausedPosition)
         player.play()
@@ -107,8 +110,10 @@ final class PCMAudioEngineTests: XCTestCase {
         let player = engine(sampleCount: 4_096)
         player.setMasterTempo(false)
         player.setRate(1.01)
+        let fadeIn = player.renderOffline(frameCount: 256)
+        XCTAssertLessThan(fadeIn[0], 0.01, "playback fades in from silence")
         let forward = player.renderOffline(frameCount: 128)
-        XCTAssertEqual(player.offlinePositionSamples, 128 * Double(Float(1.01)), accuracy: 0.001)
+        XCTAssertEqual(player.offlinePositionSamples, 384 * Double(Float(1.01)), accuracy: 0.001)
         XCTAssertEqual(forward[64], 0.25, accuracy: 0.001)
 
         player.seek(to: 2_000 / 44_100)
@@ -119,8 +124,11 @@ final class PCMAudioEngineTests: XCTestCase {
 
         player.seek(to: 5_000 / 44_100)
         player.setRate(1)
+        // The reverse voice fades out over the silence past the samples.
+        let pastEnd = player.renderOffline(frameCount: 256)
+        XCTAssertLessThan(abs(pastEnd[255]), 0.01)
         XCTAssertTrue(player.renderOffline(frameCount: 128).allSatisfy { $0 == 0 })
-        XCTAssertEqual(player.offlinePositionSamples, 5_128, accuracy: 0.001)
+        XCTAssertEqual(player.offlinePositionSamples, 5_384, accuracy: 0.001)
     }
 
     func testPlayableEndSilencesAudioPastTheOutPointWhileTheClockAdvances() {
@@ -128,7 +136,8 @@ final class PCMAudioEngineTests: XCTestCase {
         player.setMasterTempo(false)
         player.setRate(1)
         player.setPlayableEnd(seconds: 1_000 / 44_100)
-        player.seek(to: 900 / 44_100)
+        player.seek(to: 644 / 44_100)
+        _ = player.renderOffline(frameCount: 256)  // fades in
         let output = player.renderOffline(frameCount: 200)
         XCTAssertTrue(output[..<98].allSatisfy { abs($0 - 0.25) < 0.001 })
         XCTAssertTrue(output[102...].allSatisfy { $0 == 0 })
@@ -136,5 +145,176 @@ final class PCMAudioEngineTests: XCTestCase {
 
         player.setPlayableEnd(seconds: nil)
         XCTAssertTrue(player.renderOffline(frameCount: 128).allSatisfy { abs($0 - 0.25) < 0.001 })
+    }
+
+    // MARK: - Seams
+
+    private func sine(seconds: Double, frequency: Double = 440, amplitude: Float = 0.5) -> [Float] {
+        (0..<Int(seconds * 44_100)).map { amplitude * Float(sin(2 * .pi * frequency * Double($0) / 44_100)) }
+    }
+
+    private func render(_ player: PCMAudioEngine, frames: Int, buffer: Int = 512) -> [Float] {
+        var output: [Float] = []
+        while output.count < frames {
+            output += player.renderOffline(frameCount: min(buffer, frames - output.count))
+        }
+        return output
+    }
+
+    /// The largest change between neighbouring samples. A 0.5 amplitude
+    /// 440 Hz sine changes by at most 0.031; a cut can change by 1.
+    private func largestStep<C: Collection>(_ samples: C) -> Float where C.Element == Float {
+        zip(samples, samples.dropFirst()).map { abs($1 - $0) }.max() ?? 0
+    }
+
+    /// The longest run of samples quieter than `level`.
+    private func longestRun<C: Collection>(below level: Float, in samples: C) -> Int where C.Element == Float {
+        var longest = 0, run = 0
+        for sample in samples {
+            if abs(sample) < level { run += 1; longest = max(longest, run) } else { run = 0 }
+        }
+        return longest
+    }
+
+    func testLoopRunsFromItsEndIntoItsStartWithoutAGapOrAStep() {
+        for masterTempo in [false, true] {
+            // 0.45 s holds whole cycles, so the seam is in phase; 0.4011 s ends half a cycle off.
+            for end in [0.55, 0.5011] {
+                let player = PCMAudioEngine()
+                player.prepareOffline(samples: sine(seconds: 1))
+                player.setMasterTempo(masterTempo)
+                player.setLoop(start: 0.1, end: end)
+                player.seek(to: end - 0.05)
+                player.play()
+                let output = render(player, frames: 8_820)
+                let settled = output[2_048...]
+                print(String(format: "[Seam] mt=%@ end=%.4f step=%.4f quiet=%d pos=%.4f",
+                             masterTempo ? "on" : "off", end, largestStep(settled),
+                             longestRun(below: 0.001, in: settled), player.offlinePositionSamples / 44_100))
+                XCTAssertLessThanOrEqual(longestRun(below: 0.001, in: settled), 2, "gap at the seam")
+                XCTAssertLessThan(largestStep(settled), 0.045, "step at the seam")
+                let position = player.offlinePositionSamples / 44_100
+                XCTAssertTrue(position > 0.1 && position < 0.3, "playback wrapped to the loop's start")
+            }
+        }
+    }
+
+    func testJumpsStopsAndVolumeMovesNeverStepTheWaveform() {
+        for masterTempo in [false, true] {
+            let player = PCMAudioEngine()
+            player.prepareOffline(samples: sine(seconds: 2))
+            player.setMasterTempo(masterTempo)
+            player.play()
+            var output = render(player, frames: 4_096)
+            player.seek(to: 1.0011)
+            output += render(player, frames: 4_096)
+            player.setVolume(0.2)
+            output += render(player, frames: 1_024)
+            player.setVolume(1)
+            output += render(player, frames: 2_048)
+            player.pause()
+            output += render(player, frames: 1_024)
+            player.play()
+            output += render(player, frames: 2_048)
+            player.setMasterTempo(!masterTempo)
+            output += render(player, frames: 2_048)
+            print(String(format: "[Steps] mt=%@ step=%.4f", masterTempo ? "on" : "off", largestStep(output)))
+            XCTAssertLessThan(largestStep(output), 0.045)
+        }
+    }
+
+    func testClockFollowsTheLoopEndUntilTheWrapIsHeard() {
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: sine(seconds: 1))
+        player.setMasterTempo(false)
+        player.setOutputLatencyForTesting(0.2)
+        player.setLoop(start: 0.1, end: 0.6)
+        player.seek(to: 0.5)
+        player.play()
+        _ = render(player, frames: 512)
+        Thread.sleep(forTimeInterval: 0.25)  // past the start-up freeze
+
+        // The render passes the end by 0.05 s while the output, 0.2 s behind,
+        // still plays 0.45 s.
+        _ = render(player, frames: Int(0.15 * 44_100) - 512)
+        XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.15, accuracy: 0.001)
+        XCTAssertEqual(player.currentTime, 0.45, accuracy: 0.001)
+        XCTAssertFalse(player.takeLoopWrap(), "the wrap is not heard yet")
+
+        Thread.sleep(forTimeInterval: 0.25)
+        XCTAssertEqual(player.currentTime, 0.1, accuracy: 0.001)
+        XCTAssertTrue(player.takeLoopWrap())
+        XCTAssertFalse(player.takeLoopWrap(), "each wrap is reported once")
+    }
+
+    func testPausingBeforeTheWrapIsHeardPlaysTheLoopEndAgain() {
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: sine(seconds: 1))
+        player.setMasterTempo(false)
+        player.setOutputLatencyForTesting(0.2)
+        player.setLoop(start: 0.1, end: 0.6)
+        player.seek(to: 0.5)
+        player.play()
+        _ = render(player, frames: 512)
+        Thread.sleep(forTimeInterval: 0.25)
+        _ = render(player, frames: Int(0.15 * 44_100) - 512)
+
+        player.pause()
+        XCTAssertEqual(player.currentTime, 0.45, accuracy: 0.001)
+        XCTAssertFalse(player.takeLoopWrap())
+
+        player.play()
+        _ = render(player, frames: Int(0.2 * 44_100))
+        XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.15, accuracy: 0.001, "wrapped again")
+    }
+
+    func testMasterTempoStartsAtTheCueAndTheClockFollowsRateChanges() {
+        // A 1 kHz burst, Hann-windowed over 4 ms, centred at 1.0 s.
+        var samples = [Float](repeating: 0, count: 88_200)
+        let half = 88
+        for i in -half...half {
+            let window = 0.5 + 0.5 * cos(Double.pi * Double(i) / Double(half))
+            samples[44_100 + i] = Float(window * sin(2 * Double.pi * 1000 * Double(i) / 44_100))
+        }
+        /// The output frame at the burst's energy centre.
+        func burstFrame(_ output: [Float]) -> Double {
+            var weighted = 0.0, total = 0.0
+            for (frame, value) in output.enumerated() {
+                weighted += Double(value * value) * Double(frame)
+                total += Double(value * value)
+            }
+            return weighted / total
+        }
+
+        for rate: Float in [1.0, 1.2] {
+            let player = PCMAudioEngine()
+            player.prepareOffline(samples: samples)
+            player.setMasterTempo(true)
+            player.setRate(rate)
+            player.seek(to: 0.99)
+            player.play()
+            let output = render(player, frames: 4_096)
+            XCTAssertEqual(burstFrame(output), 441 / Double(rate), accuracy: 3,
+                           "rate \(rate) plays from the cue, not from before it")
+        }
+
+        // Primed at 1x, then sped up: the output trails the input further,
+        // and the clock follows the output.
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: samples)
+        player.setMasterTempo(true)
+        player.seek(to: 0.5)
+        player.play()
+        var output = render(player, frames: 4_096)
+        player.setRate(1.2)
+        var times: [Double] = []
+        while output.count < 44_100 {
+            output += player.renderOffline(frameCount: 64)
+            times.append(player.currentTime)
+        }
+        let centre = burstFrame(output)
+        let buffer = Int((centre - 4_096) / 64)
+        let framesAfterCentre = Double(4_096 + 64 * (buffer + 1)) - centre
+        XCTAssertEqual(times[buffer], 1.0 + framesAfterCentre * 1.2 / 44_100, accuracy: 0.002)
     }
 }
