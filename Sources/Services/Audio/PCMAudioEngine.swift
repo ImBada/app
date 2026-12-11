@@ -1073,8 +1073,9 @@ final class PCMAudioEngine {
             // removes the `rate × latency` forward jump the next play press
             // used to make. Pause during priming freezes at `_playStartPos`.
             // The output still plays its pre-pause tail, so rapid pause→play
-            // within `latency` can briefly duplicate audio — a rare
-            // trade-off accepted for smooth visuals.
+            // within `latency` can briefly duplicate audio. The frame kept can
+            // also run a few ms past what was rendered, which resuming then
+            // skips. Both are trade-offs accepted for smooth visuals.
             _position = max(0, shown)
         }
         if _latencyDisplay && _playbackRate > 0 {
@@ -1162,6 +1163,8 @@ final class PCMAudioEngine {
     /// position on from the last render at its speed, so a view redrawn every
     /// display frame moves by the same amount each frame. Same rules as
     /// `currentTime` for scratching, reverse, pause, loops, and the post-play freeze.
+    /// Ask only for frames that will be drawn: the last time asked for is the
+    /// frame a pause or a scratch keeps.
     func displayTime(at time: CFTimeInterval) -> Double {
         os_unfair_lock_lock(stateLock)
         _lastDisplayTarget = time
