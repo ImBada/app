@@ -19,8 +19,8 @@ final class PlayerViewModel: ObservableObject {
         let hotCues: [Double?]
         let cuePoint: Double
         let playbackRange: PlaybackRange?
-        /// The deck's playback rate, which the waveform's scale follows when
-        /// no audio engine reports the tempo it is heard at.
+        /// The deck's sustained playback rate (its fader or Auto Sync, not a
+        /// nudge), which the waveform's scale follows.
         let tempo: Double
     }
 
@@ -1256,7 +1256,12 @@ final class PlayerViewModel: ObservableObject {
 
     @Published private(set) var basePlaybackRate: Float = DeckPlaybackRate.defaultRate
     @Published private(set) var currentRate: Float = DeckPlaybackRate.defaultRate {
-        didSet { updateRenderState { $0.tempo = Double(abs(currentRate)) } }
+        didSet {
+            // A nudge sets the rate after marking itself active and is released
+            // before the sustained rate comes back, so it never reaches the waveform's scale.
+            guard activeNudgeRate == nil, !isNudging else { return }
+            updateRenderState { $0.tempo = Double(abs(currentRate)) }
+        }
     }
     @Published private(set) var activeNudgeRate: Float?
     @Published var volume: Float = 1.0 {

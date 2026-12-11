@@ -486,6 +486,41 @@ final class PCMAudioEngineTests: XCTestCase {
         for step in steps.suffix(10) { XCTAssertEqual(step, 614.4, accuracy: 1) }
     }
 
+    func testTheWaveformTempoFollowsTheDeckTempoAsItIsHeardButNotANudge() {
+        let player = plainEngine()
+        player.setOutputLatencyForTesting(0.05)
+        player.seek(to: 1)
+        _ = player.renderOffline(frameCount: 512)
+        Thread.sleep(forTimeInterval: 0.06)  // past the start-up freeze
+        _ = player.renderOffline(frameCount: 512)
+        func tempo(deck: Double) -> Double {
+            player.displayState(at: CACurrentMediaTime(), deckTempo: deck).tempo
+        }
+        XCTAssertEqual(tempo(deck: 1), 1)
+
+        // A nudge plays faster but leaves the deck's tempo, and so the scale.
+        player.setRate(1.2)
+        for _ in 0..<10 { _ = player.renderOffline(frameCount: 512) }
+        XCTAssertEqual(tempo(deck: 1), 1)
+        player.setRate(1)
+        for _ in 0..<10 { _ = player.renderOffline(frameCount: 512) }
+
+        // The fader moves to 1.5x: the scale follows once that is heard, over
+        // the 50 ms (a little over four buffers) the output holds.
+        player.setRate(1.5)
+        XCTAssertEqual(tempo(deck: 1.5), 1, "nothing at the new rate is heard yet")
+        for _ in 0..<2 { _ = player.renderOffline(frameCount: 512) }
+        let midway = tempo(deck: 1.5)
+        XCTAssertGreaterThan(midway, 1)
+        XCTAssertLessThan(midway, 1.5)
+        for _ in 0..<4 { _ = player.renderOffline(frameCount: 512) }
+        XCTAssertEqual(tempo(deck: 1.5), 1.5)
+
+        // Paused, a fader move shows at once.
+        player.pause()
+        XCTAssertEqual(tempo(deck: 0.9), 0.9)
+    }
+
     func testDisplayTimeCarriesOnFromTheLastRenderAtItsSpeed() {
         let player = plainEngine()
         player.setRate(1.5)

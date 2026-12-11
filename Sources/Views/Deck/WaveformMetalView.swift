@@ -80,11 +80,13 @@ final class WaveformMetalDriver {
     private var visibleSampleCount: Int = 200
     private var lastDrawnTempo: Double = 1
 
-    /// The waveform is drawn on the time the audio plays in, not the track's:
-    /// `visibleSampleCount` bars span the width at 1x, `tempo ×` that many at
-    /// another rate. The scroll speed stays the same at any rate, the beats
-    /// sit as far apart as they are heard, and a rate change stretches the
-    /// waveform around the playhead.
+    /// The waveform is drawn on the time the audio plays in at the deck's
+    /// sustained rate (its fader or Auto Sync): `visibleSampleCount` bars span
+    /// the width at 1x, `tempo ×` that many at another rate. The scroll speed
+    /// stays the same at any such rate, the beats sit as far apart as they
+    /// are heard, and changing it stretches the waveform around the playhead.
+    /// A nudge is a moment's push to line beats up: the waveform keeps its
+    /// scale and moves faster or slower.
     private static let tempoRange: ClosedRange<Double> = 0.25...4
     /// How quickly the drawn tempo follows the heard one, so a sudden rate
     /// change stretches the waveform over a moment instead of in one frame.
@@ -216,12 +218,13 @@ final class WaveformMetalDriver {
         // engine and follows the deck's clock.
         let playheadSeconds: Double
         let heardTempo: Double
-        if let state = playerViewModel?.playerService.audioDisplayState(at: targetTime) {
+        let deckTempo = renderSnapshot?.tempo ?? 1
+        if let state = playerViewModel?.playerService.audioDisplayState(at: targetTime, deckTempo: deckTempo) {
             playheadSeconds = state.seconds
             heardTempo = state.tempo
         } else {
             playheadSeconds = (renderSnapshot?.normalizedPosition ?? 0) * mediaDuration
-            heardTempo = renderSnapshot?.tempo ?? 1
+            heardTempo = deckTempo
         }
         let tempo = smoothTempo(toward: heardTempo, at: targetTime)
         let curMarkers = renderSnapshot?.markers ?? []

@@ -177,10 +177,12 @@ final class PCMAudioEngine {
     // Timed on the output clock, the seconds of audio rendered so far: the
     // audio waiting in the output is measured in it, and it keeps pace with
     // the wall clock while the device plays.
-    private var _heardTempoFrom: Double = 1
-    private var _heardTempoTo: Double = 1
-    private var _heardTempoStart: Double = 0
-    private var _heardTempoDuration: Double = 0
+    private var _heardTempo = TempoRamp()
+    // The tempo the deck's waveform is drawn at: the deck's sustained rate,
+    // which nudges leave alone, moved over the same window as the heard
+    // tempo so the waveform stretches as the new rate reaches the ears.
+    private var _waveformTempo = TempoRamp()
+    private var _waveformTempoTarget: Double = 1
     /// Seconds of output rendered so far, and where the anchored render began on it.
     private var _outputClock: Double = 0
     private var _renderAnchorClock: Double = 0
@@ -580,6 +582,35 @@ final class PCMAudioEngine {
     }
 
     /// The loop the render wraps at, in samples.
+    /// A tempo moving linearly from one value to another over a stretch of
+    /// the output clock.
+    private struct TempoRamp {
+        private(set) var to: Double = 1
+        private var from: Double = 1
+        private var start: Double = 0
+        private var duration: Double = 0
+
+        func value(at clock: Double) -> Double {
+            guard duration > 0, clock < start + duration else { return to }
+            return from + (to - from) * max(0, clock - start) / duration
+        }
+
+        /// Heads for `target` from wherever it is at `clock`; already heading there, it carries on.
+        mutating func move(to target: Double, at clock: Double, over window: Double) {
+            guard target != to else { return }
+            from = value(at: clock)
+            to = target
+            start = clock
+            duration = window
+        }
+
+        mutating func reset(to value: Double) {
+            from = value
+            to = value
+            duration = 0
+        }
+    }
+
     private struct LoopRegion {
         var start: Double
         var end: Double
@@ -894,13 +925,11 @@ final class PCMAudioEngine {
                 _wrapLoopStart = wrapLoop.start
                 _wrapLoopLength = wrapLoop.length
             }
-            let tempo = abs(playbackRate)
-            if playing && !scrubbing && tempo != _heardTempoTo {
+            if playing && !scrubbing {
                 let stretchLatency = path == .stretch ? Double(stretchOutputLatencySamples) / sampleRate : 0
-                _heardTempoFrom = heardTempoLocked(atClock: _outputClock)
-                _heardTempoTo = tempo
-                _heardTempoStart = _outputClock
-                _heardTempoDuration = audibleDelay + stretchLatency
+                let window = audibleDelay + stretchLatency
+                _heardTempo.move(to: abs(playbackRate), at: _outputClock, over: window)
+                _waveformTempo.move(to: _waveformTempoTarget, at: _outputClock, over: window)
             }
             _renderAnchorClock = _outputClock
             _renderAnchorTime = renderTime
@@ -1194,18 +1223,21 @@ final class PCMAudioEngine {
     /// Ask only for frames that will be drawn: the last time asked for is the
     /// frame a pause or a scratch keeps.
     func displayTime(at time: CFTimeInterval) -> Double {
-        displayState(at: time).seconds
+        displayState(at: time, deckTempo: nil).seconds
     }
 
     /// `displayTime(at:)` and the tempo the waveform is drawn at for that
-    /// frame: the playback rate as it is heard, so the waveform stretches as
-    /// a rate change reaches the ears. Always positive; scratching keeps the
-    /// rate the deck is set to.
-    func displayState(at time: CFTimeInterval) -> (seconds: Double, tempo: Double) {
+    /// frame. `deckTempo` is the deck's sustained rate (its fader or Auto
+    /// Sync, not a nudge); nil keeps the last one. A change to it reaches the
+    /// waveform as it reaches the ears, so the waveform stretches as the new
+    /// rate is heard; a nudge only changes how fast the waveform moves.
+    func displayState(at time: CFTimeInterval, deckTempo: Double?) -> (seconds: Double, tempo: Double) {
         os_unfair_lock_lock(stateLock)
+        if let deckTempo, deckTempo.isFinite, deckTempo != 0 { _waveformTempoTarget = abs(deckTempo) }
         _lastDisplayTarget = time
         let position = displayedPositionLocked(at: time, extrapolationMargin: Self.displayExtrapolationMargin)
-        let tempo = _isPlaying && !_isScrubbing ? heardTempoLocked(at: time) : abs(_playbackRate)
+        let tempo = _isPlaying && !_isScrubbing
+            ? _waveformTempo.value(at: outputClockLocked(at: time)) : _waveformTempoTarget
         os_unfair_lock_unlock(stateLock)
         return (max(0, position / sampleRate), tempo)
     }
@@ -1270,22 +1302,24 @@ final class PCMAudioEngine {
     /// over it, at `time` (a frame between renders). Always positive.
     /// stateLock held.
     private func heardTempoLocked(at time: CFTimeInterval) -> Double {
-        heardTempoLocked(atClock: _renderAnchorClock + max(0, time - _renderAnchorTime))
+        _heardTempo.value(at: outputClockLocked(at: time))
     }
 
     /// The heard tempo at a point on the output clock. stateLock held.
     private func heardTempoLocked(atClock clock: Double) -> Double {
-        guard _heardTempoDuration > 0, clock < _heardTempoStart + _heardTempoDuration else { return _heardTempoTo }
-        let progress = max(0, clock - _heardTempoStart) / _heardTempoDuration
-        return _heardTempoFrom + (_heardTempoTo - _heardTempoFrom) * progress
+        _heardTempo.value(at: clock)
+    }
+
+    /// Where `time`, a frame between renders, falls on the output clock. stateLock held.
+    private func outputClockLocked(at time: CFTimeInterval) -> Double {
+        _renderAnchorClock + max(0, time - _renderAnchorTime)
     }
 
     /// Nothing rendered is waiting in the output (play, seek, the end of a
     /// scratch): the heard tempo is the current one. stateLock held.
     private func resetHeardTempoLocked() {
-        _heardTempoFrom = abs(_playbackRate)
-        _heardTempoTo = _heardTempoFrom
-        _heardTempoDuration = 0
+        _heardTempo.reset(to: abs(_playbackRate))
+        _waveformTempo.reset(to: _waveformTempoTarget)
     }
 
     /// The source position playing forward out of the device at `now`, in
