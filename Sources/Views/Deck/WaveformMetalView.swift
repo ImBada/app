@@ -247,7 +247,9 @@ final class WaveformMetalDriver {
         let barCount = min(2 * halfVisible + 3, maxBufferedBars)
         let barWidth = Double(w) / visibleBars
         let playheadX = Double(w) / 2
-        let gap: Float = barWidth > 3 ? 1 : 0
+        // The 1 px gap between bars fades in from 2 to 3 px wide bars, so a
+        // tempo moving the width across them does not switch it every frame.
+        let gap = Float(min(max(barWidth - 2, 0), 1))
         let hasBands = curBands.count == sampleCount
         // Pixel x of a time in seconds, or of a position normalized to the media.
         func pixelX(seconds: Double) -> Float {

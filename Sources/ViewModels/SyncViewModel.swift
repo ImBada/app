@@ -54,6 +54,10 @@ final class SyncViewModel: ObservableObject {
     private var runGeneration: UInt64 = 0
     private var rateAdjustCallback: ((Float) -> Void)?
     private var lastCommandedRate: Double?
+    /// The tempo of the external audio behind the rate last commanded,
+    /// without the phase correction that rate adds; nil when the rate is
+    /// not following it.
+    private(set) var matchedTempo: Float?
 
     private let softSyncThreshold: Double = 0.5
     private let syncDeadZone: Double = 0.015
@@ -328,6 +332,7 @@ final class SyncViewModel: ObservableObject {
                 // a few frames before the loop. Let the range loop instead.
                 let lastSeekTarget = max(range.lowerBound, range.upperBound - softSyncThreshold)
                 if !range.contains(target) || (needsHardSeek && target > lastSeekTarget) {
+                    matchedTempo = nil
                     if lastCommandedRate != 1.0 {
                         lastCommandedRate = 1.0
                         onRateAdjust(1.0)
@@ -355,6 +360,7 @@ final class SyncViewModel: ObservableObject {
                 seekFailureTracker.reset()
                 let rate = clampedPlaybackRate(estimate.referenceRate)
                 lastCommandedRate = rate
+                matchedTempo = Float(rate)
                 onRateAdjust(Float(rate))
                 syncedPositionSeconds = target
                 state = .synced(target)
@@ -371,6 +377,7 @@ final class SyncViewModel: ObservableObject {
             let commandedRate = slewLimitedRate(desiredRate)
             seekFailureTracker.reset()
             lastCommandedRate = commandedRate
+            matchedTempo = Float(clampedPlaybackRate(estimate.referenceRate))
             onRateAdjust(Float(commandedRate))
             syncedPositionSeconds = target
             state = .synced(target)
@@ -394,6 +401,7 @@ final class SyncViewModel: ObservableObject {
 
         orchestrator.updateLocalTrackingEstimate(nil)
         state = .resyncing
+        matchedTempo = nil
         if lastCommandedRate != 1.0 {
             lastCommandedRate = 1.0
             onRateAdjust(1.0)
@@ -418,6 +426,7 @@ final class SyncViewModel: ObservableObject {
         syncTask?.cancel()
         syncTask = nil
         orchestrator.stopListening()
+        matchedTempo = nil
         rateAdjustCallback?(1.0)
         rateAdjustCallback = nil
         lastCommandedRate = nil
@@ -431,6 +440,7 @@ final class SyncViewModel: ObservableObject {
     private func finishRun() {
         syncTask = nil
         orchestrator.stopListening()
+        matchedTempo = nil
         rateAdjustCallback?(1.0)
         rateAdjustCallback = nil
         lastCommandedRate = nil

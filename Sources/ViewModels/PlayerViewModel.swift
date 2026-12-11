@@ -1256,12 +1256,7 @@ final class PlayerViewModel: ObservableObject {
 
     @Published private(set) var basePlaybackRate: Float = DeckPlaybackRate.defaultRate
     @Published private(set) var currentRate: Float = DeckPlaybackRate.defaultRate {
-        didSet {
-            // A nudge sets the rate after marking itself active and is released
-            // before the sustained rate comes back, so it never reaches the waveform's scale.
-            guard activeNudgeRate == nil, !isNudging else { return }
-            updateRenderState { $0.tempo = Double(abs(currentRate)) }
-        }
+        didSet { syncRenderTempo() }
     }
     @Published private(set) var activeNudgeRate: Float?
     @Published var volume: Float = 1.0 {
@@ -1299,7 +1294,21 @@ final class PlayerViewModel: ObservableObject {
 
     private var wasPlayingBeforeNudge = false
     private var isNudging = false
-    private var autoSyncPlaybackRate: Float?
+    private var autoSyncPlaybackRate: Float? {
+        didSet { if autoSyncPlaybackRate == nil { autoSyncTempo = nil } }
+    }
+    /// The tempo Auto Sync matched, without the phase correction its rate adds; nil when unknown.
+    private var autoSyncTempo: Float?
+
+    /// Gives the waveform's scale the deck's tempo: the rate it plays at,
+    /// without a nudge or Auto Sync's phase correction, which only push the
+    /// waveform along faster or slower. A nudge sets the rate after marking
+    /// itself active and is released before the sustained rate comes back.
+    private func syncRenderTempo() {
+        guard activeNudgeRate == nil, !isNudging else { return }
+        let tempo = autoSyncPlaybackRate != nil ? autoSyncTempo ?? currentRate : currentRate
+        updateRenderState { $0.tempo = Double(abs(tempo)) }
+    }
 
     private var sustainedPlaybackRate: Float {
         DeckPlaybackRate.resolvedRate(
@@ -1367,13 +1376,18 @@ final class PlayerViewModel: ObservableObject {
 
     /// Applies the absolute rate emitted by Auto Sync. A manual nudge keeps
     /// control until release, then the most recent sync rate takes over.
-    func setSyncPlaybackRate(_ rate: Float) {
+    /// `tempo` is the tempo it matched, which the waveform's scale follows;
+    /// nil uses the rate.
+    func setSyncPlaybackRate(_ rate: Float, tempo: Float? = nil) {
         guard autoSyncPlaybackRate != nil,
               rate.isFinite,
               rate > 0 else { return }
         autoSyncPlaybackRate = rate
+        autoSyncTempo = tempo.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         if let tab = linkedBrowserTab {
             tab.setAutoSyncRate(Double(rate))
+            // The tab's rate comes back only when it differs; the tempo may change without it.
+            syncRenderTempo()
             return
         }
 
@@ -1392,6 +1406,9 @@ final class PlayerViewModel: ObservableObject {
         autoSyncPlaybackRate = nil
         if let tab = linkedBrowserTab {
             tab.setAutoSyncRate(nil)
+            // The tab's own rate, as its next report shows it; the waveform's
+            // scale leaves the tempo Auto Sync matched even if the rate is unchanged.
+            if !isNudging { currentRate = Float(tab.effectivePlaybackRate) }
             return
         }
         guard !isNudging else { return }
@@ -1860,9 +1877,11 @@ final class PlayerViewModel: ObservableObject {
         // The Deck's own nudge or paused scrub owns the shown rate until it is released.
         if !isNudging {
             let nudge = state.nudgeRate.map { Float($0) }
+            // A released nudge gives the waveform's scale the rate back, even an unchanged one.
+            let nudgeEnded = activeNudgeRate != nil && nudge == nil
             if activeNudgeRate != nudge { activeNudgeRate = nudge }
             let rate = nudge ?? state.autoSyncRate.map { Float($0) } ?? Float(state.playbackRate)
-            if abs(currentRate - rate) > 0.0001 { currentRate = rate }
+            if nudgeEnded || abs(currentRate - rate) > 0.0001 { currentRate = rate }
         }
         let tabVolume = Float(state.volume)
         if abs(volume - tabVolume) > 0.004 { volume = tabVolume }

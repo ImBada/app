@@ -25,6 +25,10 @@ final class PCMAudioEngine {
     /// How late past its buffer the next render callback may be before the
     /// output counts as stalled, for example during a device switch.
     private static let stalledCallbackLateness: Double = 0.005
+    /// How long no display frame may be asked for before the waveform counts
+    /// as hidden, so its tempo is set at once when it shows again. As the
+    /// waveform view's own smoothing.
+    private static let waveformReappearGap: Double = 0.5
     /// Failed restarts are retried this many times.
     private static let restartRetryLimit = 3
 
@@ -638,6 +642,8 @@ final class PCMAudioEngine {
         // leave the position and the play-start anchor to the first render
         // on the new one.
         if _pendingDeviceRequest != 0 {
+            // Nothing rendered before the switch waits in the new device's output.
+            resetHeardTempoLocked()
             os_unfair_lock_unlock(stateLock)
             // The new device starts from silence; nothing fades over from the old one.
             lastVoice = nil
@@ -651,7 +657,8 @@ final class PCMAudioEngine {
         // callback actually runs — the gap causes the freeze to expire early and
         // display briefly shows `pos/SR - latency` while `_position` hasn't
         // advanced yet, producing a visible micro-dip.
-        if _needsPlayStartAnchor && _isPlaying {
+        let startsPlayback = _needsPlayStartAnchor && _isPlaying
+        if startsPlayback {
             _playStartWallTime = renderTime
             _needsPlayStartAnchor = false
         }
@@ -927,7 +934,12 @@ final class PCMAudioEngine {
                 _wrapLoopStart = wrapLoop.start
                 _wrapLoopLength = wrapLoop.length
             }
-            if playing && !scrubbing {
+            if startsPlayback {
+                // The first audio since play, a seek or a scratch: all of it
+                // is at this rate, even one set after that call.
+                _heardTempo.reset(to: abs(playbackRate))
+                _waveformTempo.reset(to: _waveformTempoTarget)
+            } else if playing && !scrubbing {
                 let stretchLatency = path == .stretch ? Double(stretchOutputLatencySamples) / sampleRate : 0
                 let window = audibleDelay + stretchLatency
                 _heardTempo.move(to: abs(playbackRate), at: _outputClock, over: window)
@@ -1238,7 +1250,12 @@ final class PCMAudioEngine {
     /// a nudge only changes how fast the waveform moves.
     func displayState(at time: CFTimeInterval, deckTempo: Double?) -> (seconds: Double, tempo: Double) {
         os_unfair_lock_lock(stateLock)
-        if let deckTempo, deckTempo.isFinite, deckTempo != 0 { _waveformTempoTarget = abs(deckTempo) }
+        if let deckTempo, deckTempo.isFinite, deckTempo != 0 {
+            _waveformTempoTarget = abs(deckTempo)
+            // No waveform was shown for a while, or ever on this engine: it
+            // appears at the deck's tempo rather than stretching to it.
+            if time - _lastDisplayTarget > Self.waveformReappearGap { _waveformTempo.reset(to: _waveformTempoTarget) }
+        }
         _lastDisplayTarget = time
         let position = displayedPositionLocked(at: time, extrapolationMargin: Self.displayExtrapolationMargin)
         let tempo = _isPlaying && !_isScrubbing

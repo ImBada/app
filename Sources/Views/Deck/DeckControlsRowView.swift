@@ -232,7 +232,9 @@ enum DeckAutoSync {
             currentTime: { [weak player] in player?.autoSyncPlaybackTime ?? 0 },
             playbackRange: { [weak player] in player?.playbackRangeSeconds },
             onSeek: { [weak player] time in player?.autoSyncSeek(to: time) ?? false },
-            onRateAdjust: { [weak player] rate in player?.setSyncPlaybackRate(rate) }
+            onRateAdjust: { [weak player, weak sync] rate in
+                player?.setSyncPlaybackRate(rate, tempo: sync?.matchedTempo)
+            }
         )
     }
 

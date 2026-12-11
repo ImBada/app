@@ -528,6 +528,36 @@ final class PCMAudioEngineTests: XCTestCase {
         XCTAssertEqual(tempo(deck: 0.9), 0.9)
     }
 
+    func testARateSetBeforeTheFirstRenderAfterASeekIsHeardAtOnce() {
+        let player = plainEngine()
+        player.setOutputLatencyForTesting(0.05)
+        player.seek(to: 1)
+        // Auto Sync seeks and sets its rate in one go: no audio at the old rate is rendered.
+        player.setRate(1.5)
+        _ = player.renderOffline(frameCount: 512)
+        Thread.sleep(forTimeInterval: 0.06)  // past the start-up freeze
+        _ = player.renderOffline(frameCount: 512)
+
+        var last = player.currentTime
+        for _ in 0..<6 {
+            _ = player.renderOffline(frameCount: 512)
+            let now = player.currentTime
+            XCTAssertEqual((now - last) * sampleRate, 768, accuracy: 1e-3)
+            last = now
+        }
+    }
+
+    func testTheWaveformAppearsAtTheDeckTempoInsteadOfStretchingToIt() {
+        let player = plainEngine()
+        player.setOutputLatencyForTesting(0.05)
+        player.seek(to: 1)
+        _ = player.renderOffline(frameCount: 512)
+        let renderStart = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        // The first frame on this engine, while it already plays at the deck's 1.5x.
+        XCTAssertEqual(player.displayState(at: renderStart, deckTempo: 1.5).tempo, 1.5)
+    }
+
     func testDisplayTimeCarriesOnFromTheLastRenderAtItsSpeed() {
         let player = plainEngine()
         player.setRate(1.5)
