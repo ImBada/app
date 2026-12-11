@@ -19,8 +19,8 @@
   let activeFrameHeight = 0;
   let activeLastReadyAt = 0;
   // Timing last reported for the active video while it had a frame, reported again while a
-  // held reload has no metadata, so the playback bar does not blink to LIVE / 0:00. Only for the
-  // source it came from: a new source has its own time and length (none yet).
+  // held reload has no metadata, so the playback bar does not blink to LIVE / 0:00. Its time only
+  // for the source it came from: a new source starts at its own.
   let activeTiming = null;
   let activeTimingSrc = '';
   // Bumped whenever the active video's frame-callback chain is (re)armed; older chains stop.

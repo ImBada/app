@@ -220,7 +220,7 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         // The page's report of the first seek arrives after the second.
         tab.recordPlaybackClockSample(
             WebBrowserPlaybackClockSample(mediaTime: 40, wallTime: Date().timeIntervalSince1970, rate: 1, isAdvancing: false),
-            seekSerial: 1_000)
+            seekSerial: 1_000, mediaSrc: "")
         // So does the tab's change for the first seek (its time is now 40).
         link.refresh()
         XCTAssertEqual(link.clock.reading(atUptime: CACurrentMediaTime())?.seconds, 41)

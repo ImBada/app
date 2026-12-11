@@ -663,7 +663,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     func recordPlaybackClockSample(
         _ sample: WebBrowserPlaybackClockSample,
         seekSerial reportedSerial: Int?,
-        mediaSrc: String = "",
+        mediaSrc: String,
         nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds
     ) {
         if let pending = pendingClockSeek {

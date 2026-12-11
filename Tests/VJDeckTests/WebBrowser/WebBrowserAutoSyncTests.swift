@@ -324,10 +324,10 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         tab.seek(to: 60)
         let sample = WebBrowserPlaybackClockSample(mediaTime: 5.2, wallTime: 1, rate: 1, isAdvancing: true)
 
-        tab.recordPlaybackClockSample(sample, seekSerial: 0, nowNs: start + 1_000_000_000)
+        tab.recordPlaybackClockSample(sample, seekSerial: 0, mediaSrc: "", nowNs: start + 1_000_000_000)
         XCTAssertEqual(tab.playbackClockSample?.mediaTime, 60)
 
-        tab.recordPlaybackClockSample(sample, seekSerial: nil, nowNs: start + 2_000_000_000)
+        tab.recordPlaybackClockSample(sample, seekSerial: nil, mediaSrc: "", nowNs: start + 2_000_000_000)
         XCTAssertEqual(tab.playbackClockSample?.mediaTime, 5.2)
     }
 
@@ -419,11 +419,13 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertEqual(harness.lastPayload?["currentTime"] as? Double, 70.3)
         XCTAssertNil(harness.lastPayload?["preciseTime"])
 
-        // Given a new source instead, it has no time or length of its own yet: not the old one's.
+        // Given a new source instead, it starts at its own time; the length stays until its own
+        // arrives, rather than blinking to LIVE.
         harness.eval("main.currentSrc = 'https://example.com/next.webm'; window.__vjdeckForceReport();")
         XCTAssertEqual(harness.lastPayload?["mediaSrc"] as? String, "https://example.com/next.webm")
         XCTAssertEqual(harness.lastPayload?["currentTime"] as? Double, 0)
-        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 0)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 90)
+        XCTAssertEqual(harness.lastPayload?["isLive"] as? Bool, false)
         XCTAssertNil(harness.lastPayload?["preciseTime"])
 
         // A seek it cannot run then is still echoed, with the time it plays from instead.

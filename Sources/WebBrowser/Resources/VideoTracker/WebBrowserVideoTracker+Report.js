@@ -59,8 +59,14 @@
         const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
         const src = mediaURLWithoutHash(v);
         let timing;
-        if (c.holding && activeTiming && activeTimingSrc === src && !(Number.isFinite(v.duration) && v.duration > 0)) {
-          timing = activeTiming;
+        if (c.holding && activeTiming && !(Number.isFinite(v.duration) && v.duration > 0)) {
+          // A new source keeps the length until its own arrives, so the bar does not blink to
+          // LIVE, but not the old source's time: it starts at its own.
+          timing = activeTimingSrc === src ? activeTiming : {
+            currentTime: Number.isFinite(v.currentTime) && v.currentTime >= 0 ? Math.round(v.currentTime * 10) / 10 : 0,
+            duration: activeTiming.duration,
+            isLive: activeTiming.isLive
+          };
         } else {
           const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
           const isLive = isLiveVideo(v);
