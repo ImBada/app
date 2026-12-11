@@ -171,7 +171,8 @@ final class DeckWaveformStripView: NSView {
                 addSubview(view, positioned: .below, relativeTo: playheadHost)
                 metalView = view
             }
-            metalView?.update(samples: waveform.samples, bands: waveform.bands, visibleSamples: visibleSamples)
+            metalView?.update(samples: waveform.samples, bands: waveform.bands,
+                              duration: waveform.duration, visibleSamples: visibleSamples)
         } else if let metalView {
             metalView.removeFromSuperview()
             self.metalView = nil
@@ -232,7 +233,8 @@ final class DeckWaveformStripView: NSView {
         visibleSamples = max(50, min(600, visibleSamples + delta))
         UserDefaults.standard.set(visibleSamples, forKey: Self.zoomKey)
         if let waveform, !waveform.isEmpty {
-            metalView?.update(samples: waveform.samples, bands: waveform.bands, visibleSamples: visibleSamples)
+            metalView?.update(samples: waveform.samples, bands: waveform.bands,
+                              duration: waveform.duration, visibleSamples: visibleSamples)
         }
         zoomLabel.stringValue = "\(Int(round(200.0 / Double(visibleSamples) * 100)))%"
         layoutZoomLabel()

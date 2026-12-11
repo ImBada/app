@@ -363,6 +363,12 @@ final class VideoPlayerService: @unchecked Sendable {
         pcmAudioForCurrentPlayer?.currentTime
     }
 
+    /// `audioCurrentTime` for a display frame shown at `time` (`CACurrentMediaTime`
+    /// seconds), moving between audio callbacks. For views redrawn every frame.
+    func audioDisplayTime(at time: CFTimeInterval) -> Double? {
+        pcmAudioForCurrentPlayer?.displayTime(at: time)
+    }
+
     var videoFPS: Double {
         libPlayer?.fpsValue ?? 30.0
     }

@@ -4,21 +4,21 @@ import QuartzCore
 
 // MARK: - Metal-backed waveform (renders on a display-link queue)
 
-// Must match WaveformUniforms in MetalShaders.metal
+// Must match WaveformUniforms in MetalShaders.metal. Positions are in drawable
+// pixels from the left edge, so the shader never works in track-sized numbers.
 private struct WaveformUniforms {
     var viewWidth: Float
     var viewHeight: Float
-    var visibleSamples: Int32
-    var halfVisible: Int32
+    var barCount: Int32    // bars in the sample buffer
+    var originX: Float     // left edge of the buffer's first bar
     var barWidth: Float
     var gap: Float
     var hasBands: Int32
     var markerCount: Int32
-    var pos: Float
-    var visibleFraction: Float
-    var cuePoint: Float   // normalized position, -1 if no cue
-    var rangeStart: Float // normalized playback range; -1…2 when unset
-    var rangeEnd: Float
+    var playheadX: Float
+    var cueX: Float        // WaveformMetalDriver.offscreen when there is no cue
+    var rangeStartX: Float // ±offscreen when the range has no edge there
+    var rangeEndX: Float
 }
 
 /// The scrolling waveform: a Metal layer drawn on a display-link queue, off the main thread.
@@ -41,8 +41,9 @@ final class WaveformMetalView: NSView {
 
     override var isOpaque: Bool { true }
 
-    func update(samples: [Float], bands: [FrequencyBand], visibleSamples: Int) {
-        driver.updateSamples(samples, bands: bands, visibleSampleCount: visibleSamples)
+    /// `duration` is the audio the samples span, which can differ from the media's.
+    func update(samples: [Float], bands: [FrequencyBand], duration: Double, visibleSamples: Int) {
+        driver.updateSamples(samples, bands: bands, duration: duration, visibleSampleCount: visibleSamples)
     }
 
     /// Draws while in a window; stops the display link when taken out.
@@ -72,6 +73,7 @@ final class WaveformMetalDriver {
     private let lock = NSLock()
     private var samples: [Float] = []
     private var bands: [FrequencyBand] = []
+    private var samplesDuration: Double = 0
     private var visibleSampleCount: Int = 200
 
     // 60Hz render throttle
@@ -94,12 +96,18 @@ final class WaveformMetalDriver {
     private static let maxFramesInFlight = 3
     private let inFlightSemaphore = DispatchSemaphore(value: WaveformMetalDriver.maxFramesInFlight)
     private let maxVisibleSamples = 1024
+    /// One bar beyond each side of the visible ones, for the partly shown bars at the edges.
+    private var maxBufferedBars: Int { maxVisibleSamples + 2 }
     private let maxMarkers = 16
+    /// A pixel position the shader draws nothing at.
+    static let offscreen: Float = 1e9
 
-    func updateSamples(_ newSamples: [Float], bands newBands: [FrequencyBand], visibleSampleCount: Int) {
+    func updateSamples(_ newSamples: [Float], bands newBands: [FrequencyBand],
+                       duration: Double, visibleSampleCount: Int) {
         lock.lock()
         self.samples = newSamples
         self.bands = newBands
+        self.samplesDuration = duration
         self.visibleSampleCount = visibleSampleCount
         lock.unlock()
     }
@@ -110,10 +118,11 @@ final class WaveformMetalDriver {
         setInvalidated(false)
 
         let driver = AppDisplayLinkDriver(
-            label: "com.bada.VJDeck.waveform-display-link"
-        ) { [weak self] in
-            self?.render()
-        }
+            label: "com.bada.VJDeck.waveform-display-link",
+            frameCallback: { [weak self] targetTime in
+                self?.render(targetTime: targetTime)
+            }
+        )
         displayLink = driver
         driver.start(for: view)
     }
@@ -138,7 +147,7 @@ final class WaveformMetalDriver {
         return value
     }
 
-    private func render() {
+    private func render(targetTime: CFTimeInterval) {
         let now = CACurrentMediaTime()
         guard throttle.shouldRender(at: now, interval: frameInterval) else { return }
         autoreleasepool {
@@ -172,45 +181,61 @@ final class WaveformMetalDriver {
         lock.lock()
         let curSamples = samples
         let curBands = bands
+        let curSamplesDuration = samplesDuration
         let curVisibleSampleCount = visibleSampleCount
         lock.unlock()
 
         let renderSnapshot = playerViewModel?.renderSnapshot()
-        let curPos: Double
-        if let pvm = playerViewModel,
-           let snapshot = renderSnapshot,
-           let t = pvm.playerService.audioCurrentTime, snapshot.duration > 0 {
-            curPos = t / snapshot.duration
+        let mediaDuration = renderSnapshot?.duration ?? 0
+        // Where the playhead is when this frame appears, in seconds. Local
+        // audio moves between its callbacks; a linked web video has no audio
+        // engine and follows the deck's clock.
+        let playheadSeconds: Double
+        if let t = playerViewModel?.playerService.audioDisplayTime(at: targetTime) {
+            playheadSeconds = t
         } else {
-            curPos = renderSnapshot?.normalizedPosition ?? 0
+            playheadSeconds = (renderSnapshot?.normalizedPosition ?? 0) * mediaDuration
         }
         let curMarkers = renderSnapshot?.markers ?? []
         let curHotCues = renderSnapshot?.hotCues ?? []
         let curCuePointRaw: Double = renderSnapshot?.cuePoint ?? -1
-        let curDuration: Double = renderSnapshot?.duration ?? 0
         let curRange = renderSnapshot?.playbackRange
 
-        // Prepare visible sample slice
+        // Bars are laid out in sample (bar) units: bar i covers seconds
+        // [i, i + 1) / barsPerSecond, and the playhead sits at `centerBar`,
+        // a fractional bar, so the waveform moves by sub-pixel amounts.
         let visSamples = min(curVisibleSampleCount, maxVisibleSamples)
         let sampleCount = curSamples.count
         let halfVisible = visSamples / 2
-        let centerIndex = sampleCount > 0 ? Int(curPos * Double(sampleCount - 1)) : 0
-        let barWidth = Float(w) / Float(visSamples)
+        let spanSeconds = curSamplesDuration > 0 ? curSamplesDuration : mediaDuration
+        let barsPerSecond = spanSeconds > 0 ? Double(sampleCount) / spanSeconds : 0
+        let centerBar = playheadSeconds * barsPerSecond
+        let firstBar = Int(centerBar.rounded(.down)) - halfVisible - 1
+        let barCount = visSamples + 2
+        let barWidth = Double(w) / Double(visSamples)
+        let playheadX = Double(w) / 2
         let gap: Float = barWidth > 3 ? 1 : 0
         let hasBands = curBands.count == sampleCount
+        // Pixel x of a time in seconds, or of a position normalized to the media.
+        func pixelX(seconds: Double) -> Float {
+            Float(playheadX + (seconds * barsPerSecond - centerBar) * barWidth)
+        }
+        func pixelX(normalized: Double) -> Float {
+            pixelX(seconds: normalized * mediaDuration)
+        }
 
         // Fill sample buffer (visible portion only)
-        let sPtr = buffers.samples.contents().bindMemory(to: Float.self, capacity: visSamples)
-        for i in 0..<visSamples {
-            let si = centerIndex - halfVisible + i
+        let sPtr = buffers.samples.contents().bindMemory(to: Float.self, capacity: barCount)
+        for i in 0..<barCount {
+            let si = firstBar + i
             sPtr[i] = (si >= 0 && si < sampleCount) ? curSamples[si] : 0
         }
 
         // Fill band buffer
         if hasBands {
             let bPtr = buffers.bands.contents().assumingMemoryBound(to: Float.self)
-            for i in 0..<visSamples {
-                let si = centerIndex - halfVisible + i
+            for i in 0..<barCount {
+                let si = firstBar + i
                 if si >= 0 && si < sampleCount {
                     bPtr[i * 3] = curBands[si].low
                     bPtr[i * 3 + 1] = curBands[si].mid
@@ -221,11 +246,13 @@ final class WaveformMetalDriver {
             }
         }
 
-        // Fill marker buffer
-        let markerCount = min(curMarkers.count, maxMarkers)
+        // Markers, cues and range edges are stored as positions in the media;
+        // they are drawn on the same time axis as the bars.
+        let canPlaceMarks = mediaDuration > 0 && barsPerSecond > 0
+        let markerCount = canPlaceMarks ? min(curMarkers.count, maxMarkers) : 0
         if markerCount > 0 {
             let mPtr = buffers.markers.contents().bindMemory(to: Float.self, capacity: markerCount)
-            for i in 0..<markerCount { mPtr[i] = Float(curMarkers[i]) }
+            for i in 0..<markerCount { mPtr[i] = pixelX(normalized: curMarkers[i]) }
         }
 
         // Preserve empty slot indices so colors stay fixed when cues are removed.
@@ -233,7 +260,16 @@ final class WaveformMetalDriver {
                                                              capacity: HotCuePalette.slotCount)
         for index in 0..<HotCuePalette.slotCount {
             let position = index < curHotCues.count ? curHotCues[index] : nil
-            hotCuePtr[index] = SIMD4(HotCuePalette.rgb(for: index), Float(position ?? -1))
+            let x = canPlaceMarks ? position.map { pixelX(normalized: $0) } : nil
+            hotCuePtr[index] = SIMD4(HotCuePalette.rgb(for: index), x ?? -Self.offscreen)
+        }
+
+        let cueX = (canPlaceMarks && curCuePointRaw >= 0) ? pixelX(seconds: curCuePointRaw) : -Self.offscreen
+        var rangeStartX = -Self.offscreen
+        var rangeEndX = Self.offscreen
+        if canPlaceMarks, let curRange {
+            if curRange.start > 0 { rangeStartX = pixelX(normalized: curRange.start) }
+            if curRange.end < 1 { rangeEndX = pixelX(normalized: curRange.end) }
         }
 
         // Fill uniforms
@@ -241,17 +277,16 @@ final class WaveformMetalDriver {
         uPtr.pointee = WaveformUniforms(
             viewWidth: Float(w),
             viewHeight: Float(h),
-            visibleSamples: Int32(visSamples),
-            halfVisible: Int32(halfVisible),
-            barWidth: barWidth,
+            barCount: Int32(barCount),
+            originX: Float(playheadX + (Double(firstBar) - centerBar) * barWidth),
+            barWidth: Float(barWidth),
             gap: gap,
             hasBands: hasBands ? 1 : 0,
             markerCount: Int32(markerCount),
-            pos: Float(curPos),
-            visibleFraction: sampleCount > 0 ? Float(visSamples) / Float(sampleCount) : 1,
-            cuePoint: (curCuePointRaw >= 0 && curDuration > 0) ? Float(curCuePointRaw / curDuration) : -1,
-            rangeStart: curRange.map { Float($0.start) } ?? -1,
-            rangeEnd: curRange.map { Float($0.end) } ?? 2
+            playheadX: Float(playheadX),
+            cueX: cueX,
+            rangeStartX: rangeStartX,
+            rangeEndX: rangeEndX
         )
 
         // Render directly to drawable
@@ -290,8 +325,8 @@ final class WaveformMetalDriver {
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: desc) else { return }
 
         let newFrameBuffers = (0..<Self.maxFramesInFlight).compactMap { _ -> WaveformFrameBuffers? in
-            guard let samples = device.makeBuffer(length: maxVisibleSamples * MemoryLayout<Float>.size, options: .storageModeShared),
-                  let bands = device.makeBuffer(length: maxVisibleSamples * 3 * MemoryLayout<Float>.size, options: .storageModeShared),
+            guard let samples = device.makeBuffer(length: maxBufferedBars * MemoryLayout<Float>.size, options: .storageModeShared),
+                  let bands = device.makeBuffer(length: maxBufferedBars * 3 * MemoryLayout<Float>.size, options: .storageModeShared),
                   let uniforms = device.makeBuffer(length: MemoryLayout<WaveformUniforms>.size, options: .storageModeShared),
                   let markers = device.makeBuffer(length: maxMarkers * MemoryLayout<Float>.size, options: .storageModeShared),
                   let hotCues = device.makeBuffer(length: HotCuePalette.slotCount * MemoryLayout<SIMD4<Float>>.stride, options: .storageModeShared) else {

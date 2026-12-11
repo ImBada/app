@@ -412,4 +412,112 @@ final class PCMAudioEngineTests: XCTestCase {
         let framesAfterCentre = Double(4_096 + 64 * (buffer + 1)) - centre
         XCTAssertEqual(times[buffer], 1.0 + framesAfterCentre * 1.2 / 44_100, accuracy: 0.002)
     }
+
+    // MARK: Display clock
+
+    private let sampleRate = 44_100.0
+
+    /// An engine playing without master tempo, so the offline clock has no latency to freeze for.
+    private func plainEngine() -> PCMAudioEngine {
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: [Float](repeating: 0.25, count: 1_000_000))
+        player.setMasterTempo(false)
+        player.play()
+        return player
+    }
+
+    func testDisplayTimeCarriesOnFromTheLastRenderAtItsSpeed() {
+        let player = plainEngine()
+        player.setRate(1.5)
+        _ = player.renderOffline(frameCount: 512)
+        // At the moment a render starts, the display is where that render began.
+        let secondRenderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        let secondStart = 512 * 1.5 / sampleRate
+        XCTAssertEqual(player.displayTime(at: secondRenderTime), secondStart, accuracy: 1e-9)
+        // The render moved 768 source samples; currentTime already shows its end.
+        XCTAssertEqual(player.currentTime, 2 * secondStart, accuracy: 1e-9)
+
+        // Between renders it moves at the playback rate.
+        let now = CACurrentMediaTime()
+        let a = player.displayTime(at: now)
+        let b = player.displayTime(at: now + 0.004)
+        XCTAssertEqual(b - a, 0.004 * 1.5, accuracy: 1e-9)
+        XCTAssertGreaterThan(a, secondStart)
+
+        // A late callback holds it a little past one buffer instead of running on.
+        let held = player.displayTime(at: now + 10)
+        XCTAssertEqual(held, secondStart + (512 / sampleRate + 0.025) * 1.5, accuracy: 1e-9)
+    }
+
+    func testDisplayTimeFollowsCurrentTimeWhenNothingIsMoving() {
+        let player = plainEngine()
+        _ = player.renderOffline(frameCount: 512)
+        let later = CACurrentMediaTime() + 0.01
+
+        player.pause()
+        XCTAssertEqual(player.displayTime(at: later), player.currentTime, accuracy: 1e-9)
+
+        player.play()
+        player.seek(to: 2)
+        // No render since the seek: the display waits at the target.
+        XCTAssertEqual(player.displayTime(at: later), 2, accuracy: 1e-9)
+        XCTAssertEqual(player.currentTime, 2, accuracy: 1e-9)
+        _ = player.renderOffline(frameCount: 512)
+        XCTAssertEqual(player.displayTime(at: 0), 2, accuracy: 1e-9, "before the render: still the target")
+
+        player.startScratch()
+        player.updateScratch(seconds: 3)
+        XCTAssertEqual(player.displayTime(at: later + 1), 3, accuracy: 1e-9)
+        player.endScratch()
+    }
+
+    func testDisplayTimeKeepsThePostPlayFreezeAndItsLatency() {
+        let player = plainEngine()
+        player.setOutputLatencyForTesting(0.1)
+        _ = player.renderOffline(frameCount: 512)
+        let renderedAt = CACurrentMediaTime()
+        // Inside the freeze after play the display holds at the start.
+        XCTAssertEqual(player.displayTime(at: renderedAt), 0, accuracy: 1e-9)
+        XCTAssertEqual(player.currentTime, 0, accuracy: 1e-9)
+        // After it, the last render's start carried on (up to its limit),
+        // less the latency.
+        for _ in 0..<9 { _ = player.renderOffline(frameCount: 512) }
+        let expected = (4_608 + 512) / sampleRate + 0.025 - 0.1
+        XCTAssertEqual(player.displayTime(at: renderedAt + 10), expected, accuracy: 1e-9)
+    }
+
+    func testDisplayTimeRunsThroughALoopWrapWithoutAJump() {
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: [Float](repeating: 0.25, count: 44_100))
+        player.setMasterTempo(false)
+        player.setOutputLatencyForTesting(0.05)
+        player.setLoop(start: 0.1, end: 0.3)
+        player.seek(to: 0.25)
+        player.play()
+        _ = player.renderOffline(frameCount: 512)
+        Thread.sleep(forTimeInterval: 0.06)  // past the start-up freeze
+
+        // Callbacks at the output's pace, the display read four times per buffer.
+        let period = 512 / sampleRate
+        var shown: [Double] = []
+        for _ in 0..<20 {
+            _ = player.renderOffline(frameCount: 512)
+            for _ in 0..<4 {
+                Thread.sleep(forTimeInterval: period / 4)
+                shown.append(player.displayTime(at: CACurrentMediaTime()))
+            }
+        }
+        var wraps = 0
+        for (earlier, later) in zip(shown, shown.dropFirst()) {
+            var step = later - earlier
+            if step < -0.1 {
+                wraps += 1
+                step += 0.2
+            }
+            XCTAssertGreaterThan(step, -0.005, "the display never runs back")
+            XCTAssertLessThan(step, 0.03, "the display never leaps")
+        }
+        XCTAssertEqual(wraps, 1)
+    }
 }
