@@ -2096,6 +2096,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     continue
                 }
 
+                // The audio is back at the loop's start before the decoder
+                // reached the end: follow it now. Frames past the clock would
+                // never be shown, and a full queue would keep the decoder from
+                // the end for good.
+                if pcmAudio?.hasHeardLoopWrap == true { break }
+
                 if frameQueue.isFull {
                     Thread.sleep(forTimeInterval: 0.005)
                     continue
@@ -2174,7 +2180,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     av_frame_unref(frame)
                 }
                 libavLock.unlock()
-                // Decoder drained or out point reached; handleEOF below.
+                // Decoder drained or out point reached; handleEOF below,
+                // which also follows an audio loop wrap.
                 if readRet < 0 || passedRangeEndAt != nil { break }
             }
 

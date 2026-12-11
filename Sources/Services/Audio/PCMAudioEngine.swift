@@ -47,13 +47,14 @@ final class PCMAudioEngine {
     private var stretchCtx: SignalsmithStretchRef?
     private static let stretchBufferMax = 32768
     private var stretchInputBuffer = [Float](repeating: 0, count: PCMAudioEngine.stretchBufferMax)
-    // Cached latency values (in samples) so the render callback can compute
-    // `outputSeekLength` in Swift instead of bridging into C++ every time.
+    // Cached sizes (in samples) so the render callback needs no bridge call
+    // to work out how much input a prime takes.
     private var stretchInputLatencySamples: Int = 0
     private var stretchOutputLatencySamples: Int = 0
+    private var stretchSeekLengthSamples: Int = 0
     // Tracks whether last callback used the stretch path; when false→true we
-    // prime Signalsmith via `outputSeek` so the first output sample plays
-    // the current position (no pre-roll, no silence).
+    // prime Signalsmith so the first output sample plays the current
+    // position (no pre-roll, no silence).
     private var wasStretchPath: Bool = false
     // Signalsmith is NOT thread-safe. When `seek`/`load` need to invalidate its
     // internal state they set this flag (under `stateLock`); the render callback
@@ -125,6 +126,9 @@ final class PCMAudioEngine {
     private var _loopEndSample: Double?
     /// Wraps the render made that `takeLoopWrap()` has not reported yet.
     private var _pendingLoopWraps = 0
+    /// When the oldest of them reaches the output. A loop shorter than the
+    /// latency wraps again before that, so the newest wrap would never count.
+    private var _oldestPendingWrapAudibleAt: CFTimeInterval = 0
     /// When the newest wrap reaches the output; 0 when nothing wrapped since
     /// the last seek, stop, scratch, or pause. Until then the clock follows
     /// the audio still playing the loop's end.
@@ -146,7 +150,7 @@ final class PCMAudioEngine {
     /// Crossfades the master-tempo input across a loop seam.
     private var stretchInputFader = Crossfader()
     /// The next source sample Signalsmith takes; it runs ahead of the output
-    /// by `outputSeekLength` at `stretchPrimeRate`.
+    /// by `inputLatency + stretchPrimeRate * outputLatency`.
     private var stretchCursor = 0
     private var stretchPrimeRate = 1.0
     /// Raised-cosine fade-in; the fade-out is `1 - curve`, so the gains always sum to one.
@@ -237,6 +241,7 @@ final class PCMAudioEngine {
         if let ctx = stretchCtx {
             stretchInputLatencySamples = Int(SignalsmithStretchInputLatency(ctx))
             stretchOutputLatencySamples = Int(SignalsmithStretchOutputLatency(ctx))
+            stretchSeekLengthSamples = Int(SignalsmithStretchSeekLength(ctx))
             warmUpStretch(ctx)
         }
 
@@ -497,6 +502,10 @@ final class PCMAudioEngine {
                                               inBuf.baseAddress, Int32(n),
                                               outBuf.baseAddress, Int32(n))
             }
+            // A prime sizes Signalsmith's buffers for a whole block of
+            // history, so the render thread's first prime allocates nothing.
+            SignalsmithStretchPrimeMono(ctx, inBuf.baseAddress, Int32(stretchSeekLengthSamples),
+                                        Int32(stretchOutputLatencySamples))
         }
         SignalsmithStretchReset(ctx)
     }
@@ -633,7 +642,9 @@ final class PCMAudioEngine {
         // A voice that jumps, switches path, or stops fades out from where it
         // was while the new one fades in; one that starts fades in from silence.
         if let last = lastVoice {
-            if path != last.path || last.generation != positionGeneration {
+            // Priming Signalsmith again restarts its output, even at the same position.
+            let reprimes = path == .stretch && last.path == .stretch && pendingStretchReset
+            if path != last.path || last.generation != positionGeneration || reprimes {
                 if last.path == .stretch {
                     // Raw samples would not line up with Signalsmith's output:
                     // let Signalsmith play the old voice on as it fades.
@@ -671,6 +682,7 @@ final class PCMAudioEngine {
         }
 
         var wraps = 0
+        var firstWrapSeconds = 0.0
         var lastWrapSeconds = 0.0
         localSamples.withUnsafeBufferPointer { src in
             switch path {
@@ -694,26 +706,27 @@ final class PCMAudioEngine {
             case .stretch:
                 guard let ctx = stretchCtx else { return }
                 if pendingStretchReset || !wasStretchPath {
-                    // `outputSeek` resets Signalsmith and takes the input from
-                    // `pos` on, so the output starts exactly at `pos`; input
-                    // then runs that far ahead of the output.
+                    // Signalsmith gets the audio before `pos` as history and
+                    // renders on from there, dropping `outputLatency` frames,
+                    // so its output starts exactly at `pos` and runs steady;
+                    // input then runs `inputLatency + rate * outputLatency`
+                    // ahead of the output. (`outputSeek` primes without
+                    // history and leaves a jump where its first block lands.)
                     stretchInputRemainder = 0
                     stretchInputFader.reset()
-                    stretchCursor = Int(pos)
                     stretchPrimeRate = playbackRate
-                    // Same formula as Signalsmith's `outputSeekLength(rate)`, computed
-                    // in Swift from cached constants to avoid a bridge call per prime.
-                    let seekLen = stretchInputLatencySamples
-                        + Int((playbackRate * Double(stretchOutputLatencySamples)).rounded())
-                    if seekLen > 0 && seekLen <= Self.stretchBufferMax {
+                    let history = stretchSeekLengthSamples
+                    let preRoll = Int((playbackRate * Double(stretchOutputLatencySamples)).rounded())
+                    stretchCursor = Int(pos) + stretchInputLatencySamples - history
+                    if history + preRoll <= Self.stretchBufferMax {
                         stretchInputBuffer.withUnsafeMutableBufferPointer { buf in
-                            fillStretchInput(buf.baseAddress!, count: seekLen, samples: src,
+                            fillStretchInput(buf.baseAddress!, count: history + preRoll, samples: src,
                                              available: localCount, fullCount: fullCount, loop: stretchLoop)
-                            SignalsmithStretchOutputSeekMono(ctx, buf.baseAddress, Int32(seekLen))
+                            SignalsmithStretchPrimeMono(ctx, buf.baseAddress, Int32(history), Int32(preRoll))
                         }
                     } else {
                         SignalsmithStretchReset(ctx)
-                        stretchCursor += seekLen
+                        stretchCursor += history + preRoll
                     }
                 }
 
@@ -741,6 +754,7 @@ final class PCMAudioEngine {
                     pos = stretchLoop.start + (overshoot < stretchLoop.length ? overshoot : 0)
                     wraps += 1
                     lastWrapSeconds = max(0, stretchLoop.end - before) / playbackRate / sampleRate
+                    firstWrapSeconds = lastWrapSeconds
                     // A wrap starts the loop on a whole input sample.
                     stretchInputRemainder = 0
                 }
@@ -760,6 +774,7 @@ final class PCMAudioEngine {
                         let tailStart = slope == 1 ? pos.rounded(.towardZero) : pos
                         outputFader.fadeOutVoice(at: tailStart, slope: slope, readCount: fullCount, curve: crossfadeCurve)
                         pos = wrapLoop.start + (overshoot < wrapLoop.length ? overshoot : 0)
+                        if wraps == 0 { firstWrapSeconds = Double(start) / sampleRate }
                         wraps += 1
                         lastWrapSeconds = Double(start) / sampleRate
                     }
@@ -791,6 +806,9 @@ final class PCMAudioEngine {
             _stretchInputRemainder = stretchInputRemainder
             _stretchPrimeRate = path == .stretch ? stretchPrimeRate : nil
             if wraps > 0, let wrapLoop = path == .stretch ? stretchLoop : loop {
+                if _pendingLoopWraps == 0 {
+                    _oldestPendingWrapAudibleAt = renderTime + firstWrapSeconds + audibleDelay
+                }
                 _pendingLoopWraps += wraps
                 _loopWrapAudibleAt = renderTime + lastWrapSeconds + audibleDelay
                 _wrapLoopStart = wrapLoop.start
@@ -988,8 +1006,10 @@ final class PCMAudioEngine {
             _latencyDisplay = false
             _stretchPrimeRate = nil
             // Resuming plays the loop's end again, so the wrap it was still
-            // playing happens again too.
-            if now < _loopWrapAudibleAt { _pendingLoopWraps = 0 }
+            // playing happens again too; one already heard stays reported.
+            if now < _loopWrapAudibleAt {
+                _pendingLoopWraps = _pendingLoopWraps > 0 && now >= _oldestPendingWrapAudibleAt ? 1 : 0
+            }
         }
         _loopWrapAudibleAt = 0
         os_unfair_lock_unlock(stateLock)
@@ -1161,13 +1181,23 @@ final class PCMAudioEngine {
         return pending
     }
 
+    /// True once a wrap `takeLoopWrap()` has not reported reached the output.
+    var hasHeardLoopWrap: Bool {
+        let now = CACurrentMediaTime()
+        os_unfair_lock_lock(stateLock)
+        let heard = _pendingLoopWraps > 0 && now >= _oldestPendingWrapAudibleAt
+        os_unfair_lock_unlock(stateLock)
+        return heard
+    }
+
     /// True once after playback wrapped to the loop's start and the wrap
     /// reached the output, when `currentTime` went back to the start.
+    /// Reports every wrap made by then together.
     func takeLoopWrap() -> Bool {
         let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
         defer { os_unfair_lock_unlock(stateLock) }
-        guard _pendingLoopWraps > 0, now >= _loopWrapAudibleAt else { return false }
+        guard _pendingLoopWraps > 0, now >= _oldestPendingWrapAudibleAt else { return false }
         _pendingLoopWraps = 0
         return true
     }
@@ -1339,6 +1369,7 @@ final class PCMAudioEngine {
         if let ctx = stretchCtx {
             stretchInputLatencySamples = Int(SignalsmithStretchInputLatency(ctx))
             stretchOutputLatencySamples = Int(SignalsmithStretchOutputLatency(ctx))
+            stretchSeekLengthSamples = Int(SignalsmithStretchSeekLength(ctx))
             warmUpStretch(ctx)
         }
     }
