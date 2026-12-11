@@ -318,7 +318,7 @@ final class PCMAudioEngineTests: XCTestCase {
         }
     }
 
-    func testALoopShorterThanTheLatencyStillReportsItsWraps() {
+    func testALoopShorterThanTheLatencyReportsEachWrapWhenItIsHeard() {
         let player = PCMAudioEngine()
         player.prepareOffline(samples: sine(seconds: 1))
         player.setMasterTempo(false)
@@ -326,15 +326,17 @@ final class PCMAudioEngineTests: XCTestCase {
         player.setLoop(start: 0.1, end: 0.15)
         player.seek(to: 0.1)
         player.play()
-        // Callbacks at the output's pace: a wrap every 50 ms, each heard 200 ms later.
+        // Callbacks at the output's pace: a wrap every 50 ms, each heard 200 ms
+        // later, while four more are on the way.
         let period = 512 / 44_100.0
-        var reported = false
-        for _ in 0..<40 {
+        var reports = 0
+        for _ in 0..<70 {
             _ = player.renderOffline(frameCount: 512)
-            if player.takeLoopWrap() { reported = true }
+            if player.takeLoopWrap() { reports += 1 }
             Thread.sleep(forTimeInterval: period)
         }
-        XCTAssertTrue(reported)
+        // About 0.6 s of heard wraps: 12 at this pace, fewer when sleeps run long.
+        XCTAssertGreaterThanOrEqual(reports, 6, "a report must not take the wraps not heard yet")
     }
 
     func testMasterTempoStartsAndRestartsWithoutAJumpOffOneX() {

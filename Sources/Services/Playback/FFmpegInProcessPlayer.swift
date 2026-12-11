@@ -2081,8 +2081,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             // PTS of the first frame at or after a playback range's out point.
             var passedRangeEndAt: Double?
             var audioWrapped = false
+            // A frame past the seek's skip point was decoded: the decoder is
+            // no longer catching up from the keyframe.
+            var reachedSkipPoint = false
             while !decodeShouldStop {
                 if let pendingSeek = takePendingDecodeSeek() {
+                    reachedSkipPoint = false
                     frameQueue.flush()
                     decodeSkipPTS = pendingSeek.target
                     seekLibav(to: pendingSeek.target)
@@ -2100,8 +2104,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 // The audio is back at the loop's start before the decoder
                 // reached the end: follow it now. Frames past the clock would
                 // never be shown, and a full queue would keep the decoder from
-                // the end for good.
-                if pcmAudio?.takeLoopWrap() == true {
+                // the end for good. A decoder still catching up from the
+                // keyframe is in the loop already; starting it over would never
+                // let a loop shorter than that catch-up show a frame.
+                let wrapHeard = pcmAudio?.takeLoopWrap() == true
+                if wrapHeard && reachedSkipPoint {
                     audioWrapped = true
                     break
                 }
@@ -2152,6 +2159,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                         av_frame_unref(frame)
                         continue
                     }
+                    reachedSkipPoint = true
 
                     // Frames from the out point on are never shown; treat it as EOF.
                     if let rangeEnd, pts >= rangeEnd - Self.timestampTolerance {

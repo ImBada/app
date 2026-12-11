@@ -124,11 +124,14 @@ final class PCMAudioEngine {
     /// of this region in the render; a nil end is the end of the playable samples.
     private var _loopStartSample: Double = 0
     private var _loopEndSample: Double?
-    /// Wraps the render made that `takeLoopWrap()` has not reported yet.
-    private var _pendingLoopWraps = 0
-    /// When the oldest of them reaches the output. A loop shorter than the
-    /// latency wraps again before that, so the newest wrap would never count.
-    private var _oldestPendingWrapAudibleAt: CFTimeInterval = 0
+    /// When each wrap the render made, and `takeLoopWrap()` has not reported,
+    /// reaches the output, oldest first from `_wrapTimesHead`. A loop shorter
+    /// than the latency has several on the way at once; past the capacity
+    /// the oldest is dropped.
+    private static let wrapTimesCapacity = 32
+    private let _wrapAudibleTimes: UnsafeMutablePointer<CFTimeInterval>
+    private var _wrapTimesHead = 0
+    private var _wrapTimesCount = 0
     /// When the newest wrap reaches the output; 0 when nothing wrapped since
     /// the last seek, stop, scratch, or pause. Until then the clock follows
     /// the audio still playing the loop's end.
@@ -176,6 +179,7 @@ final class PCMAudioEngine {
             crossfadeCurve[i] = Float(0.5 - 0.5 * cos(Double.pi * (Double(i) + 0.5) / Double(length)))
         }
         rampPositions = .allocate(capacity: Self.rampChunkFrames)
+        _wrapAudibleTimes = .allocate(capacity: Self.wrapTimesCapacity)
     }
 
     deinit {
@@ -196,6 +200,7 @@ final class PCMAudioEngine {
         stateLock.deallocate()
         crossfadeCurve.deallocate()
         rampPositions.deallocate()
+        _wrapAudibleTimes.deallocate()
     }
 
     // MARK: - Load
@@ -826,10 +831,14 @@ final class PCMAudioEngine {
             _stretchInputRemainder = stretchInputRemainder
             _stretchPrimeRate = path == .stretch ? stretchPrimeRate : nil
             if wraps > 0, let wrapLoop = path == .stretch ? stretchLoop : loop {
-                if _pendingLoopWraps == 0 {
-                    _oldestPendingWrapAudibleAt = renderTime + firstWrapSeconds + audibleDelay
+                // Wraps within one callback are heard together.
+                if _wrapTimesCount == Self.wrapTimesCapacity {
+                    _wrapTimesHead = (_wrapTimesHead + 1) % Self.wrapTimesCapacity
+                    _wrapTimesCount -= 1
                 }
-                _pendingLoopWraps += wraps
+                _wrapAudibleTimes[(_wrapTimesHead + _wrapTimesCount) % Self.wrapTimesCapacity]
+                    = renderTime + firstWrapSeconds + audibleDelay
+                _wrapTimesCount += 1
                 _loopWrapAudibleAt = renderTime + lastWrapSeconds + audibleDelay
                 _wrapLoopStart = wrapLoop.start
                 _wrapLoopLength = wrapLoop.length
@@ -1204,26 +1213,29 @@ final class PCMAudioEngine {
     /// True from a wrap's render until `takeLoopWrap()` reports it.
     var hasPendingLoopWrap: Bool {
         os_unfair_lock_lock(stateLock)
-        let pending = _pendingLoopWraps > 0
+        let pending = _wrapTimesCount > 0
         os_unfair_lock_unlock(stateLock)
         return pending
     }
 
     /// True once after playback wrapped to the loop's start and the wrap
     /// reached the output, when `currentTime` went back to the start.
-    /// Reports every wrap made by then together.
+    /// Wraps heard by then are reported together; later ones stay pending.
     func takeLoopWrap() -> Bool {
         let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
         defer { os_unfair_lock_unlock(stateLock) }
-        guard _pendingLoopWraps > 0, now >= _oldestPendingWrapAudibleAt else { return false }
-        _pendingLoopWraps = 0
+        guard _wrapTimesCount > 0, now >= _wrapAudibleTimes[_wrapTimesHead] else { return false }
+        while _wrapTimesCount > 0 && now >= _wrapAudibleTimes[_wrapTimesHead] {
+            _wrapTimesHead = (_wrapTimesHead + 1) % Self.wrapTimesCapacity
+            _wrapTimesCount -= 1
+        }
         return true
     }
 
     /// stateLock held.
     private func resetLoopWrapsLocked() {
-        _pendingLoopWraps = 0
+        _wrapTimesCount = 0
         _loopWrapAudibleAt = 0
     }
 
