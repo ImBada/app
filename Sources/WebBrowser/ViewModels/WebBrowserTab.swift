@@ -1,6 +1,7 @@
 import Combine
 import CoreGraphics
 import Foundation
+import QuartzCore
 
 /// Represents a single browser tab with its own navigation history, media state,
 /// Deck-style playback controls, source mode (`Video` / `Canvas`), mute override,
@@ -88,6 +89,9 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
     /// `playbackClockSample` for a linked Deck's waveform, which reads it on its render thread.
     nonisolated let playbackClockStore = WebBrowserPlaybackClockStore()
+    /// The clock of the Deck this tab is linked to, which knows what the tab does not: the Deck's
+    /// rate changes since the page's last exact time, and a scratch seek still waiting.
+    weak var deckClock: WebBrowserDeckClock?
     @Published var cuePointSeconds: Double = 0 {
         didSet { if cuePointSeconds != oldValue { saveCueState() } }
     }
@@ -305,17 +309,27 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     func seekBy(_ deltaSeconds: Double) {
-        guard let media = detectedMedia, media.isSeekable, let now = exactCurrentTime() else { return }
-        let target = max(0, min(media.duration, now + deltaSeconds))
-        seek(to: target)
+        guard detectedMedia?.isSeekable == true, let position = exactCurrentTime() else { return }
+        seek(to: position + deltaSeconds)
     }
 
     /// The video's time now to the millisecond, where a linked Deck's waveform shows it: the
-    /// page's exact time carried forward, else its rounded report. Nil without a video.
-    func exactCurrentTime(atWallTime now: Double = Date().timeIntervalSince1970) -> Double? {
-        guard let media = detectedMedia else { return nil }
-        let time = playbackClockSample?.mediaTime(atWallTime: now) ?? media.currentTime
-        return max(0, media.duration > 0 ? min(media.duration, time) : time)
+    /// page's exact time carried forward (no further than the range end while it plays), else
+    /// its rounded report. Nil without a video source.
+    func exactCurrentTime() -> Double? {
+        guard let media = detectedMedia, media.sourceMode == .video else { return nil }
+        if let reading = deckClock?.reading(atUptime: CACurrentMediaTime()) {
+            return reading.seconds
+        }
+        let sample = playbackClockSample
+        let time = sample?.mediaTime(atWallTime: Date().timeIntervalSince1970) ?? media.currentTime
+        let limit = WebBrowserDeckClock.limit(
+            from: sample?.mediaTime ?? media.currentTime,
+            playing: sample?.isAdvancing ?? media.isPlaying,
+            duration: media.duration,
+            range: playbackRange
+        )
+        return max(0, limit.map { min($0, time) } ?? time)
     }
 
     func toggleLoop() {
@@ -645,6 +659,21 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         playbackClockSample = sample
     }
 
+    /// A video report without an exact time (a held video loading its source). Far from the last
+    /// exact time (a new source at its start), that time no longer describes the video; stopped
+    /// (loading a source stops it), it holds where it had run to.
+    func noteReportWithoutExactTime(_ reportedTime: Double, isPlaying: Bool) {
+        guard let last = playbackClockSample else { return }
+        if pendingClockSeek == nil, abs(last.mediaTime - reportedTime) > Self.staleClockDistance {
+            playbackClockSample = nil
+        } else if !isPlaying {
+            stopPlaybackClockSample()
+        }
+    }
+
+    /// Farther than the last exact time runs on before it stops (0.6 s) and the rounding.
+    private static let staleClockDistance: Double = 1
+
     /// The video stopped without a new exact time: the last one, if it ran on, holds where it had
     /// run to.
     func stopPlaybackClockSample(atWallTime now: Double = Date().timeIntervalSince1970) {
@@ -692,8 +721,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     func setCuePointHere() {
-        guard let media = detectedMedia, media.isSeekable, let now = exactCurrentTime() else { return }
-        cuePointSeconds = max(0, min(media.duration, now))
+        guard detectedMedia?.isSeekable == true, let position = exactCurrentTime() else { return }
+        cuePointSeconds = position
     }
 
     func setCuePoint(atNormalized normalized: Double) {
@@ -715,9 +744,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             pageController?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(clampedCue));")
         } else {
             // If paused at a different position, save it as the new cue point (DJ CDJ behavior).
-            let paused = exactCurrentTime() ?? media.currentTime
-            if abs(paused - clampedCue) > 0.15 {
-                cuePointSeconds = max(0, min(media.duration, paused))
+            if let position = exactCurrentTime(), abs(position - clampedCue) > 0.15 {
+                cuePointSeconds = position
             }
             isCuePreviewing = true
             let cue = cuePointSeconds

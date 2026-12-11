@@ -459,6 +459,13 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(stopped.mediaTime, 40)
         XCTAssertLessThanOrEqual(stopped.mediaTime, 40 + (Date().timeIntervalSince1970 - start))
 
+        // A new source at its start, before its first frame: the old exact time is out of date.
+        report(playing: true, time: 312.0, precise: (312.0, Date().timeIntervalSince1970, true))
+        report(playing: false, time: 0)
+        XCTAssertNil(tab.playbackClockSample)
+        XCTAssertEqual(tab.exactCurrentTime(), 0)
+        XCTAssertEqual(deck.autoSyncPlaybackTime, deck.currentTimeSeconds, "the Deck clock's time")
+
         browser.handleTrackerMessage(["found": false], for: tab.id)
         XCTAssertNil(tab.playbackClockSample)
     }

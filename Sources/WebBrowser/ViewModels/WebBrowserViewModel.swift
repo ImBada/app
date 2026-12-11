@@ -666,13 +666,11 @@ final class WebBrowserViewModel: ObservableObject {
                 seekSerial: (dict["seekSerial"] as? NSNumber)?.intValue,
                 nowNs: nowNs
             )
-        } else if !isPlaying {
-            // Stopped without an exact time (loading a new source stops it).
-            tab.stopPlaybackClockSample()
+        } else {
+            // Otherwise the last exact time stays (it stops running on after a moment) rather
+            // than the smoothed clock, unless this report says it is out of date.
+            tab.noteReportWithoutExactTime(resolvedTime, isPlaying: isPlaying)
         }
-        // Otherwise a video report without exact times (a held video loading its source) keeps
-        // the last ones, which stop extrapolating after a moment, rather than falling back to the
-        // smoothed clock.
 
         let info = WebBrowserDetectedMedia(
             sourceMode: mode,

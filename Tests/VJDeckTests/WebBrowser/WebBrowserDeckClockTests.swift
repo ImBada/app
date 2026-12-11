@@ -283,6 +283,31 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         let elapsed = Date().timeIntervalSince1970 - read
         XCTAssertGreaterThanOrEqual(tab.cuePointSeconds, 40.15)
         XCTAssertLessThanOrEqual(tab.cuePointSeconds, 40 + elapsed)
+
+        // Looping a range: not past its end, where the page has looped or stopped the video.
+        tab.setPlaybackRange(PlaybackRange(start: 0.1, end: 0.2))  // 18–36 s
+        report(playing: true, time: 35.9, precise: (35.95, Date().timeIntervalSince1970 - 0.3, true), seekSerial: 1_000)
+        tab.setCuePointHere()
+        XCTAssertEqual(tab.cuePointSeconds, 36, accuracy: 1e-9)
+    }
+
+    func testALinkedTabReadsTheDecksClock() throws {
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        let clock = try XCTUnwrap(deck.browserVideoClock())
+        XCTAssertTrue(tab.deckClock === clock)
+
+        // The Deck's clock knows of a scratch seek still waiting; the tab's samples do not.
+        report(playing: false, time: 31.0, precise: (31.007, Date().timeIntervalSince1970, false))
+        let link = WebBrowserDeckLink(tab: tab) { _ in }
+        let now = CACurrentMediaTime()
+        link.scrubSeek(toSeconds: 40, now: now)
+        link.scrubSeek(toSeconds: 41, now: now)  // within the throttle: waits
+        XCTAssertEqual(tab.exactCurrentTime(), 41)
+        link.invalidate()
+        XCTAssertNil(tab.deckClock, "its link let go; the Deck's link was replaced by it")
+
+        deck.disconnectBrowserInput()
+        XCTAssertNil(tab.deckClock)
     }
 }
 

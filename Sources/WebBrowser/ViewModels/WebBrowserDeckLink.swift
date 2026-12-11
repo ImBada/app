@@ -114,6 +114,7 @@ final class WebBrowserDeckLink {
         self.tab = tab
         self.onChange = onChange
         clock = WebBrowserDeckClock(samples: tab.playbackClockStore)
+        tab.deckClock = clock
         // objectWillChange fires before the value changes, so read the tab on the next turn.
         tabCancellable = tab.objectWillChange.sink { [weak self] _ in
             self?.scheduleRefresh()
@@ -122,6 +123,7 @@ final class WebBrowserDeckLink {
     }
 
     func invalidate() {
+        if tab?.deckClock === clock { tab?.deckClock = nil }
         tabCancellable?.cancel()
         tabCancellable = nil
         stopNudgeScrub()
