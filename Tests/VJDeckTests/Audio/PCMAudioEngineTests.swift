@@ -264,6 +264,15 @@ final class PCMAudioEngineTests: XCTestCase {
         XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.2, accuracy: 0.001, "wrapped again")
     }
 
+    func testScratchStartsWhereTheAudioIsHeardBeforeAWrapIsHeard() {
+        let player = engineJustPastAWrap()
+        player.startScratch()
+        XCTAssertEqual(player.currentTime, 0.7, accuracy: 0.001)
+        player.endScratch()
+        XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.7, accuracy: 0.001, "not the render's 0.2")
+        XCTAssertFalse(player.takeLoopWrap())
+    }
+
     func testPausingAfterTheWrapIsHeardLeavesNoWrapToFollow() {
         let player = engineJustPastAWrap()
         Thread.sleep(forTimeInterval: 1.05)

@@ -662,8 +662,12 @@ final class PCMAudioEngine {
                         }
                     }
                     if path == .plain && last.generation == positionGeneration {
-                        // Plain playback carries on from what master tempo was playing.
-                        pos -= (last.slope - stretchPrimeRate) * Double(stretchOutputLatencySamples)
+                        // Plain playback carries on from what master tempo was
+                        // playing, trailing by the rate change since the prime,
+                        // but not from before the loop's start or the file's.
+                        let trail = (last.slope - stretchPrimeRate) * Double(stretchOutputLatencySamples)
+                        let floor = loop.map { pos >= $0.start ? $0.start : 0 } ?? 0
+                        pos = max(floor, pos - trail)
                     }
                 } else {
                     outputFader.fadeOutVoice(at: last.position, slope: last.slope, readCount: localCount, curve: crossfadeCurve)
@@ -1284,15 +1288,20 @@ final class PCMAudioEngine {
     // MARK: - Scratch
 
     func startScratch(initialDisplacementSeconds: Double = 0) {
+        let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
+        // Scratch from what is heard and shown, not from the render ahead of
+        // it, which may already be back at a loop's start.
+        let heard = max(0, displayedPositionLocked(at: now))
         _isScrubbing = true
+        _position = heard
         _positionGeneration &+= 1
         _stretchInputRemainder = 0
         resetLoopWrapsLocked()
         let initialVelocity = initialDisplacementSeconds / Self.scratchVelocityLifetime
         _scratchVelocity = max(-4, min(4, initialVelocity))
-        _scratchPrevPos = _position
-        _scratchPrevTime = CACurrentMediaTime()
+        _scratchPrevPos = heard
+        _scratchPrevTime = now
         // Covers the rare case a scrub is short enough to be missed between
         // render callbacks — still forces a re-prime on next stretch entry.
         _pendingStretchReset = true
