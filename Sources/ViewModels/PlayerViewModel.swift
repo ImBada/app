@@ -154,6 +154,8 @@ final class PlayerViewModel: ObservableObject {
     private let browserInputLock = NSLock()
     nonisolated(unsafe) private var hasBrowserInput = false
     nonisolated(unsafe) private var activeBrowserTabID: UUID?
+    /// The linked video's clock for the waveform's render thread; under `browserInputLock`.
+    nonisolated(unsafe) private var browserClock: WebBrowserDeckClock?
     private var browserAvailabilityObserver: AnyCancellable?
     private var browserActiveTabsObserver: AnyCancellable?
     private var browserTabTitlesObserver: AnyCancellable?
@@ -453,6 +455,14 @@ final class PlayerViewModel: ObservableObject {
             playbackRange: state.playbackRange,
             tempo: state.tempo
         )
+    }
+
+    /// The time of the video a routed tab plays, for the deck waveform's render thread; nil
+    /// without one.
+    nonisolated func browserVideoClock() -> WebBrowserDeckClock? {
+        browserInputLock.lock()
+        defer { browserInputLock.unlock() }
+        return browserClock
     }
 
     /// Atomically captures the current frame and every still-image value needed
@@ -1779,6 +1789,9 @@ final class PlayerViewModel: ObservableObject {
         browserLink = WebBrowserDeckLink(tab: tab) { [weak self] state in
             self?.applyLinkedBrowserState(state)
         }
+        browserInputLock.lock()
+        browserClock = browserLink?.clock
+        browserInputLock.unlock()
         if let state = browserLink?.state {
             applyLinkedBrowserState(state)
         }
@@ -1818,6 +1831,9 @@ final class PlayerViewModel: ObservableObject {
         updateBrowserReferenceAudio(nil)
         link.invalidate()
         browserLink = nil
+        browserInputLock.lock()
+        browserClock = nil
+        browserInputLock.unlock()
         let wasNudged = isNudging || activeNudgeRate != nil
         isNudging = false
         wasPlayingBeforeNudge = false

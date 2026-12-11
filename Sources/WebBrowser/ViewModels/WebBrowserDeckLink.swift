@@ -76,13 +76,15 @@ final class WebBrowserDeckLink {
     /// The page reports only when its time changes, so a buffering stall sends nothing. Past this
     /// long without a report the clock holds instead of running ahead of the stalled video (long
     /// enough for 0.25× playback, whose 0.1 s report steps take 0.4 s).
-    private static let maxExtrapolation: CFTimeInterval = 0.8
+    private static let maxExtrapolation = WebBrowserDeckClock.maxExtrapolation
     /// The page reports about every 180 ms while its rounded time moves; past this the precise
     /// clock holds too.
-    private static let maxPreciseExtrapolation: Double = 0.6
+    private static let maxPreciseExtrapolation = WebBrowserDeckClock.maxPreciseExtrapolation
 
     private(set) weak var tab: WebBrowserTab?
     private(set) var state = State()
+    /// The video's time for the Deck's waveform, which reads it on its render thread.
+    let clock: WebBrowserDeckClock
     private let onChange: (State) -> Void
     private var tabCancellable: AnyCancellable?
     private var isRefreshScheduled = false
@@ -94,6 +96,8 @@ final class WebBrowserDeckLink {
     private var anchorPlaying = false
     private var lastReportedTime: Double?
     private var lastShownTime: Double = 0
+    private var rateWallTime: Double = -.infinity
+    private var jumpWallTime: Double = -.infinity
 
     // Throttled seeks for scratching and playhead drags.
     private var lastScrubSeekUptime: CFTimeInterval = 0
@@ -108,6 +112,7 @@ final class WebBrowserDeckLink {
     init(tab: WebBrowserTab, onChange: @escaping (State) -> Void) {
         self.tab = tab
         self.onChange = onChange
+        clock = WebBrowserDeckClock(samples: tab.playbackClockStore)
         // objectWillChange fires before the value changes, so read the tab on the next turn.
         tabCancellable = tab.objectWillChange.sink { [weak self] _ in
             self?.scheduleRefresh()
@@ -165,10 +170,11 @@ final class WebBrowserDeckLink {
         #endif
 
         updateClockAnchor(media: hasVideo ? media : nil, rate: tab.effectivePlaybackRate)
+        state = next
+        publishClock()
 
         // Delivered even when unchanged: the Deck also edits its copy directly (hot cues, markers,
         // range) before this refresh runs, and the tab may have been reset back in the meantime.
-        state = next
         onChange(next)
     }
 
@@ -201,8 +207,23 @@ final class WebBrowserDeckLink {
             anchorTime = predicted
         }
         anchorUptime = now
+        if rateChanged { rateWallTime = Date().timeIntervalSince1970 }
         anchorRate = rate
         anchorPlaying = media.isPlaying
+    }
+
+    private func publishClock() {
+        clock.update(WebBrowserDeckClock.LinkState(
+            hasVideo: state.hasVideo,
+            duration: state.duration,
+            playbackRange: state.playbackRange,
+            anchorTime: anchorTime,
+            anchorUptime: anchorUptime,
+            rate: anchorRate,
+            rateWallTime: rateWallTime,
+            isPlaying: anchorPlaying,
+            jumpWallTime: jumpWallTime
+        ))
     }
 
     private func interpolatedTime(at now: CFTimeInterval) -> Double {
@@ -249,6 +270,8 @@ final class WebBrowserDeckLink {
         anchorTime = seconds
         anchorUptime = CACurrentMediaTime()
         lastShownTime = seconds
+        jumpWallTime = Date().timeIntervalSince1970
+        publishClock()
     }
 
     // MARK: - Deck → Tab

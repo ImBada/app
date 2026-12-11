@@ -83,7 +83,11 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     @Published private(set) var autoSyncRate: Double?
     /// The page's latest exact time (see `WebBrowserPlaybackClockSample`). Not published: the
     /// rounded `detectedMedia.currentTime` already reports progress.
-    private(set) var playbackClockSample: WebBrowserPlaybackClockSample?
+    private(set) var playbackClockSample: WebBrowserPlaybackClockSample? {
+        didSet { playbackClockStore.set(playbackClockSample) }
+    }
+    /// `playbackClockSample` for a linked Deck's waveform, which reads it on its render thread.
+    nonisolated let playbackClockStore = WebBrowserPlaybackClockStore()
     @Published var cuePointSeconds: Double = 0 {
         didSet { if cuePointSeconds != oldValue { saveCueState() } }
     }

@@ -1,0 +1,150 @@
+import Foundation
+import QuartzCore
+import os
+
+/// The page's latest exact time, readable from any thread. The tab writes it as reports come in;
+/// the deck waveform reads it on its render thread.
+final class WebBrowserPlaybackClockStore: Sendable {
+    private let sample = OSAllocatedUnfairLock<WebBrowserPlaybackClockSample?>(initialState: nil)
+
+    var current: WebBrowserPlaybackClockSample? { sample.withLock { $0 } }
+
+    func set(_ value: WebBrowserPlaybackClockSample?) {
+        sample.withLock { $0 = value }
+    }
+}
+
+/// A linked web video's time for the deck waveform, read on its render thread at the moment a
+/// frame appears instead of from the Deck clock a main-thread timer moves.
+///
+/// While the page plays, the time is its exact clock sample carried forward. A seek or scratch
+/// the Deck just made shows at once from the link's clock, until the page has reported from there.
+final class WebBrowserDeckClock: Sendable {
+    /// What the link knows, copied in on the main thread whenever it changes.
+    struct LinkState: Equatable, Sendable {
+        var hasVideo = false
+        var duration: Double = 0
+        var playbackRange: PlaybackRange?
+        /// The link's own clock: the time last reported (or sought to), from `anchorUptime`.
+        var anchorTime: Double = 0
+        var anchorUptime: CFTimeInterval = 0
+        /// The tab's effective rate, which the page plays at from `rateWallTime`.
+        var rate: Double = 1
+        var rateWallTime: Double = -.infinity
+        var isPlaying = false
+        /// When the Deck last moved the video itself (a seek or scratch), in wall-clock seconds.
+        var jumpWallTime: Double = -.infinity
+    }
+
+    struct Reading: Equatable {
+        let seconds: Double
+        /// How fast `seconds` moves on from here; 0 when it holds.
+        let rate: Double
+    }
+
+    /// An exact time is carried forward this long at most: the page sends one at least every
+    /// ~180 ms while its time moves, so past this it has stalled.
+    static let maxPreciseExtrapolation: Double = 0.6
+    /// The link's clock holds after this long without a report (see `WebBrowserDeckLink`).
+    static let maxExtrapolation: CFTimeInterval = 0.8
+
+    private let link = OSAllocatedUnfairLock(initialState: LinkState())
+    private let samples: WebBrowserPlaybackClockStore
+
+    init(samples: WebBrowserPlaybackClockStore) {
+        self.samples = samples
+    }
+
+    func update(_ state: LinkState) {
+        link.withLock { $0 = state }
+    }
+
+    /// The video's time at `uptime` (`CACurrentMediaTime`); nil without a video.
+    func reading(atUptime uptime: CFTimeInterval) -> Reading? {
+        reading(atUptime: uptime, wallTime: Date().timeIntervalSince1970 + (uptime - CACurrentMediaTime()))
+    }
+
+    func reading(atUptime uptime: CFTimeInterval, wallTime: Double) -> Reading? {
+        let state = link.withLock { $0 }
+        guard state.hasVideo else { return nil }
+        let base: Double
+        var seconds: Double
+        var rate: Double
+        if let sample = samples.current, sample.wallTime >= state.jumpWallTime {
+            base = sample.mediaTime
+            seconds = base
+            rate = 0
+            if sample.isAdvancing, sample.rate.isFinite, sample.rate > 0 {
+                let elapsed = min(max(0, wallTime - sample.wallTime), Self.maxPreciseExtrapolation)
+                // A rate the Deck set after the page read this sample applies from then on.
+                let switched = state.rateWallTime > sample.wallTime
+                let before = switched ? min(state.rateWallTime - sample.wallTime, elapsed) : elapsed
+                let after = elapsed - before
+                seconds += before * sample.rate + after * state.rate
+                if wallTime - sample.wallTime < Self.maxPreciseExtrapolation {
+                    rate = after > 0 ? state.rate : sample.rate
+                }
+            }
+        } else {
+            base = state.anchorTime
+            seconds = base
+            rate = 0
+            if state.isPlaying {
+                let elapsed = min(max(0, uptime - state.anchorUptime), Self.maxExtrapolation)
+                seconds += elapsed * state.rate
+                if uptime - state.anchorUptime < Self.maxExtrapolation { rate = state.rate }
+            }
+        }
+        if state.duration > 0 {
+            var limit = state.duration
+            // The page loops at the range end; like the Deck clock, do not run past it.
+            if let range = state.playbackRange {
+                let end = range.end * state.duration
+                if base <= end + 0.05 { limit = end }
+            }
+            if seconds >= limit {
+                seconds = limit
+                rate = 0
+            }
+        }
+        return Reading(seconds: max(0, seconds), rate: rate.isFinite ? max(0, rate) : 0)
+    }
+
+    /// Carries the time from frame to frame at its rate and eases into each new reading, so a
+    /// new exact time from the page (every ~180 ms) bends the waveform's motion instead of
+    /// stepping it. A held time, a seek and a gap between frames show at once.
+    struct Smoother {
+        /// How quickly a difference from the reading closes.
+        static let easingTime: Double = 0.1
+        /// A difference this large is a seek, not drift.
+        static let snapDistance: Double = 0.25
+        /// Frames further apart than this start over from the reading.
+        static let maxGap: CFTimeInterval = 0.25
+
+        private var shown: Double?
+        private var lastUptime: CFTimeInterval = 0
+
+        mutating func seconds(for reading: Reading, at uptime: CFTimeInterval) -> Double {
+            let dt = uptime - lastUptime
+            if let shown, dt == 0 { return shown }
+            lastUptime = uptime
+            guard reading.rate > 0, let shown, dt > 0, dt <= Self.maxGap else {
+                self.shown = reading.seconds
+                return reading.seconds
+            }
+            let carried = shown + reading.rate * dt
+            let difference = reading.seconds - carried
+            guard abs(difference) <= Self.snapDistance else {
+                self.shown = reading.seconds
+                return reading.seconds
+            }
+            let next = carried + difference * (1 - exp(-dt / Self.easingTime))
+            self.shown = next
+            return next
+        }
+
+        mutating func reset() {
+            shown = nil
+        }
+    }
+}
