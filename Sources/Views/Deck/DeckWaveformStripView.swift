@@ -301,8 +301,10 @@ final class DeckWaveformStripView: NSView {
                 scratchStartPosition = player.normalizedPosition
                 if let waveform, !waveform.samples.isEmpty {
                     // The bars span the audio's own length, which can differ
-                    // from the media's that the position is a fraction of.
-                    var fraction = Double(visibleSamples) / Double(waveform.samples.count)
+                    // from the media's that the position is a fraction of,
+                    // and the strip shows more of them at a faster tempo.
+                    var fraction = Double(visibleSamples) * (metalView?.tempoScale ?? 1)
+                        / Double(waveform.samples.count)
                     let mediaDuration = player.durationSeconds
                     if waveform.duration > 0 && mediaDuration > 0 { fraction *= waveform.duration / mediaDuration }
                     scratchVisibleFraction = fraction

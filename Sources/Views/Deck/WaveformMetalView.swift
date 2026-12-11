@@ -46,6 +46,9 @@ final class WaveformMetalView: NSView {
         driver.updateSamples(samples, bands: bands, duration: duration, visibleSampleCount: visibleSamples)
     }
 
+    /// The tempo the last frame was drawn at: it spans `visibleSamples × tempoScale` bars.
+    var tempoScale: Double { driver.drawnTempo }
+
     /// Draws while in a window; stops the display link when taken out.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -75,6 +78,28 @@ final class WaveformMetalDriver {
     private var bands: [FrequencyBand] = []
     private var samplesDuration: Double = 0
     private var visibleSampleCount: Int = 200
+    private var lastDrawnTempo: Double = 1
+
+    /// The waveform is drawn on the time the audio plays in at the deck's
+    /// sustained rate (its fader or Auto Sync): `visibleSampleCount` bars span
+    /// the width at 1x, `tempo ×` that many at another rate. The scroll speed
+    /// stays the same at any such rate, the beats sit as far apart as they
+    /// are heard, and changing it stretches the waveform around the playhead.
+    /// A nudge is a moment's push to line beats up: the waveform keeps its
+    /// scale and moves faster or slower.
+    private static let tempoRange: ClosedRange<Double> = 0.25...4
+    /// How quickly the drawn tempo follows the heard one, so a sudden rate
+    /// change stretches the waveform over a moment instead of in one frame.
+    private static let tempoSmoothingTime: Double = 0.06
+    // Render queue only.
+    private var smoothedTempo: Double = 0
+    private var smoothedTempoTime: CFTimeInterval = 0
+
+    var drawnTempo: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastDrawnTempo
+    }
 
     // 60Hz render throttle
     private var throttle = DisplayLinkFrameThrottle()
@@ -96,8 +121,9 @@ final class WaveformMetalDriver {
     private static let maxFramesInFlight = 3
     private let inFlightSemaphore = DispatchSemaphore(value: WaveformMetalDriver.maxFramesInFlight)
     private let maxVisibleSamples = 1024
-    /// One bar beyond each side of the visible ones, for the partly shown bars at the edges.
-    private var maxBufferedBars: Int { maxVisibleSamples + 2 }
+    /// The bars of the widest zoom at the fastest tempo, plus the partly
+    /// shown ones at the edges.
+    private var maxBufferedBars: Int { Int(Double(maxVisibleSamples) * Self.tempoRange.upperBound) + 3 }
     private let maxMarkers = 16
     /// A pixel position the shader draws nothing at.
     static let offscreen: Float = 1e9
@@ -191,11 +217,16 @@ final class WaveformMetalDriver {
         // audio moves between its callbacks; a linked web video has no audio
         // engine and follows the deck's clock.
         let playheadSeconds: Double
-        if let t = playerViewModel?.playerService.audioDisplayTime(at: targetTime) {
-            playheadSeconds = t
+        let heardTempo: Double
+        let deckTempo = renderSnapshot?.tempo ?? 1
+        if let state = playerViewModel?.playerService.audioDisplayState(at: targetTime, deckTempo: deckTempo) {
+            playheadSeconds = state.seconds
+            heardTempo = state.tempo
         } else {
             playheadSeconds = (renderSnapshot?.normalizedPosition ?? 0) * mediaDuration
+            heardTempo = deckTempo
         }
+        let tempo = smoothTempo(toward: heardTempo, at: targetTime)
         let curMarkers = renderSnapshot?.markers ?? []
         let curHotCues = renderSnapshot?.hotCues ?? []
         let curCuePointRaw: Double = renderSnapshot?.cuePoint ?? -1
@@ -205,17 +236,20 @@ final class WaveformMetalDriver {
         // [i, i + 1) / barsPerSecond, and the playhead sits at `centerBar`,
         // a fractional bar, so the waveform moves by sub-pixel amounts.
         let visSamples = min(curVisibleSampleCount, maxVisibleSamples)
+        let visibleBars = Double(visSamples) * tempo
         let sampleCount = curSamples.count
-        let halfVisible = visSamples / 2
+        let halfVisible = Int((visibleBars / 2).rounded(.up))
         let spanSeconds = curSamplesDuration > 0 ? curSamplesDuration : mediaDuration
         let barsPerSecond = spanSeconds > 0 ? Double(sampleCount) / spanSeconds : 0
         // A web tab can report a live stream's duration as infinite.
         let centerBar = playheadSeconds.isFinite ? playheadSeconds * barsPerSecond : 0
         let firstBar = Int(centerBar.rounded(.down)) - halfVisible - 1
-        let barCount = visSamples + 2
-        let barWidth = Double(w) / Double(visSamples)
+        let barCount = min(2 * halfVisible + 3, maxBufferedBars)
+        let barWidth = Double(w) / visibleBars
         let playheadX = Double(w) / 2
-        let gap: Float = barWidth > 3 ? 1 : 0
+        // The 1 px gap between bars fades in from 2 to 3 px wide bars, so a
+        // tempo moving the width across them does not switch it every frame.
+        let gap = Float(min(max(barWidth - 2, 0), 1))
         let hasBands = curBands.count == sampleCount
         // Pixel x of a time in seconds, or of a position normalized to the media.
         func pixelX(seconds: Double) -> Float {
@@ -313,6 +347,24 @@ final class WaveformMetalDriver {
         submittedCommandBuffer = true
         cb.commit()
         } // autoreleasepool
+    }
+
+    /// The tempo to draw this frame at: `heard` clamped, eased in over
+    /// `tempoSmoothingTime`, taken at once on the first frame or after a pause
+    /// in drawing. Render queue only.
+    private func smoothTempo(toward heard: Double, at time: CFTimeInterval) -> Double {
+        let target = heard.isFinite ? min(max(heard, Self.tempoRange.lowerBound), Self.tempoRange.upperBound) : 1
+        let elapsed = time - smoothedTempoTime
+        if smoothedTempo == 0 || elapsed > 0.5 {
+            smoothedTempo = target
+        } else if elapsed > 0 {
+            smoothedTempo += (target - smoothedTempo) * (1 - exp(-elapsed / Self.tempoSmoothingTime))
+        }
+        smoothedTempoTime = time
+        lock.lock()
+        lastDrawnTempo = smoothedTempo
+        lock.unlock()
+        return smoothedTempo
     }
 
     private func setupPipeline(device: MTLDevice) {

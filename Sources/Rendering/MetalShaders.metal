@@ -843,7 +843,8 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
         color = float3(1) * 0.08 + bg * 0.92;
     } else {
         // Bars. A pixel can overlap two bars (more when bars are under a
-        // pixel wide); each adds its color by the share of the pixel it covers.
+        // pixel wide, as at a fast tempo zoomed out); each adds its color by
+        // the share of the pixel it covers.
         float alpha = (y < midY) ? 1.0 : 0.7;
         // Audio outside the playback range never plays; draw it faintly.
         if (x < u.rangeStartX || x > u.rangeEndX) alpha *= 0.3;
@@ -854,7 +855,7 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
         int last = min(int(floor((x + 0.5 - u.originX) / u.barWidth)), u.barCount - 1);
         float3 sum = float3(0);
         float weight = 0;
-        for (int bar = first; bar <= last && bar < first + 4; bar++) {
+        for (int bar = first; bar <= last && bar < first + 8; bar++) {
             float amplitude = max(samples[bar] * midY * 0.92, 0.5);
             if (distance > amplitude) continue;
             float left = u.originX + float(bar) * u.barWidth;

@@ -243,6 +243,28 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertNil(tab.autoSyncRate)
     }
 
+    func testTheWaveformScaleFollowsTheTempoNotANudgeOrSyncCorrection() {
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        report(playing: true, time: 30, rate: 1.1)
+        XCTAssertEqual(deck.renderSnapshot().tempo, 1.1, accuracy: 0.0001)
+
+        // A nudge pushes the video along; the scale keeps the deck's tempo.
+        deck.setRate(1.5)
+        XCTAssertEqual(deck.currentRate, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(deck.renderSnapshot().tempo, 1.1, accuracy: 0.0001)
+        deck.setRate(1.0)
+        XCTAssertEqual(deck.renderSnapshot().tempo, 1.1, accuracy: 0.0001)
+
+        // So does Auto Sync's phase correction: the scale takes the tempo it matched.
+        deck.beginSyncRateControl()
+        deck.setSyncPlaybackRate(1.03, tempo: 1.0)
+        settle()
+        XCTAssertEqual(deck.currentRate, 1.03, accuracy: 0.0001)
+        XCTAssertEqual(deck.renderSnapshot().tempo, 1.0, accuracy: 0.0001)
+        deck.endSyncRateControl()
+        XCTAssertEqual(deck.renderSnapshot().tempo, 1.1, accuracy: 0.0001)
+    }
+
     // MARK: - Clock
 
     func testClockSampleExtrapolatesOnlyWhileAdvancingAndForALimitedTime() {
