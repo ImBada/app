@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import os
 
 @MainActor
 final class WaveformViewModel: ObservableObject {
@@ -8,6 +9,9 @@ final class WaveformViewModel: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: Int = 0
     private var rawWaveformData: WaveformData?
+    /// Tracks whose levels could not be saved this session (a full disk): analyzing
+    /// them on every load would not save them either, so they draw their peaks.
+    private static let unsavedLevels = OSAllocatedUnfairLock(initialState: Set<URL>())
     private var settingsObserver: AnyCancellable?
 
     /// Currently loaded source URL (for marker save)
@@ -49,6 +53,8 @@ final class WaveformViewModel: ObservableObject {
     /// Load waveform from audio/video URL; cacheKey is the original file URL for cache lookup
     func loadWaveform(from url: URL, cacheKey originalURL: URL? = nil) {
         let cacheURL = originalURL ?? url
+        // The same track again, its audio now from another file: its levels stay.
+        let loadedLevels = currentSourceURL == cacheURL ? rawWaveformData?.detail : nil
         print("[Waveform] loadWaveform called for: \(url.lastPathComponent) (cache key: \(cacheURL.lastPathComponent))")
         loadGeneration += 1
         let generation = loadGeneration
@@ -70,9 +76,14 @@ final class WaveformViewModel: ObservableObject {
             cachedCueCallback?(cached.cuePoint)
             cachedPlaybackRangeCallback?(cached.playbackRange)
             var peaks = cached.waveform
-            peaks.detailPending = true
+            peaks.detail = loadedLevels
+            peaks.detailPending = loadedLevels == nil
             rawWaveformData = peaks
             waveformData = applyNormalize(peaks)
+            if loadedLevels != nil {
+                isLoading = false
+                return
+            }
         } else {
             if let markers = cachedWaveform.pending.markers {
                 cachedMarkersCallback?(markers)
@@ -93,7 +104,9 @@ final class WaveformViewModel: ObservableObject {
             // No levels yet, or from an older analysis: show the cached peaks while
             // the audio is analyzed again. The cues stay in the cache entry.
             if let cachedSamples {
-                await self?.show(cachedSamples, generation: generation, cacheURL: cacheURL, finished: false)
+                let unsaved = WaveformViewModel.unsavedLevels.withLock { $0.contains(cacheURL) }
+                await self?.show(cachedSamples, generation: generation, cacheURL: cacheURL, finished: unsaved)
+                if unsaved { return }
             }
             let extractor = WaveformExtractor()
             let data = await extractor.extract(from: url, targetSampleCount: 5000)
@@ -104,7 +117,8 @@ final class WaveformViewModel: ObservableObject {
             if let data = data {
                 WaveformCache.saveWaveform(data, for: cacheURL)
                 if let detail = data.detail, !WaveformCache.saveDetail(detail, for: cacheURL) {
-                    print("[Waveform] could not save levels; the track is analyzed again next time")
+                    WaveformViewModel.unsavedLevels.withLock { _ = $0.insert(cacheURL) }
+                    print("[Waveform] could not save levels; the track draws its peaks until relaunch")
                 }
             }
 

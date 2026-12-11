@@ -102,8 +102,11 @@ final class WaveformDetailTests: XCTestCase {
         let clip = WaveformData(samples: [Float](repeating: 0.5, count: 5000), bands: [],
                                 sampleRate: 44_100, duration: 10)
         let clipDetail = try XCTUnwrap(WaveformDetail(legacy: clip))
-        XCTAssertEqual(clipDetail.levels.count, WaveformDetail.levelCount)
         XCTAssertEqual(clipDetail.levelChoice(secondsPerPixel: 0.036).level, 2)
+        XCTAssertEqual(clipDetail.levels.last?.count, 1)
+        let widest = clipDetail.levelChoice(secondsPerPixel: 30 * 4 / 400.0)
+        XCTAssertLessThanOrEqual(30 * 4 / 400.0 / clipDetail.levels[widest.level].binDuration, 16,
+                                 "at the widest span a pixel still reads no more bins than the shader merges")
     }
 
     func testAPixelReadsTheLevelWithOneToFourBinsAndFadesIntoTheNext() throws {
@@ -174,7 +177,9 @@ final class WaveformLevelCacheTests: XCTestCase {
     }
 
     private func waitForLevels(_ model: WaveformViewModel) async throws {
-        for _ in 0..<500 where model.waveformData?.detail == nil || model.isLoading {
+        let deadline = Date().addingTimeInterval(10)
+        while model.waveformData?.detail == nil || model.isLoading {
+            guard Date() < deadline else { return XCTFail("the levels never arrived") }
             try await Task.sleep(for: .milliseconds(10))
         }
     }
@@ -215,6 +220,12 @@ final class WaveformLevelCacheTests: XCTestCase {
         XCTAssertEqual(reloaded.waveformData?.detailPending, true, "the peaks at once; the strip waits for the levels")
         try await waitForLevels(reloaded)
         XCTAssertEqual(reloaded.waveformData?.detailPending, false)
+
+        // Its audio from another file a moment later: the levels it has stay.
+        let levels = reloaded.waveformData?.detail
+        reloaded.loadWaveform(from: audioURL.appendingPathExtension("early"), cacheKey: sourceURL)
+        XCTAssertTrue(reloaded.waveformData?.detail === levels)
+        XCTAssertFalse(reloaded.isLoading)
         XCTAssertNotNil(reloaded.waveformData?.detail)
         XCTAssertFalse(reloaded.isLoading)
     }

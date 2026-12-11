@@ -59,7 +59,8 @@ final class WaveformDetail: Sendable {
     /// `meanSquares` and the band arrays hold mean squares; all arrays have the same count.
     convenience init?(duration: Double, peaks: [Float], meanSquares: [Float],
                       low: [Float], mid: [Float], high: [Float],
-                      binDuration baseBinDuration: Double = baseBinDuration, hasRMS: Bool = true) {
+                      binDuration baseBinDuration: Double = baseBinDuration, hasRMS: Bool = true,
+                      maxLevels: Int = levelCount) {
         let count = peaks.count
         guard count > 0, meanSquares.count == count, low.count == count,
               mid.count == count, high.count == count else { return nil }
@@ -68,7 +69,7 @@ final class WaveformDetail: Sendable {
         bins.reserveCapacity(count + count / 3 + Self.levelCount)
         var level = (peaks: peaks, meanSquares: meanSquares, low: low, mid: mid, high: high)
         var binDuration = baseBinDuration
-        for index in 0..<Self.levelCount {
+        for index in 0..<maxLevels {
             let levelCount = level.peaks.count
             levels.append(Level(binDuration: binDuration, offset: bins.count, count: levelCount))
             for i in 0..<levelCount {
@@ -80,7 +81,7 @@ final class WaveformDetail: Sendable {
                     high: BandLevel.encode(meanSquare: level.high[i])
                 ))
             }
-            guard index + 1 < Self.levelCount, levelCount > 1 else { break }
+            guard index + 1 < maxLevels, levelCount > 1 else { break }
             level = (Self.reduced(level.peaks, by: max), Self.reduced(level.meanSquares, by: +, average: true),
                      Self.reduced(level.low, by: +, average: true), Self.reduced(level.mid, by: +, average: true),
                      Self.reduced(level.high, by: +, average: true))
@@ -90,7 +91,8 @@ final class WaveformDetail: Sendable {
     }
 
     /// A web video's waveform: levels of its peaks, colored by its band ratios. A short
-    /// clip's peaks are dense, so a zoomed-out pixel reads a coarser level as with a file.
+    /// clip's peaks are dense, so a zoomed-out pixel reads a coarser level as with a file;
+    /// they go on down to a bin or two, so even a clip of a second fits the widest span.
     convenience init?(legacy waveform: WaveformData) {
         let count = waveform.samples.count
         let duration = waveform.duration
@@ -109,7 +111,8 @@ final class WaveformDetail: Sendable {
             }
         }
         self.init(duration: duration, peaks: peaks, meanSquares: [Float](repeating: 0, count: count),
-                  low: low, mid: mid, high: high, binDuration: duration / Double(count), hasRMS: false)
+                  low: low, mid: mid, high: high, binDuration: duration / Double(count), hasRMS: false,
+                  maxLevels: 8)
     }
 
     private static func reduced(_ values: [Float], by combine: (Float, Float) -> Float,
@@ -277,7 +280,9 @@ enum WaveformColorStyle: String, CaseIterable, Sendable {
     /// The band balance sets the hue at one perceived brightness, and loudness
     /// sets how bright it is.
     case energy
-    /// The band balance straight into red, green and blue, as before levels.
+    /// The band balance straight into red, green and blue, like the look before
+    /// levels. The bands are now measured as filtered power, not the loudest FFT
+    /// bin, so broadband highs such as cymbals show bluer than they did.
     case classic
 
     static let defaultsKey = "waveformColorStyle"
