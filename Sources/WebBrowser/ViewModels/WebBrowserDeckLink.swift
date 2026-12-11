@@ -252,9 +252,9 @@ final class WebBrowserDeckLink {
         return clock.reading(atUptime: uptime, wallTime: now)?.seconds
     }
 
-    private func jumpClock(to seconds: Double) {
+    private func jumpClock(to seconds: Double, at now: CFTimeInterval = CACurrentMediaTime()) {
         anchorTime = seconds
-        anchorUptime = CACurrentMediaTime()
+        anchorUptime = now
         lastShownTime = seconds
     }
 
@@ -269,7 +269,7 @@ final class WebBrowserDeckLink {
 
     /// Seeks for scratching and playhead drags, throttled; the last one always lands.
     func scrubSeek(toSeconds seconds: Double, now: CFTimeInterval = CACurrentMediaTime()) {
-        jumpClock(to: seconds)
+        jumpClock(to: seconds, at: now)
         let elapsed = now - lastScrubSeekUptime
         if elapsed >= Self.scrubSeekInterval {
             pendingScrubSeek = nil

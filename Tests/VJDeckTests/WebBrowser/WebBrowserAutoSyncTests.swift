@@ -425,6 +425,15 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         """)
         XCTAssertEqual(harness.lastPayload?["seekSerial"] as? Int, 9)
         XCTAssertEqual(harness.lastPayload?["preciseTime"] as? Double, 3.5)
+
+        // A source given its length before its position: no exact time until it has a frame.
+        harness.eval("""
+            main.readyState = 0; main.networkState = HTMLMediaElement.NETWORK_LOADING;
+            main.duration = 212; main.currentTime = 0;
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["found"] as? Bool, true)
+        XCTAssertNil(harness.lastPayload?["preciseTime"])
     }
 
     func testExactClockDoesNotRunPastThePlaybackRangeEnd() {
@@ -434,12 +443,21 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertEqual(deck.autoSyncPlaybackTime, 36, accuracy: 0.0001)
     }
 
-    func testReportWithoutExactTimeKeepsTheLastOne() {
+    func testReportWithoutExactTimeKeepsTheLastOne() throws {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         report(playing: false, time: 31.0, precise: (31.007, Date().timeIntervalSince1970, false))
         // A held candidate reports its old rounded time without an exact one.
         report(playing: false, time: 31.0)
         XCTAssertEqual(deck.autoSyncPlaybackTime, 31.007, accuracy: 0.0001)
+
+        // Playing, then stopped by a source loading: it stays where it had run to.
+        let start = Date().timeIntervalSince1970
+        report(playing: true, time: 40.0, precise: (40.0, start, true))
+        report(playing: false, time: 40.0)
+        let stopped = try XCTUnwrap(tab.playbackClockSample)
+        XCTAssertFalse(stopped.isAdvancing)
+        XCTAssertGreaterThanOrEqual(stopped.mediaTime, 40)
+        XCTAssertLessThanOrEqual(stopped.mediaTime, 40 + (Date().timeIntervalSince1970 - start))
 
         browser.handleTrackerMessage(["found": false], for: tab.id)
         XCTAssertNil(tab.playbackClockSample)

@@ -1097,6 +1097,8 @@ final class PlayerViewModel: ObservableObject {
     func cuePress() {
         // A routed tab's CUE is the playback bar's CUE, so both share one cue point.
         if let tab = linkedBrowserTab {
+            // A scratch seek still waiting lands first: paused, CUE takes the time shown.
+            browserLink?.flushScrubSeek()
             tab.cuePress()
             return
         }

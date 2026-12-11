@@ -217,6 +217,13 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         tab.cueRelease()
         XCTAssertEqual(tab.cuePointSeconds, 31.007, accuracy: 1e-9)
 
+        // Right after a paused scratch, CUE takes its last position even if not sent yet.
+        deck.scratchSeek(toNormalized: 0.2)
+        deck.scratchSeek(toNormalized: 0.21)
+        deck.cuePress()
+        deck.cueRelease()
+        XCTAssertEqual(tab.cuePointSeconds, 37.8, accuracy: 1e-9)
+
         XCTAssertTrue(deck.seek(toNormalized: 0.5))
         XCTAssertEqual(try XCTUnwrap(reading()).seconds, 90, accuracy: 1e-9, "a seek shows at once")
 

@@ -637,6 +637,20 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         playbackClockSample = sample
     }
 
+    /// The video stopped without a new exact time: the last one, if it ran on, holds where it had
+    /// run to.
+    func stopPlaybackClockSample(atWallTime now: Double = Date().timeIntervalSince1970) {
+        guard let last = playbackClockSample, last.isAdvancing else { return }
+        let rate = last.rate.isFinite ? max(0, last.rate) : 0
+        let elapsed = min(max(0, now - last.wallTime), WebBrowserDeckClock.maxPreciseExtrapolation)
+        playbackClockSample = WebBrowserPlaybackClockSample(
+            mediaTime: last.mediaTime + elapsed * rate,
+            wallTime: now,
+            rate: last.rate,
+            isAdvancing: false
+        )
+    }
+
     /// The page no longer shows that video (or none): its exact time and any seek still waiting
     /// for one belong to it. A new document's script also restarts its seek serial at 0.
     func clearPlaybackClockSample() {
