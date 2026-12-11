@@ -19,8 +19,9 @@ final class PCMAudioEngine {
     private static let logger = Logger(subsystem: "VJDeck", category: "PCMAudio")
     private static let scratchVelocityLifetime: Double = 0.05
     /// How far past the last render's buffer `displayTime` may extrapolate:
-    /// a display frame is asked for up to one frame ahead, plus callback jitter.
-    private static let displayExtrapolationMargin: Double = 0.025
+    /// a display frame is asked for up to one frame ahead, down to 24 Hz
+    /// when the display slows, plus callback jitter.
+    private static let displayExtrapolationMargin: Double = 0.05
     /// Failed restarts are retried this many times.
     private static let restartRetryLimit = 3
 
@@ -1052,7 +1053,10 @@ final class PCMAudioEngine {
     }
 
     func pause() {
+        let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
+        // What the waveform shows this moment, carried on from the last render.
+        let shown = displayedPositionLocked(at: now, extrapolating: true)
         _isPlaying = false
         _stretchInputRemainder = 0
         _positionGeneration &+= 1
@@ -1067,16 +1071,7 @@ final class PCMAudioEngine {
             // × latency`. HW buffer still plays its pre-pause tail, so rapid
             // pause→play within `latency` can briefly duplicate audio — a
             // rare trade-off accepted for smooth visuals.
-            let now = CACurrentMediaTime()
-            let freezeDuration = outputLatency
-            let displayPos: Double
-            // Matches `currentTime`: nothing has rendered since play.
-            if _needsPlayStartAnchor || now - _playStartWallTime < freezeDuration {
-                displayPos = _playStartPos
-            } else {
-                displayPos = audiblePositionLocked(from: _position, at: now, freezeDuration: freezeDuration)
-            }
-            _position = max(0, displayPos)
+            _position = max(0, shown)
             _latencyDisplay = false
             _stretchPrimeRate = nil
         }
@@ -1188,7 +1183,7 @@ final class PCMAudioEngine {
         // a 2×latency snap. Raw pos → display lags audible by `latency`, but
         // no jumps at enter/exit — and reverse exit pairs with the
         // `setRate()` `_latencyDisplay` clear for clean forward handoff.
-        if !_latencyDisplay || _playbackRate < 0 { return position }
+        if !_latencyDisplay || _playbackRate < 0 { return Self.wrapped(position, into: anchorLoop) }
         // Until the first render after play/seek/endScratch nothing is
         // audible and the position has not moved, however long the output
         // takes to (re)start, for example during a device switch.
@@ -1196,13 +1191,15 @@ final class PCMAudioEngine {
         if _isPlaying && (_needsPlayStartAnchor || now - _playStartWallTime < freezeDuration) {
             return _playStartPos
         }
-        var audible = audiblePositionLocked(from: position, at: now, freezeDuration: freezeDuration)
-        if let anchorLoop, audible >= anchorLoop.end {
-            // Extrapolated past the loop's end, from a render that started
-            // before its wrap: the output has wrapped by then too.
-            audible -= anchorLoop.length
-        }
-        return audible
+        let audible = audiblePositionLocked(from: position, at: now, freezeDuration: freezeDuration)
+        return Self.wrapped(audible, into: anchorLoop)
+    }
+
+    /// A position extrapolated past `loop`'s end, from a render that started
+    /// before its wrap, wrapped back in: the output has wrapped by then too.
+    private static func wrapped(_ position: Double, into loop: LoopRegion?) -> Double {
+        guard let loop, position >= loop.end else { return position }
+        return loop.start + (position - loop.end).truncatingRemainder(dividingBy: loop.length)
     }
 
     /// The source position playing forward out of the device at `now`, in
@@ -1369,7 +1366,7 @@ final class PCMAudioEngine {
         os_unfair_lock_lock(stateLock)
         // Scratch from what is heard and shown, not from the render ahead of
         // it, which may already be back at a loop's start.
-        let heard = max(0, displayedPositionLocked(at: now, extrapolating: false))
+        let heard = max(0, displayedPositionLocked(at: now, extrapolating: true))
         _isScrubbing = true
         _position = heard
         _positionGeneration &+= 1

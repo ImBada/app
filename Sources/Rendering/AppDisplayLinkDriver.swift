@@ -109,12 +109,18 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
 
     @objc private func displayLinkDidFire(_ link: CADisplayLink) {
         stateLock.lock()
-        guard !invalidated, !renderScheduled, displayLink === link else {
+        guard !invalidated, displayLink === link else {
+            stateLock.unlock()
+            return
+        }
+        // A render still waiting on the queue draws for this frame, not the
+        // one that scheduled it.
+        targetTimestamp = link.targetTimestamp
+        guard !renderScheduled else {
             stateLock.unlock()
             return
         }
         renderScheduled = true
-        targetTimestamp = link.targetTimestamp
         stateLock.unlock()
 
         renderQueue.async { [weak self] in

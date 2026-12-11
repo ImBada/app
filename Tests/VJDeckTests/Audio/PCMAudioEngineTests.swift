@@ -241,6 +241,12 @@ final class PCMAudioEngineTests: XCTestCase {
         return player
     }
 
+    /// How far a pause or a scratch started right after `render` lands from
+    /// the render's own position: the display it keeps trails the render by
+    /// up to its last buffer, or runs on past it by up to the extrapolation
+    /// margin when the machine is slow.
+    private let shownSlack = 512.0 / 44_100 + 0.05
+
     func testClockFollowsTheLoopEndUntilTheWrapIsHeard() {
         let player = engineJustPastAWrap()
         XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.2, accuracy: 0.001)
@@ -256,20 +262,20 @@ final class PCMAudioEngineTests: XCTestCase {
     func testPausingBeforeTheWrapIsHeardPlaysTheLoopEndAgain() {
         let player = engineJustPastAWrap()
         player.pause()
-        XCTAssertEqual(player.currentTime, 0.7, accuracy: 0.001)
+        XCTAssertEqual(player.currentTime, 0.7, accuracy: shownSlack)
         XCTAssertFalse(player.takeLoopWrap())
 
         player.play()
         _ = render(player, frames: 44_100)
-        XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.2, accuracy: 0.001, "wrapped again")
+        XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.2, accuracy: shownSlack, "wrapped again")
     }
 
     func testScratchStartsWhereTheAudioIsHeardBeforeAWrapIsHeard() {
         let player = engineJustPastAWrap()
         player.startScratch()
-        XCTAssertEqual(player.currentTime, 0.7, accuracy: 0.001)
+        XCTAssertEqual(player.currentTime, 0.7, accuracy: shownSlack)
         player.endScratch()
-        XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.7, accuracy: 0.001, "not the render's 0.2")
+        XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.7, accuracy: shownSlack, "not the render's 0.2")
         XCTAssertFalse(player.takeLoopWrap())
     }
 
@@ -447,7 +453,7 @@ final class PCMAudioEngineTests: XCTestCase {
 
         // A late callback holds it a little past one buffer instead of running on.
         let held = player.displayTime(at: now + 10)
-        XCTAssertEqual(held, secondStart + (512 / sampleRate + 0.025) * 1.5, accuracy: 1e-9)
+        XCTAssertEqual(held, secondStart + (512 / sampleRate + 0.05) * 1.5, accuracy: 1e-9)
     }
 
     func testDisplayTimeFollowsCurrentTimeWhenNothingIsMoving() {
@@ -483,26 +489,64 @@ final class PCMAudioEngineTests: XCTestCase {
         // After it, the last render's start carried on (up to its limit),
         // less the latency.
         for _ in 0..<9 { _ = player.renderOffline(frameCount: 512) }
-        let expected = (4_608 + 512) / sampleRate + 0.025 - 0.1
+        let expected = (4_608 + 512) / sampleRate + 0.05 - 0.1
         XCTAssertEqual(player.displayTime(at: renderedAt + 10), expected, accuracy: 1e-9)
+    }
+
+    func testPauseKeepsThePositionTheWaveformShows() {
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: [Float](repeating: 0.25, count: 44_100))
+        player.setMasterTempo(false)
+        player.setOutputLatencyForTesting(0.05)
+        player.seek(to: 0.3)
+        player.play()
+        _ = player.renderOffline(frameCount: 512)
+        Thread.sleep(forTimeInterval: 0.06)  // past the start-up freeze
+        _ = player.renderOffline(frameCount: 512)
+
+        let shown = player.displayTime(at: CACurrentMediaTime())
+        player.pause()
+        let paused = player.currentTime
+        XCTAssertGreaterThanOrEqual(paused, shown)
+        XCTAssertLessThan(paused - shown, 0.005, "pausing does not move the waveform on by a buffer")
+    }
+
+    func testScratchStartsWhereTheWaveformShows() {
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: [Float](repeating: 0.25, count: 44_100))
+        player.setMasterTempo(false)
+        player.setOutputLatencyForTesting(0.05)
+        player.seek(to: 0.3)
+        player.play()
+        _ = player.renderOffline(frameCount: 512)
+        Thread.sleep(forTimeInterval: 0.06)  // past the start-up freeze
+        _ = player.renderOffline(frameCount: 512)
+
+        let shown = player.displayTime(at: CACurrentMediaTime())
+        player.startScratch()
+        let scratched = player.currentTime
+        XCTAssertGreaterThanOrEqual(scratched, shown)
+        XCTAssertLessThan(scratched - shown, 0.005, "touching the waveform does not move it on by a buffer")
     }
 
     func testDisplayTimeRunsThroughALoopWrapWithoutAJump() {
         let player = PCMAudioEngine()
         player.prepareOffline(samples: [Float](repeating: 0.25, count: 44_100))
         player.setMasterTempo(false)
-        player.setOutputLatencyForTesting(0.05)
-        player.setLoop(start: 0.1, end: 0.3)
-        player.seek(to: 0.25)
+        // A long latency keeps the wrap unheard however slowly the renders
+        // below run, so only the display's own steps are measured.
+        player.setOutputLatencyForTesting(0.2)
+        player.setLoop(start: 0.1, end: 0.6)
+        player.seek(to: 0.55)
         player.play()
         _ = player.renderOffline(frameCount: 512)
-        Thread.sleep(forTimeInterval: 0.06)  // past the start-up freeze
+        Thread.sleep(forTimeInterval: 0.21)  // past the start-up freeze
 
         // The display read four times per buffer, at the times it would be
         // if callbacks came at the output's pace; no sleep can run long.
         let period = 512 / sampleRate
         var shown: [Double] = []
-        for _ in 0..<20 {
+        for _ in 0..<40 {
             _ = player.renderOffline(frameCount: 512)
             let rendered = CACurrentMediaTime()
             for k in 1...4 {
@@ -512,9 +556,9 @@ final class PCMAudioEngineTests: XCTestCase {
         var wraps = 0
         for (earlier, later) in zip(shown, shown.dropFirst()) {
             var step = later - earlier
-            if step < -0.1 {
+            if step < -0.25 {
                 wraps += 1
-                step += 0.2
+                step += 0.5
             }
             XCTAssertGreaterThan(step, -0.005, "the display never runs back")
             XCTAssertLessThan(step, 0.03, "the display never leaps")
