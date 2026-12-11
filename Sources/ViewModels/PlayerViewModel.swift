@@ -19,6 +19,9 @@ final class PlayerViewModel: ObservableObject {
         let hotCues: [Double?]
         let cuePoint: Double
         let playbackRange: PlaybackRange?
+        /// The deck's playback rate, which the waveform's scale follows when
+        /// no audio engine reports the tempo it is heard at.
+        let tempo: Double
     }
 
     struct MediaFrameSnapshot {
@@ -34,6 +37,7 @@ final class PlayerViewModel: ObservableObject {
         var hotCues: [Double?] = []
         var cuePoint: Double = 0
         var playbackRange: PlaybackRange?
+        var tempo: Double = 1
         var loadID: Int?
         var isStillImage = false
         var contentMode: MediaContentMode = .fit
@@ -446,7 +450,8 @@ final class PlayerViewModel: ObservableObject {
             markers: state.markers,
             hotCues: state.hotCues,
             cuePoint: state.cuePoint,
-            playbackRange: state.playbackRange
+            playbackRange: state.playbackRange,
+            tempo: state.tempo
         )
     }
 
@@ -1250,7 +1255,9 @@ final class PlayerViewModel: ObservableObject {
     }
 
     @Published private(set) var basePlaybackRate: Float = DeckPlaybackRate.defaultRate
-    @Published private(set) var currentRate: Float = DeckPlaybackRate.defaultRate
+    @Published private(set) var currentRate: Float = DeckPlaybackRate.defaultRate {
+        didSet { updateRenderState { $0.tempo = Double(abs(currentRate)) } }
+    }
     @Published private(set) var activeNudgeRate: Float?
     @Published var volume: Float = 1.0 {
         didSet {

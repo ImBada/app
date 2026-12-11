@@ -168,6 +168,22 @@ final class PCMAudioEngine {
     /// The display frame time `displayTime(at:)` was last asked for: the
     /// frame drawn for the coming vsync, which a pause or a scratch keeps.
     private var _lastDisplayTarget: CFTimeInterval = 0
+    // The tempo heard out of the device. A rate change reaches the ears only
+    // once the audio rendered before it has played out, so on average the
+    // audio waiting in the output moves from the old rate to the new one over
+    // the output latency (plus master tempo's own). Averaged that way it is
+    // exactly how far that audio runs, which the latency compensation takes
+    // off, so a rate change bends the clock instead of making it jump.
+    // Timed on the output clock, the seconds of audio rendered so far: the
+    // audio waiting in the output is measured in it, and it keeps pace with
+    // the wall clock while the device plays.
+    private var _heardTempoFrom: Double = 1
+    private var _heardTempoTo: Double = 1
+    private var _heardTempoStart: Double = 0
+    private var _heardTempoDuration: Double = 0
+    /// Seconds of output rendered so far, and where the anchored render began on it.
+    private var _outputClock: Double = 0
+    private var _renderAnchorClock: Double = 0
 
     // Render thread only.
     private var lastVoice: Voice?
@@ -878,6 +894,15 @@ final class PCMAudioEngine {
                 _wrapLoopStart = wrapLoop.start
                 _wrapLoopLength = wrapLoop.length
             }
+            let tempo = abs(playbackRate)
+            if playing && !scrubbing && tempo != _heardTempoTo {
+                let stretchLatency = path == .stretch ? Double(stretchOutputLatencySamples) / sampleRate : 0
+                _heardTempoFrom = heardTempoLocked(atClock: _outputClock)
+                _heardTempoTo = tempo
+                _heardTempoStart = _outputClock
+                _heardTempoDuration = audibleDelay + stretchLatency
+            }
+            _renderAnchorClock = _outputClock
             _renderAnchorTime = renderTime
             _renderAnchorPosition = renderStartPosition
             _renderAnchorSlope = slope * sampleRate
@@ -886,6 +911,7 @@ final class PCMAudioEngine {
             _renderAnchorLoopStart = renderLoop?.start ?? 0
             _renderAnchorLoopEnd = renderLoop?.end ?? .infinity
         }
+        _outputClock += Double(frames) / sampleRate
         os_unfair_lock_unlock(stateLock)
 
         return noErr
@@ -1055,6 +1081,7 @@ final class PCMAudioEngine {
         _playStartPos = _position
         _latencyDisplay = true
         _needsPlayStartAnchor = true
+        resetHeardTempoLocked()
         os_unfair_lock_unlock(stateLock)
     }
 
@@ -1122,6 +1149,7 @@ final class PCMAudioEngine {
             _playStartPos = _position
             _latencyDisplay = true
             _needsPlayStartAnchor = true
+            resetHeardTempoLocked()
         } else {
             // Paused seek: show raw target, not `target - latency`.
             _latencyDisplay = false
@@ -1166,11 +1194,20 @@ final class PCMAudioEngine {
     /// Ask only for frames that will be drawn: the last time asked for is the
     /// frame a pause or a scratch keeps.
     func displayTime(at time: CFTimeInterval) -> Double {
+        displayState(at: time).seconds
+    }
+
+    /// `displayTime(at:)` and the tempo the waveform is drawn at for that
+    /// frame: the playback rate as it is heard, so the waveform stretches as
+    /// a rate change reaches the ears. Always positive; scratching keeps the
+    /// rate the deck is set to.
+    func displayState(at time: CFTimeInterval) -> (seconds: Double, tempo: Double) {
         os_unfair_lock_lock(stateLock)
         _lastDisplayTarget = time
         let position = displayedPositionLocked(at: time, extrapolationMargin: Self.displayExtrapolationMargin)
+        let tempo = _isPlaying && !_isScrubbing ? heardTempoLocked(at: time) : abs(_playbackRate)
         os_unfair_lock_unlock(stateLock)
-        return max(0, position / sampleRate)
+        return (max(0, position / sampleRate), tempo)
     }
 
     /// Where a pause or a scratch taking over at `now` holds the position,
@@ -1189,6 +1226,8 @@ final class PCMAudioEngine {
     private func displayedPositionLocked(at now: CFTimeInterval, extrapolationMargin: Double?) -> Double {
         if _isScrubbing { return _scratchPrevPos }
         var position = _position
+        // Where `position` is on the output clock: the end of the last render.
+        var clock = _outputClock
         var anchorLoop: LoopRegion?
         if let extrapolationMargin, _isPlaying, _renderAnchorGeneration == _positionGeneration, _renderAnchorTime > 0 {
             // A late callback holds the position a little past one buffer
@@ -1196,6 +1235,7 @@ final class PCMAudioEngine {
             let limit = _renderAnchorDuration + extrapolationMargin
             let elapsed = min(max(0, now - _renderAnchorTime), limit)
             position = _renderAnchorPosition + _renderAnchorSlope * elapsed
+            clock = _renderAnchorClock + elapsed
             if _renderAnchorLoopEnd.isFinite {
                 anchorLoop = LoopRegion(start: _renderAnchorLoopStart, end: _renderAnchorLoopEnd)
             }
@@ -1214,7 +1254,8 @@ final class PCMAudioEngine {
         if _isPlaying && (_needsPlayStartAnchor || now - _playStartWallTime < freezeDuration) {
             return _playStartPos
         }
-        let audible = audiblePositionLocked(from: position, at: now, freezeDuration: freezeDuration)
+        let audible = audiblePositionLocked(from: position, at: now, freezeDuration: freezeDuration,
+                                            tempo: heardTempoLocked(atClock: clock))
         return Self.wrapped(audible, into: anchorLoop)
     }
 
@@ -1225,18 +1266,41 @@ final class PCMAudioEngine {
         return loop.start + (position - loop.end).truncatingRemainder(dividingBy: loop.length)
     }
 
+    /// The tempo the audio waiting in the output was rendered at, averaged
+    /// over it, at `time` (a frame between renders). Always positive.
+    /// stateLock held.
+    private func heardTempoLocked(at time: CFTimeInterval) -> Double {
+        heardTempoLocked(atClock: _renderAnchorClock + max(0, time - _renderAnchorTime))
+    }
+
+    /// The heard tempo at a point on the output clock. stateLock held.
+    private func heardTempoLocked(atClock clock: Double) -> Double {
+        guard _heardTempoDuration > 0, clock < _heardTempoStart + _heardTempoDuration else { return _heardTempoTo }
+        let progress = max(0, clock - _heardTempoStart) / _heardTempoDuration
+        return _heardTempoFrom + (_heardTempoTo - _heardTempoFrom) * progress
+    }
+
+    /// Nothing rendered is waiting in the output (play, seek, the end of a
+    /// scratch): the heard tempo is the current one. stateLock held.
+    private func resetHeardTempoLocked() {
+        _heardTempoFrom = abs(_playbackRate)
+        _heardTempoTo = _heardTempoFrom
+        _heardTempoDuration = 0
+    }
+
     /// The source position playing forward out of the device at `now`, in
     /// samples. stateLock held.
-    private func audiblePositionLocked(from position: Double, at now: CFTimeInterval, freezeDuration: Double) -> Double {
-        // Forward: rate-scaled latency. Engine pos advances at `rate × SR` so
-        // `pos − rate × latency` is the audible source position for any
-        // forward rate (1.0x ≡ `pos − latency`; 1.2x ≡ `pos − 1.2 × latency`,
-        // etc.). Eliminates the steady-state drift that `pos − latency`
-        // produced at non-unity rates.
-        var audible = position - _playbackRate * freezeDuration * sampleRate
+    private func audiblePositionLocked(from position: Double, at now: CFTimeInterval, freezeDuration: Double,
+                                       tempo: Double) -> Double {
+        // Forward: tempo-scaled latency. The audio waiting in the output ran
+        // at the heard tempo, so `pos − tempo × latency` is the audible
+        // source position (1.0x ≡ `pos − latency`; 1.2x ≡ `pos − 1.2 ×
+        // latency`). While a rate change plays out, the heard tempo moves
+        // between the two rates, so the position bends instead of jumping.
+        var audible = position - tempo * freezeDuration * sampleRate
         if let primeRate = _stretchPrimeRate {
             // Master tempo's output trails its input more at a higher rate.
-            audible -= (_playbackRate - primeRate) * Double(stretchOutputLatencySamples)
+            audible -= (tempo - primeRate) * Double(stretchOutputLatencySamples)
         }
         // After a loop wrap the render is already at the start while the
         // output still plays the end: show the end until the wrap is heard.
@@ -1441,6 +1505,7 @@ final class PCMAudioEngine {
             _playStartPos = _position
             _latencyDisplay = true
             _needsPlayStartAnchor = true
+            resetHeardTempoLocked()
         } else {
             _latencyDisplay = false
         }

@@ -431,6 +431,61 @@ final class PCMAudioEngineTests: XCTestCase {
         return player
     }
 
+    func testARateChangeBendsTheClockInsteadOfJumping() {
+        let player = plainEngine()
+        player.setOutputLatencyForTesting(0.05)
+        player.seek(to: 1)
+        _ = player.renderOffline(frameCount: 512)
+        Thread.sleep(forTimeInterval: 0.06)  // past the start-up freeze
+        _ = player.renderOffline(frameCount: 512)
+
+        var last = player.currentTime
+        player.setRate(1.5)
+        XCTAssertEqual(player.currentTime, last, accuracy: 1e-9, "nothing at the new rate is heard yet")
+
+        // The 50 ms (2205 samples) already waiting in the output plays out at
+        // 1x, a little over four buffers, then 1.5x is heard.
+        var steps: [Double] = []
+        for _ in 0..<10 {
+            _ = player.renderOffline(frameCount: 512)
+            let now = player.currentTime
+            steps.append((now - last) * sampleRate)
+            last = now
+        }
+        for step in steps.prefix(4) { XCTAssertEqual(step, 512, accuracy: 1e-3) }
+        XCTAssertEqual(steps[4], 768 - 0.5 * (2205 - 2048), accuracy: 1e-3)
+        for step in steps.suffix(5) { XCTAssertEqual(step, 768, accuracy: 1e-3) }
+    }
+
+    func testAMasterTempoRateChangeBendsTheClockInsteadOfJumping() {
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: [Float](repeating: 0.25, count: 441_000))
+        player.setMasterTempo(true)
+        player.setOutputLatencyForTesting(0.05)
+        player.seek(to: 1)
+        player.play()
+        _ = render(player, frames: 4_096)
+        Thread.sleep(forTimeInterval: 0.06)  // past the start-up freeze
+        _ = render(player, frames: 4_096)
+
+        var last = player.currentTime
+        player.setRate(1.2)
+        XCTAssertEqual(player.currentTime, last, accuracy: 1e-9, "nothing at the new rate is heard yet")
+
+        // The output latency and master tempo's own (6174 samples, twelve
+        // buffers) play out at 1x, then 1.2x is heard. The input is read in
+        // whole samples, so a step can be one off.
+        var steps: [Double] = []
+        for _ in 0..<24 {
+            _ = player.renderOffline(frameCount: 512)
+            let now = player.currentTime
+            steps.append((now - last) * sampleRate)
+            last = now
+        }
+        for step in steps.prefix(12) { XCTAssertEqual(step, 512, accuracy: 1) }
+        for step in steps.suffix(10) { XCTAssertEqual(step, 614.4, accuracy: 1) }
+    }
+
     func testDisplayTimeCarriesOnFromTheLastRenderAtItsSpeed() {
         let player = plainEngine()
         player.setRate(1.5)

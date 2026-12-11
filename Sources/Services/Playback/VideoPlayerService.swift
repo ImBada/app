@@ -364,10 +364,11 @@ final class VideoPlayerService: @unchecked Sendable {
     }
 
     /// `audioCurrentTime` for a display frame shown at `time` (`CACurrentMediaTime`
-    /// seconds), moving between audio callbacks. For views redrawn every frame;
-    /// ask only for frames that will be drawn, since a pause keeps the last one.
-    func audioDisplayTime(at time: CFTimeInterval) -> Double? {
-        pcmAudioForCurrentPlayer?.displayTime(at: time)
+    /// seconds), moving between audio callbacks, and the tempo the waveform is
+    /// drawn at for it, as heard. For views redrawn every frame; ask only for
+    /// frames that will be drawn, since a pause keeps the last one.
+    func audioDisplayState(at time: CFTimeInterval) -> (seconds: Double, tempo: Double)? {
+        pcmAudioForCurrentPlayer?.displayState(at: time)
     }
 
     var videoFPS: Double {
