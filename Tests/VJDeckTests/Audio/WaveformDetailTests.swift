@@ -222,11 +222,9 @@ final class WaveformLevelCacheTests: XCTestCase {
         XCTAssertEqual(reloaded.waveformData?.detailPending, false)
 
         // Its audio from another file a moment later: the levels it has stay.
-        let levels = reloaded.waveformData?.detail
+        let levels = try XCTUnwrap(reloaded.waveformData?.detail)
         reloaded.loadWaveform(from: audioURL.appendingPathExtension("early"), cacheKey: sourceURL)
         XCTAssertTrue(reloaded.waveformData?.detail === levels)
-        XCTAssertFalse(reloaded.isLoading)
-        XCTAssertNotNil(reloaded.waveformData?.detail)
         XCTAssertFalse(reloaded.isLoading)
     }
 }
