@@ -76,21 +76,34 @@ final class WaveformDetailTests: XCTestCase {
         XCTAssertNil(WaveformDetail.decode(otherVersion), "analyzed by another version: analyze again")
         XCTAssertNil(WaveformDetail.decode(data.dropLast()))
         XCTAssertNil(WaveformDetail.decode(Data()))
+
+        // Level 0's bin duration follows the 28-byte header.
+        var damaged = data
+        withUnsafeBytes(of: Double.leastNonzeroMagnitude.bitPattern.littleEndian) { damaged.replaceSubrange(28..<36, with: $0) }
+        XCTAssertNil(WaveformDetail.decode(damaged), "a bin duration the analysis never writes")
     }
 
-    func testAWebVideosPeaksAreOneLevelWithoutRMS() throws {
+    func testAWebVideosPeaksAreLevelsWithoutRMS() throws {
         let waveform = WaveformData(samples: [0.5, 1, 0.25, 0], bands: [
             FrequencyBand(low: 1, mid: 0.5, high: 0), FrequencyBand(low: 0, mid: 1, high: 0),
             FrequencyBand(low: 0, mid: 0, high: 1), FrequencyBand(low: 0, mid: 0, high: 0),
         ], sampleRate: 44_100, duration: 2)
         let detail = try XCTUnwrap(WaveformDetail(legacy: waveform))
-        XCTAssertEqual(detail.levels, [WaveformDetail.Level(binDuration: 0.5, offset: 0, count: 4)])
+        XCTAssertEqual(detail.levels, [WaveformDetail.Level(binDuration: 0.5, offset: 0, count: 4),
+                                       WaveformDetail.Level(binDuration: 2, offset: 4, count: 1)])
         XCTAssertFalse(detail.hasRMS)
-        XCTAssertEqual(detail.bins.map { Float($0.peak) }, [0.5, 1, 0.25, 0])
+        XCTAssertEqual(detail.bins.map { Float($0.peak) }, [0.5, 1, 0.25, 0, 1])
         XCTAssertGreaterThan(detail.bins[0].low, detail.bins[0].mid)
         XCTAssertEqual(detail.bins[0].high, 0)
         XCTAssertGreaterThan(detail.bins[2].high, 0)
         XCTAssertEqual(detail.peak, 1)
+
+        // A short clip's peaks are dense: zoomed out, a pixel reads a coarser level.
+        let clip = WaveformData(samples: [Float](repeating: 0.5, count: 5000), bands: [],
+                                sampleRate: 44_100, duration: 10)
+        let clipDetail = try XCTUnwrap(WaveformDetail(legacy: clip))
+        XCTAssertEqual(clipDetail.levels.count, WaveformDetail.levelCount)
+        XCTAssertEqual(clipDetail.levelChoice(secondsPerPixel: 0.036).level, 2)
     }
 
     func testAPixelReadsTheLevelWithOneToFourBinsAndFadesIntoTheNext() throws {
@@ -106,6 +119,7 @@ final class WaveformDetailTests: XCTestCase {
         XCTAssertEqual(next.level, 1)
         XCTAssertEqual(next.blend, 0, accuracy: 0.001, "the fade ends where the next level starts")
         XCTAssertEqual(detail.levelChoice(secondsPerPixel: 100), .init(level: 3, next: 3, blend: 0))
+        XCTAssertEqual(detail.levelChoice(secondsPerPixel: .infinity), .init(level: 3, next: 3, blend: 0))
     }
 
     func testZoomIsInSecondsAndAnOldBarCountCarriesOver() throws {

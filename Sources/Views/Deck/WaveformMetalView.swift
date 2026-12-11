@@ -120,7 +120,6 @@ final class WaveformMetalDriver {
     private struct DrawnWaveform {
         let detail: WaveformDetail
         let bins: MTLBuffer
-        let gain: Float
         let hasBands: Bool
     }
 
@@ -154,12 +153,22 @@ final class WaveformMetalDriver {
     func update(waveform newWaveform: WaveformData, visibleSeconds: Double, colorStyle newStyle: WaveformColorStyle) {
         lock.lock()
         if waveform != newWaveform {
+            // Normalize changes only the gain over a file's levels: no new upload.
+            if !Self.drawsSameBins(waveform, newWaveform) { waveformVersion += 1 }
             waveform = newWaveform
-            waveformVersion += 1
         }
         targetVisibleSeconds = visibleSeconds
         colorStyle = newStyle
         lock.unlock()
+    }
+
+    /// Whether the bins on the GPU for `old` serve `new` too: a file's levels by
+    /// identity, a web video's peaks by value.
+    private static func drawsSameBins(_ old: WaveformData?, _ new: WaveformData) -> Bool {
+        guard let old else { return false }
+        if let detail = new.detail { return old.detail === detail }
+        return old.detail == nil && old.samples == new.samples && old.bands == new.bands
+            && old.duration == new.duration
     }
 
     @MainActor
@@ -213,6 +222,8 @@ final class WaveformMetalDriver {
         let version = waveformVersion
         let targetSeconds = targetVisibleSeconds
         let style = colorStyle
+        // A web video's peaks are normalized already.
+        let gain = waveform?.detail != nil ? waveform?.detailGain ?? 1 : 1
         lock.unlock()
         if version != uploadedVersion {
             uploadedVersion = version
@@ -285,10 +296,11 @@ final class WaveformMetalDriver {
             guard detail.levels.indices.contains(index) else { return .none }
             let level = detail.levels[index]
             let startBin = leftSeconds / level.binDuration
-            let base = startBin.rounded(.down)
+            guard startBin.isFinite else { return .none }
+            let base = min(max(startBin.rounded(.down), Double(Int32.min)), Double(Int32.max))
             return WaveformLevelUniform(
                 offset: Int32(level.offset), count: Int32(level.count),
-                base: Int32(clamping: Int(base)), frac: Float(startBin - base),
+                base: Int32(base), frac: Float(startBin - base),
                 binsPerPixel: Float(secondsPerPixel / level.binDuration))
         }
         let choice = detail.levelChoice(secondsPerPixel: secondsPerPixel)
@@ -327,7 +339,7 @@ final class WaveformMetalDriver {
             fine: levelUniform(choice.level),
             coarse: levelUniform(choice.next),
             blend: Float(choice.blend),
-            gain: drawn.gain,
+            gain: gain,
             colorStyle: style.shaderValue,
             hasRMS: detail.hasRMS ? 1 : 0,
             hasBands: drawn.hasBands ? 1 : 0,
@@ -365,7 +377,7 @@ final class WaveformMetalDriver {
     }
 
     /// Puts a waveform's bins on the GPU once; frames after it only write uniforms.
-    /// A web video's waveform has no levels and is drawn from its peaks as one.
+    /// A web video's waveform has no levels of its own; they are built from its peaks.
     private func upload(_ waveform: WaveformData, device: MTLDevice) -> DrawnWaveform? {
         let fileDetail = waveform.detail
         guard let detail = fileDetail ?? WaveformDetail(legacy: waveform), !detail.bins.isEmpty,
@@ -374,8 +386,6 @@ final class WaveformMetalDriver {
               }) else { return nil }
         return DrawnWaveform(
             detail: detail, bins: bins,
-            // A web video's peaks are normalized already.
-            gain: fileDetail != nil ? waveform.detailGain : 1,
             hasBands: fileDetail != nil || waveform.bands.count == waveform.samples.count)
     }
 

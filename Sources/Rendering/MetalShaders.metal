@@ -867,28 +867,29 @@ static inline WaveformBin waveformBin(constant WaveformBin *bins, WaveformLevel 
     return bins[level.offset + index];
 }
 
-// The pixel covering [x - 0.5, x + 0.5]. At a bin or more a pixel, the bins it
-// covers merge: the highest peak, and RMS and band power averaged by how much
-// of the pixel each covers. Zoomed in further, the two bins around the pixel
-// center are interpolated, so a bin wider than a pixel is not drawn as a block.
-static WaveformColumn waveformColumn(constant WaveformBin *bins, WaveformLevel level, float x) {
+// The two bins around the pixel center, interpolated, so a bin wider than a
+// pixel is not drawn as a block.
+static WaveformColumn interpolatedColumn(constant WaveformBin *bins, WaveformLevel level, float x) {
+    // Bin i's center is at i + 0.5.
+    float position = level.frac + x * level.binsPerPixel - 0.5;
+    float index = floor(position);
+    float t = position - index;
+    WaveformBin a = waveformBin(bins, level, level.base + int(index));
+    WaveformBin b = waveformBin(bins, level, level.base + int(index) + 1);
+    WaveformColumn column;
+    column.peak = mix(float(a.peak), float(b.peak), t);
+    column.rms = mix(float(a.rms), float(b.rms), t);
+    column.bands = mix(float3(bandAmplitude(a.bands.x), bandAmplitude(a.bands.y), bandAmplitude(a.bands.z)),
+                       float3(bandAmplitude(b.bands.x), bandAmplitude(b.bands.y), bandAmplitude(b.bands.z)), t);
+    return column;
+}
+
+// The bins the pixel covering [x - 0.5, x + 0.5] overlaps, merged: the highest
+// peak, and RMS and band power averaged by how much of the pixel each covers.
+static WaveformColumn mergedColumn(constant WaveformBin *bins, WaveformLevel level, float x) {
     WaveformColumn column = { 0, 0, float3(0) };
-    float bpp = level.binsPerPixel;
-    if (bpp < 1.0) {
-        // Bin i's center is at i + 0.5.
-        float position = level.frac + x * bpp - 0.5;
-        float index = floor(position);
-        float t = position - index;
-        WaveformBin a = waveformBin(bins, level, level.base + int(index));
-        WaveformBin b = waveformBin(bins, level, level.base + int(index) + 1);
-        column.peak = mix(float(a.peak), float(b.peak), t);
-        column.rms = mix(float(a.rms), float(b.rms), t);
-        column.bands = mix(float3(bandAmplitude(a.bands.x), bandAmplitude(a.bands.y), bandAmplitude(a.bands.z)),
-                           float3(bandAmplitude(b.bands.x), bandAmplitude(b.bands.y), bandAmplitude(b.bands.z)), t);
-        return column;
-    }
-    float start = level.frac + (x - 0.5) * bpp;
-    float end = start + bpp;
+    float start = level.frac + (x - 0.5) * level.binsPerPixel;
+    float end = start + level.binsPerPixel;
     int first = int(floor(start));
     int last = min(int(ceil(end)) - 1, first + 15);
     float power = 0;
@@ -908,6 +909,23 @@ static WaveformColumn waveformColumn(constant WaveformBin *bins, WaveformLevel l
         column.rms = sqrt(power / weight);
         column.bands = sqrt(bandPower / weight);
     }
+    return column;
+}
+
+// What the pixel covering [x - 0.5, x + 0.5] shows: the bins it covers merged at
+// a bin or more a pixel, interpolated when zoomed in further. Between half a bin
+// and a bin a pixel it fades from one to the other, so the peaks do not jump
+// where the merge takes over.
+static WaveformColumn waveformColumn(constant WaveformBin *bins, WaveformLevel level, float x) {
+    float bpp = level.binsPerPixel;
+    if (bpp >= 1.0) return mergedColumn(bins, level, x);
+    WaveformColumn column = interpolatedColumn(bins, level, x);
+    if (bpp <= 0.5) return column;
+    WaveformColumn merged = mergedColumn(bins, level, x);
+    float t = smoothstep(0.5, 1.0, bpp);
+    column.peak = mix(column.peak, merged.peak, t);
+    column.rms = mix(column.rms, merged.rms, t);
+    column.bands = mix(column.bands, merged.bands, t);
     return column;
 }
 

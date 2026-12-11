@@ -3,7 +3,7 @@ import Foundation
 /// The deck strip's waveform: bins at a fixed hop through the audio, at several levels of detail.
 /// Level 0 has a bin every `baseHop` samples (about 172 a second); each level after it merges
 /// `reduction` bins of the one before, so a zoomed-out strip reads few bins per pixel.
-/// A web video's waveform, which only has its fixed number of peaks, is one level without RMS.
+/// A web video's waveform, which only has its fixed number of peaks, has levels without RMS.
 final class WaveformDetail: Sendable {
     /// Bump whenever the analysis or the file layout changes, so cached detail
     /// written by an older version is analyzed again.
@@ -12,6 +12,8 @@ final class WaveformDetail: Sendable {
     static let baseHop = 256
     static let reduction = 4
     static let levelCount = 4
+    /// Seconds a bin of a file's level 0 covers.
+    static let baseBinDuration = Double(baseHop) / sampleRate
 
     /// One bin as the shader reads it: 8 bytes.
     struct Bin: Equatable {
@@ -53,10 +55,11 @@ final class WaveformDetail: Sendable {
         self.hasRMS = hasRMS
     }
 
-    /// Builds the levels from per-bin values of level 0, each `baseHop` samples long.
+    /// Builds the levels from per-bin values of level 0, each `binDuration` long.
     /// `meanSquares` and the band arrays hold mean squares; all arrays have the same count.
     convenience init?(duration: Double, peaks: [Float], meanSquares: [Float],
-                      low: [Float], mid: [Float], high: [Float]) {
+                      low: [Float], mid: [Float], high: [Float],
+                      binDuration baseBinDuration: Double = baseBinDuration, hasRMS: Bool = true) {
         let count = peaks.count
         guard count > 0, meanSquares.count == count, low.count == count,
               mid.count == count, high.count == count else { return nil }
@@ -64,7 +67,7 @@ final class WaveformDetail: Sendable {
         var bins: [Bin] = []
         bins.reserveCapacity(count + count / 3 + Self.levelCount)
         var level = (peaks: peaks, meanSquares: meanSquares, low: low, mid: mid, high: high)
-        var binDuration = Double(Self.baseHop) / Self.sampleRate
+        var binDuration = baseBinDuration
         for index in 0..<Self.levelCount {
             let levelCount = level.peaks.count
             levels.append(Level(binDuration: binDuration, offset: bins.count, count: levelCount))
@@ -83,32 +86,30 @@ final class WaveformDetail: Sendable {
                      Self.reduced(level.high, by: +, average: true))
             binDuration *= Double(Self.reduction)
         }
-        self.init(duration: duration, levels: levels, bins: bins, peak: peaks.max() ?? 0, hasRMS: true)
+        self.init(duration: duration, levels: levels, bins: bins, peak: peaks.max() ?? 0, hasRMS: hasRMS)
     }
 
-    /// A web video's waveform: one level of its peaks, colored by its band ratios.
+    /// A web video's waveform: levels of its peaks, colored by its band ratios. A short
+    /// clip's peaks are dense, so a zoomed-out pixel reads a coarser level as with a file.
     convenience init?(legacy waveform: WaveformData) {
         let count = waveform.samples.count
-        guard count > 0, waveform.duration > 0 else { return nil }
+        let duration = waveform.duration
+        guard count > 0, duration.isFinite, duration > 0 else { return nil }
         let hasBands = waveform.bands.count == count
-        var bins = [Bin](repeating: .silent, count: count)
-        var peak: Float = 0
-        for i in 0..<count {
-            let value = min(abs(waveform.samples[i]), 1)
-            peak = max(peak, value)
-            var bin = Bin(peak: Float16(value), rms: 0, low: 0, mid: 0, high: 0)
-            if hasBands {
-                // The ratios say which band is loudest, not how loud: scale them by the peak.
+        let peaks = waveform.samples.map { min(abs($0), 1) }
+        var low = [Float](repeating: 0, count: count)
+        var mid = low, high = low
+        if hasBands {
+            // The ratios say which band is loudest, not how loud: scale them by the peak.
+            for i in 0..<count {
                 let band = waveform.bands[i]
-                bin.low = BandLevel.encode(meanSquare: (band.low * value) * (band.low * value))
-                bin.mid = BandLevel.encode(meanSquare: (band.mid * value) * (band.mid * value))
-                bin.high = BandLevel.encode(meanSquare: (band.high * value) * (band.high * value))
+                low[i] = (band.low * peaks[i]) * (band.low * peaks[i])
+                mid[i] = (band.mid * peaks[i]) * (band.mid * peaks[i])
+                high[i] = (band.high * peaks[i]) * (band.high * peaks[i])
             }
-            bins[i] = bin
         }
-        self.init(duration: waveform.duration,
-                  levels: [Level(binDuration: waveform.duration / Double(count), offset: 0, count: count)],
-                  bins: bins, peak: peak, hasRMS: false)
+        self.init(duration: duration, peaks: peaks, meanSquares: [Float](repeating: 0, count: count),
+                  low: low, mid: mid, high: high, binDuration: duration / Double(count), hasRMS: false)
     }
 
     private static func reduced(_ values: [Float], by combine: (Float, Float) -> Float,
@@ -144,8 +145,8 @@ final class WaveformDetail: Sendable {
         }
         let position = log(secondsPerPixel / first.binDuration) / log(Double(Self.reduction))
         guard position > 0 else { return LevelChoice(level: 0, next: 0, blend: 0) }
-        let level = min(Int(position.rounded(.down)), last)
-        guard level < last else { return LevelChoice(level: last, next: last, blend: 0) }
+        guard position < Double(last) else { return LevelChoice(level: last, next: last, blend: 0) }
+        let level = Int(position)
         let fraction = position - Double(level)
         // smoothstep(0.75, 1, fraction)
         let t = min(max((fraction - 0.75) / 0.25, 0), 1)
@@ -190,7 +191,7 @@ final class WaveformDetail: Sendable {
         guard read(UInt32.self) == magic, read(UInt32.self) == formatVersion,
               let durationBits = read(UInt64.self), let peakBits = read(UInt32.self),
               let rmsFlag = read(UInt32.self), let levelCount = read(UInt32.self),
-              levelCount > 0, levelCount <= 16 else { return nil }
+              levelCount > 0, levelCount <= Self.levelCount else { return nil }
         var levels: [Level] = []
         for _ in 0..<levelCount {
             guard let binDuration = read(UInt64.self), let offset = read(UInt32.self),
@@ -200,8 +201,12 @@ final class WaveformDetail: Sendable {
         guard let binCount = read(UInt32.self).map(Int.init),
               data.count - cursor == binCount * MemoryLayout<Bin>.stride else { return nil }
         let duration = Double(bitPattern: durationBits)
+        // Each level's bins cover what the analysis makes them cover; anything else is damage.
         guard duration.isFinite, duration > 0,
-              levels.allSatisfy({ $0.binDuration > 0 && $0.count > 0 && $0.offset + $0.count <= binCount }) else {
+              levels.enumerated().allSatisfy({ index, level in
+                  level.binDuration == baseBinDuration * pow(Double(reduction), Double(index))
+                      && level.count > 0 && level.offset + level.count <= binCount
+              }) else {
             return nil
         }
         var bins = [Bin](repeating: .silent, count: binCount)
