@@ -86,7 +86,7 @@ final class WaveformMetalDriver {
         let bands: MTLBuffer
         let uniforms: MTLBuffer
         let markers: MTLBuffer
-        // Eight float4 entries: RGB color and normalized position (-1 when unset).
+        // Eight float4 entries: RGB color and pixel x (-WaveformMetalDriver.offscreen when unset).
         let hotCues: MTLBuffer
     }
 
@@ -186,7 +186,7 @@ final class WaveformMetalDriver {
         lock.unlock()
 
         let renderSnapshot = playerViewModel?.renderSnapshot()
-        let mediaDuration = renderSnapshot?.duration ?? 0
+        let mediaDuration = renderSnapshot.map { $0.duration.isFinite ? $0.duration : 0 } ?? 0
         // Where the playhead is when this frame appears, in seconds. Local
         // audio moves between its callbacks; a linked web video has no audio
         // engine and follows the deck's clock.
@@ -209,7 +209,8 @@ final class WaveformMetalDriver {
         let halfVisible = visSamples / 2
         let spanSeconds = curSamplesDuration > 0 ? curSamplesDuration : mediaDuration
         let barsPerSecond = spanSeconds > 0 ? Double(sampleCount) / spanSeconds : 0
-        let centerBar = playheadSeconds * barsPerSecond
+        // A web tab can report a live stream's duration as infinite.
+        let centerBar = playheadSeconds.isFinite ? playheadSeconds * barsPerSecond : 0
         let firstBar = Int(centerBar.rounded(.down)) - halfVisible - 1
         let barCount = visSamples + 2
         let barWidth = Double(w) / Double(visSamples)

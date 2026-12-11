@@ -498,14 +498,15 @@ final class PCMAudioEngineTests: XCTestCase {
         _ = player.renderOffline(frameCount: 512)
         Thread.sleep(forTimeInterval: 0.06)  // past the start-up freeze
 
-        // Callbacks at the output's pace, the display read four times per buffer.
+        // The display read four times per buffer, at the times it would be
+        // if callbacks came at the output's pace; no sleep can run long.
         let period = 512 / sampleRate
         var shown: [Double] = []
         for _ in 0..<20 {
             _ = player.renderOffline(frameCount: 512)
-            for _ in 0..<4 {
-                Thread.sleep(forTimeInterval: period / 4)
-                shown.append(player.displayTime(at: CACurrentMediaTime()))
+            let rendered = CACurrentMediaTime()
+            for k in 1...4 {
+                shown.append(player.displayTime(at: rendered + period * Double(k) / 4))
             }
         }
         var wraps = 0

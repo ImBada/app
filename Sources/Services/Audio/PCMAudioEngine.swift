@@ -717,7 +717,9 @@ final class PCMAudioEngine {
         var wraps = 0
         var firstWrapSeconds = 0.0
         var lastWrapSeconds = 0.0
-        let renderStartPosition = pos
+        // Where `displayTime` carries on from; a jump to the loop's start
+        // made before anything played moves it there.
+        var renderStartPosition = pos
         localSamples.withUnsafeBufferPointer { src in
             switch path {
             case .scratch:
@@ -791,6 +793,7 @@ final class PCMAudioEngine {
                     let overshoot = pos - stretchLoop.end
                     pos = stretchLoop.start + (before < stretchLoop.end
                         ? overshoot.truncatingRemainder(dividingBy: stretchLoop.length) : 0)
+                    if before >= stretchLoop.end { renderStartPosition = pos - Double(inputCount) }
                     wraps += 1
                     // Heard later by the trail a rate change since the prime
                     // added, as `audiblePositionLocked` counts it.
@@ -817,6 +820,7 @@ final class PCMAudioEngine {
                         let tailStart = slope == 1 ? pos.rounded(.towardZero) : pos
                         outputFader.fadeOutVoice(at: tailStart, slope: slope, readCount: fullCount, curve: crossfadeCurve)
                         pos = wrapLoop.start + (start > 0 && overshoot < wrapLoop.length ? overshoot : 0)
+                        if start == 0 { renderStartPosition = pos }
                         if wraps == 0 { firstWrapSeconds = Double(start) / sampleRate }
                         wraps += 1
                         lastWrapSeconds = Double(start) / sampleRate

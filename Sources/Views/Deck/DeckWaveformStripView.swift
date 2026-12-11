@@ -299,8 +299,13 @@ final class DeckWaveformStripView: NSView {
             if !isScratchDragging {
                 isScratchDragging = true
                 scratchStartPosition = player.normalizedPosition
-                if let samples = waveform?.samples, !samples.isEmpty {
-                    scratchVisibleFraction = Double(visibleSamples) / Double(samples.count)
+                if let waveform, !waveform.samples.isEmpty {
+                    // The bars span the audio's own length, which can differ
+                    // from the media's that the position is a fraction of.
+                    var fraction = Double(visibleSamples) / Double(waveform.samples.count)
+                    let mediaDuration = player.durationSeconds
+                    if waveform.duration > 0 && mediaDuration > 0 { fraction *= waveform.duration / mediaDuration }
+                    scratchVisibleFraction = fraction
                 } else {
                     // No waveform (a routed web video): the strip spans about 10 seconds.
                     let duration = player.durationSeconds
