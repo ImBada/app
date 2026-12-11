@@ -356,8 +356,8 @@ final class DeckTimelineViewTests: XCTestCase {
 
     func testStripZoomLabelIsGoneWhenTheStripComesBack() {
         let defaults = UserDefaults.standard
-        let saved = defaults.object(forKey: DeckWaveformStripView.zoomKey)
-        defer { defaults.set(saved, forKey: DeckWaveformStripView.zoomKey) }
+        let saved = defaults.object(forKey: WaveformZoom.defaultsKey)
+        defer { defaults.set(saved, forKey: WaveformZoom.defaultsKey) }
         let strip = DeckWaveformStripView(
             player: makePlayer(),
             midi: MIDIViewModel(deck: 1, liveInputsEnabled: false),
@@ -371,7 +371,7 @@ final class DeckTimelineViewTests: XCTestCase {
         host.wantsLayer = true
         window.contentView = host
         host.addSubview(strip)
-        strip.changeZoom(delta: -50)
+        strip.changeZoom(steps: -1)
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         XCTAssertEqual(strip.zoomLabel.alphaValue, 1, "showing the zoom")
 
@@ -384,20 +384,21 @@ final class DeckTimelineViewTests: XCTestCase {
 
     func testStripZoomStaysInItsRangeAndIsRemembered() {
         let defaults = UserDefaults.standard
-        let saved = defaults.object(forKey: DeckWaveformStripView.zoomKey)
-        defer { defaults.set(saved, forKey: DeckWaveformStripView.zoomKey) }
+        let saved = defaults.object(forKey: WaveformZoom.defaultsKey)
+        defer { defaults.set(saved, forKey: WaveformZoom.defaultsKey) }
         let strip = DeckWaveformStripView(
             player: makePlayer(),
             midi: MIDIViewModel(deck: 1, liveInputsEnabled: false),
             waveform: noWaveform()
         )
-        strip.changeZoom(delta: 10_000)
-        XCTAssertEqual(strip.visibleSamples, 600)
-        XCTAssertEqual(defaults.integer(forKey: DeckWaveformStripView.zoomKey), 600)
+        strip.changeZoom(steps: 100)
+        XCTAssertEqual(strip.visibleSeconds, 30)
+        XCTAssertEqual(defaults.double(forKey: WaveformZoom.defaultsKey), 30)
         strip.zoomInButton.performClick(nil)
-        XCTAssertEqual(strip.visibleSamples, 550, "+ shows fewer samples")
-        strip.changeZoom(delta: -10_000)
-        XCTAssertEqual(strip.visibleSamples, 50)
+        XCTAssertEqual(strip.visibleSeconds, 25, "+ shows fewer seconds")
+        strip.changeZoom(steps: -100)
+        XCTAssertEqual(strip.visibleSeconds, 2)
+        XCTAssertEqual(strip.zoomLabel.stringValue, "2s")
     }
 
     func testStripShowsMappingTargetsInMappingModeAndHidesZoom() {

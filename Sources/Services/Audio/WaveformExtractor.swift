@@ -15,7 +15,83 @@ final class WaveformExtractor {
         // Compute duration from sample count — FFmpegDecoder forces 44.1kHz mono,
         // so this is exact. Avoids AVURLAsset on synthetic in-memory audio handles.
         let duration = Double(allSamples.count) / 44100.0
-        return generateWaveform(from: allSamples, duration: duration, targetSampleCount: targetSampleCount)
+        guard var waveform = generateWaveform(from: allSamples, duration: duration,
+                                              targetSampleCount: targetSampleCount) else { return nil }
+        waveform.detail = generateDetail(from: allSamples, duration: duration)
+        guard !Task.isCancelled else { return nil }
+        return waveform
+    }
+
+    /// The deck strip's levels. Per `WaveformDetail.baseHop` samples: the peak, the
+    /// mean square, and the mean squares below 250 Hz, from 250 Hz to 4 kHz and above
+    /// 4 kHz. The bands are split with second-order filters a block at a time, so the
+    /// filtered audio never has to be held for the whole track.
+    func generateDetail(from allSamples: [Float], duration: Double) -> WaveformDetail? {
+        let hop = WaveformDetail.baseHop
+        let count = allSamples.count
+        guard count > 0 else { return nil }
+        let binCount = (count + hop - 1) / hop
+        var peaks = [Float](repeating: 0, count: binCount)
+        var meanSquares = [Float](repeating: 0, count: binCount)
+        var low = [Float](repeating: 0, count: binCount)
+        var mid = [Float](repeating: 0, count: binCount)
+        var high = [Float](repeating: 0, count: binCount)
+        let rate = WaveformDetail.sampleRate
+        guard var lowPass = vDSP.Biquad(coefficients: Self.lowPass(250, rate), channelCount: 1,
+                                        sectionCount: 1, ofType: Float.self),
+              var bandPass = vDSP.Biquad(coefficients: Self.highPass(250, rate) + Self.lowPass(4000, rate),
+                                         channelCount: 1, sectionCount: 2, ofType: Float.self),
+              var highPass = vDSP.Biquad(coefficients: Self.highPass(4000, rate), channelCount: 1,
+                                         sectionCount: 1, ofType: Float.self) else { return nil }
+
+        let binsPerBlock = 512
+        var cancelled = false
+        allSamples.withUnsafeBufferPointer { samples in
+            var bin = 0
+            while bin < binCount {
+                if Task.isCancelled { cancelled = true; return }
+                let start = bin * hop
+                let block = UnsafeBufferPointer(rebasing: samples[start..<min(start + binsPerBlock * hop, count)])
+                let lowBlock = lowPass.apply(input: block)
+                let midBlock = bandPass.apply(input: block)
+                let highBlock = highPass.apply(input: block)
+                lowBlock.withUnsafeBufferPointer { lowBuffer in
+                    midBlock.withUnsafeBufferPointer { midBuffer in
+                        highBlock.withUnsafeBufferPointer { highBuffer in
+                            var offset = 0
+                            while offset < block.count {
+                                let length = vDSP_Length(min(hop, block.count - offset))
+                                vDSP_maxmgv(block.baseAddress! + offset, 1, &peaks[bin], length)
+                                vDSP_measqv(block.baseAddress! + offset, 1, &meanSquares[bin], length)
+                                vDSP_measqv(lowBuffer.baseAddress! + offset, 1, &low[bin], length)
+                                vDSP_measqv(midBuffer.baseAddress! + offset, 1, &mid[bin], length)
+                                vDSP_measqv(highBuffer.baseAddress! + offset, 1, &high[bin], length)
+                                offset += hop
+                                bin += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard !cancelled else { return nil }
+        return WaveformDetail(duration: duration, peaks: peaks, meanSquares: meanSquares,
+                              low: low, mid: mid, high: high)
+    }
+
+    /// Butterworth sections (Q = 1/√2) as vDSP takes them: b0, b1, b2, a1, a2 over a0.
+    private static func lowPass(_ frequency: Double, _ rate: Double) -> [Double] {
+        let w = 2 * Double.pi * frequency / rate
+        let alpha = sin(w) / 2.squareRoot()
+        let a0 = 1 + alpha
+        return [(1 - cos(w)) / 2 / a0, (1 - cos(w)) / a0, (1 - cos(w)) / 2 / a0, -2 * cos(w) / a0, (1 - alpha) / a0]
+    }
+
+    private static func highPass(_ frequency: Double, _ rate: Double) -> [Double] {
+        let w = 2 * Double.pi * frequency / rate
+        let alpha = sin(w) / 2.squareRoot()
+        let a0 = 1 + alpha
+        return [(1 + cos(w)) / 2 / a0, -(1 + cos(w)) / a0, (1 + cos(w)) / 2 / a0, -2 * cos(w) / a0, (1 - alpha) / a0]
     }
 
     /// Generate waveform from pre-extracted PCM samples

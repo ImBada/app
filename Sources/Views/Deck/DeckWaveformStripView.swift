@@ -7,7 +7,6 @@ import Combine
 final class DeckWaveformStripView: NSView {
     static let minimumHeight: CGFloat = 15
     static let maximumHeight: CGFloat = 80
-    static let zoomKey = "VJDeck.waveformZoom"
     private static let edgeWidth: CGFloat = 44
     private static let hintShownKey = DeckTutorialState.shownKey
     static let background = NSColor(srgbRed: 0.05, green: 0.05, blue: 0.07, alpha: 1)
@@ -18,7 +17,8 @@ final class DeckWaveformStripView: NSView {
     private var needsReconcile = false
 
     private(set) var waveform: WaveformData?
-    private(set) var visibleSamples: Int
+    /// Seconds of audio the strip spans at 1×.
+    private(set) var visibleSeconds: Double
     /// The nudge rate the strip's own drag holds; 1 when none.
     private(set) var currentRate: Float = 1
     private var scratchStartPosition: Double = 0
@@ -43,7 +43,7 @@ final class DeckWaveformStripView: NSView {
     init(player: PlayerViewModel, midi: MIDIViewModel, waveform: AnyPublisher<WaveformData?, Never>) {
         self.player = player
         self.midi = midi
-        visibleSamples = UserDefaults.standard.object(forKey: Self.zoomKey) as? Int ?? 200
+        visibleSeconds = WaveformZoom.stored()
         super.init(frame: NSRect(x: 0, y: 0, width: 200, height: Self.maximumHeight))
         wantsLayer = true
         layer?.backgroundColor = Self.background.cgColor
@@ -125,6 +125,7 @@ final class DeckWaveformStripView: NSView {
         player.$playbackState.sink(receiveValue: changed).store(in: &subscriptions)
         player.$browserVideoLinked.sink(receiveValue: changed).store(in: &subscriptions)
         midi.mappingChanges.sink(receiveValue: changed).store(in: &subscriptions)
+        AppSettings.shared.$waveformColorStyle.sink(receiveValue: changed).store(in: &subscriptions)
 
         let center = NotificationCenter.default
         center.publisher(for: .showWaveformHint).sink { [weak self] _ in
@@ -171,8 +172,8 @@ final class DeckWaveformStripView: NSView {
                 addSubview(view, positioned: .below, relativeTo: playheadHost)
                 metalView = view
             }
-            metalView?.update(samples: waveform.samples, bands: waveform.bands,
-                              duration: waveform.duration, visibleSamples: visibleSamples)
+            metalView?.update(waveform: waveform, visibleSeconds: visibleSeconds,
+                              colorStyle: AppSettings.shared.waveformColorStyle)
         } else if let metalView {
             metalView.removeFromSuperview()
             self.metalView = nil
@@ -226,17 +227,18 @@ final class DeckWaveformStripView: NSView {
 
     // MARK: Zoom
 
-    @objc private func zoomOut() { changeZoom(delta: 50) }
-    @objc private func zoomIn() { changeZoom(delta: -50) }
+    @objc private func zoomOut() { changeZoom(steps: 1) }
+    @objc private func zoomIn() { changeZoom(steps: -1) }
 
-    func changeZoom(delta: Int) {
-        visibleSamples = max(50, min(600, visibleSamples + delta))
-        UserDefaults.standard.set(visibleSamples, forKey: Self.zoomKey)
+    /// Positive steps show more seconds.
+    func changeZoom(steps: Int) {
+        visibleSeconds = WaveformZoom.step(visibleSeconds, by: steps)
+        UserDefaults.standard.set(visibleSeconds, forKey: WaveformZoom.defaultsKey)
         if let waveform, !waveform.isEmpty {
-            metalView?.update(samples: waveform.samples, bands: waveform.bands,
-                              duration: waveform.duration, visibleSamples: visibleSamples)
+            metalView?.update(waveform: waveform, visibleSeconds: visibleSeconds,
+                              colorStyle: AppSettings.shared.waveformColorStyle)
         }
-        zoomLabel.stringValue = "\(Int(round(200.0 / Double(visibleSamples) * 100)))%"
+        zoomLabel.stringValue = WaveformZoom.label(visibleSeconds)
         layoutZoomLabel()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.1
@@ -299,15 +301,12 @@ final class DeckWaveformStripView: NSView {
             if !isScratchDragging {
                 isScratchDragging = true
                 scratchStartPosition = player.normalizedPosition
-                if let waveform, !waveform.samples.isEmpty {
-                    // The bars span the audio's own length, which can differ
-                    // from the media's that the position is a fraction of,
-                    // and the strip shows more of them at a faster tempo.
-                    var fraction = Double(visibleSamples) * (metalView?.tempoScale ?? 1)
-                        / Double(waveform.samples.count)
-                    let mediaDuration = player.durationSeconds
-                    if waveform.duration > 0 && mediaDuration > 0 { fraction *= waveform.duration / mediaDuration }
-                    scratchVisibleFraction = fraction
+                let mediaDuration = player.durationSeconds
+                if let metalView, mediaDuration > 0 {
+                    // The seconds the strip spans, more at a faster tempo, as a
+                    // fraction of the media the position is a fraction of.
+                    let span = metalView.drawnSpanSeconds
+                    scratchVisibleFraction = (span > 0 ? span : visibleSeconds) / mediaDuration
                 } else {
                     // No waveform (a routed web video): the strip spans about 10 seconds.
                     let duration = player.durationSeconds

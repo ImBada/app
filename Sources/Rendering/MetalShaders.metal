@@ -759,16 +759,36 @@ fragment float4 masterBlendFragment(VertexOut in [[stage_in]],
 
 // MARK: - Waveform GPU rendering
 
+// One bin of a waveform level; matches WaveformDetail.Bin.
+struct WaveformBin {
+    half peak;
+    half rms;
+    uchar4 bands;   // low, mid, high band levels (BandLevel), reserved
+};
+
+// A level as this frame reads it: `base + frac` is the bin at the left edge.
+struct WaveformLevel {
+    int offset;
+    int count;
+    int base;
+    float frac;
+    float binsPerPixel;
+};
+
 struct WaveformUniforms {
     float viewWidth;
     float viewHeight;
-    int barCount;       // bars in the sample buffer
-    float originX;      // left edge of the buffer's first bar, in pixels
-    float barWidth;
-    float gap;
+    WaveformLevel fine;
+    WaveformLevel coarse;
+    float blend;        // 0 draws `fine`, 1 `coarse`
+    float gain;
+    int colorStyle;     // 0 energy, 1 classic
+    int hasRMS;
     int hasBands;
     int markerCount;
     float playheadX;
+    float audioStartX;  // where the audio starts and ends, in pixels
+    float audioEndX;
     float cueX;         // far offscreen when there is no cue
     float rangeStartX;  // far offscreen when the range has no edge there
     float rangeEndX;
@@ -826,10 +846,132 @@ float3 drawRangeBracket(float3 base, float x, float y, float viewHeight, float e
     return mix(base, float3(1), coverage);
 }
 
+// What a pixel column of the waveform shows: amplitudes 0…1 and the RMS
+// amplitude of each band.
+struct WaveformColumn {
+    float peak;
+    float rms;
+    float3 bands;
+};
+
+static inline float bandAmplitude(uchar level) {
+    // BandLevel: 0 is -72 dBFS and below (silent), 255 is 0 dBFS.
+    // 10^(dB / 20) as 2^(dB × log2(10) / 20).
+    return level == 0 ? 0.0 : exp2((float(level) / 255.0 * 72.0 - 72.0) * 0.16609640474);
+}
+
+static inline WaveformBin waveformBin(device const WaveformBin *bins, WaveformLevel level, int index) {
+    if (index < 0 || index >= level.count) {
+        WaveformBin silent = { half(0), half(0), uchar4(0) };
+        return silent;
+    }
+    return bins[level.offset + index];
+}
+
+// The two bins around the pixel center, interpolated, so a bin wider than a
+// pixel is not drawn as a block.
+static WaveformColumn interpolatedColumn(device const WaveformBin *bins, WaveformLevel level, float x) {
+    // Bin i's center is at i + 0.5.
+    float position = level.frac + x * level.binsPerPixel - 0.5;
+    float index = floor(position);
+    float t = position - index;
+    WaveformBin a = waveformBin(bins, level, level.base + int(index));
+    WaveformBin b = waveformBin(bins, level, level.base + int(index) + 1);
+    WaveformColumn column;
+    column.peak = mix(float(a.peak), float(b.peak), t);
+    column.rms = mix(float(a.rms), float(b.rms), t);
+    column.bands = mix(float3(bandAmplitude(a.bands.x), bandAmplitude(a.bands.y), bandAmplitude(a.bands.z)),
+                       float3(bandAmplitude(b.bands.x), bandAmplitude(b.bands.y), bandAmplitude(b.bands.z)), t);
+    return column;
+}
+
+// The bins the pixel covering [x - 0.5, x + 0.5] overlaps, merged: the highest
+// peak, and RMS and band power averaged by how much of the pixel each covers.
+static WaveformColumn mergedColumn(device const WaveformBin *bins, WaveformLevel level, float x) {
+    WaveformColumn column = { 0, 0, float3(0) };
+    float start = level.frac + (x - 0.5) * level.binsPerPixel;
+    float end = start + level.binsPerPixel;
+    int first = int(floor(start));
+    int last = min(int(ceil(end)) - 1, first + 15);
+    float power = 0;
+    float3 bandPower = float3(0);
+    float weight = 0;
+    for (int i = first; i <= last; i++) {
+        float overlap = min(end, float(i + 1)) - max(start, float(i));
+        if (overlap <= 0) continue;
+        WaveformBin bin = waveformBin(bins, level, level.base + i);
+        column.peak = max(column.peak, float(bin.peak));
+        power += float(bin.rms) * float(bin.rms) * overlap;
+        float3 amplitude = float3(bandAmplitude(bin.bands.x), bandAmplitude(bin.bands.y), bandAmplitude(bin.bands.z));
+        bandPower += amplitude * amplitude * overlap;
+        weight += overlap;
+    }
+    if (weight > 0) {
+        column.rms = sqrt(power / weight);
+        column.bands = sqrt(bandPower / weight);
+    }
+    return column;
+}
+
+// What the pixel covering [x - 0.5, x + 0.5] shows: the bins it covers merged at
+// a bin or more a pixel, interpolated when zoomed in further. Between half a bin
+// and a bin a pixel it fades from one to the other, so the peaks do not jump
+// where the merge takes over.
+static WaveformColumn waveformColumn(device const WaveformBin *bins, WaveformLevel level, float x) {
+    float bpp = level.binsPerPixel;
+    if (bpp >= 1.0) return mergedColumn(bins, level, x);
+    WaveformColumn column = interpolatedColumn(bins, level, x);
+    if (bpp <= 0.5) return column;
+    WaveformColumn merged = mergedColumn(bins, level, x);
+    float t = smoothstep(0.5, 1.0, bpp);
+    column.peak = mix(column.peak, merged.peak, t);
+    column.rms = mix(column.rms, merged.rms, t);
+    column.bands = mix(column.bands, merged.bands, t);
+    return column;
+}
+
+// Scales an over-bright color back under 1 without changing its hue: the
+// brightest channel eases toward 1 instead of clipping.
+static inline float3 softClip(float3 color) {
+    float brightest = max(color.r, max(color.g, color.b));
+    const float knee = 0.8;
+    if (brightest <= knee) return color;
+    float eased = knee + (1.0 - knee) * tanh((brightest - knee) / (1.0 - knee));
+    return color * (eased / brightest);
+}
+
+// Bass red, mids green, highs blue. Energy: the band balance sets the hue at
+// one perceived brightness, and loudness sets how bright it is. Classic: the
+// band balance straight into red, green and blue.
+static float3 waveformColor(WaveformColumn column, constant WaveformUniforms &u) {
+    if (u.hasBands == 0) return float3(0.2, 0.65, 0.72);
+    float strongest = max(column.bands.x, max(column.bands.y, column.bands.z));
+    if (u.colorStyle == 1) {
+        float3 ratios = strongest > 0 ? column.bands / strongest : float3(0);
+        return max(ratios, float3(0.15));
+    }
+    // Music carries far more energy in the bass; weigh the bands so that mids
+    // and highs show as much as they are heard, then favor the strongest so
+    // the hue says which band leads instead of washing toward gray.
+    float3 weighted = column.bands * float3(1.0, 1.4, 2.6);
+    float heaviest = max(weighted.x, max(weighted.y, weighted.z));
+    float3 relative = heaviest > 0 ? weighted / heaviest : float3(0.57);
+    float3 balance = relative * relative;
+    float3 color = balance.x * float3(1.0, 0.15, 0.1)
+                 + balance.y * float3(0.15, 1.0, 0.2)
+                 + balance.z * float3(0.15, 0.45, 1.0);
+    float luminance = dot(color, float3(0.2126, 0.7152, 0.0722));
+    color *= 0.72 / max(luminance, 1e-3);
+    // Without RMS (a web video's peaks), the peak stands in about 9 dB louder.
+    float level = u.hasRMS != 0 ? column.rms : column.peak * 0.35;
+    // -26 dB RMS and below is dimmest, -4 dB brightest.
+    float loudness = clamp((20.0 * log10(max(level * u.gain, 1e-5)) + 26.0) / 22.0, 0.0, 1.0);
+    return softClip(color * mix(0.5, 1.3, loudness));
+}
+
 fragment float4 waveformFragment(VertexOut in [[stage_in]],
                                   constant WaveformUniforms &u [[buffer(0)]],
-                                  constant float *samples [[buffer(1)]],
-                                  constant packed_float3 *bands [[buffer(2)]],
+                                  device const WaveformBin *bins [[buffer(1)]],
                                   constant float *markers [[buffer(3)]],
                                   constant float4 *hotCues [[buffer(4)]]) {
     float x = in.texCoord.x * u.viewWidth;
@@ -842,38 +984,36 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
         // Center line (white at 8% blended over bg)
         color = float3(1) * 0.08 + bg * 0.92;
     } else {
-        // Bars. A pixel can overlap two bars (more when bars are under a
-        // pixel wide, as at a fast tempo zoomed out); each adds its color by
-        // the share of the pixel it covers.
+        // The peak envelope, darker, with the RMS envelope over it; both
+        // mirrored around the center line, the lower half dimmer.
+        WaveformColumn column = waveformColumn(bins, u.fine, x);
+        if (u.blend > 0) {
+            WaveformColumn coarse = waveformColumn(bins, u.coarse, x);
+            column.peak = mix(column.peak, coarse.peak, u.blend);
+            column.rms = mix(column.rms, coarse.rms, u.blend);
+            column.bands = mix(column.bands, coarse.bands, u.blend);
+        }
         float alpha = (y < midY) ? 1.0 : 0.7;
         // Audio outside the playback range never plays; draw it faintly.
         if (x < u.rangeStartX || x > u.rangeEndX) alpha *= 0.3;
+        // Only where there is audio, so a track's ends sit where its audio does.
+        alpha *= spanCoverage(x, u.audioStartX, u.audioEndX);
         // Played audio, left of the playhead, is dimmer.
         float brightness = x < u.playheadX ? 0.55 : 1.0;
+        float3 fill = waveformColor(column, u) * brightness;
+        float scale = midY * 0.92;
         float distance = abs(y - midY);
-        int first = max(int(floor((x - 0.5 - u.originX) / u.barWidth)), 0);
-        int last = min(int(floor((x + 0.5 - u.originX) / u.barWidth)), u.barCount - 1);
-        float3 sum = float3(0);
-        float weight = 0;
-        for (int bar = first; bar <= last && bar < first + 8; bar++) {
-            float amplitude = max(samples[bar] * midY * 0.92, 0.5);
-            if (distance > amplitude) continue;
-            float left = u.originX + float(bar) * u.barWidth;
-            float coverage = spanCoverage(x, left + u.gap * 0.5, left + u.barWidth - u.gap * 0.5);
-            if (coverage <= 0) continue;
-            float3 barColor;
-            if (u.hasBands != 0) {
-                barColor = max(float3(bands[bar]) * brightness, float3(0.15 * brightness));
-            } else {
-                barColor = x < u.playheadX ? float3(0.1, 0.35, 0.38) : float3(0.2, 0.65, 0.72);
-            }
-            sum += barColor * coverage * alpha;
-            weight += coverage * alpha;
+        float peakHeight = max(min(column.peak * u.gain, 1.0) * scale, 0.5);
+        float peakCoverage = clamp(peakHeight - distance + 0.5, 0.0, 1.0);
+        color = mix(color, u.hasRMS != 0 ? fill * 0.6 : fill, peakCoverage * alpha);
+        if (u.hasRMS != 0) {
+            float rmsHeight = min(column.rms * u.gain, 1.0) * scale;
+            float rmsCoverage = clamp(rmsHeight - distance + 0.5, 0.0, 1.0);
+            color = mix(color, fill, rmsCoverage * alpha);
         }
-        color = sum + bg * (1.0 - weight);
     }
 
-    // Marks over the bars, lowest first: range edges, cue, markers, hot cues.
+    // Marks over the waveform, lowest first: range edges, cue, markers, hot cues.
     color = drawRangeBracket(color, x, y, u.viewHeight, u.rangeStartX, 1.0);
     color = drawRangeBracket(color, x, y, u.viewHeight, u.rangeEndX, -1.0);
     // Cue point — white bar with black edges

@@ -12,10 +12,30 @@ struct FrequencyBand: Codable, Equatable {
 }
 
 struct WaveformData: Codable, Equatable {
+    /// A fixed number of peaks over the whole track, for the overview bar and the
+    /// JSON cache that older versions also read.
     let samples: [Float]
     let bands: [FrequencyBand]
     let sampleRate: Double
     let duration: Double
+    /// The levels the deck strip draws a file's audio from. Kept in its own cache
+    /// file; nil for a web video's waveform, which the strip draws from `samples`.
+    var detail: WaveformDetail?
+    /// What normalizing multiplies `detail` by; `samples` are scaled already.
+    var detailGain: Float = 1
+    /// A file's levels are still being read from the cache: the strip waits for
+    /// them instead of drawing `samples`, which look different.
+    var detailPending = false
+
+    private enum CodingKeys: String, CodingKey {
+        case samples, bands, sampleRate, duration
+    }
+
+    static func == (lhs: WaveformData, rhs: WaveformData) -> Bool {
+        lhs.samples == rhs.samples && lhs.bands == rhs.bands && lhs.sampleRate == rhs.sampleRate
+            && lhs.duration == rhs.duration && lhs.detail === rhs.detail && lhs.detailGain == rhs.detailGain
+            && lhs.detailPending == rhs.detailPending
+    }
 
     var isEmpty: Bool {
         samples.isEmpty
@@ -388,6 +408,28 @@ enum WaveformCache {
 
         let saved = write(entry, to: file) && removeFiles(metadataFiles)
         recordHotCuePersistence(saved, files: paths, hotCuesChanged: entry.hotCues != diskHotCues)
+    }
+
+    /// The deck strip's levels live beside the JSON entry in a binary file of their
+    /// own, so editing a cue never rewrites them. Nil when the file is missing,
+    /// unreadable or from another `WaveformDetail.formatVersion`: analyze again.
+    static func loadDetail(for url: URL) -> WaveformDetail? {
+        guard let data = try? Data(contentsOf: detailFileURL(for: url), options: .mappedIfSafe) else { return nil }
+        return WaveformDetail.decode(data)
+    }
+
+    @discardableResult
+    static func saveDetail(_ detail: WaveformDetail, for url: URL) -> Bool {
+        do {
+            try detail.encoded().write(to: detailFileURL(for: url), options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func detailFileURL(for url: URL) -> URL {
+        cacheDir.appendingPathComponent("\(cacheKeys(for: url)[0]).detail")
     }
 
     static func saveMarkers(_ markers: [Double], for url: URL) {
