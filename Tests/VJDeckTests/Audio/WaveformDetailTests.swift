@@ -194,7 +194,8 @@ final class WaveformLevelCacheTests: XCTestCase {
         model.cachedHotCuesCallback = { restoredHotCues = $0 }
         model.cachedMarkersCallback = { restoredMarkers = $0 }
         model.loadWaveform(from: audioURL, cacheKey: sourceURL)
-        XCTAssertEqual(restoredHotCues[2], 0.5, "cues come at once, before the analysis")
+        XCTAssertEqual(restoredHotCues.dropFirst(2).first ?? nil, 0.5, "cues come at once, before the analysis")
+        XCTAssertEqual(model.waveformData?.samples.count, 2, "the cached peaks show at once")
         XCTAssertEqual(restoredMarkers, [0.25])
 
         try await waitForLevels(model)
@@ -211,7 +212,9 @@ final class WaveformLevelCacheTests: XCTestCase {
         AudioUtils.clearPCMCache(for: audioURL)
         let reloaded = WaveformViewModel()
         reloaded.loadWaveform(from: audioURL, cacheKey: sourceURL)
+        XCTAssertEqual(reloaded.waveformData?.detailPending, true, "the peaks at once; the strip waits for the levels")
         try await waitForLevels(reloaded)
+        XCTAssertEqual(reloaded.waveformData?.detailPending, false)
         XCTAssertNotNil(reloaded.waveformData?.detail)
         XCTAssertFalse(reloaded.isLoading)
     }

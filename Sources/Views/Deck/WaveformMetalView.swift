@@ -167,8 +167,8 @@ final class WaveformMetalDriver {
     private static func drawsSameBins(_ old: WaveformData?, _ new: WaveformData) -> Bool {
         guard let old else { return false }
         if let detail = new.detail { return old.detail === detail }
-        return old.detail == nil && old.samples == new.samples && old.bands == new.bands
-            && old.duration == new.duration
+        return old.detail == nil && old.detailPending == new.detailPending && old.samples == new.samples
+            && old.bands == new.bands && old.duration == new.duration
     }
 
     @MainActor
@@ -380,6 +380,8 @@ final class WaveformMetalDriver {
     /// A web video's waveform has no levels of its own; they are built from its peaks.
     private func upload(_ waveform: WaveformData, device: MTLDevice) -> DrawnWaveform? {
         let fileDetail = waveform.detail
+        // A file's levels are on their way: draw nothing for the moment, not its peaks.
+        if fileDetail == nil && waveform.detailPending { return nil }
         guard let detail = fileDetail ?? WaveformDetail(legacy: waveform), !detail.bins.isEmpty,
               let bins = detail.bins.withUnsafeBytes({ bytes in
                   device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)

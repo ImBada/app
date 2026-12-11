@@ -23,6 +23,9 @@ struct WaveformData: Codable, Equatable {
     var detail: WaveformDetail?
     /// What normalizing multiplies `detail` by; `samples` are scaled already.
     var detailGain: Float = 1
+    /// A file's levels are still being read from the cache: the strip waits for
+    /// them instead of drawing `samples`, which look different.
+    var detailPending = false
 
     private enum CodingKeys: String, CodingKey {
         case samples, bands, sampleRate, duration
@@ -31,6 +34,7 @@ struct WaveformData: Codable, Equatable {
     static func == (lhs: WaveformData, rhs: WaveformData) -> Bool {
         lhs.samples == rhs.samples && lhs.bands == rhs.bands && lhs.sampleRate == rhs.sampleRate
             && lhs.duration == rhs.duration && lhs.detail === rhs.detail && lhs.detailGain == rhs.detailGain
+            && lhs.detailPending == rhs.detailPending
     }
 
     var isEmpty: Bool {

@@ -59,7 +59,8 @@ final class WaveformViewModel: ObservableObject {
         isLoading = true
         currentSourceURL = cacheURL
 
-        // Cues come from the cache at once; the waveform follows off the main thread.
+        // Cues and peaks come from the cache at once; the strip's levels follow
+        // from their own file, read off the main thread.
         let cachedWaveform = WaveformCache.loadIncludingPendingMetadata(for: cacheURL)
         let cachedSamples = cachedWaveform.entry?.waveform
         if let cached = cachedWaveform.entry {
@@ -68,6 +69,10 @@ final class WaveformViewModel: ObservableObject {
             cachedHotCuesCallback?(cached.hotCues)
             cachedCueCallback?(cached.cuePoint)
             cachedPlaybackRangeCallback?(cached.playbackRange)
+            var peaks = cached.waveform
+            peaks.detailPending = true
+            rawWaveformData = peaks
+            waveformData = applyNormalize(peaks)
         } else {
             if let markers = cachedWaveform.pending.markers {
                 cachedMarkersCallback?(markers)
@@ -98,7 +103,9 @@ final class WaveformViewModel: ObservableObject {
             // Save to cache (using original file URL as key)
             if let data = data {
                 WaveformCache.saveWaveform(data, for: cacheURL)
-                if let detail = data.detail { WaveformCache.saveDetail(detail, for: cacheURL) }
+                if let detail = data.detail, !WaveformCache.saveDetail(detail, for: cacheURL) {
+                    print("[Waveform] could not save levels; the track is analyzed again next time")
+                }
             }
 
             // Synthetic PCM URLs are shared in-memory handles for waveform, sync,
@@ -137,9 +144,10 @@ final class WaveformViewModel: ObservableObject {
         if normalize, let peak = clamped.max(), peak > 1e-6, peak < 1.0 - 1e-6 {
             let scale = 1.0 / peak
             return WaveformData(samples: clamped.map { $0 * scale }, bands: data.bands, sampleRate: data.sampleRate,
-                                duration: data.duration, detail: data.detail, detailGain: detailGain)
+                                duration: data.duration, detail: data.detail, detailGain: detailGain,
+                                detailPending: data.detailPending)
         }
         return WaveformData(samples: clamped, bands: data.bands, sampleRate: data.sampleRate, duration: data.duration,
-                            detail: data.detail, detailGain: detailGain)
+                            detail: data.detail, detailGain: detailGain, detailPending: data.detailPending)
     }
 }
