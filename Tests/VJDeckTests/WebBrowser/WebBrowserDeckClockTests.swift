@@ -62,7 +62,7 @@ final class WebBrowserDeckClockTests: XCTestCase {
         XCTAssertEqual(read(wall: 1005), .init(seconds: 12.345, rate: 0))
     }
 
-    func testWhileAScratchSeekWaitsTheLinksClockShows() {
+    func testWhileAScratchSeekWaitsTheLinksClockShows() throws {
         // The page reports an earlier scratch seek after the Deck's next one, still unsent.
         sample(41.9, at: 1000.3, advancing: false)
         linked { $0.isPlaying = false; $0.anchorTime = 42; $0.followsLink = true }
@@ -72,6 +72,12 @@ final class WebBrowserDeckClockTests: XCTestCase {
         sample(42, at: 1000.4, advancing: false)
         linked { $0.isPlaying = false; $0.anchorTime = 42 }
         XCTAssertEqual(read(wall: 1000.5), .init(seconds: 42, rate: 0))
+
+        // Scratching a playing video: a waiting seek shows at once too, not eased.
+        linked { $0.anchorTime = 41.5; $0.anchorUptime = 100; $0.followsLink = true }
+        let scratched = try XCTUnwrap(read(wall: 1000.5, uptime: 100.01))
+        XCTAssertEqual(scratched.seconds, 41.51, accuracy: 1e-9)
+        XCTAssertEqual(scratched.rate, 0)
     }
 
     func testWithoutExactTimesTheLinksClockRuns() throws {
@@ -147,21 +153,16 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         browser = nil
     }
 
-    private func report(playing: Bool, time: Double, precise: (time: Double, wallTime: Double, advancing: Bool)?,
+    private func report(playing: Bool, time: Double, precise: (time: Double, wallTime: Double, advancing: Bool),
                         seekSerial: Int = 0) {
-        var message: [String: Any] = [
+        browser.handleTrackerMessage([
             "found": true, "mode": "video", "sourceWidth": 1920, "sourceHeight": 1080,
             "isPlaying": playing, "isMuted": false, "volume": tab.volume, "isLooping": tab.isLooping,
             "playbackRate": 1.0, "currentTime": time, "duration": 180.0, "isLive": false,
             "count": 1, "activeIndex": 0, "corsBlocked": false,
-        ]
-        if let precise {
-            message["preciseTime"] = precise.time
-            message["clockWallMs"] = precise.wallTime * 1000
-            message["clockAdvancing"] = precise.advancing
-            message["seekSerial"] = seekSerial
-        }
-        browser.handleTrackerMessage(message, for: tab.id)
+            "preciseTime": precise.time, "clockWallMs": precise.wallTime * 1000,
+            "clockAdvancing": precise.advancing, "seekSerial": seekSerial,
+        ], for: tab.id)
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
     }
 
@@ -200,12 +201,6 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         tab.cuePress()
         tab.cueRelease()
         XCTAssertEqual(tab.cuePointSeconds, 31.007, accuracy: 1e-9)
-
-        // A report without an exact time moved on: the last exact one is older than it.
-        report(playing: false, time: 33.0, precise: nil)
-        tab.cuePress()
-        tab.cueRelease()
-        XCTAssertEqual(tab.cuePointSeconds, 33, accuracy: 1e-9)
 
         XCTAssertTrue(deck.seek(toNormalized: 0.5))
         XCTAssertEqual(try XCTUnwrap(reading()).seconds, 90, accuracy: 1e-9, "a seek shows at once")

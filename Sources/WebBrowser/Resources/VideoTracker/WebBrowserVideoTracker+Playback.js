@@ -30,11 +30,14 @@
   };
 
   window.__vjdeckSeek = function(seconds, serial) {
-    const v = activeTargetVideo();
-    if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
-    const target = Math.max(0, Math.min(v.duration, Number(seconds) || 0));
+    // Echoed even when the seek cannot run, so VJDeck takes the time that comes instead of
+    // holding at the target.
     if (Number.isFinite(serial)) lastSeekSerial = serial;
-    try { v.currentTime = target; } catch (_) {}
+    const v = activeTargetVideo();
+    if (v && Number.isFinite(v.duration) && v.duration > 0) {
+      const target = Math.max(0, Math.min(v.duration, Number(seconds) || 0));
+      try { v.currentTime = target; } catch (_) {}
+    }
     report(true);
   };
 

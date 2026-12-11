@@ -93,7 +93,8 @@ final class WebBrowserDeckClock: Sendable {
             if state.isPlaying {
                 let elapsed = min(max(0, uptime - state.anchorUptime), Self.maxExtrapolation)
                 seconds += elapsed * state.rate
-                if uptime - state.anchorUptime < Self.maxExtrapolation { rate = state.rate }
+                // A scratch is a run of seeks: each shows at once, like the ones the tab was sent.
+                if uptime - state.anchorUptime < Self.maxExtrapolation, !state.followsLink { rate = state.rate }
             }
         }
         if state.duration > 0 {
@@ -119,8 +120,8 @@ final class WebBrowserDeckClock: Sendable {
         static let easingTime: Double = 0.1
         /// A difference this large is a seek, not drift.
         static let snapDistance: Double = 0.25
-        /// Behind by this much is a loop or a seek back: shorter than any playback range
-        /// (0.1 s at least), longer than the link's own clock corrects by.
+        /// Behind by this much is a loop or a seek back, not drift: longer than the link's own
+        /// clock corrects by, short enough that a playback range over about 0.15 s loops at once.
         static let backwardSnapDistance: Double = 0.095
         /// Frames further apart than this start over from the reading.
         static let maxGap: CFTimeInterval = 0.25

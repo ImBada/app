@@ -73,8 +73,8 @@ final class WebBrowserDeckLink {
     /// Reports closer than this to the interpolated time ease into it instead of jumping.
     private static let softCorrectionWindow: Double = 0.35
     /// Small backward steps while playing are a new exact time landing a little behind the
-    /// carried one, not seeks; the waveform eases over the same steps. Kept short so a short loop
-    /// still shows.
+    /// carried one, not seeks; the waveform eases over the same steps. Kept short so a loop back
+    /// of more than this shows (a playback range under about 0.15 s may not).
     private static let backwardJitterWindow = WebBrowserDeckClock.Smoother.backwardSnapDistance
     /// The page reports only when its time changes, so a buffering stall sends nothing. Past this
     /// long without a report the clock holds instead of running ahead of the stalled video (long

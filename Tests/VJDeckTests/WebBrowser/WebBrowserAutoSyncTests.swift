@@ -416,6 +416,15 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         """)
         XCTAssertEqual(harness.lastPayload?["found"] as? Bool, true)
         XCTAssertNil(harness.lastPayload?["preciseTime"])
+
+        // A seek it cannot run then is still echoed, with the time it plays from instead.
+        harness.eval("window.__vjdeckSeek(20, 9);")
+        harness.eval("""
+            main.readyState = 4; main.networkState = 1; main.duration = 90; main.currentTime = 3.5;
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["seekSerial"] as? Int, 9)
+        XCTAssertEqual(harness.lastPayload?["preciseTime"] as? Double, 3.5)
     }
 
     func testExactClockDoesNotRunPastThePlaybackRangeEnd() {
