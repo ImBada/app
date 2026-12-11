@@ -2080,6 +2080,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         outer: while !decodeShouldStop {
             // PTS of the first frame at or after a playback range's out point.
             var passedRangeEndAt: Double?
+            var audioWrapped = false
             while !decodeShouldStop {
                 if let pendingSeek = takePendingDecodeSeek() {
                     frameQueue.flush()
@@ -2100,7 +2101,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 // reached the end: follow it now. Frames past the clock would
                 // never be shown, and a full queue would keep the decoder from
                 // the end for good.
-                if pcmAudio?.hasHeardLoopWrap == true { break }
+                if pcmAudio?.takeLoopWrap() == true {
+                    audioWrapped = true
+                    break
+                }
 
                 if frameQueue.isFull {
                     Thread.sleep(forTimeInterval: 0.005)
@@ -2186,27 +2190,28 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             }
 
             // EOF reached — loop or stop
-            if !handleEOF(passedRangeEndAt: passedRangeEndAt) { break outer }
+            if !handleEOF(passedRangeEndAt: passedRangeEndAt, audioWrapped: audioWrapped) { break outer }
             // Continue after a loop reset, a later out point, or to process a user seek.
         }
     }
 
-    /// Called from decodeLoop on EOF or at a playback range's out point
-    /// (`passedRangeEndAt`). Sets up for seamless loop.
+    /// Called from decodeLoop on EOF, at a playback range's out point
+    /// (`passedRangeEndAt`), or when the audio's loop wrap was heard first
+    /// (`audioWrapped`). Sets up for seamless loop.
     /// Returns true if loop should continue, false to stop.
-    private func handleEOF(passedRangeEndAt: Double? = nil) -> Bool {
+    private func handleEOF(passedRangeEndAt: Double? = nil, audioWrapped wrapHeard: Bool = false) -> Bool {
         if hasPendingDecodeSeek { return true }
         // Without looping, a file EOF ends decoding here and the display link
         // stops at the end. An out point still waits in case it moves later,
         // and audio that already wrapped still takes the video with it.
-        let audioWrapPending = pcmAudio?.hasPendingLoopWrap ?? false
+        let audioWrapPending = wrapHeard || (pcmAudio?.hasPendingLoopWrap ?? false)
         guard isLooping || passedRangeEndAt != nil || audioWrapPending, !decodeShouldStop else { return false }
 
         // Keep the last video frame visible through its display duration and
         // any remaining audio. An empty frame queue alone does not mean EOF
         // has reached the presentation clock.
-        var audioWrapped = false
-        while !decodeShouldStop {
+        var audioWrapped = wrapHeard
+        while !decodeShouldStop && !audioWrapped {
             if isSeekPreviewing || hasPendingDecodeSeek { return true }
             let bounds = playbackBounds
             if let passedRangeEndAt,

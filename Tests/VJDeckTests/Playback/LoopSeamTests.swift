@@ -83,6 +83,7 @@ final class LoopSeamTests: XCTestCase {
         let pump = RealTimePump(engine: audio)
         player.play()
         pump.start()
+        defer { _ = pump.stop() }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(6))
         while player.completedLoopCountForTesting < 3 && clock.now < deadline {

@@ -245,12 +245,10 @@ final class PCMAudioEngineTests: XCTestCase {
         let player = engineJustPastAWrap()
         XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.2, accuracy: 0.001)
         XCTAssertEqual(player.currentTime, 0.7, accuracy: 0.001)
-        XCTAssertFalse(player.hasHeardLoopWrap)
         XCTAssertFalse(player.takeLoopWrap(), "the wrap is not heard yet")
 
         Thread.sleep(forTimeInterval: 1.05)
         XCTAssertEqual(player.currentTime, 0.1, accuracy: 0.001)
-        XCTAssertTrue(player.hasHeardLoopWrap)
         XCTAssertTrue(player.takeLoopWrap())
         XCTAssertFalse(player.takeLoopWrap(), "each wrap is reported once")
     }
@@ -264,6 +262,34 @@ final class PCMAudioEngineTests: XCTestCase {
         player.play()
         _ = render(player, frames: 44_100)
         XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.2, accuracy: 0.001, "wrapped again")
+    }
+
+    func testPausingAfterTheWrapIsHeardLeavesNoWrapToFollow() {
+        let player = engineJustPastAWrap()
+        Thread.sleep(forTimeInterval: 1.05)
+        player.pause()
+        // The player restarts decoding at the paused position.
+        XCTAssertEqual(player.currentTime, 0.1, accuracy: 0.001)
+        XCTAssertFalse(player.hasPendingLoopWrap)
+        XCTAssertFalse(player.takeLoopWrap())
+    }
+
+    func testMasterTempoLoopTurnedOffAfterItsInputWrappedPlaysOnWithTheClock() {
+        // A ramp tells which part of the source plays; master tempo at 1x passes it through.
+        let count = 2 * 44_100
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: (0..<count).map { Float($0) / Float(count) })
+        player.setMasterTempo(true)
+        player.setLoop(start: 0.1, end: 0.6)
+        player.seek(to: 0.5)
+        player.play()
+        // Signalsmith's input runs 0.14 s ahead, so it has wrapped 0.05 s before the end.
+        _ = render(player, frames: Int(0.05 * 44_100))
+        XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.55, accuracy: 0.001)
+        player.clearLoop()
+        let output = render(player, frames: Int(0.3 * 44_100))
+        XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.85, accuracy: 0.001)
+        XCTAssertEqual(Double(output.last!) * 2, 0.85, accuracy: 0.03, "plays past the old end, not the loop's start")
     }
 
     func testALoopShorterThanTheLatencyStillReportsItsWraps() {

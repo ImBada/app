@@ -149,10 +149,12 @@ final class PCMAudioEngine {
     private var outputFader = Crossfader()
     /// Crossfades the master-tempo input across a loop seam.
     private var stretchInputFader = Crossfader()
-    /// The next source sample Signalsmith takes; it runs ahead of the output
-    /// by `inputLatency + stretchPrimeRate * outputLatency`.
+    /// The next source sample Signalsmith takes; it runs `stretchLead`
+    /// (`inputLatency + stretchPrimeRate * outputLatency`) ahead of the output.
     private var stretchCursor = 0
     private var stretchPrimeRate = 1.0
+    /// How far `stretchCursor` runs ahead of the output, set at each prime.
+    private var stretchLead = 0
     /// Raised-cosine fade-in; the fade-out is `1 - curve`, so the gains always sum to one.
     private let crossfadeCurve: UnsafeMutablePointer<Float>
     private let rampPositions: UnsafeMutablePointer<Float>
@@ -641,9 +643,14 @@ final class PCMAudioEngine {
 
         // A voice that jumps, switches path, or stops fades out from where it
         // was while the new one fades in; one that starts fades in from silence.
+        // A loop changed while master tempo plays, such as one turned off
+        // just after Signalsmith's input wrapped, can leave that input apart
+        // from the output it leads; prime again from the output's position.
+        let stretchOutOfStep = path == .stretch && wasStretchPath && !pendingStretchReset
+            && stretchCursor != stretchCursorTarget(for: pos, loop: stretchLoop)
         if let last = lastVoice {
             // Priming Signalsmith again restarts its output, even at the same position.
-            let reprimes = path == .stretch && last.path == .stretch && pendingStretchReset
+            let reprimes = path == .stretch && last.path == .stretch && (pendingStretchReset || stretchOutOfStep)
             if path != last.path || last.generation != positionGeneration || reprimes {
                 if last.path == .stretch {
                     // Raw samples would not line up with Signalsmith's output:
@@ -705,7 +712,7 @@ final class PCMAudioEngine {
 
             case .stretch:
                 guard let ctx = stretchCtx else { return }
-                if pendingStretchReset || !wasStretchPath {
+                if pendingStretchReset || !wasStretchPath || stretchOutOfStep {
                     // Signalsmith gets the audio before `pos` as history and
                     // renders on from there, dropping `outputLatency` frames,
                     // so its output starts exactly at `pos` and runs steady;
@@ -718,6 +725,7 @@ final class PCMAudioEngine {
                     let history = stretchSeekLengthSamples
                     let preRoll = Int((playbackRate * Double(stretchOutputLatencySamples)).rounded())
                     stretchCursor = Int(pos) + stretchInputLatencySamples - history
+                    stretchLead = stretchInputLatencySamples + preRoll
                     if history + preRoll <= Self.stretchBufferMax {
                         stretchInputBuffer.withUnsafeMutableBufferPointer { buf in
                             fillStretchInput(buf.baseAddress!, count: history + preRoll, samples: src,
@@ -750,8 +758,12 @@ final class PCMAudioEngine {
                 let before = pos
                 pos += Double(inputCount)
                 if let stretchLoop, pos >= stretchLoop.end {
+                    // Wraps as often as the input did, even in a loop shorter
+                    // than a callback; a playhead already past a new end
+                    // goes to the start.
                     let overshoot = pos - stretchLoop.end
-                    pos = stretchLoop.start + (overshoot < stretchLoop.length ? overshoot : 0)
+                    pos = stretchLoop.start + (before < stretchLoop.end
+                        ? overshoot.truncatingRemainder(dividingBy: stretchLoop.length) : 0)
                     wraps += 1
                     lastWrapSeconds = max(0, stretchLoop.end - before) / playbackRate / sampleRate
                     firstWrapSeconds = lastWrapSeconds
@@ -842,6 +854,16 @@ final class PCMAudioEngine {
             filled += chunk
             stretchCursor += chunk
         }
+    }
+
+    /// Where `stretchCursor` belongs while the output plays `pos`:
+    /// `stretchLead` on, wrapped as `fillStretchInput` wraps it.
+    private func stretchCursorTarget(for pos: Double, loop: LoopRegion?) -> Int {
+        let ahead = Int(pos) + stretchLead
+        guard let loop, Double(ahead) >= loop.end else { return ahead }
+        let start = Int(loop.start)
+        let end = Int(loop.end)
+        return start + (ahead - end) % (end - start)
     }
 
     /// Lets Signalsmith play the master-tempo voice on for `frames` more
@@ -1005,13 +1027,11 @@ final class PCMAudioEngine {
             _position = max(0, displayPos)
             _latencyDisplay = false
             _stretchPrimeRate = nil
-            // Resuming plays the loop's end again, so the wrap it was still
-            // playing happens again too; one already heard stays reported.
-            if now < _loopWrapAudibleAt {
-                _pendingLoopWraps = _pendingLoopWraps > 0 && now >= _oldestPendingWrapAudibleAt ? 1 : 0
-            }
         }
-        _loopWrapAudibleAt = 0
+        // The position above already counts the wraps heard, and resuming
+        // plays one not heard yet again. The player restarts decoding at
+        // this position, so no wrap is left to follow.
+        resetLoopWrapsLocked()
         os_unfair_lock_unlock(stateLock)
     }
 
@@ -1179,15 +1199,6 @@ final class PCMAudioEngine {
         let pending = _pendingLoopWraps > 0
         os_unfair_lock_unlock(stateLock)
         return pending
-    }
-
-    /// True once a wrap `takeLoopWrap()` has not reported reached the output.
-    var hasHeardLoopWrap: Bool {
-        let now = CACurrentMediaTime()
-        os_unfair_lock_lock(stateLock)
-        let heard = _pendingLoopWraps > 0 && now >= _oldestPendingWrapAudibleAt
-        os_unfair_lock_unlock(stateLock)
-        return heard
     }
 
     /// True once after playback wrapped to the loop's start and the wrap
