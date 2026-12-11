@@ -1135,6 +1135,8 @@ final class PlayerViewModel: ObservableObject {
 
     func cueRelease() {
         if let tab = linkedBrowserTab {
+            // Going back to the cue point: a scratch seek still waiting must not land after it.
+            if tab.isCueHeld, tab.isCuePreviewing { browserLink?.cancelPendingScrubSeek() }
             tab.cueRelease()
             return
         }

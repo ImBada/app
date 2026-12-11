@@ -97,6 +97,8 @@ final class WebBrowserDeckLink {
     private var lastReportedTime: Double?
     private var lastShownTime: Double = 0
     private var rateWallTime: Double = -.infinity
+    private var rateMediaTime: Double = 0
+    private var rateSampleWallTime: Double?
 
     // Throttled seeks for scratching and playhead drags.
     private var lastScrubSeekUptime: CFTimeInterval = 0
@@ -207,7 +209,14 @@ final class WebBrowserDeckLink {
             anchorTime = predicted
         }
         anchorUptime = now
-        if rateChanged { rateWallTime = Date().timeIntervalSince1970 }
+        if rateChanged {
+            // Where the exact time is now, at the rate until now: the next change goes on from it.
+            let wall = Date().timeIntervalSince1970
+            let carried = clock.carriedTime(atWallTime: wall)
+            rateWallTime = wall
+            rateMediaTime = carried?.seconds ?? 0
+            rateSampleWallTime = carried?.sampleWallTime
+        }
         anchorRate = rate
         anchorPlaying = media.isPlaying
     }
@@ -221,6 +230,8 @@ final class WebBrowserDeckLink {
             anchorUptime: anchorUptime,
             rate: anchorRate,
             rateWallTime: rateWallTime,
+            rateMediaTime: rateMediaTime,
+            rateSampleWallTime: rateSampleWallTime,
             isPlaying: anchorPlaying,
             followsLink: pendingScrubSeek != nil
         ))
@@ -301,10 +312,14 @@ final class WebBrowserDeckLink {
         publishClock()
     }
 
-    private func cancelPendingScrubSeek() {
+    /// Drops a scratch seek still waiting, for a move that puts the video elsewhere (a seek, CUE
+    /// going back to the cue point).
+    func cancelPendingScrubSeek() {
         scrubSeekTimer?.invalidate()
         scrubSeekTimer = nil
+        guard pendingScrubSeek != nil else { return }
         pendingScrubSeek = nil
+        publishClock()
     }
 
     /// Moves a paused video at `rate` seconds per second (negative runs backwards) until stopped.

@@ -120,7 +120,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     @Published var waveformDebugSource: String?
     #endif
 
-    private var isCuePreviewing = false
+    private(set) var isCuePreviewing = false
     private var lastNonZeroVolume: Double = 1.0
     private var audioIndicatorOffTask: Task<Void, Never>?
     /// How long the speaker icon outlasts the sound (tests shorten it).

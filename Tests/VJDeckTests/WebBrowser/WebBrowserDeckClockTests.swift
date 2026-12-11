@@ -56,6 +56,31 @@ final class WebBrowserDeckClockTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(read(wall: 1000.3)).seconds, 10.2 + 0.1 * 1.2, accuracy: 1e-9)
     }
 
+    func testRateChangesBetweenTwoSamplesAddUp() throws {
+        linked()
+        sample(10, at: 1000)
+        // A fader drag: the link notes where the time is at each change, as `WebBrowserDeckLink` does.
+        var expected = 10.0
+        var last = 1000.0
+        var lastRate = 1.0
+        for (wall, rate) in [(1000.02, 1.1), (1000.04, 1.2), (1000.06, 1.3)] {
+            let carried = try XCTUnwrap(clock.carriedTime(atWallTime: wall))
+            expected += (wall - last) * lastRate
+            XCTAssertEqual(carried.seconds, expected, accuracy: 1e-9)
+            linked {
+                $0.rate = rate
+                $0.rateWallTime = wall
+                $0.rateMediaTime = carried.seconds
+                $0.rateSampleWallTime = carried.sampleWallTime
+            }
+            last = wall
+            lastRate = rate
+        }
+        let reading = try XCTUnwrap(read(wall: 1000.1))
+        XCTAssertEqual(reading.seconds, 10 + 0.02 * 1.0 + 0.02 * 1.1 + 0.02 * 1.2 + 0.04 * 1.3, accuracy: 1e-9)
+        XCTAssertEqual(reading.rate, 1.3)
+    }
+
     func testAPausedVideoShowsItsExactTime() throws {
         linked { $0.isPlaying = false; $0.anchorTime = 12.3 }
         sample(12.345, at: 1000, advancing: false)

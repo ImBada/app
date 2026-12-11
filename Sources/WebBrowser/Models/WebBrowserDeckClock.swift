@@ -32,6 +32,10 @@ final class WebBrowserDeckClock: Sendable {
         /// The tab's effective rate, which the page plays at from `rateWallTime`.
         var rate: Double = 1
         var rateWallTime: Double = -.infinity
+        /// The time then, carried from the sample read at `rateSampleWallTime` (nil: none ran),
+        /// so the rate changes made since that sample add up.
+        var rateMediaTime: Double = 0
+        var rateSampleWallTime: Double?
         var isPlaying = false
         /// A scratch seek the tab has not been sent yet: the page's time is from before it.
         var followsLink = false
@@ -77,16 +81,9 @@ final class WebBrowserDeckClock: Sendable {
             seconds = base
             rate = 0
             plays = sample.isAdvancing
-            if sample.isAdvancing, sample.rate.isFinite, sample.rate > 0 {
-                let elapsed = min(max(0, wallTime - sample.wallTime), Self.maxPreciseExtrapolation)
-                // A rate the Deck set after the page read this sample applies from then on.
-                let switched = state.rateWallTime > sample.wallTime
-                let before = switched ? min(state.rateWallTime - sample.wallTime, elapsed) : elapsed
-                let after = elapsed - before
-                seconds += before * sample.rate + after * state.rate
-                if wallTime - sample.wallTime < Self.maxPreciseExtrapolation {
-                    rate = after > 0 ? state.rate : sample.rate
-                }
+            if let carried = Self.carried(sample, state: state, to: wallTime) {
+                seconds = carried.seconds
+                if wallTime - sample.wallTime < Self.maxPreciseExtrapolation { rate = carried.rate }
             }
         } else {
             base = state.anchorTime
@@ -114,6 +111,35 @@ final class WebBrowserDeckClock: Sendable {
             }
         }
         return Reading(seconds: max(0, seconds), rate: rate.isFinite ? max(0, rate) : 0)
+    }
+
+    /// The exact time at `wallTime`, carried from the sample read before it, and the sample's
+    /// read time; nil unless the video runs. The link notes it when the Deck changes the rate.
+    func carriedTime(atWallTime wallTime: Double) -> (seconds: Double, sampleWallTime: Double)? {
+        let state = link.withLock { $0 }
+        guard let sample = samples.current, let carried = Self.carried(sample, state: state, to: wallTime) else {
+            return nil
+        }
+        return (carried.seconds, sample.wallTime)
+    }
+
+    /// A running sample carried to `wallTime` (for at most `maxPreciseExtrapolation`): at its own
+    /// rate, then from the Deck's last rate change at the Deck's rate.
+    private static func carried(
+        _ sample: WebBrowserPlaybackClockSample, state: LinkState, to wallTime: Double
+    ) -> (seconds: Double, rate: Double)? {
+        guard sample.isAdvancing, sample.rate.isFinite, sample.rate > 0 else { return nil }
+        let end = min(max(wallTime, sample.wallTime), sample.wallTime + maxPreciseExtrapolation)
+        let change = state.rateWallTime
+        guard change > sample.wallTime, end > change else {
+            return (sample.mediaTime + (end - sample.wallTime) * sample.rate, sample.rate)
+        }
+        // Carried from this sample when the rate changed, so the changes before count too; a
+        // sample the page read before the change ran at its own rate until then.
+        let atChange = state.rateSampleWallTime == sample.wallTime
+            ? state.rateMediaTime
+            : sample.mediaTime + (change - sample.wallTime) * sample.rate
+        return (atChange + (end - change) * state.rate, state.rate)
     }
 
     /// Carries the time from frame to frame at its rate and eases into each new reading, so a
