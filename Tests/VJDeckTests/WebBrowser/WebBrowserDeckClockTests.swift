@@ -264,6 +264,26 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         deck.disconnectBrowserInput()
         XCTAssertNil(deck.browserVideoClock())
     }
+
+    func testThePlaybackBarCuesAndStepsFromTheExactTime() throws {
+        // Paused at an exact time the rounded report misses.
+        report(playing: false, time: 31.0, precise: (31.007, Date().timeIntervalSince1970, false))
+        tab.setCuePointHere()
+        XCTAssertEqual(tab.cuePointSeconds, 31.007, accuracy: 1e-9)
+        tab.seekBy(-5)
+        XCTAssertEqual(try XCTUnwrap(tab.exactCurrentTime()), 26.007, accuracy: 1e-9)
+        // A second step goes on from the first one's target, before the page reports it.
+        tab.seekBy(-5)
+        XCTAssertEqual(try XCTUnwrap(tab.exactCurrentTime()), 21.007, accuracy: 1e-9)
+
+        // Playing: the rounded report lags; the exact time runs on from when the page read it.
+        let read = Date().timeIntervalSince1970 - 0.15
+        report(playing: true, time: 39.9, precise: (40.0, read, true), seekSerial: 1_000)
+        tab.setCuePointHere()
+        let elapsed = Date().timeIntervalSince1970 - read
+        XCTAssertGreaterThanOrEqual(tab.cuePointSeconds, 40.15)
+        XCTAssertLessThanOrEqual(tab.cuePointSeconds, 40 + elapsed)
+    }
 }
 
 private final class ClockRecordingPageController: WebBrowserPageController {

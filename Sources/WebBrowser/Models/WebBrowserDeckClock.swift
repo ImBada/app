@@ -132,7 +132,7 @@ final class WebBrowserDeckClock: Sendable {
         let end = min(max(wallTime, sample.wallTime), sample.wallTime + maxPreciseExtrapolation)
         let change = state.rateWallTime
         guard change > sample.wallTime, end > change else {
-            return (sample.mediaTime + (end - sample.wallTime) * sample.rate, sample.rate)
+            return (sample.mediaTime(atWallTime: wallTime), sample.rate)
         }
         // Carried from this sample when the rate changed, so the changes before count too; a
         // sample the page read before the change ran at its own rate until then.
