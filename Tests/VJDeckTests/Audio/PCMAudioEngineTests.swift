@@ -550,6 +550,7 @@ final class PCMAudioEngineTests: XCTestCase {
     func testTheWaveformAppearsAtTheDeckTempoInsteadOfStretchingToIt() {
         let player = plainEngine()
         player.setOutputLatencyForTesting(0.05)
+        player.setRate(1.5)
         player.seek(to: 1)
         _ = player.renderOffline(frameCount: 512)
         let renderStart = CACurrentMediaTime()

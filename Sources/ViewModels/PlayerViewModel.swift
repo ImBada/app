@@ -1295,7 +1295,12 @@ final class PlayerViewModel: ObservableObject {
     private var wasPlayingBeforeNudge = false
     private var isNudging = false
     private var autoSyncPlaybackRate: Float? {
-        didSet { if autoSyncPlaybackRate == nil { autoSyncTempo = nil } }
+        didSet {
+            // Ended, also by a tab link taking the Deck over: the scale leaves the tempo it matched.
+            guard autoSyncPlaybackRate == nil, oldValue != nil else { return }
+            autoSyncTempo = nil
+            syncRenderTempo()
+        }
     }
     /// The tempo Auto Sync matched, without the phase correction its rate adds; nil when unknown.
     private var autoSyncTempo: Float?

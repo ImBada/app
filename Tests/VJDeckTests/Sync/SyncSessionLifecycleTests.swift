@@ -173,6 +173,30 @@ final class SyncSessionLifecycleTests: XCTestCase {
         XCTAssertFalse(viewModel.isFailed)
     }
 
+    @MainActor
+    func testRateCommandsCarryTheMatchedTempoWithoutThePhaseCorrection() async throws {
+        let fake = FakeOrchestrator()
+        let viewModel = SyncViewModel(orchestrator: fake, now: { 100 })
+        var commands: [(rate: Float, tempo: Float?)] = []
+        viewModel.startSync(currentTime: { 29.9 }, onSeek: { _ in true }, onRateAdjust: { [weak viewModel] rate in
+            commands.append((rate, viewModel?.matchedTempo))
+        })
+        try await waitUntil { fake.streams.count == 1 }
+        fake.streams[0].yield(.match(SyncResult(
+            confidence: 0.9, frequencySkew: 0, observationHostTime: 100,
+            rateAnchorPosition: 30, rateAnchorHostTime: 100, latencyCompensation: 0,
+            playbackRateHint: nil, playbackModeHint: .unknown
+        )))
+        try await waitUntil { !commands.isEmpty }
+        // 100 ms behind the audio: the rate catches up, the tempo stays the audio's.
+        XCTAssertGreaterThan(commands[0].rate, 1)
+        XCTAssertEqual(commands[0].tempo ?? 0, 1, accuracy: 1e-6)
+
+        viewModel.stopSync()
+        XCTAssertEqual(commands.last?.rate, 1)
+        XCTAssertNil(commands.last?.tempo, "The rate given back follows no external tempo")
+    }
+
     /// Runs one session whose first match puts the external audio at `position`.
     /// A fresh session accepts its first match as is.
     @MainActor
