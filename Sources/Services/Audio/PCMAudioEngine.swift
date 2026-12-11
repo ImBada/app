@@ -117,7 +117,7 @@ final class PCMAudioEngine {
     // position with the stale local position it captured before the jump.
     private var _positionGeneration: UInt64 = 0
     // When true, `currentTime` applies output latency compensation
-    // (scaled by `_playbackRate` for forward; reverse skips via its own
+    // (scaled by the heard tempo for forward; reverse skips via its own
     // branch). Set by play()/seek-while-playing/endScratch-while-playing.
     // Cleared by stop()/seek-while-paused/endScratch-while-paused/load() and
     // by pause() after rewinding `_position` to the last-displayed (audible)
@@ -180,7 +180,7 @@ final class PCMAudioEngine {
     private var _heardTempo = TempoRamp()
     // The tempo the deck's waveform is drawn at: the deck's sustained rate,
     // which nudges leave alone, moved over the same window as the heard
-    // tempo so the waveform stretches as the new rate reaches the ears.
+    // tempo, so the waveform has stretched by the time the new rate is heard.
     private var _waveformTempo = TempoRamp()
     private var _waveformTempoTarget: Double = 1
     /// Seconds of output rendered so far, and where the anchored render began on it.
@@ -581,7 +581,6 @@ final class PCMAudioEngine {
         var generation: UInt64
     }
 
-    /// The loop the render wraps at, in samples.
     /// A tempo moving linearly from one value to another over a stretch of
     /// the output clock.
     private struct TempoRamp {
@@ -611,6 +610,7 @@ final class PCMAudioEngine {
         }
     }
 
+    /// The loop the render wraps at, in samples.
     private struct LoopRegion {
         var start: Double
         var end: Double
@@ -850,7 +850,9 @@ final class PCMAudioEngine {
                     if before >= stretchLoop.end { renderStartPosition = pos - Double(inputCount) }
                     wraps += 1
                     // Heard later by the trail a rate change since the prime
-                    // added, as `audiblePositionLocked` counts it.
+                    // added, at the steady rate: right after a rate change,
+                    // `audiblePositionLocked`'s heard tempo can put the
+                    // display a few milliseconds off this.
                     let trail = (playbackRate - stretchPrimeRate) * Double(stretchOutputLatencySamples)
                     lastWrapSeconds = (max(0, stretchLoop.end - before) + trail) / playbackRate / sampleRate
                     firstWrapSeconds = lastWrapSeconds
@@ -1198,11 +1200,13 @@ final class PCMAudioEngine {
     /// - Forward, priming (first `freezeDuration` after play/seek/endScratch):
     ///   freezes at `_playStartPos` so display doesn't dip during HW buffer
     ///   priming while audio is still inaudible.
-    /// - Forward, post-priming: `pos − playbackRate × freezeDuration`, which
+    /// - Forward, post-priming: `pos − heardTempo × freezeDuration`, which
     ///   equals the audible source position for any forward rate (1.0x gives
-    ///   `pos − latency`; 1.2x gives `pos − 1.2 × latency`, etc.). Transition
-    ///   from freeze is continuous at any rate because `pos` at priming end
-    ///   equals `_playStartPos + rate × freezeDuration × SR`.
+    ///   `pos − latency`; 1.2x gives `pos − 1.2 × latency`, etc.); the heard
+    ///   tempo moves to a new rate as the audio rendered before it plays out,
+    ///   so a rate change bends the clock. Transition from freeze is
+    ///   continuous at any rate because `pos` at priming end equals
+    ///   `_playStartPos + rate × freezeDuration × SR`.
     /// - Paused: returns raw `pos`. `pause()` rewinds `_position` to the
     ///   last-displayed (audible) position and clears `_latencyDisplay` so
     ///   paused display and next-play freeze share the same raw axis — zero
@@ -1228,9 +1232,10 @@ final class PCMAudioEngine {
 
     /// `displayTime(at:)` and the tempo the waveform is drawn at for that
     /// frame. `deckTempo` is the deck's sustained rate (its fader or Auto
-    /// Sync, not a nudge); nil keeps the last one. A change to it reaches the
-    /// waveform as it reaches the ears, so the waveform stretches as the new
-    /// rate is heard; a nudge only changes how fast the waveform moves.
+    /// Sync, not a nudge); nil keeps the last one. While playing, a change to
+    /// it stretches the waveform over the time the audio already waiting in
+    /// the output takes to play out, the time the new rate takes to be heard;
+    /// a nudge only changes how fast the waveform moves.
     func displayState(at time: CFTimeInterval, deckTempo: Double?) -> (seconds: Double, tempo: Double) {
         os_unfair_lock_lock(stateLock)
         if let deckTempo, deckTempo.isFinite, deckTempo != 0 { _waveformTempoTarget = abs(deckTempo) }
@@ -1287,7 +1292,7 @@ final class PCMAudioEngine {
             return _playStartPos
         }
         let audible = audiblePositionLocked(from: position, at: now, freezeDuration: freezeDuration,
-                                            tempo: heardTempoLocked(atClock: clock))
+                                            tempo: _heardTempo.value(at: clock))
         return Self.wrapped(audible, into: anchorLoop)
     }
 
@@ -1298,21 +1303,12 @@ final class PCMAudioEngine {
         return loop.start + (position - loop.end).truncatingRemainder(dividingBy: loop.length)
     }
 
-    /// The tempo the audio waiting in the output was rendered at, averaged
-    /// over it, at `time` (a frame between renders). Always positive.
-    /// stateLock held.
-    private func heardTempoLocked(at time: CFTimeInterval) -> Double {
-        _heardTempo.value(at: outputClockLocked(at: time))
-    }
-
-    /// The heard tempo at a point on the output clock. stateLock held.
-    private func heardTempoLocked(atClock clock: Double) -> Double {
-        _heardTempo.value(at: clock)
-    }
-
-    /// Where `time`, a frame between renders, falls on the output clock. stateLock held.
+    /// Where `time`, a frame between renders, falls on the output clock: no
+    /// further past the last render than the display carries the position,
+    /// as nothing more plays if callbacks stall. stateLock held.
     private func outputClockLocked(at time: CFTimeInterval) -> Double {
-        _renderAnchorClock + max(0, time - _renderAnchorTime)
+        let limit = _renderAnchorDuration + Self.displayExtrapolationMargin
+        return _renderAnchorClock + min(max(0, time - _renderAnchorTime), limit)
     }
 
     /// Nothing rendered is waiting in the output (play, seek, the end of a

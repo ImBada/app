@@ -492,28 +492,35 @@ final class PCMAudioEngineTests: XCTestCase {
         player.seek(to: 1)
         _ = player.renderOffline(frameCount: 512)
         Thread.sleep(forTimeInterval: 0.06)  // past the start-up freeze
-        _ = player.renderOffline(frameCount: 512)
-        func tempo(deck: Double) -> Double {
-            player.displayState(at: CACurrentMediaTime(), deckTempo: deck).tempo
+        // Frames are asked for as the last render starts, so the test's own
+        // pace does not move the scale along.
+        var lastRenderStart = CACurrentMediaTime()
+        func render(_ count: Int) {
+            for _ in 0..<count {
+                lastRenderStart = CACurrentMediaTime()
+                _ = player.renderOffline(frameCount: 512)
+            }
         }
+        func tempo(deck: Double) -> Double {
+            player.displayState(at: lastRenderStart, deckTempo: deck).tempo
+        }
+        render(1)
         XCTAssertEqual(tempo(deck: 1), 1)
 
         // A nudge plays faster but leaves the deck's tempo, and so the scale.
         player.setRate(1.2)
-        for _ in 0..<10 { _ = player.renderOffline(frameCount: 512) }
+        render(10)
         XCTAssertEqual(tempo(deck: 1), 1)
         player.setRate(1)
-        for _ in 0..<10 { _ = player.renderOffline(frameCount: 512) }
+        render(10)
 
         // The fader moves to 1.5x: the scale follows once that is heard, over
-        // the 50 ms (a little over four buffers) the output holds.
+        // the 50 ms (2205 samples) the output holds.
         player.setRate(1.5)
         XCTAssertEqual(tempo(deck: 1.5), 1, "nothing at the new rate is heard yet")
-        for _ in 0..<2 { _ = player.renderOffline(frameCount: 512) }
-        let midway = tempo(deck: 1.5)
-        XCTAssertGreaterThan(midway, 1)
-        XCTAssertLessThan(midway, 1.5)
-        for _ in 0..<4 { _ = player.renderOffline(frameCount: 512) }
+        render(2)
+        XCTAssertEqual(tempo(deck: 1.5), 1 + 0.5 * 512 / 2205, accuracy: 1e-9)
+        render(4)
         XCTAssertEqual(tempo(deck: 1.5), 1.5)
 
         // Paused, a fader move shows at once.

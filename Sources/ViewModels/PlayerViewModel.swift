@@ -1617,10 +1617,11 @@ final class PlayerViewModel: ObservableObject {
         stillImageRotationPeriod = 5
         stillImageZoomPercent = 100
         stillImageIsMirrored = false
-        currentRate = basePlaybackRate
+        // Released first, so the waveform's scale takes the rate.
         activeNudgeRate = nil
         isNudging = false
         wasPlayingBeforeNudge = false
+        currentRate = basePlaybackRate
         fallbackAudioSourceURL = nil
         loadedWebSourceURL = nil
         loadedPlaylistItemID = nil
@@ -1795,9 +1796,13 @@ final class PlayerViewModel: ObservableObject {
         updateBrowserReferenceAudio(nil)
         link.invalidate()
         browserLink = nil
+        let wasNudged = isNudging || activeNudgeRate != nil
         isNudging = false
         wasPlayingBeforeNudge = false
         activeNudgeRate = nil
+        // The nudge's rate never reached the waveform's scale; until the next
+        // tab or the Deck's own rate takes over, the base rate is the Deck's.
+        if wasNudged { currentRate = basePlaybackRate }
         browserVideoLinked = false
         if browserVideoSeekable { browserVideoSeekable = false }
         rawBrowserWaveformData = nil
