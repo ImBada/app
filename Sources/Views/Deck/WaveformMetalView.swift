@@ -4,18 +4,35 @@ import QuartzCore
 
 // MARK: - Metal-backed waveform (renders on a display-link queue)
 
+// Must match WaveformLevel in MetalShaders.metal. `base + frac` is the bin
+// (fractional) at the drawable's left edge, so the shader works in small
+// numbers relative to it instead of track-sized ones.
+private struct WaveformLevelUniform {
+    var offset: Int32      // the level's first bin in the bin buffer
+    var count: Int32
+    var base: Int32
+    var frac: Float
+    var binsPerPixel: Float
+
+    static let none = WaveformLevelUniform(offset: 0, count: 0, base: 0, frac: 0, binsPerPixel: 1)
+}
+
 // Must match WaveformUniforms in MetalShaders.metal. Positions are in drawable
-// pixels from the left edge, so the shader never works in track-sized numbers.
+// pixels from the left edge.
 private struct WaveformUniforms {
     var viewWidth: Float
     var viewHeight: Float
-    var barCount: Int32    // bars in the sample buffer
-    var originX: Float     // left edge of the buffer's first bar
-    var barWidth: Float
-    var gap: Float
+    var fine: WaveformLevelUniform
+    var coarse: WaveformLevelUniform
+    var blend: Float       // 0 draws `fine`, 1 `coarse`
+    var gain: Float
+    var colorStyle: Int32  // WaveformColorStyle.shaderValue
+    var hasRMS: Int32
     var hasBands: Int32
     var markerCount: Int32
     var playheadX: Float
+    var audioStartX: Float // where the audio starts and ends
+    var audioEndX: Float
     var cueX: Float        // -WaveformMetalDriver.offscreen when there is no cue
     var rangeStartX: Float // ±offscreen when the range has no edge there
     var rangeEndX: Float
@@ -41,13 +58,13 @@ final class WaveformMetalView: NSView {
 
     override var isOpaque: Bool { true }
 
-    /// `duration` is the audio the samples span, which can differ from the media's.
-    func update(samples: [Float], bands: [FrequencyBand], duration: Double, visibleSamples: Int) {
-        driver.updateSamples(samples, bands: bands, duration: duration, visibleSampleCount: visibleSamples)
+    /// `visibleSeconds` is the audio the strip spans at 1×; the drawn span eases toward it.
+    func update(waveform: WaveformData, visibleSeconds: Double, colorStyle: WaveformColorStyle) {
+        driver.update(waveform: waveform, visibleSeconds: visibleSeconds, colorStyle: colorStyle)
     }
 
-    /// The tempo the last frame was drawn at: it spans `visibleSamples × tempoScale` bars.
-    var tempoScale: Double { driver.drawnTempo }
+    /// The seconds of audio the last frame spanned, after the zoom's easing and the tempo.
+    var drawnSpanSeconds: Double { driver.drawnSpanSeconds }
 
     /// Draws while in a window; stops the display link when taken out.
     override func viewDidMoveToWindow() {
@@ -74,15 +91,15 @@ final class WaveformMetalDriver {
     private let invalidationLock = NSLock()
 
     private let lock = NSLock()
-    private var samples: [Float] = []
-    private var bands: [FrequencyBand] = []
-    private var samplesDuration: Double = 0
-    private var visibleSampleCount: Int = 200
-    private var lastDrawnTempo: Double = 1
+    private var waveform: WaveformData?
+    private var waveformVersion = 0
+    private var targetVisibleSeconds = WaveformZoom.defaultSeconds
+    private var colorStyle = WaveformColorStyle.energy
+    private var lastDrawnSpan: Double = 0
 
     /// The waveform is drawn on the time the audio plays in at the deck's
-    /// sustained rate (its fader or Auto Sync): `visibleSampleCount` bars span
-    /// the width at 1x, `tempo ×` that many at another rate. The scroll speed
+    /// sustained rate (its fader or Auto Sync): the strip spans the zoom's
+    /// seconds at 1x, `tempo ×` that many at another rate. The scroll speed
     /// stays the same at any such rate, the beats sit as far apart as they
     /// are heard, and changing it stretches the waveform around the playhead.
     /// A nudge is a moment's push to line beats up: the waveform keeps its
@@ -91,14 +108,26 @@ final class WaveformMetalDriver {
     /// How quickly the drawn tempo follows the heard one, so a sudden rate
     /// change stretches the waveform over a moment instead of in one frame.
     private static let tempoSmoothingTime: Double = 0.06
+    /// How quickly the drawn span follows a zoom step.
+    private static let zoomSmoothingTime: Double = 0.08
     // Render queue only.
-    private var smoothedTempo: Double = 0
-    private var smoothedTempoTime: CFTimeInterval = 0
+    private var smoothedTempo = SmoothedValue()
+    private var smoothedSeconds = SmoothedValue()
+    private var uploadedVersion = -1
+    private var drawn: DrawnWaveform?
 
-    var drawnTempo: Double {
+    /// The bins on the GPU and what the shader needs to read them.
+    private struct DrawnWaveform {
+        let detail: WaveformDetail
+        let bins: MTLBuffer
+        let gain: Float
+        let hasBands: Bool
+    }
+
+    var drawnSpanSeconds: Double {
         lock.lock()
         defer { lock.unlock() }
-        return lastDrawnTempo
+        return lastDrawnSpan
     }
 
     // 60Hz render throttle
@@ -107,8 +136,6 @@ final class WaveformMetalDriver {
 
     // Metal waveform pipeline
     private struct WaveformFrameBuffers {
-        let samples: MTLBuffer
-        let bands: MTLBuffer
         let uniforms: MTLBuffer
         let markers: MTLBuffer
         // Eight float4 entries: RGB color and pixel x (-WaveformMetalDriver.offscreen when unset).
@@ -120,21 +147,18 @@ final class WaveformMetalDriver {
     private var frameBufferIndex = 0
     private static let maxFramesInFlight = 3
     private let inFlightSemaphore = DispatchSemaphore(value: WaveformMetalDriver.maxFramesInFlight)
-    private let maxVisibleSamples = 1024
-    /// The bars of the widest zoom at the fastest tempo, plus the partly
-    /// shown ones at the edges.
-    private var maxBufferedBars: Int { Int(Double(maxVisibleSamples) * Self.tempoRange.upperBound) + 3 }
     private let maxMarkers = 16
     /// A pixel position the shader draws nothing at.
     static let offscreen: Float = 1e9
 
-    func updateSamples(_ newSamples: [Float], bands newBands: [FrequencyBand],
-                       duration: Double, visibleSampleCount: Int) {
+    func update(waveform newWaveform: WaveformData, visibleSeconds: Double, colorStyle newStyle: WaveformColorStyle) {
         lock.lock()
-        self.samples = newSamples
-        self.bands = newBands
-        self.samplesDuration = duration
-        self.visibleSampleCount = visibleSampleCount
+        if waveform != newWaveform {
+            waveform = newWaveform
+            waveformVersion += 1
+        }
+        targetVisibleSeconds = visibleSeconds
+        colorStyle = newStyle
         lock.unlock()
     }
 
@@ -184,7 +208,17 @@ final class WaveformMetalDriver {
 
         // Lazy pipeline setup
         if waveformPipeline == nil { setupPipeline(device: renderer.device) }
-        guard let pipeline = waveformPipeline, !frameBuffers.isEmpty else {
+        lock.lock()
+        let waveform = self.waveform
+        let version = waveformVersion
+        let targetSeconds = targetVisibleSeconds
+        let style = colorStyle
+        lock.unlock()
+        if version != uploadedVersion {
+            uploadedVersion = version
+            drawn = waveform.flatMap { upload($0, device: renderer.device) }
+        }
+        guard let pipeline = waveformPipeline, !frameBuffers.isEmpty, let drawn else {
             if let drawable = layer.nextDrawable() {
                 renderer.clearDrawable(drawable)
             }
@@ -204,13 +238,6 @@ final class WaveformMetalDriver {
         let bufferIndex = frameBufferIndex
         let buffers = frameBuffers[bufferIndex]
 
-        lock.lock()
-        let curSamples = samples
-        let curBands = bands
-        let curSamplesDuration = samplesDuration
-        let curVisibleSampleCount = visibleSampleCount
-        lock.unlock()
-
         let renderSnapshot = playerViewModel?.renderSnapshot()
         let mediaDuration = renderSnapshot.map { $0.duration.isFinite ? $0.duration : 0 } ?? 0
         // Where the playhead is when this frame appears, in seconds. Local
@@ -226,64 +253,49 @@ final class WaveformMetalDriver {
             playheadSeconds = (renderSnapshot?.normalizedPosition ?? 0) * mediaDuration
             heardTempo = deckTempo
         }
-        let tempo = smoothTempo(toward: heardTempo, at: targetTime)
+        let tempoTarget = heardTempo.isFinite
+            ? min(max(heardTempo, Self.tempoRange.lowerBound), Self.tempoRange.upperBound) : 1
+        let tempo = smoothedTempo.move(toward: tempoTarget, at: targetTime, smoothing: Self.tempoSmoothingTime)
+        let seconds = smoothedSeconds.move(toward: targetSeconds, at: targetTime, smoothing: Self.zoomSmoothingTime)
         let curMarkers = renderSnapshot?.markers ?? []
         let curHotCues = renderSnapshot?.hotCues ?? []
         let curCuePointRaw: Double = renderSnapshot?.cuePoint ?? -1
         let curRange = renderSnapshot?.playbackRange
 
-        // Bars are laid out in sample (bar) units: bar i covers seconds
-        // [i, i + 1) / barsPerSecond, and the playhead sits at `centerBar`,
-        // a fractional bar, so the waveform moves by sub-pixel amounts.
-        let visSamples = min(curVisibleSampleCount, maxVisibleSamples)
-        let visibleBars = Double(visSamples) * tempo
-        let sampleCount = curSamples.count
-        let halfVisible = Int((visibleBars / 2).rounded(.up))
-        let spanSeconds = curSamplesDuration > 0 ? curSamplesDuration : mediaDuration
-        let barsPerSecond = spanSeconds > 0 ? Double(sampleCount) / spanSeconds : 0
-        // A web tab can report a live stream's duration as infinite.
-        let centerBar = playheadSeconds.isFinite ? playheadSeconds * barsPerSecond : 0
-        let firstBar = Int(centerBar.rounded(.down)) - halfVisible - 1
-        let barCount = min(2 * halfVisible + 3, maxBufferedBars)
-        let barWidth = Double(w) / visibleBars
+        // The strip spans `seconds × tempo` of audio with the playhead in the
+        // middle; every pixel covers `secondsPerPixel` of it.
+        let span = seconds * tempo
+        lock.lock()
+        lastDrawnSpan = span
+        lock.unlock()
+        let secondsPerPixel = span / Double(w)
         let playheadX = Double(w) / 2
-        // The 1 px gap between bars fades in from 2 to 3 px wide bars, so a
-        // tempo moving the width across them does not switch it every frame.
-        let gap = Float(min(max(barWidth - 2, 0), 1))
-        let hasBands = curBands.count == sampleCount
+        // A web tab can report a live stream's duration as infinite.
+        let playhead = playheadSeconds.isFinite ? playheadSeconds : 0
+        let leftSeconds = playhead - playheadX * secondsPerPixel
         // Pixel x of a time in seconds, or of a position normalized to the media.
         func pixelX(seconds: Double) -> Float {
-            Float(playheadX + (seconds * barsPerSecond - centerBar) * barWidth)
+            Float(playheadX + (seconds - playhead) / secondsPerPixel)
         }
         func pixelX(normalized: Double) -> Float {
             pixelX(seconds: normalized * mediaDuration)
         }
-
-        // Fill sample buffer (visible portion only)
-        let sPtr = buffers.samples.contents().bindMemory(to: Float.self, capacity: barCount)
-        for i in 0..<barCount {
-            let si = firstBar + i
-            sPtr[i] = (si >= 0 && si < sampleCount) ? curSamples[si] : 0
+        let detail = drawn.detail
+        func levelUniform(_ index: Int) -> WaveformLevelUniform {
+            guard detail.levels.indices.contains(index) else { return .none }
+            let level = detail.levels[index]
+            let startBin = leftSeconds / level.binDuration
+            let base = startBin.rounded(.down)
+            return WaveformLevelUniform(
+                offset: Int32(level.offset), count: Int32(level.count),
+                base: Int32(clamping: Int(base)), frac: Float(startBin - base),
+                binsPerPixel: Float(secondsPerPixel / level.binDuration))
         }
-
-        // Fill band buffer
-        if hasBands {
-            let bPtr = buffers.bands.contents().assumingMemoryBound(to: Float.self)
-            for i in 0..<barCount {
-                let si = firstBar + i
-                if si >= 0 && si < sampleCount {
-                    bPtr[i * 3] = curBands[si].low
-                    bPtr[i * 3 + 1] = curBands[si].mid
-                    bPtr[i * 3 + 2] = curBands[si].high
-                } else {
-                    bPtr[i * 3] = 0; bPtr[i * 3 + 1] = 0; bPtr[i * 3 + 2] = 0
-                }
-            }
-        }
+        let choice = detail.levelChoice(secondsPerPixel: secondsPerPixel)
 
         // Markers, cues and range edges are stored as positions in the media;
-        // they are drawn on the same time axis as the bars.
-        let canPlaceMarks = mediaDuration > 0 && barsPerSecond > 0
+        // they are drawn on the same time axis as the audio.
+        let canPlaceMarks = mediaDuration > 0
         let markerCount = canPlaceMarks ? min(curMarkers.count, maxMarkers) : 0
         if markerCount > 0 {
             let mPtr = buffers.markers.contents().bindMemory(to: Float.self, capacity: markerCount)
@@ -312,13 +324,17 @@ final class WaveformMetalDriver {
         uPtr.pointee = WaveformUniforms(
             viewWidth: Float(w),
             viewHeight: Float(h),
-            barCount: Int32(barCount),
-            originX: Float(playheadX + (Double(firstBar) - centerBar) * barWidth),
-            barWidth: Float(barWidth),
-            gap: gap,
-            hasBands: hasBands ? 1 : 0,
+            fine: levelUniform(choice.level),
+            coarse: levelUniform(choice.next),
+            blend: Float(choice.blend),
+            gain: drawn.gain,
+            colorStyle: style.shaderValue,
+            hasRMS: detail.hasRMS ? 1 : 0,
+            hasBands: drawn.hasBands ? 1 : 0,
             markerCount: Int32(markerCount),
             playheadX: Float(playheadX),
+            audioStartX: pixelX(seconds: 0),
+            audioEndX: pixelX(seconds: detail.duration),
             cueX: cueX,
             rangeStartX: rangeStartX,
             rangeEndX: rangeEndX
@@ -333,8 +349,7 @@ final class WaveformMetalDriver {
               let enc = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBuffer(buffers.uniforms, offset: 0, index: 0)
-        enc.setFragmentBuffer(buffers.samples, offset: 0, index: 1)
-        enc.setFragmentBuffer(buffers.bands, offset: 0, index: 2)
+        enc.setFragmentBuffer(drawn.bins, offset: 0, index: 1)
         enc.setFragmentBuffer(buffers.markers, offset: 0, index: 3)
         enc.setFragmentBuffer(buffers.hotCues, offset: 0, index: 4)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
@@ -349,22 +364,19 @@ final class WaveformMetalDriver {
         } // autoreleasepool
     }
 
-    /// The tempo to draw this frame at: `heard` clamped, eased in over
-    /// `tempoSmoothingTime`, taken at once on the first frame or after a pause
-    /// in drawing. Render queue only.
-    private func smoothTempo(toward heard: Double, at time: CFTimeInterval) -> Double {
-        let target = heard.isFinite ? min(max(heard, Self.tempoRange.lowerBound), Self.tempoRange.upperBound) : 1
-        let elapsed = time - smoothedTempoTime
-        if smoothedTempo == 0 || elapsed > 0.5 {
-            smoothedTempo = target
-        } else if elapsed > 0 {
-            smoothedTempo += (target - smoothedTempo) * (1 - exp(-elapsed / Self.tempoSmoothingTime))
-        }
-        smoothedTempoTime = time
-        lock.lock()
-        lastDrawnTempo = smoothedTempo
-        lock.unlock()
-        return smoothedTempo
+    /// Puts a waveform's bins on the GPU once; frames after it only write uniforms.
+    /// A web video's waveform has no levels and is drawn from its peaks as one.
+    private func upload(_ waveform: WaveformData, device: MTLDevice) -> DrawnWaveform? {
+        let fileDetail = waveform.detail
+        guard let detail = fileDetail ?? WaveformDetail(legacy: waveform), !detail.bins.isEmpty,
+              let bins = detail.bins.withUnsafeBytes({ bytes in
+                  device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
+              }) else { return nil }
+        return DrawnWaveform(
+            detail: detail, bins: bins,
+            // A web video's peaks are normalized already.
+            gain: fileDetail != nil ? waveform.detailGain : 1,
+            hasBands: fileDetail != nil || waveform.bands.count == waveform.samples.count)
     }
 
     private func setupPipeline(device: MTLDevice) {
@@ -378,15 +390,12 @@ final class WaveformMetalDriver {
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: desc) else { return }
 
         let newFrameBuffers = (0..<Self.maxFramesInFlight).compactMap { _ -> WaveformFrameBuffers? in
-            guard let samples = device.makeBuffer(length: maxBufferedBars * MemoryLayout<Float>.size, options: .storageModeShared),
-                  let bands = device.makeBuffer(length: maxBufferedBars * 3 * MemoryLayout<Float>.size, options: .storageModeShared),
-                  let uniforms = device.makeBuffer(length: MemoryLayout<WaveformUniforms>.size, options: .storageModeShared),
+            guard let uniforms = device.makeBuffer(length: MemoryLayout<WaveformUniforms>.size, options: .storageModeShared),
                   let markers = device.makeBuffer(length: maxMarkers * MemoryLayout<Float>.size, options: .storageModeShared),
                   let hotCues = device.makeBuffer(length: HotCuePalette.slotCount * MemoryLayout<SIMD4<Float>>.stride, options: .storageModeShared) else {
                 return nil
             }
-            return WaveformFrameBuffers(samples: samples, bands: bands, uniforms: uniforms,
-                                        markers: markers, hotCues: hotCues)
+            return WaveformFrameBuffers(uniforms: uniforms, markers: markers, hotCues: hotCues)
         }
         guard newFrameBuffers.count == Self.maxFramesInFlight else { return }
 
@@ -395,4 +404,24 @@ final class WaveformMetalDriver {
         frameBufferIndex = 0
     }
 
+}
+
+/// A value that eases exponentially toward a target, taken at once on the first
+/// frame or after a pause in drawing. Render queue only.
+struct SmoothedValue {
+    private var value: Double = 0
+    private var time: CFTimeInterval = 0
+    private var hasValue = false
+
+    mutating func move(toward target: Double, at now: CFTimeInterval, smoothing: Double) -> Double {
+        let elapsed = now - time
+        if !hasValue || elapsed > 0.5 {
+            value = target
+            hasValue = true
+        } else if elapsed > 0 {
+            value += (target - value) * (1 - exp(-elapsed / smoothing))
+        }
+        time = now
+        return value
+    }
 }

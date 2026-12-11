@@ -59,30 +59,37 @@ final class WaveformViewModel: ObservableObject {
         isLoading = true
         currentSourceURL = cacheURL
 
-        // Check cache first (using original file URL)
+        // Cues come from the cache at once; the waveform follows off the main thread.
         let cachedWaveform = WaveformCache.loadIncludingPendingMetadata(for: cacheURL)
+        let cachedSamples = cachedWaveform.entry?.waveform
         if let cached = cachedWaveform.entry {
             print("[Waveform] cache hit: samples=\(cached.waveform.samples.count), markers=\(cached.markers.count)")
-            rawWaveformData = cached.waveform
-            waveformData = applyNormalize(cached.waveform)
-            isLoading = false
             cachedMarkersCallback?(cached.markers)
             cachedHotCuesCallback?(cached.hotCues)
             cachedCueCallback?(cached.cuePoint)
             cachedPlaybackRangeCallback?(cached.playbackRange)
-            return
+        } else {
+            if let markers = cachedWaveform.pending.markers {
+                cachedMarkersCallback?(markers)
+            }
+            cachedHotCuesCallback?(cachedWaveform.pending.hotCues ?? HotCueSlots.empty)
+            cachedCueCallback?(cachedWaveform.pending.hasCuePoint ? cachedWaveform.pending.cuePoint : nil)
+            cachedPlaybackRangeCallback?(
+                cachedWaveform.pending.hasPlaybackRange ? cachedWaveform.pending.playbackRange : nil
+            )
         }
-
-        if let markers = cachedWaveform.pending.markers {
-            cachedMarkersCallback?(markers)
-        }
-        cachedHotCuesCallback?(cachedWaveform.pending.hotCues ?? HotCueSlots.empty)
-        cachedCueCallback?(cachedWaveform.pending.hasCuePoint ? cachedWaveform.pending.cuePoint : nil)
-        cachedPlaybackRangeCallback?(
-            cachedWaveform.pending.hasPlaybackRange ? cachedWaveform.pending.playbackRange : nil
-        )
 
         loadTask = Task.detached(priority: .userInitiated) { [weak self, url, cacheURL, generation] in
+            if var cached = cachedSamples, let detail = WaveformCache.loadDetail(for: cacheURL) {
+                cached.detail = detail
+                await self?.show(cached, generation: generation, cacheURL: cacheURL, finished: true)
+                return
+            }
+            // No levels yet, or from an older analysis: show the cached peaks while
+            // the audio is analyzed again. The cues stay in the cache entry.
+            if let cachedSamples {
+                await self?.show(cachedSamples, generation: generation, cacheURL: cacheURL, finished: false)
+            }
             let extractor = WaveformExtractor()
             let data = await extractor.extract(from: url, targetSampleCount: 5000)
             guard !Task.isCancelled else { return }
@@ -91,6 +98,7 @@ final class WaveformViewModel: ObservableObject {
             // Save to cache (using original file URL as key)
             if let data = data {
                 WaveformCache.saveWaveform(data, for: cacheURL)
+                if let detail = data.detail { WaveformCache.saveDetail(detail, for: cacheURL) }
             }
 
             // Synthetic PCM URLs are shared in-memory handles for waveform, sync,
@@ -100,29 +108,38 @@ final class WaveformViewModel: ObservableObject {
                 AudioUtils.clearPCMCache(for: url)
             }
 
-            await MainActor.run { [weak self] in
-                guard let self,
-                      !Task.isCancelled,
-                      self.loadGeneration == generation,
-                      self.currentSourceURL == cacheURL else {
-                    return
-                }
-                self.rawWaveformData = data
-                self.waveformData = data.map { self.applyNormalize($0) }
-                self.isLoading = false
-                self.loadTask = nil
+            guard let shown = data ?? cachedSamples else {
+                await self?.show(nil, generation: generation, cacheURL: cacheURL, finished: true)
+                return
             }
+            await self?.show(shown, generation: generation, cacheURL: cacheURL, finished: true)
+        }
+    }
+
+    private func show(_ data: WaveformData?, generation: Int, cacheURL: URL, finished: Bool) {
+        guard loadGeneration == generation, currentSourceURL == cacheURL else { return }
+        rawWaveformData = data
+        waveformData = data.map(applyNormalize)
+        if finished {
+            isLoading = false
+            loadTask = nil
         }
     }
 
     /// Clamp to [0,1] and optionally peak-normalize waveform samples
     private func applyNormalize(_ data: WaveformData) -> WaveformData {
         let clamped = data.samples.map { min(abs($0), 1.0) }
-        if AppSettings.shared.normalizeAudio,
-           let peak = clamped.max(), peak > 1e-6, peak < 1.0 - 1e-6 {
-            let scale = 1.0 / peak
-            return WaveformData(samples: clamped.map { $0 * scale }, bands: data.bands, sampleRate: data.sampleRate, duration: data.duration)
+        let normalize = AppSettings.shared.normalizeAudio
+        var detailGain: Float = 1
+        if normalize, let peak = data.detail?.peak, peak > 1e-6, peak < 1.0 - 1e-6 {
+            detailGain = 1 / peak
         }
-        return WaveformData(samples: clamped, bands: data.bands, sampleRate: data.sampleRate, duration: data.duration)
+        if normalize, let peak = clamped.max(), peak > 1e-6, peak < 1.0 - 1e-6 {
+            let scale = 1.0 / peak
+            return WaveformData(samples: clamped.map { $0 * scale }, bands: data.bands, sampleRate: data.sampleRate,
+                                duration: data.duration, detail: data.detail, detailGain: detailGain)
+        }
+        return WaveformData(samples: clamped, bands: data.bands, sampleRate: data.sampleRate, duration: data.duration,
+                            detail: data.detail, detailGain: detailGain)
     }
 }

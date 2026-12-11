@@ -130,6 +130,13 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(normalizeAudio, forKey: "normalizeAudio") }
     }
 
+    @Published var waveformColorStyle: WaveformColorStyle = {
+        UserDefaults.standard.string(forKey: WaveformColorStyle.defaultsKey)
+            .flatMap(WaveformColorStyle.init(rawValue:)) ?? .energy
+    }() {
+        didSet { UserDefaults.standard.set(waveformColorStyle.rawValue, forKey: WaveformColorStyle.defaultsKey) }
+    }
+
     @Published var masterTempo: Bool = {
         let ud = UserDefaults.standard
         return ud.object(forKey: "masterTempo") != nil ? ud.bool(forKey: "masterTempo") : true

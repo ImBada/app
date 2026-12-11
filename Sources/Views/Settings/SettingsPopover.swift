@@ -346,6 +346,18 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Waveform") {
+                Picker(selection: $settings.waveformColorStyle) {
+                    Text("Energy").tag(WaveformColorStyle.energy)
+                    Text("Classic").tag(WaveformColorStyle.classic)
+                } label: {
+                    Text("Colors")
+                    Text(settings.waveformColorStyle == .energy
+                         ? "Hue from bass, mids and highs; brightness from loudness"
+                         : "Bass, mids and highs as red, green and blue")
+                }
+            }
+
             Section("Behavior") {
                 Toggle(isOn: $settings.markerMagnetic) {
                     Text("Marker Magnetic")
