@@ -6,8 +6,9 @@ import QuartzCore
 /// through the tab's own controls (the same ones its playback bar uses), and the tab's state comes
 /// back as a `State` the Deck mirrors, so the Deck and the playback bar never disagree.
 ///
-/// The page reports its time only every ~180 ms, rounded to 0.1 s, so the Deck's clock runs on
-/// time interpolated from the last report.
+/// The page reports its time rounded to 0.1 s every ~180 ms, with the exact time it read. The
+/// Deck's clock and waveform run on that exact time (`WebBrowserDeckClock`); the link's own clock,
+/// interpolated from the rounded reports, stands in while a scratch seek waits to be sent.
 @MainActor
 final class WebBrowserDeckLink {
     struct State: Equatable {
@@ -71,18 +72,19 @@ final class WebBrowserDeckLink {
     private static let scrubSeekInterval: CFTimeInterval = 1.0 / 30.0
     /// Reports closer than this to the interpolated time ease into it instead of jumping.
     private static let softCorrectionWindow: Double = 0.35
-    /// Small backward steps while playing are report jitter, not seeks.
-    private static let backwardJitterWindow: Double = 0.3
+    /// Small backward steps while playing are a new exact time landing a little behind the
+    /// carried one, not seeks; the waveform eases over the same steps. Kept short so a loop back
+    /// of more than this shows (a playback range under about 0.15 s may not).
+    private static let backwardJitterWindow = WebBrowserDeckClock.Smoother.backwardSnapDistance
     /// The page reports only when its time changes, so a buffering stall sends nothing. Past this
     /// long without a report the clock holds instead of running ahead of the stalled video (long
     /// enough for 0.25× playback, whose 0.1 s report steps take 0.4 s).
-    private static let maxExtrapolation: CFTimeInterval = 0.8
-    /// The page reports about every 180 ms while its rounded time moves; past this the precise
-    /// clock holds too.
-    private static let maxPreciseExtrapolation: Double = 0.6
+    private static let maxExtrapolation = WebBrowserDeckClock.maxExtrapolation
 
     private(set) weak var tab: WebBrowserTab?
     private(set) var state = State()
+    /// The video's time for the Deck's waveform, which reads it on its render thread.
+    let clock: WebBrowserDeckClock
     private let onChange: (State) -> Void
     private var tabCancellable: AnyCancellable?
     private var isRefreshScheduled = false
@@ -94,6 +96,9 @@ final class WebBrowserDeckLink {
     private var anchorPlaying = false
     private var lastReportedTime: Double?
     private var lastShownTime: Double = 0
+    private var rateWallTime: Double = -.infinity
+    private var rateMediaTime: Double = 0
+    private var rateSampleWallTime: Double?
 
     // Throttled seeks for scratching and playhead drags.
     private var lastScrubSeekUptime: CFTimeInterval = 0
@@ -108,6 +113,7 @@ final class WebBrowserDeckLink {
     init(tab: WebBrowserTab, onChange: @escaping (State) -> Void) {
         self.tab = tab
         self.onChange = onChange
+        clock = WebBrowserDeckClock(samples: tab.playbackClockStore)
         // objectWillChange fires before the value changes, so read the tab on the next turn.
         tabCancellable = tab.objectWillChange.sink { [weak self] _ in
             self?.scheduleRefresh()
@@ -165,10 +171,11 @@ final class WebBrowserDeckLink {
         #endif
 
         updateClockAnchor(media: hasVideo ? media : nil, rate: tab.effectivePlaybackRate)
+        state = next
+        publishClock()
 
         // Delivered even when unchanged: the Deck also edits its copy directly (hot cues, markers,
         // range) before this refresh runs, and the tab may have been reset back in the meantime.
-        state = next
         onChange(next)
     }
 
@@ -190,7 +197,8 @@ final class WebBrowserDeckLink {
         let predicted = interpolatedTime(at: now)
         let reportMoved = reported != lastReportedTime
         lastReportedTime = reported
-        if reportMoved {
+        // A scratch seek still waiting to be sent is newer than anything the page reports.
+        if reportMoved && pendingScrubSeek == nil {
             if anchorPlaying && media.isPlaying && abs(reported - predicted) < Self.softCorrectionWindow {
                 // The report lags and is rounded: drift toward it instead of jumping.
                 anchorTime = predicted + (reported - predicted) * 0.25
@@ -201,8 +209,32 @@ final class WebBrowserDeckLink {
             anchorTime = predicted
         }
         anchorUptime = now
+        if rateChanged {
+            // Where the exact time is now, at the rate until now: the next change goes on from it.
+            let wall = Date().timeIntervalSince1970
+            let carried = clock.carriedTime(atWallTime: wall)
+            rateWallTime = wall
+            rateMediaTime = carried?.seconds ?? 0
+            rateSampleWallTime = carried?.sampleWallTime
+        }
         anchorRate = rate
         anchorPlaying = media.isPlaying
+    }
+
+    private func publishClock() {
+        clock.update(WebBrowserDeckClock.LinkState(
+            hasVideo: state.hasVideo,
+            duration: state.duration,
+            playbackRange: state.playbackRange,
+            anchorTime: anchorTime,
+            anchorUptime: anchorUptime,
+            rate: anchorRate,
+            rateWallTime: rateWallTime,
+            rateMediaTime: rateMediaTime,
+            rateSampleWallTime: rateSampleWallTime,
+            isPlaying: anchorPlaying,
+            followsLink: pendingScrubSeek != nil
+        ))
     }
 
     private func interpolatedTime(at now: CFTimeInterval) -> Double {
@@ -211,43 +243,29 @@ final class WebBrowserDeckLink {
         return anchorTime + elapsed * anchorRate
     }
 
-    /// The tab's playback time for the Deck clock; nil without a video.
+    /// The tab's playback time for the Deck clock; nil without a video. The same time the
+    /// waveform draws (see `WebBrowserDeckClock`), so a cue or a scratch starts where it shows.
     func currentTime(at now: CFTimeInterval = CACurrentMediaTime()) -> Double? {
-        guard state.hasVideo else { return nil }
-        var time = max(0, interpolatedTime(at: now))
-        if state.duration > 0 {
-            var limit = state.duration
-            if let range = state.playbackRange {
-                let end = range.end * state.duration
-                if lastShownTime <= end + 0.05 { limit = end }
-            }
-            time = min(time, limit)
-        }
-        if anchorPlaying, time < lastShownTime, lastShownTime - time < Self.backwardJitterWindow {
+        guard let reading = clock.reading(atUptime: now) else { return nil }
+        var time = reading.seconds
+        if reading.rate > 0, time < lastShownTime, lastShownTime - time < Self.backwardJitterWindow {
             time = lastShownTime
         }
         lastShownTime = time
         return time
     }
 
-    /// The tab's playback time to the millisecond, for Auto Sync: the page's exact time carried
-    /// forward from when it was read. `currentTime(at:)` smooths for display and lags behind.
+    /// The tab's playback time to the millisecond, for Auto Sync: the clock's reading without
+    /// `currentTime(at:)`'s hold on small backward steps; nil until the page sends an exact time.
     func precisePlaybackTime(atWallTime now: Double = Date().timeIntervalSince1970) -> Double? {
-        guard state.hasVideo, let sample = tab?.playbackClockSample else { return nil }
-        let time = max(0, sample.mediaTime(atWallTime: now, maxExtrapolation: Self.maxPreciseExtrapolation))
-        guard state.duration > 0 else { return time }
-        var limit = state.duration
-        // The page loops at the range end; like `currentTime(at:)`, do not run past it.
-        if let range = state.playbackRange {
-            let end = range.end * state.duration
-            if sample.mediaTime <= end + 0.05 { limit = end }
-        }
-        return min(time, limit)
+        guard tab?.playbackClockSample != nil else { return nil }
+        let uptime = CACurrentMediaTime() + (now - Date().timeIntervalSince1970)
+        return clock.reading(atUptime: uptime, wallTime: now)?.seconds
     }
 
-    private func jumpClock(to seconds: Double) {
+    private func jumpClock(to seconds: Double, at now: CFTimeInterval = CACurrentMediaTime()) {
         anchorTime = seconds
-        anchorUptime = CACurrentMediaTime()
+        anchorUptime = now
         lastShownTime = seconds
     }
 
@@ -257,20 +275,22 @@ final class WebBrowserDeckLink {
         cancelPendingScrubSeek()
         jumpClock(to: seconds)
         tab?.seek(to: seconds)
+        publishClock()
     }
 
     /// Seeks for scratching and playhead drags, throttled; the last one always lands.
-    func scrubSeek(toSeconds seconds: Double) {
-        jumpClock(to: seconds)
-        let now = CACurrentMediaTime()
+    func scrubSeek(toSeconds seconds: Double, now: CFTimeInterval = CACurrentMediaTime()) {
+        jumpClock(to: seconds, at: now)
         let elapsed = now - lastScrubSeekUptime
         if elapsed >= Self.scrubSeekInterval {
             pendingScrubSeek = nil
             lastScrubSeekUptime = now
             tab?.seek(to: seconds)
+            publishClock()
             return
         }
         pendingScrubSeek = seconds
+        publishClock()
         guard scrubSeekTimer == nil else { return }
         let timer = Timer(timeInterval: Self.scrubSeekInterval - elapsed, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -289,12 +309,17 @@ final class WebBrowserDeckLink {
         pendingScrubSeek = nil
         lastScrubSeekUptime = CACurrentMediaTime()
         tab?.seek(to: target)
+        publishClock()
     }
 
-    private func cancelPendingScrubSeek() {
+    /// Drops a scratch seek still waiting, for a move that puts the video elsewhere (a seek, CUE
+    /// going back to the cue point).
+    func cancelPendingScrubSeek() {
         scrubSeekTimer?.invalidate()
         scrubSeekTimer = nil
+        guard pendingScrubSeek != nil else { return }
         pendingScrubSeek = nil
+        publishClock()
     }
 
     /// Moves a paused video at `rate` seconds per second (negative runs backwards) until stopped.

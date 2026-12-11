@@ -83,7 +83,11 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     @Published private(set) var autoSyncRate: Double?
     /// The page's latest exact time (see `WebBrowserPlaybackClockSample`). Not published: the
     /// rounded `detectedMedia.currentTime` already reports progress.
-    private(set) var playbackClockSample: WebBrowserPlaybackClockSample?
+    private(set) var playbackClockSample: WebBrowserPlaybackClockSample? {
+        didSet { playbackClockStore.set(playbackClockSample) }
+    }
+    /// `playbackClockSample` for a linked Deck's waveform, which reads it on its render thread.
+    nonisolated let playbackClockStore = WebBrowserPlaybackClockStore()
     @Published var cuePointSeconds: Double = 0 {
         didSet { if cuePointSeconds != oldValue { saveCueState() } }
     }
@@ -116,7 +120,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     @Published var waveformDebugSource: String?
     #endif
 
-    private var isCuePreviewing = false
+    private(set) var isCuePreviewing = false
     private var lastNonZeroVolume: Double = 1.0
     private var audioIndicatorOffTask: Task<Void, Never>?
     /// How long the speaker icon outlasts the sound (tests shorten it).
@@ -633,6 +637,20 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         playbackClockSample = sample
     }
 
+    /// The video stopped without a new exact time: the last one, if it ran on, holds where it had
+    /// run to.
+    func stopPlaybackClockSample(atWallTime now: Double = Date().timeIntervalSince1970) {
+        guard let last = playbackClockSample, last.isAdvancing else { return }
+        let rate = last.rate.isFinite ? max(0, last.rate) : 0
+        let elapsed = min(max(0, now - last.wallTime), WebBrowserDeckClock.maxPreciseExtrapolation)
+        playbackClockSample = WebBrowserPlaybackClockSample(
+            mediaTime: last.mediaTime + elapsed * rate,
+            wallTime: now,
+            rate: last.rate,
+            isAdvancing: false
+        )
+    }
+
     /// The page no longer shows that video (or none): its exact time and any seek still waiting
     /// for one belong to it. A new document's script also restarts its seek serial at 0.
     func clearPlaybackClockSample() {
@@ -690,9 +708,11 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             cuePointSeconds = clampedCue
             pageController?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(clampedCue));")
         } else {
-            // If paused at a different position, save it as the new cue point (DJ CDJ behavior).
-            if abs(media.currentTime - clampedCue) > 0.15 {
-                cuePointSeconds = max(0, min(media.duration, media.currentTime))
+            // If paused at a different position, save it as the new cue point (DJ CDJ behavior):
+            // the page's exact time, where the Deck's waveform shows it, over the rounded report.
+            let paused = playbackClockSample.flatMap { $0.isAdvancing ? nil : $0.mediaTime } ?? media.currentTime
+            if abs(paused - clampedCue) > 0.15 {
+                cuePointSeconds = max(0, min(media.duration, paused))
             }
             isCuePreviewing = true
             let cue = cuePointSeconds

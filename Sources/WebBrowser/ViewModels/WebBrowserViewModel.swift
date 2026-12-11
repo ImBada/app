@@ -656,6 +656,7 @@ final class WebBrowserViewModel: ObservableObject {
         let isAdPlaying = (dict["isAdPlaying"] as? Bool) ?? false
         let nowNs = DispatchTime.now().uptimeNanoseconds
         let resolvedTime = mode == .video ? tab.resolvedTelemetryCurrentTime(rawCurrentTime, nowNs: nowNs) : 0
+        let isPlaying = (dict["isPlaying"] as? Bool) ?? false
         let previousMedia = tab.detectedMedia
         if mode != .video {
             tab.clearPlaybackClockSample()
@@ -665,16 +666,19 @@ final class WebBrowserViewModel: ObservableObject {
                 seekSerial: (dict["seekSerial"] as? NSNumber)?.intValue,
                 nowNs: nowNs
             )
+        } else if !isPlaying {
+            // Stopped without an exact time (loading a new source stops it).
+            tab.stopPlaybackClockSample()
         }
-        // A video report without exact times (a candidate the page holds on to) keeps the last
-        // ones, which stop extrapolating after a moment, rather than falling back to the
+        // Otherwise a video report without exact times (a held video loading its source) keeps
+        // the last ones, which stop extrapolating after a moment, rather than falling back to the
         // smoothed clock.
 
         let info = WebBrowserDetectedMedia(
             sourceMode: mode,
             sourceWidth: width,
             sourceHeight: height,
-            isPlaying: (dict["isPlaying"] as? Bool) ?? false,
+            isPlaying: isPlaying,
             isMuted: (dict["isMuted"] as? Bool) ?? false,
             volume: max(0, min(1, volume)),
             isLooping: isLooping,

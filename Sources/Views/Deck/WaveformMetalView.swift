@@ -113,6 +113,8 @@ final class WaveformMetalDriver {
     // Render queue only.
     private var smoothedTempo = SmoothedValue()
     private var smoothedSeconds = SmoothedValue()
+    private var webClockSmoother = WebBrowserDeckClock.Smoother()
+    private var webClock: WebBrowserDeckClock?
     private var uploadedVersion = -1
     private var drawn: DrawnWaveform?
     /// Bound in place of the bins while there are none to draw, so the marks still are.
@@ -259,15 +261,27 @@ final class WaveformMetalDriver {
         let renderSnapshot = playerViewModel?.renderSnapshot()
         let mediaDuration = renderSnapshot.map { $0.duration.isFinite ? $0.duration : 0 } ?? 0
         // Where the playhead is when this frame appears, in seconds. Local
-        // audio moves between its callbacks; a linked web video has no audio
-        // engine and follows the deck's clock.
+        // audio moves between its callbacks; a linked web video moves on from
+        // the page's last exact time.
         let playheadSeconds: Double
         let heardTempo: Double
         let deckTempo = renderSnapshot?.tempo ?? 1
         if let state = playerViewModel?.playerService.audioDisplayState(at: targetTime, deckTempo: deckTempo) {
+            webClock = nil
+            webClockSmoother.reset()
             playheadSeconds = state.seconds
             heardTempo = state.tempo
+        } else if let clock = playerViewModel?.browserVideoClock(), let reading = clock.reading(atUptime: targetTime) {
+            // Another tab's video is another time: start over from it.
+            if webClock !== clock {
+                webClock = clock
+                webClockSmoother.reset()
+            }
+            playheadSeconds = webClockSmoother.seconds(for: reading, at: targetTime)
+            heardTempo = deckTempo
         } else {
+            webClock = nil
+            webClockSmoother.reset()
             playheadSeconds = (renderSnapshot?.normalizedPosition ?? 0) * mediaDuration
             heardTempo = deckTempo
         }

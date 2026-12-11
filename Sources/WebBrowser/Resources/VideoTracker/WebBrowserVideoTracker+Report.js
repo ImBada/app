@@ -39,7 +39,7 @@
   function report(force) {
     const picked = pickCandidate();
     let payload;
-    // The exact time behind a fresh (non-holding) video report, for Auto Sync.
+    // The exact time behind a video report whose time is read fresh, for the Deck and Auto Sync.
     let clockVideo = null;
     canvasTarget = (picked.candidate && sourceMode === 'canvas') ? picked.candidate.el : null;
     if (!picked.candidate) {
@@ -68,10 +68,11 @@
             duration: isLive ? 0 : Math.round(dur * 10) / 10,
             isLive
           };
-          if (!c.holding) {
-            activeTiming = timing;
-            clockVideo = v;
-          }
+          if (!c.holding) activeTiming = timing;
+          // A held video that seeks has its exact time too: the seek target. Without it, a seek
+          // the page makes into unbuffered media would leave VJDeck its time from before. One
+          // held while its source loads may not have its position back yet.
+          if (!c.holding || v.seeking) clockVideo = v;
         }
         payload = {
           found: true,

@@ -154,6 +154,8 @@ final class PlayerViewModel: ObservableObject {
     private let browserInputLock = NSLock()
     nonisolated(unsafe) private var hasBrowserInput = false
     nonisolated(unsafe) private var activeBrowserTabID: UUID?
+    /// The linked video's clock for the waveform's render thread; under `browserInputLock`.
+    nonisolated(unsafe) private var browserClock: WebBrowserDeckClock?
     private var browserAvailabilityObserver: AnyCancellable?
     private var browserActiveTabsObserver: AnyCancellable?
     private var browserTabTitlesObserver: AnyCancellable?
@@ -453,6 +455,14 @@ final class PlayerViewModel: ObservableObject {
             playbackRange: state.playbackRange,
             tempo: state.tempo
         )
+    }
+
+    /// The time of the video a routed tab plays, for the deck waveform's render thread; nil
+    /// without one.
+    nonisolated func browserVideoClock() -> WebBrowserDeckClock? {
+        browserInputLock.lock()
+        defer { browserInputLock.unlock() }
+        return browserClock
     }
 
     /// Atomically captures the current frame and every still-image value needed
@@ -1087,6 +1097,8 @@ final class PlayerViewModel: ObservableObject {
     func cuePress() {
         // A routed tab's CUE is the playback bar's CUE, so both share one cue point.
         if let tab = linkedBrowserTab {
+            // A scratch seek still waiting lands first: paused, CUE takes the time shown.
+            browserLink?.flushScrubSeek()
             tab.cuePress()
             return
         }
@@ -1123,6 +1135,8 @@ final class PlayerViewModel: ObservableObject {
 
     func cueRelease() {
         if let tab = linkedBrowserTab {
+            // Going back to the cue point: a scratch seek still waiting must not land after it.
+            if tab.isCueHeld, tab.isCuePreviewing { browserLink?.cancelPendingScrubSeek() }
             tab.cueRelease()
             return
         }
@@ -1779,6 +1793,9 @@ final class PlayerViewModel: ObservableObject {
         browserLink = WebBrowserDeckLink(tab: tab) { [weak self] state in
             self?.applyLinkedBrowserState(state)
         }
+        browserInputLock.lock()
+        browserClock = browserLink?.clock
+        browserInputLock.unlock()
         if let state = browserLink?.state {
             applyLinkedBrowserState(state)
         }
@@ -1818,6 +1835,9 @@ final class PlayerViewModel: ObservableObject {
         updateBrowserReferenceAudio(nil)
         link.invalidate()
         browserLink = nil
+        browserInputLock.lock()
+        browserClock = nil
+        browserInputLock.unlock()
         let wasNudged = isNudging || activeNudgeRate != nil
         isNudging = false
         wasPlayingBeforeNudge = false
@@ -1970,8 +1990,8 @@ final class PlayerViewModel: ObservableObject {
         return isVideoLoaded && !isStillImage && !syphonInputActive
     }
 
-    /// The playback time Auto Sync measures drift against. A routed tab's comes from the page's
-    /// exact time; the Deck clock smooths its 0.1 s reports and runs behind.
+    /// The playback time Auto Sync measures drift against. A routed tab's is the page's exact
+    /// time as is; the Deck clock holds through small backward steps.
     var autoSyncPlaybackTime: Double {
         if let link = browserLink {
             return link.precisePlaybackTime() ?? currentTimeSeconds
@@ -2046,7 +2066,8 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    /// Runs the Deck clock on the routed tab's interpolated playback time.
+    /// Runs the Deck clock on the routed tab's playback time (the page's exact time carried
+    /// forward, as the waveform shows it).
     private func advanceBrowserClock() {
         guard let link = browserLink, let time = link.currentTime() else { return }
         // Seeks made in the page (or while paused) show at once, not on the clock's next redraw.
