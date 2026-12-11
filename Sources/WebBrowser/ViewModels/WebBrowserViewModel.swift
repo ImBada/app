@@ -665,16 +665,13 @@ final class WebBrowserViewModel: ObservableObject {
             tab.recordPlaybackClockSample(
                 sample,
                 seekSerial: (dict["seekSerial"] as? NSNumber)?.intValue,
+                mediaSrc: mediaSrc,
                 nowNs: nowNs
             )
         } else {
             // Otherwise the last exact time stays (it stops running on after a moment) rather
             // than the smoothed clock, unless this report says it is out of date.
-            tab.noteReportWithoutExactTime(
-                fromNewSource: previousMedia.map { $0.mediaSrc != mediaSrc } ?? false,
-                isPlaying: isPlaying,
-                nowNs: nowNs
-            )
+            tab.noteReportWithoutExactTime(mediaSrc: mediaSrc, isPlaying: isPlaying, nowNs: nowNs)
         }
 
         let info = WebBrowserDetectedMedia(

@@ -57,8 +57,9 @@
         if (!v.requestVideoFrameCallback) ensureCanvasLoop();
         const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
         const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
+        const src = mediaURLWithoutHash(v);
         let timing;
-        if (c.holding && activeTiming && !(Number.isFinite(v.duration) && v.duration > 0)) {
+        if (c.holding && activeTiming && activeTimingSrc === src && !(Number.isFinite(v.duration) && v.duration > 0)) {
           timing = activeTiming;
         } else {
           const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
@@ -74,6 +75,7 @@
           // length repeats this time, which so stays the one its last exact time came with.
           if (!c.holding || v.seeking) {
             activeTiming = timing;
+            activeTimingSrc = src;
             clockVideo = v;
           }
         }
@@ -95,7 +97,7 @@
           activeIndex: picked.index,
           activeSourceId: getSourceId(c.el),
           corsBlocked: lastCORSBlocked,
-          mediaSrc: mediaURLWithoutHash(v),
+          mediaSrc: src,
           // Time moves (not paused, seeking or starved), so the exact time below can be extrapolated.
           clockAdvancing: c.playing && !v.seeking && v.readyState >= 3
         };

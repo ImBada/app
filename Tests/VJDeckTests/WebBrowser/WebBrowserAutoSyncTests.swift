@@ -419,6 +419,13 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertEqual(harness.lastPayload?["currentTime"] as? Double, 70.3)
         XCTAssertNil(harness.lastPayload?["preciseTime"])
 
+        // Given a new source instead, it has no time or length of its own yet: not the old one's.
+        harness.eval("main.currentSrc = 'https://example.com/next.webm'; window.__vjdeckForceReport();")
+        XCTAssertEqual(harness.lastPayload?["mediaSrc"] as? String, "https://example.com/next.webm")
+        XCTAssertEqual(harness.lastPayload?["currentTime"] as? Double, 0)
+        XCTAssertEqual(harness.lastPayload?["duration"] as? Double, 0)
+        XCTAssertNil(harness.lastPayload?["preciseTime"])
+
         // A seek it cannot run then is still echoed, with the time it plays from instead.
         harness.eval("window.__vjdeckSeek(20, 9);")
         harness.eval("""
@@ -472,13 +479,14 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertEqual(tab.exactCurrentTime(), 0)
         XCTAssertEqual(deck.autoSyncPlaybackTime, deck.currentTimeSeconds, "the Deck clock's time")
 
-        // Not while a seek made here holds it at its target, unless the page never ran the seek.
-        report(playing: false, time: 10.0, precise: (10.0, Date().timeIntervalSince1970, false))
+        // Not while a seek made here holds it at its target; a later report from the new source
+        // drops it once the page has not run the seek for a while.
+        report(playing: false, time: 10.0, precise: (10.0, Date().timeIntervalSince1970, false), mediaSrc: "blob:b")
         tab.seek(to: 100)
         let now = DispatchTime.now().uptimeNanoseconds
-        tab.noteReportWithoutExactTime(fromNewSource: true, isPlaying: false, nowNs: now)
+        tab.noteReportWithoutExactTime(mediaSrc: "blob:c", isPlaying: false, nowNs: now)
         XCTAssertEqual(tab.playbackClockSample?.mediaTime, 100)
-        tab.noteReportWithoutExactTime(fromNewSource: true, isPlaying: false, nowNs: now + 2_000_000_000)
+        tab.noteReportWithoutExactTime(mediaSrc: "blob:c", isPlaying: false, nowNs: now + 2_000_000_000)
         XCTAssertNil(tab.playbackClockSample)
 
         browser.handleTrackerMessage(["found": false], for: tab.id)

@@ -87,6 +87,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private(set) var playbackClockSample: WebBrowserPlaybackClockSample? {
         didSet { playbackClockStore.set(playbackClockSample) }
     }
+    /// The source (`mediaSrc`) `playbackClockSample` belongs to.
+    private var playbackClockSource: String?
     /// `playbackClockSample` for a linked Deck's waveform, which reads it on its render thread.
     nonisolated let playbackClockStore = WebBrowserPlaybackClockStore()
     /// The clocks of the Decks linked to this tab, which know what the tab does not: the Decks'
@@ -302,6 +304,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         pendingClockSeek = (seekSerial, lastSeekUptimeNs)
         detectedMedia = media.withCurrentTime(clamped)
         // Held at the target until the page reports it playing from there.
+        playbackClockSource = media.mediaSrc
         playbackClockSample = WebBrowserPlaybackClockSample(
             mediaTime: clamped,
             wallTime: Date().timeIntervalSince1970,
@@ -660,6 +663,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     func recordPlaybackClockSample(
         _ sample: WebBrowserPlaybackClockSample,
         seekSerial reportedSerial: Int?,
+        mediaSrc: String = "",
         nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds
     ) {
         if let pending = pendingClockSeek {
@@ -667,6 +671,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             guard echoed || !isClockSeekWaiting(nowNs: nowNs) else { return }
             pendingClockSeek = nil
         }
+        playbackClockSource = mediaSrc
         playbackClockSample = sample
     }
 
@@ -677,18 +682,19 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         return nowNs < pending.uptimeNs || nowNs - pending.uptimeNs < Self.clockSeekGraceNs
     }
 
-    /// A video report without an exact time (a held video loading its source). From a new source,
-    /// the last exact time no longer describes the video, unless a seek made here still holds it.
-    /// The same source reloading keeps it, though it may report 0 until it has its position back;
-    /// stopped (loading a source stops it), it holds where it had run to.
+    /// A video report without an exact time (a held video loading its source). From another
+    /// source than the last exact time's, that time no longer describes the video, once no seek
+    /// made here holds it. The same source reloading keeps it, though it may report 0 until it has
+    /// its position back; stopped (loading a source stops it), it holds where it had run to.
     func noteReportWithoutExactTime(
-        fromNewSource: Bool,
+        mediaSrc: String,
         isPlaying: Bool,
         nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds
     ) {
         guard playbackClockSample != nil else { return }
-        if fromNewSource, !isClockSeekWaiting(nowNs: nowNs) {
+        if mediaSrc != playbackClockSource, !isClockSeekWaiting(nowNs: nowNs) {
             playbackClockSample = nil
+            playbackClockSource = nil
         } else if !isPlaying {
             stopPlaybackClockSample()
         }
@@ -710,6 +716,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     /// for one belong to it. A new document's script also restarts its seek serial at 0.
     func clearPlaybackClockSample() {
         playbackClockSample = nil
+        playbackClockSource = nil
         pendingClockSeek = nil
     }
 
