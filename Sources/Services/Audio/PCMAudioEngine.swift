@@ -5,6 +5,8 @@ import os
 
 /// Unified audio engine that plays PCM samples directly via AVAudioSourceNode.
 /// Supports forward/reverse playback, variable rate, volume with normalize gain, and scratch.
+/// Jumps, starts, stops, and volume moves fade instead of stepping the
+/// waveform, and a loop runs from its end into its start inside the render.
 ///
 /// Every Core Audio call (creating the output, starting, stopping, switching
 /// devices, reading latency, tearing down) goes through `output` on
@@ -43,18 +45,16 @@ final class PCMAudioEngine {
     // Signalsmith Stretch for master tempo (pitch-preserving rate change).
     // Replaces AVAudioUnitTimePitch which added ~90ms baseline chain latency.
     private var stretchCtx: SignalsmithStretchRef?
-    private static let stretchBufferMax = 16384
+    private static let stretchBufferMax = 32768
     private var stretchInputBuffer = [Float](repeating: 0, count: PCMAudioEngine.stretchBufferMax)
-    // Signalsmith's own algorithmic output latency in seconds — added to
-    // `outputLatency` when MT is on so video sync accounts for the extra delay.
-    private var stretchLatencySeconds: Double = 0
-    // Cached latency values (in samples) so the render callback can compute
-    // `outputSeekLength` in Swift instead of bridging into C++ every time.
+    // Cached sizes (in samples) so the render callback needs no bridge call
+    // to work out how much input a prime takes.
     private var stretchInputLatencySamples: Int = 0
     private var stretchOutputLatencySamples: Int = 0
+    private var stretchSeekLengthSamples: Int = 0
     // Tracks whether last callback used the stretch path; when false→true we
-    // prime Signalsmith via `outputSeek` so the first output samples are
-    // aligned (no preRoll silence, no click at the rate=1.0 boundary).
+    // prime Signalsmith so the first output sample plays the current
+    // position (no pre-roll, no silence).
     private var wasStretchPath: Bool = false
     // Signalsmith is NOT thread-safe. When `seek`/`load` need to invalidate its
     // internal state they set this flag (under `stateLock`); the render callback
@@ -83,7 +83,7 @@ final class PCMAudioEngine {
     private var _volume: Float = 1.0
     private var _gain: Float = 1.0      // 1 / originalPeak when normalized, 1.0 when not
     private var _isPlaying: Bool = false
-    private var _isLooping: Bool = true
+    private var _isLooping: Bool = false
     /// Samples at or after this index render as silence (a playback range's out point).
     private var _playableEndSample: Int = .max
     private var _masterTempo: Bool = false
@@ -109,7 +109,7 @@ final class PCMAudioEngine {
     // Prevent an in-flight render callback from overwriting a seek/pause/stop
     // position with the stale local position it captured before the jump.
     private var _positionGeneration: UInt64 = 0
-    // When true, `currentTime` applies HW+stretch output latency compensation
+    // When true, `currentTime` applies output latency compensation
     // (scaled by `_playbackRate` for forward; reverse skips via its own
     // branch). Set by play()/seek-while-playing/endScratch-while-playing.
     // Cleared by stop()/seek-while-paused/endScratch-while-paused/load() and
@@ -118,6 +118,49 @@ final class PCMAudioEngine {
     // axis the freeze uses, so the next play press has no `rate × latency`
     // forward jump. Also cleared by setRate when exiting reverse.
     private var _latencyDisplay: Bool = false
+    /// Bumped when the samples are replaced, so no fade reads samples that are gone.
+    private var _samplesGeneration: UInt64 = 0
+    /// While `_isLooping`, forward playback wraps from the end to the start
+    /// of this region in the render; a nil end is the end of the playable samples.
+    private var _loopStartSample: Double = 0
+    private var _loopEndSample: Double?
+    /// When each wrap the render made, and `takeLoopWrap()` has not reported,
+    /// reaches the output, oldest first from `_wrapTimesHead`. A loop shorter
+    /// than the latency has several on the way at once; past the capacity
+    /// the oldest is dropped.
+    private static let wrapTimesCapacity = 32
+    private let _wrapAudibleTimes: UnsafeMutablePointer<CFTimeInterval>
+    private var _wrapTimesHead = 0
+    private var _wrapTimesCount = 0
+    /// When the newest wrap reaches the output; 0 when nothing wrapped since
+    /// the last seek, stop, scratch, or pause. Until then the clock follows
+    /// the audio still playing the loop's end.
+    private var _loopWrapAudibleAt: CFTimeInterval = 0
+    /// The loop the newest wrap used, in samples.
+    private var _wrapLoopStart: Double = 0
+    private var _wrapLoopLength: Double = 0
+    /// The rate master tempo was primed at, while it plays; nil otherwise.
+    /// Signalsmith's input runs ahead of its output by its input latency
+    /// plus the rate times its output latency, so after a rate change the
+    /// output trails `_position` by the change times the output latency.
+    private var _stretchPrimeRate: Double?
+
+    // Render thread only.
+    private var lastVoice: Voice?
+    private var lastGain: Float = 1
+    private var voiceSamplesGeneration: UInt64 = 0
+    private var outputFader = Crossfader()
+    /// Crossfades the master-tempo input across a loop seam.
+    private var stretchInputFader = Crossfader()
+    /// The next source sample Signalsmith takes; it runs `stretchLead`
+    /// (`inputLatency + stretchPrimeRate * outputLatency`) ahead of the output.
+    private var stretchCursor = 0
+    private var stretchPrimeRate = 1.0
+    /// How far `stretchCursor` runs ahead of the output, set at each prime.
+    private var stretchLead = 0
+    /// Raised-cosine fade-in; the fade-out is `1 - curve`, so the gains always sum to one.
+    private let crossfadeCurve: UnsafeMutablePointer<Float>
+    private let rampPositions: UnsafeMutablePointer<Float>
 
     /// Tests pass `makeOutput` and `deviceDirectory` to stand in for Core
     /// Audio, and a shorter `restartRetryDelay`.
@@ -130,6 +173,13 @@ final class PCMAudioEngine {
         self.deviceDirectory = deviceDirectory
         self.restartRetryDelay = restartRetryDelay
         stateLock.initialize(to: os_unfair_lock())
+        let length = Self.crossfadeFrames
+        crossfadeCurve = .allocate(capacity: length)
+        for i in 0..<length {
+            crossfadeCurve[i] = Float(0.5 - 0.5 * cos(Double.pi * (Double(i) + 0.5) / Double(length)))
+        }
+        rampPositions = .allocate(capacity: Self.rampChunkFrames)
+        _wrapAudibleTimes = .allocate(capacity: Self.wrapTimesCapacity)
     }
 
     deinit {
@@ -148,6 +198,9 @@ final class PCMAudioEngine {
         }
         stateLock.deinitialize(count: 1)
         stateLock.deallocate()
+        crossfadeCurve.deallocate()
+        rampPositions.deallocate()
+        _wrapAudibleTimes.deallocate()
     }
 
     // MARK: - Load
@@ -177,6 +230,8 @@ final class PCMAudioEngine {
         _gain = normalizeAudio && originalPeak > 0 ? 1.0 / originalPeak : 1.0
         _pendingStretchReset = true
         _latencyDisplay = false
+        _samplesGeneration &+= 1
+        resetLoopWrapsLocked()
         os_unfair_lock_unlock(stateLock)
 
         _ = oldSamples  // deallocate outside lock
@@ -193,7 +248,7 @@ final class PCMAudioEngine {
         if let ctx = stretchCtx {
             stretchInputLatencySamples = Int(SignalsmithStretchInputLatency(ctx))
             stretchOutputLatencySamples = Int(SignalsmithStretchOutputLatency(ctx))
-            stretchLatencySeconds = Double(stretchOutputLatencySamples) / sampleRate
+            stretchSeekLengthSamples = Int(SignalsmithStretchSeekLength(ctx))
             warmUpStretch(ctx)
         }
 
@@ -433,7 +488,7 @@ final class PCMAudioEngine {
         os_unfair_lock_lock(stateLock)
         outputLatency = audioHW
         os_unfair_lock_unlock(stateLock)
-        Self.logger.notice("\(reason, privacy: .public). Audio HW latency: \(audioHW * 1000, format: .fixed(precision: 1), privacy: .public)ms (Signalsmith adds \(self.stretchLatencySeconds * 1000, format: .fixed(precision: 1), privacy: .public)ms when MT on), running: \(output.isRunning, privacy: .public)")
+        Self.logger.notice("\(reason, privacy: .public). Audio HW latency: \(audioHW * 1000, format: .fixed(precision: 1), privacy: .public)ms (master tempo reads \(Double(self.stretchInputLatencySamples + self.stretchOutputLatencySamples) / self.sampleRate * 1000, format: .fixed(precision: 1), privacy: .public)ms ahead), running: \(output.isRunning, privacy: .public)")
     }
 
     private func tearDownOutput() {
@@ -454,6 +509,10 @@ final class PCMAudioEngine {
                                               inBuf.baseAddress, Int32(n),
                                               outBuf.baseAddress, Int32(n))
             }
+            // A prime sizes Signalsmith's buffers for a whole block of
+            // history, so the render thread's first prime allocates nothing.
+            SignalsmithStretchPrimeMono(ctx, inBuf.baseAddress, Int32(stretchSeekLengthSamples),
+                                        Int32(stretchOutputLatencySamples))
         }
         SignalsmithStretchReset(ctx)
     }
@@ -461,11 +520,46 @@ final class PCMAudioEngine {
 
     // MARK: - Render (audio thread)
 
+    /// Jumps, starts, stops, and loop seams crossfade over this many frames
+    /// (about 5.8 ms), so no step in the waveform reaches the output.
+    fileprivate static let crossfadeFrames = 256
+    /// The varispeed path computes its read positions in chunks this long.
+    private static let rampChunkFrames = 1024
+
+    private enum VoicePath { case scratch, stretch, plain }
+
+    /// What the last callback played, so the next one can fade it out when
+    /// the position jumps, the path changes, or playback stops.
+    private struct Voice {
+        /// The source position it would play next, in samples.
+        var position: Double
+        /// Source samples per output frame.
+        var slope: Double
+        var path: VoicePath
+        var generation: UInt64
+    }
+
+    /// The loop the render wraps at, in samples.
+    private struct LoopRegion {
+        var start: Double
+        var end: Double
+        var length: Double { end - start }
+    }
+
+    /// The loop forward playback wraps at, or nil. stateLock held.
+    private func loopRegionLocked(playableCount: Int) -> LoopRegion? {
+        guard _isLooping else { return nil }
+        let start = max(0, _loopStartSample)
+        let end = _loopEndSample ?? Double(playableCount)
+        return end - start >= 1 ? LoopRegion(start: start, end: end) : nil
+    }
+
     private func render(isSilence: UnsafeMutablePointer<ObjCBool>, frameCount: AVAudioFrameCount, outputData: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
         let frames = Int(frameCount)
         let abl = UnsafeMutableAudioBufferListPointer(outputData)
-        guard let outBuf = abl.first, let outData = outBuf.mData else { return noErr }
+        guard frames > 0, let outBuf = abl.first, let outData = outBuf.mData else { return noErr }
         let out = outData.assumingMemoryBound(to: Float.self)
+        let renderTime = CACurrentMediaTime()
 
         // Read state under lock
         os_unfair_lock_lock(stateLock)
@@ -474,6 +568,9 @@ final class PCMAudioEngine {
         // on the new one.
         if _pendingDeviceRequest != 0 {
             os_unfair_lock_unlock(stateLock)
+            // The new device starts from silence; nothing fades over from the old one.
+            lastVoice = nil
+            outputFader.reset()
             isSilence.pointee = true
             memset(outData, 0, frames * MemoryLayout<Float>.size)
             return noErr
@@ -484,19 +581,20 @@ final class PCMAudioEngine {
         // display briefly shows `pos/SR - latency` while `_position` hasn't
         // advanced yet, producing a visible micro-dip.
         if _needsPlayStartAnchor && _isPlaying {
-            _playStartWallTime = CACurrentMediaTime()
+            _playStartWallTime = renderTime
             _needsPlayStartAnchor = false
         }
         let localSamples = samples   // O(1) ref bump
+        let fullCount = sampleCount
         // Audio past the out point is never heard, including the output
         // latency before the decode loop resets playback to the in point.
         let localCount = min(sampleCount, _playableEndSample)
         var pos = _position
         let positionGeneration = _positionGeneration
+        let samplesGeneration = _samplesGeneration
         let rate = _rate
-        let vol = _volume * _gain
+        let gain = _volume * _gain
         let playing = _isPlaying
-        let looping = _isLooping
         let scrubbing = _isScrubbing
         let scratchVelocity = _scratchVelocity
         let scratchPrevTime = _scratchPrevTime
@@ -505,231 +603,225 @@ final class PCMAudioEngine {
         let pendingStretchReset = _pendingStretchReset
         var stretchInputRemainder = _stretchInputRemainder
         if pendingStretchReset { _pendingStretchReset = false }
+        let loop = loopRegionLocked(playableCount: localCount)
+        // When rendered audio is heard; master tempo adds nothing, as its
+        // output starts at the position it is primed at.
+        let audibleDelay = outputLatency
         os_unfair_lock_unlock(stateLock)
 
-        guard (playing || scrubbing), localCount > 0 else {
-            isSilence.pointee = true
+        if samplesGeneration != voiceSamplesGeneration {
+            // The samples an earlier voice read are gone.
+            voiceSamplesGeneration = samplesGeneration
+            lastVoice = nil
+            outputFader.reset()
+        }
+
+        // Pick what plays in this callback.
+        var path: VoicePath?
+        var slope = 0.0
+        if (playing || scrubbing) && localCount > 0 {
+            if scrubbing {
+                // Invalidate stretch prime so exit-of-scrub re-primes from new position.
+                wasStretchPath = false
+                let timeSinceUpdate = renderTime - scratchPrevTime
+                let velocity = timeSinceUpdate > Self.scratchVelocityLifetime ? 0.0 : scratchVelocity
+                if abs(velocity) >= 0.005 {
+                    path = .scratch
+                    slope = velocity
+                }
+            } else if masterTempo && playbackRate > 0 && stretchCtx != nil {
+                // Master tempo is always routed through Signalsmith (no path
+                // switching at the rate=1.0 boundary).
+                path = .stretch
+                slope = playbackRate
+            } else {
+                path = .plain
+                // Within 0.1% of 1x plays at exactly 1x, without resampling.
+                slope = abs(rate - 1.0) < 0.001 ? 1 : rate
+            }
+        }
+
+        // Master tempo wraps whole input samples.
+        let stretchLoop = loop.map {
+            LoopRegion(start: $0.start.rounded(), end: max($0.start.rounded() + 1, $0.end.rounded()))
+        }
+
+        // A voice that jumps, switches path, or stops fades out from where it
+        // was while the new one fades in; one that starts fades in from silence.
+        // A loop changed while master tempo plays, such as one turned off
+        // just after Signalsmith's input wrapped, can leave that input apart
+        // from the output it leads; prime again from the output's position.
+        let stretchOutOfStep = path == .stretch && wasStretchPath && !pendingStretchReset
+            && stretchCursor != stretchCursorTarget(for: pos, loop: stretchLoop)
+        if let last = lastVoice {
+            // Priming Signalsmith again restarts its output, even at the same position.
+            let reprimes = path == .stretch && last.path == .stretch && (pendingStretchReset || stretchOutOfStep)
+            if path != last.path || last.generation != positionGeneration || reprimes {
+                if last.path == .stretch {
+                    // Raw samples would not line up with Signalsmith's output:
+                    // let Signalsmith play the old voice on as it fades.
+                    localSamples.withUnsafeBufferPointer { src in
+                        outputFader.fadeOutRendered(curve: crossfadeCurve) { tail, length in
+                            renderStretchTail(into: tail, frames: length, rate: last.slope, samples: src,
+                                              available: localCount, fullCount: fullCount, loop: stretchLoop)
+                        }
+                    }
+                    if path == .plain && last.generation == positionGeneration {
+                        // Plain playback carries on from what master tempo was
+                        // playing, trailing by the rate change since the prime,
+                        // but not from before the loop's start or the file's.
+                        let trail = (last.slope - stretchPrimeRate) * Double(stretchOutputLatencySamples)
+                        let floor = loop.map { pos >= $0.start ? $0.start : 0 } ?? 0
+                        pos = max(floor, pos - trail)
+                    }
+                } else {
+                    outputFader.fadeOutVoice(at: last.position, slope: last.slope, readCount: localCount, curve: crossfadeCurve)
+                }
+            }
+        } else if path != nil {
+            outputFader.fadeIn()
+        }
+
+        guard let path else {
+            lastVoice = nil
             memset(outData, 0, frames * MemoryLayout<Float>.size)
+            if outputFader.isIdle {
+                isSilence.pointee = true
+                lastGain = gain
+            } else {
+                localSamples.withUnsafeBufferPointer { src in
+                    outputFader.apply(to: out, range: 0..<frames, samples: src, curve: crossfadeCurve)
+                }
+                applyGain(to: out, frames: frames, gain: gain)
+            }
             return noErr
         }
 
-        if scrubbing {
-            // Scratch mode: velocity-based cubic Hermite (Catmull-Rom) interpolation.
-            // Invalidate stretch prime so exit-of-scrub re-primes from new position.
-            wasStretchPath = false
-            stretchInputRemainder = 0
-            let timeSinceUpdate = CACurrentMediaTime() - scratchPrevTime
-            let vel = timeSinceUpdate > Self.scratchVelocityLifetime ? 0.0 : scratchVelocity
-
-            if abs(vel) < 0.005 {
-                isSilence.pointee = true
-                memset(outData, 0, frames * MemoryLayout<Float>.size)
-            } else {
+        var wraps = 0
+        var firstWrapSeconds = 0.0
+        var lastWrapSeconds = 0.0
+        localSamples.withUnsafeBufferPointer { src in
+            switch path {
+            case .scratch:
+                // Velocity-based cubic Hermite (Catmull-Rom) interpolation.
+                stretchInputRemainder = 0
                 let lastIdx = localCount - 1
                 for i in 0..<frames {
-                    // A video-only tail has no samples to scratch. Preserve
-                    // its position and output silence until audio is reached.
-                    if !looping && pos >= Double(localCount) {
+                    if pos >= Double(localCount) {
+                        // A video-only tail has no samples to scratch. Preserve
+                        // its position and output silence until audio is reached.
                         out[i] = 0
-                        pos = max(0, pos + vel)
-                        continue
+                    } else {
+                        let idx = Int(pos)
+                        out[i] = Self.hermite(src, idx, Float(pos - Double(idx)), lastIdx: lastIdx)
                     }
-                    let idx = Int(pos)
-                    let frac = Float(pos - Double(idx))
-
-                    // 4-point cubic Hermite interpolation
-                    let i0 = max(0, min(lastIdx, idx - 1))
-                    let i1 = max(0, min(lastIdx, idx))
-                    let i2 = max(0, min(lastIdx, idx + 1))
-                    let i3 = max(0, min(lastIdx, idx + 2))
-
-                    let c1 = (localSamples[i2] - localSamples[i0]) * 0.5
-                    let c2 = localSamples[i0] - localSamples[i1] * 2.5 + localSamples[i2] * 2.0 - localSamples[i3] * 0.5
-                    let c3 = (localSamples[i3] - localSamples[i0]) * 0.5 + (localSamples[i1] - localSamples[i2]) * 1.5
-                    out[i] = (((c3 * frac + c2) * frac + c1) * frac + localSamples[i1]) * vol
-
-                    pos += vel
-                    pos = looping ? max(0, min(pos, Double(lastIdx))) : max(0, pos)
+                    pos = max(0, pos + slope)
                 }
-            }
+                outputFader.apply(to: out, range: 0..<frames, samples: src, curve: crossfadeCurve)
 
-        } else if masterTempo && playbackRate > 0, let ctx = stretchCtx {
-            // Master tempo path — always routed through Signalsmith when MT is on
-            // (no path switching at rate=1.0 boundary). First entry primes via
-            // `outputSeek` so initial output is aligned (no preRoll silence).
-            let sc = Double(localCount)
+            case .stretch:
+                guard let ctx = stretchCtx else { return }
+                if pendingStretchReset || !wasStretchPath || stretchOutOfStep {
+                    // Signalsmith gets the audio before `pos` as history and
+                    // renders on from there, dropping `outputLatency` frames,
+                    // so its output starts exactly at `pos` and runs steady;
+                    // input then runs `inputLatency + rate * outputLatency`
+                    // ahead of the output. (`outputSeek` primes without
+                    // history and leaves a jump where its first block lands.)
+                    stretchInputRemainder = 0
+                    stretchInputFader.reset()
+                    stretchPrimeRate = playbackRate
+                    let history = stretchSeekLengthSamples
+                    let preRoll = Int((playbackRate * Double(stretchOutputLatencySamples)).rounded())
+                    stretchCursor = Int(pos) + stretchInputLatencySamples - history
+                    stretchLead = stretchInputLatencySamples + preRoll
+                    if history + preRoll <= Self.stretchBufferMax {
+                        stretchInputBuffer.withUnsafeMutableBufferPointer { buf in
+                            fillStretchInput(buf.baseAddress!, count: history + preRoll, samples: src,
+                                             available: localCount, fullCount: fullCount, loop: stretchLoop)
+                            SignalsmithStretchPrimeMono(ctx, buf.baseAddress, Int32(history), Int32(preRoll))
+                        }
+                    } else {
+                        SignalsmithStretchReset(ctx)
+                        stretchCursor += history + preRoll
+                    }
+                }
 
-            if pendingStretchReset {
-                // `outputSeek` (triggered below via wasStretchPath=false) calls
-                // reset() internally, so no explicit Reset here.
+                let requestedInput = Double(frames) * playbackRate + stretchInputRemainder
+                let wholeInput = Int(requestedInput.rounded(.down))
+                let inputCount = min(wholeInput, Self.stretchBufferMax)
+                stretchInputRemainder = requestedInput - Double(wholeInput)
+
+                stretchInputBuffer.withUnsafeMutableBufferPointer { buf in
+                    fillStretchInput(buf.baseAddress!, count: inputCount, samples: src,
+                                     available: localCount, fullCount: fullCount, loop: stretchLoop)
+                    SignalsmithStretchProcessMono(ctx,
+                                                  buf.baseAddress,
+                                                  Int32(inputCount),
+                                                  out,
+                                                  Int32(frames))
+                }
+                outputFader.apply(to: out, range: 0..<frames, samples: src, curve: crossfadeCurve)
+
+                // The output moves through the source as fast as the input.
+                let before = pos
+                pos += Double(inputCount)
+                if let stretchLoop, pos >= stretchLoop.end {
+                    // Wraps as often as the input did, even in a loop shorter
+                    // than a callback; a playhead already past a new end
+                    // goes to the start.
+                    let overshoot = pos - stretchLoop.end
+                    pos = stretchLoop.start + (before < stretchLoop.end
+                        ? overshoot.truncatingRemainder(dividingBy: stretchLoop.length) : 0)
+                    wraps += 1
+                    // Heard later by the trail a rate change since the prime
+                    // added, as `audiblePositionLocked` counts it.
+                    let trail = (playbackRate - stretchPrimeRate) * Double(stretchOutputLatencySamples)
+                    lastWrapSeconds = (max(0, stretchLoop.end - before) + trail) / playbackRate / sampleRate
+                    firstWrapSeconds = lastWrapSeconds
+                    // A wrap starts the loop on a whole input sample.
+                    stretchInputRemainder = 0
+                }
+                wasStretchPath = true
+
+            case .plain:
+                // Normal playback (fast path / varispeed, no master-tempo stretch).
                 wasStretchPath = false
-            }
-
-            if !wasStretchPath {
                 stretchInputRemainder = 0
-                // Same formula as Signalsmith's `outputSeekLength(rate)`, computed
-                // in Swift from cached constants to avoid a bridge call per prime.
-                let seekLen = stretchInputLatencySamples
-                    + Int((playbackRate * Double(stretchOutputLatencySamples)).rounded())
-                if seekLen > 0 && seekLen <= Self.stretchBufferMax {
-                    stretchInputBuffer.withUnsafeMutableBufferPointer { buf in
-                        let inputPtr = buf.baseAddress!
-                        let startIdx = Int(pos) - seekLen
-                        if startIdx >= 0 && startIdx + seekLen <= localCount {
-                            localSamples.withUnsafeBufferPointer { src in
-                                _ = memcpy(inputPtr, src.baseAddress! + startIdx,
-                                           seekLen * MemoryLayout<Float>.size)
-                            }
-                        } else {
-                            for i in 0..<seekLen {
-                                let idx = startIdx + i
-                                if idx >= 0, idx < localCount {
-                                    inputPtr[i] = localSamples[idx]
-                                } else if looping {
-                                    let wrapped = ((idx % localCount) + localCount) % localCount
-                                    inputPtr[i] = localSamples[wrapped]
-                                } else {
-                                    inputPtr[i] = 0
-                                }
-                            }
-                        }
+                let wrapLoop = slope > 0 ? loop : nil
+                var start = 0
+                while true {
+                    if let wrapLoop, pos >= wrapLoop.end {
+                        // The audio past the loop's end, even past the out
+                        // point, fades out under the loop's start. A playhead
+                        // already past a new end goes to the start.
+                        let overshoot = pos - wrapLoop.end
+                        let tailStart = slope == 1 ? pos.rounded(.towardZero) : pos
+                        outputFader.fadeOutVoice(at: tailStart, slope: slope, readCount: fullCount, curve: crossfadeCurve)
+                        pos = wrapLoop.start + (start > 0 && overshoot < wrapLoop.length ? overshoot : 0)
+                        if wraps == 0 { firstWrapSeconds = Double(start) / sampleRate }
+                        wraps += 1
+                        lastWrapSeconds = Double(start) / sampleRate
                     }
-                    stretchInputBuffer.withUnsafeBufferPointer { buf in
-                        SignalsmithStretchOutputSeekMono(ctx, buf.baseAddress, Int32(seekLen))
+                    guard start < frames else { break }
+                    var count = frames - start
+                    if let wrapLoop {
+                        let framesToEnd = (wrapLoop.end - pos) / slope
+                        if framesToEnd < Double(count) { count = max(1, Int(framesToEnd.rounded(.up))) }
                     }
+                    renderPlain(into: out + start, count: count, from: pos, slope: slope,
+                                samples: src, available: localCount)
+                    outputFader.apply(to: out, range: start..<(start + count), samples: src, curve: crossfadeCurve)
+                    pos += Double(count) * slope
+                    start += count
                 }
-            }
-
-            let requestedInput = Double(frames) * playbackRate + stretchInputRemainder
-            let wholeInput = Int(requestedInput.rounded(.down))
-            let inputCount = min(wholeInput, Self.stretchBufferMax)
-            stretchInputRemainder = requestedInput - Double(wholeInput)
-
-            stretchInputBuffer.withUnsafeMutableBufferPointer { buf in
-                let inputPtr = buf.baseAddress!
-                let startIdx = Int(pos)
-                if startIdx >= 0 && startIdx + inputCount <= localCount {
-                    // Fast path: contiguous in-bounds slice — bulk copy.
-                    localSamples.withUnsafeBufferPointer { src in
-                        _ = memcpy(inputPtr, src.baseAddress! + startIdx,
-                                   inputCount * MemoryLayout<Float>.size)
-                    }
-                } else {
-                    // Slow path: handles loop wrap-around and boundary silence.
-                    for i in 0..<inputCount {
-                        let idx = startIdx + i
-                        if idx >= 0, idx < localCount {
-                            inputPtr[i] = localSamples[idx]
-                        } else if looping {
-                            let wrapped = ((idx % localCount) + localCount) % localCount
-                            inputPtr[i] = localSamples[wrapped]
-                        } else {
-                            inputPtr[i] = 0
-                        }
-                    }
-                }
-            }
-
-            stretchInputBuffer.withUnsafeBufferPointer { buf in
-                SignalsmithStretchProcessMono(ctx,
-                                              buf.baseAddress,
-                                              Int32(inputCount),
-                                              out,
-                                              Int32(frames))
-            }
-
-            if vol != 1.0 {
-                var v = vol
-                vDSP_vsmul(out, 1, &v, out, 1, vDSP_Length(frames))
-            }
-
-            pos += Double(inputCount)
-            if looping, sc > 0 {
-                if pos >= sc { stretchInputRemainder = 0 }
-                pos = pos.truncatingRemainder(dividingBy: sc)
-                if pos < 0 { pos += sc }
-            }
-            wasStretchPath = true
-
-        } else {
-            // Normal playback (fast path / varispeed, no master-tempo stretch).
-            wasStretchPath = false
-            stretchInputRemainder = 0
-            let sc = Double(localCount)
-            let lastIdx = localCount - 1
-            if abs(rate - 1.0) < 0.001 && rate > 0 {
-                // Exact 1.0x forward — vectorized bulk copy + volume
-                let startIdx = Int(pos)
-                let endIdx = startIdx + frames
-                if startIdx >= 0 && endIdx <= localCount {
-                    localSamples.withUnsafeBufferPointer { ptr in
-                        var v = vol
-                        vDSP_vsmul(ptr.baseAddress! + startIdx, 1, &v, out, 1, vDSP_Length(frames))
-                    }
-                    pos += Double(frames)
-                } else {
-                    for i in 0..<frames {
-                        let idx = Int(pos)
-                        if idx >= 0, idx < localCount {
-                            out[i] = localSamples[idx] * vol
-                        } else if looping {
-                            let wrapped = ((idx % localCount) + localCount) % localCount
-                            out[i] = localSamples[wrapped] * vol
-                        } else {
-                            out[i] = 0
-                        }
-                        pos += rate
-                    }
-                }
-            } else {
-                // Variable rate — vectorized linear interpolation via vDSP
-                let endPos = pos + Double(frames) * rate
-                let minPos = min(pos, endPos)
-                let maxPos = max(pos, endPos)
-                if minPos >= 0 && maxPos < Double(localCount - 1) {
-                    withUnsafeTemporaryAllocation(of: Float.self, capacity: frames) { posBuffer in
-                        let positions = posBuffer.baseAddress!
-                        var startPos = Float(pos)
-                        var rateF = Float(rate)
-                        vDSP_vramp(&startPos, &rateF, positions, 1, vDSP_Length(frames))
-                        localSamples.withUnsafeBufferPointer { ptr in
-                            vDSP_vlint(ptr.baseAddress!, positions, 1, out, 1, vDSP_Length(frames), vDSP_Length(localCount))
-                        }
-                        var v = vol
-                        vDSP_vsmul(out, 1, &v, out, 1, vDSP_Length(frames))
-                    }
-                    pos = endPos
-                } else {
-                    // Edge case: near boundaries, reverse, or looping wrap
-                    for i in 0..<frames {
-                        let idx = Int(pos)
-                        if idx >= 0, idx < localCount {
-                            let frac = Float(pos - Double(idx))
-                            let i0 = max(0, min(lastIdx, idx - 1))
-                            let i1 = max(0, min(lastIdx, idx))
-                            let i2 = max(0, min(lastIdx, idx + 1))
-                            let i3 = max(0, min(lastIdx, idx + 2))
-                            let c1 = (localSamples[i2] - localSamples[i0]) * 0.5
-                            let c2 = localSamples[i0] - localSamples[i1] * 2.5 + localSamples[i2] * 2.0 - localSamples[i3] * 0.5
-                            let c3 = (localSamples[i3] - localSamples[i0]) * 0.5 + (localSamples[i1] - localSamples[i2]) * 1.5
-                            out[i] = (((c3 * frac + c2) * frac + c1) * frac + localSamples[i1]) * vol
-                        } else if looping {
-                            let wrapped = ((idx % localCount) + localCount) % localCount
-                            out[i] = localSamples[wrapped] * vol
-                        } else {
-                            out[i] = 0
-                        }
-                        pos += rate
-                    }
-                }
-            }
-
-            // Wrap position for looping
-            if looping, sc > 0 {
-                pos = pos.truncatingRemainder(dividingBy: sc)
-                if pos < 0 { pos += sc }
             }
         }
+        applyGain(to: out, frames: frames, gain: gain)
+
+        // The 1x path reads whole samples, so it fades out from one too.
+        let voicePosition = path == .plain && slope == 1 ? pos.rounded(.towardZero) : pos
+        lastVoice = Voice(position: voicePosition, slope: slope, path: path, generation: positionGeneration)
 
         os_unfair_lock_lock(stateLock)
         // If scratch ended mid-render, endScratch already snapped _position to
@@ -737,10 +829,175 @@ final class PCMAudioEngine {
         if positionGeneration == _positionGeneration && !(scrubbing && !_isScrubbing) {
             _position = pos
             _stretchInputRemainder = stretchInputRemainder
+            _stretchPrimeRate = path == .stretch ? stretchPrimeRate : nil
+            if wraps > 0, let wrapLoop = path == .stretch ? stretchLoop : loop {
+                // Wraps within one callback are heard together.
+                if _wrapTimesCount == Self.wrapTimesCapacity {
+                    _wrapTimesHead = (_wrapTimesHead + 1) % Self.wrapTimesCapacity
+                    _wrapTimesCount -= 1
+                }
+                _wrapAudibleTimes[(_wrapTimesHead + _wrapTimesCount) % Self.wrapTimesCapacity]
+                    = renderTime + firstWrapSeconds + audibleDelay
+                _wrapTimesCount += 1
+                _loopWrapAudibleAt = renderTime + lastWrapSeconds + audibleDelay
+                _wrapLoopStart = wrapLoop.start
+                _wrapLoopLength = wrapLoop.length
+            }
         }
         os_unfair_lock_unlock(stateLock)
 
         return noErr
+    }
+
+    /// Feeds `count` master-tempo input samples from `stretchCursor` into
+    /// `input`. At the loop's end the input runs on into the start, so
+    /// Signalsmith keeps its state, crossfaded so the seam has no step.
+    private func fillStretchInput(_ input: UnsafeMutablePointer<Float>, count: Int, samples src: UnsafeBufferPointer<Float>,
+                                  available: Int, fullCount: Int, loop: LoopRegion?) {
+        var filled = 0
+        while true {
+            if let loop, Double(stretchCursor) >= loop.end {
+                let end = Int(loop.end)
+                let length = end - Int(loop.start)
+                let overshoot = stretchCursor - end
+                stretchInputFader.fadeOutVoice(at: Double(stretchCursor), slope: 1, readCount: fullCount, curve: crossfadeCurve)
+                stretchCursor = Int(loop.start) + (overshoot < length ? overshoot : 0)
+            }
+            guard filled < count else { break }
+            var chunk = count - filled
+            if let loop { chunk = min(chunk, Int(loop.end) - stretchCursor) }
+            Self.copySamples(from: src, start: stretchCursor, count: chunk, available: available, into: input + filled)
+            stretchInputFader.apply(to: input, range: filled..<(filled + chunk), samples: src, curve: crossfadeCurve)
+            filled += chunk
+            stretchCursor += chunk
+        }
+    }
+
+    /// Where `stretchCursor` belongs while the output plays `pos`:
+    /// `stretchLead` on, wrapped as `fillStretchInput` wraps it.
+    private func stretchCursorTarget(for pos: Double, loop: LoopRegion?) -> Int {
+        let ahead = Int(pos) + stretchLead
+        guard let loop, Double(ahead) >= loop.end else { return ahead }
+        let start = Int(loop.start)
+        let end = Int(loop.end)
+        return start + (ahead - end) % (end - start)
+    }
+
+    /// Lets Signalsmith play the master-tempo voice on for `frames` more
+    /// frames into `tail`, at unity gain.
+    private func renderStretchTail(into tail: UnsafeMutablePointer<Float>, frames: Int, rate: Double,
+                                   samples src: UnsafeBufferPointer<Float>, available: Int, fullCount: Int,
+                                   loop: LoopRegion?) {
+        guard let ctx = stretchCtx else {
+            memset(tail, 0, frames * MemoryLayout<Float>.size)
+            return
+        }
+        let count = min(Int((Double(frames) * rate).rounded()), Self.stretchBufferMax)
+        stretchInputBuffer.withUnsafeMutableBufferPointer { buf in
+            fillStretchInput(buf.baseAddress!, count: count, samples: src,
+                             available: available, fullCount: fullCount, loop: loop)
+            SignalsmithStretchProcessMono(ctx, buf.baseAddress, Int32(count), tail, Int32(frames))
+        }
+        // Signalsmith has moved on; the next master-tempo voice primes afresh.
+        wasStretchPath = false
+    }
+
+    /// Plays `count` frames from `start` at `slope` source samples per
+    /// frame, at unity gain. Positions outside `0..<available` play silence.
+    private func renderPlain(into out: UnsafeMutablePointer<Float>, count: Int, from start: Double, slope: Double,
+                             samples src: UnsafeBufferPointer<Float>, available: Int) {
+        if slope == 1 {
+            // Exact 1.0x forward — bulk copy.
+            let first = Int(start)
+            if first >= 0 && first + count <= available {
+                _ = memcpy(out, src.baseAddress! + first, count * MemoryLayout<Float>.size)
+            } else {
+                var position = start
+                for i in 0..<count {
+                    let idx = Int(position)
+                    out[i] = idx >= 0 && idx < available ? src[idx] : 0
+                    position += 1
+                }
+            }
+            return
+        }
+        let end = start + Double(count) * slope
+        if min(start, end) >= 0 && max(start, end) < Double(available - 1) {
+            // Variable rate — vectorized linear interpolation via vDSP. Read
+            // positions count from the lowest whole sample, so Float keeps
+            // sub-sample precision however long the file is.
+            let base = Int(min(start, end))
+            let source = src.baseAddress! + base
+            let sourceLength = vDSP_Length(available - base)
+            var done = 0
+            while done < count {
+                let chunk = min(count - done, Self.rampChunkFrames)
+                var first = Float(start + Double(done) * slope - Double(base))
+                var step = Float(slope)
+                vDSP_vramp(&first, &step, rampPositions, 1, vDSP_Length(chunk))
+                vDSP_vlint(source, rampPositions, 1, out + done, 1, vDSP_Length(chunk), sourceLength)
+                done += chunk
+            }
+        } else {
+            // Edge case: near boundaries or reverse past the start.
+            let lastIdx = available - 1
+            var position = start
+            for i in 0..<count {
+                let idx = Int(position)
+                if idx >= 0, idx < available {
+                    out[i] = Self.hermite(src, idx, Float(position - Double(idx)), lastIdx: lastIdx)
+                } else {
+                    out[i] = 0
+                }
+                position += slope
+            }
+        }
+    }
+
+    /// 4-point cubic Hermite interpolation at `idx + frac`.
+    @inline(__always)
+    private static func hermite(_ s: UnsafeBufferPointer<Float>, _ idx: Int, _ frac: Float, lastIdx: Int) -> Float {
+        let s0 = s[max(0, min(lastIdx, idx - 1))]
+        let s1 = s[max(0, min(lastIdx, idx))]
+        let s2 = s[max(0, min(lastIdx, idx + 1))]
+        let s3 = s[max(0, min(lastIdx, idx + 2))]
+        let c1 = (s2 - s0) * 0.5
+        let c2 = s0 - s1 * 2.5 + s2 * 2.0 - s3 * 0.5
+        let c3 = (s3 - s0) * 0.5 + (s1 - s2) * 1.5
+        return ((c3 * frac + c2) * frac + c1) * frac + s1
+    }
+
+    /// Copies `count` samples from `start`; positions outside `0..<available`
+    /// copy as silence.
+    private static func copySamples(from src: UnsafeBufferPointer<Float>, start: Int, count: Int,
+                                    available: Int, into dst: UnsafeMutablePointer<Float>) {
+        guard count > 0 else { return }
+        if start >= 0 && start + count <= available {
+            _ = memcpy(dst, src.baseAddress! + start, count * MemoryLayout<Float>.size)
+            return
+        }
+        memset(dst, 0, count * MemoryLayout<Float>.size)
+        let low = max(start, 0)
+        let high = min(start + count, available)
+        if high > low {
+            _ = memcpy(dst + (low - start), src.baseAddress! + low, (high - low) * MemoryLayout<Float>.size)
+        }
+    }
+
+    /// Applies the volume, ramping across the callback when it changed so a
+    /// fader move never steps the waveform.
+    private func applyGain(to out: UnsafeMutablePointer<Float>, frames: Int, gain: Float) {
+        if gain == lastGain {
+            if gain != 1 {
+                var g = gain
+                vDSP_vsmul(out, 1, &g, out, 1, vDSP_Length(frames))
+            }
+            return
+        }
+        var start = lastGain
+        var step = (gain - lastGain) / Float(frames)
+        vDSP_vrampmul(out, 1, &start, &step, out, 1, vDSP_Length(frames))
+        lastGain = gain
     }
 
     // MARK: - Playback Control
@@ -775,19 +1032,23 @@ final class PCMAudioEngine {
             // × latency`. HW buffer still plays its pre-pause tail, so rapid
             // pause→play within `latency` can briefly duplicate audio — a
             // rare trade-off accepted for smooth visuals.
-            let extra = _masterTempo ? stretchLatencySeconds : 0
-            let freezeDuration = outputLatency + extra
-            let elapsed = CACurrentMediaTime() - _playStartWallTime
+            let now = CACurrentMediaTime()
+            let freezeDuration = outputLatency
             let displayPos: Double
             // Matches `currentTime`: nothing has rendered since play.
-            if _needsPlayStartAnchor || elapsed < freezeDuration {
+            if _needsPlayStartAnchor || now - _playStartWallTime < freezeDuration {
                 displayPos = _playStartPos
             } else {
-                displayPos = _position - _playbackRate * freezeDuration * sampleRate
+                displayPos = audiblePositionLocked(at: now, freezeDuration: freezeDuration)
             }
             _position = max(0, displayPos)
             _latencyDisplay = false
+            _stretchPrimeRate = nil
         }
+        // The position above already counts the wraps heard, and resuming
+        // plays one not heard yet again. The player restarts decoding at
+        // this position, so no wrap is left to follow.
+        resetLoopWrapsLocked()
         os_unfair_lock_unlock(stateLock)
     }
 
@@ -799,6 +1060,7 @@ final class PCMAudioEngine {
         _stretchInputRemainder = 0
         _pendingStretchReset = true
         _latencyDisplay = false
+        resetLoopWrapsLocked()
         os_unfair_lock_unlock(stateLock)
     }
 
@@ -808,9 +1070,10 @@ final class PCMAudioEngine {
             // Video can outlast its audio. The render path already outputs
             // silence beyond the samples while advancing this master clock.
             let position = max(0, seconds * sampleRate)
-            _position = _isLooping ? min(position, Double(sampleCount)) : position
+            _position = _isLooping ? min(position, _loopEndSample ?? Double(sampleCount)) : position
             _positionGeneration &+= 1
             _stretchInputRemainder = 0
+            resetLoopWrapsLocked()
         }
         _pendingStretchReset = true
         if _isPlaying {
@@ -850,48 +1113,54 @@ final class PCMAudioEngine {
     ///   paused display and next-play freeze share the same raw axis — zero
     ///   jump at play press.
     var currentTime: Double {
+        let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
-        if _isScrubbing {
-            let pos = _scratchPrevPos
-            os_unfair_lock_unlock(stateLock)
-            return max(0, pos / sampleRate)
-        }
-        let pos = _position
-        let playing = _isPlaying
-        let useLatency = _latencyDisplay
-        let reverse = _playbackRate < 0
-        let playbackRate = _playbackRate
-        let extra = _masterTempo ? stretchLatencySeconds : 0
-        let latency = outputLatency
-        let playStartWall = _playStartWallTime
-        let playStartPos = _playStartPos
-        let awaitingFirstRender = _needsPlayStartAnchor
+        let position = displayedPositionLocked(at: now)
         os_unfair_lock_unlock(stateLock)
+        return max(0, position / sampleRate)
+    }
+
+    /// The source position `currentTime` shows at `now`, in samples. stateLock held.
+    private func displayedPositionLocked(at now: CFTimeInterval) -> Double {
+        if _isScrubbing { return _scratchPrevPos }
         // Reverse playback: use raw engine pos. Forward presentation formula
         // (`pos - latency`) doesn't apply (engine pos is behind audible during
         // reverse), and switching formulas at direction transitions caused
         // a 2×latency snap. Raw pos → display lags audible by `latency`, but
         // no jumps at enter/exit — and reverse exit pairs with the
         // `setRate()` `_latencyDisplay` clear for clean forward handoff.
-        if !useLatency || reverse {
-            return max(0, pos / sampleRate)
+        if !_latencyDisplay || _playbackRate < 0 { return _position }
+        // Until the first render after play/seek/endScratch nothing is
+        // audible and the position has not moved, however long the output
+        // takes to (re)start, for example during a device switch.
+        let freezeDuration = outputLatency
+        if _isPlaying && (_needsPlayStartAnchor || now - _playStartWallTime < freezeDuration) {
+            return _playStartPos
         }
+        return audiblePositionLocked(at: now, freezeDuration: freezeDuration)
+    }
+
+    /// The source position playing forward out of the device at `now`, in
+    /// samples. stateLock held.
+    private func audiblePositionLocked(at now: CFTimeInterval, freezeDuration: Double) -> Double {
         // Forward: rate-scaled latency. Engine pos advances at `rate × SR` so
         // `pos − rate × latency` is the audible source position for any
         // forward rate (1.0x ≡ `pos − latency`; 1.2x ≡ `pos − 1.2 × latency`,
         // etc.). Eliminates the steady-state drift that `pos − latency`
         // produced at non-unity rates.
-        // Until the first render after play/seek/endScratch nothing is
-        // audible and the position has not moved, however long the output
-        // takes to (re)start, for example during a device switch.
-        let freezeDuration = latency + extra
-        if playing && (awaitingFirstRender || CACurrentMediaTime() - playStartWall < freezeDuration) {
-            return max(0, playStartPos / sampleRate)
+        var audible = _position - _playbackRate * freezeDuration * sampleRate
+        if let primeRate = _stretchPrimeRate {
+            // Master tempo's output trails its input more at a higher rate.
+            audible -= (_playbackRate - primeRate) * Double(stretchOutputLatencySamples)
         }
-        let displayLatency = playbackRate * freezeDuration
-        return max(0, pos / sampleRate - displayLatency)
+        // After a loop wrap the render is already at the start while the
+        // output still plays the end: show the end until the wrap is heard.
+        guard _loopWrapAudibleAt > 0, _wrapLoopLength > 0, audible < _wrapLoopStart else { return audible }
+        guard now < _loopWrapAudibleAt else { return _wrapLoopStart }
+        var offset = (audible - _wrapLoopStart).truncatingRemainder(dividingBy: _wrapLoopLength)
+        if offset < 0 { offset += _wrapLoopLength }
+        return _wrapLoopStart + offset
     }
-
 
     var isPlaying: Bool {
         os_unfair_lock_lock(stateLock)
@@ -907,11 +1176,67 @@ final class PCMAudioEngine {
             os_unfair_lock_unlock(stateLock)
             return l
         }
+        /// Loops over all playable samples.
         set {
             os_unfair_lock_lock(stateLock)
             _isLooping = newValue
+            _loopStartSample = 0
+            _loopEndSample = nil
             os_unfair_lock_unlock(stateLock)
         }
+    }
+
+    /// Loops forward playback from `end` back to `start` (seconds) inside
+    /// the render: the end runs into the start with a crossfade instead of
+    /// a gap. `takeLoopWrap()` reports each wrap once it is heard.
+    func setLoop(start: Double, end: Double) {
+        os_unfair_lock_lock(stateLock)
+        _isLooping = true
+        _loopStartSample = max(0, start * sampleRate)
+        _loopEndSample = max(0, end * sampleRate)
+        os_unfair_lock_unlock(stateLock)
+    }
+
+    /// A wrap already rendered still plays, and `takeLoopWrap()` still reports it.
+    func clearLoop() {
+        isLooping = false
+    }
+
+    /// True while forward playback wraps at a loop's end by itself.
+    var hasLoop: Bool {
+        os_unfair_lock_lock(stateLock)
+        let looping = _isLooping
+        os_unfair_lock_unlock(stateLock)
+        return looping
+    }
+
+    /// True from a wrap's render until `takeLoopWrap()` reports it.
+    var hasPendingLoopWrap: Bool {
+        os_unfair_lock_lock(stateLock)
+        let pending = _wrapTimesCount > 0
+        os_unfair_lock_unlock(stateLock)
+        return pending
+    }
+
+    /// True once after playback wrapped to the loop's start and the wrap
+    /// reached the output, when `currentTime` went back to the start.
+    /// Wraps heard by then are reported together; later ones stay pending.
+    func takeLoopWrap() -> Bool {
+        let now = CACurrentMediaTime()
+        os_unfair_lock_lock(stateLock)
+        defer { os_unfair_lock_unlock(stateLock) }
+        guard _wrapTimesCount > 0, now >= _wrapAudibleTimes[_wrapTimesHead] else { return false }
+        while _wrapTimesCount > 0 && now >= _wrapAudibleTimes[_wrapTimesHead] {
+            _wrapTimesHead = (_wrapTimesHead + 1) % Self.wrapTimesCapacity
+            _wrapTimesCount -= 1
+        }
+        return true
+    }
+
+    /// stateLock held.
+    private func resetLoopWrapsLocked() {
+        _wrapTimesCount = 0
+        _loopWrapAudibleAt = 0
     }
 
     /// Limits audible samples to before `seconds`; nil plays to the end of the samples.
@@ -975,14 +1300,20 @@ final class PCMAudioEngine {
     // MARK: - Scratch
 
     func startScratch(initialDisplacementSeconds: Double = 0) {
+        let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
+        // Scratch from what is heard and shown, not from the render ahead of
+        // it, which may already be back at a loop's start.
+        let heard = max(0, displayedPositionLocked(at: now))
         _isScrubbing = true
+        _position = heard
         _positionGeneration &+= 1
         _stretchInputRemainder = 0
+        resetLoopWrapsLocked()
         let initialVelocity = initialDisplacementSeconds / Self.scratchVelocityLifetime
         _scratchVelocity = max(-4, min(4, initialVelocity))
-        _scratchPrevPos = _position
-        _scratchPrevTime = CACurrentMediaTime()
+        _scratchPrevPos = heard
+        _scratchPrevTime = now
         // Covers the rare case a scrub is short enough to be missed between
         // render callbacks — still forces a re-prime on next stretch entry.
         _pendingStretchReset = true
@@ -993,8 +1324,8 @@ final class PCMAudioEngine {
         let now = CACurrentMediaTime()
 
         os_unfair_lock_lock(stateLock)
-        let position = max(0, seconds * sampleRate)
-        let newPos = _isLooping ? min(position, Double(sampleCount)) : position
+        // Scratching never wraps; a loop wraps once playback resumes.
+        let newPos = max(0, seconds * sampleRate)
         let dt = now - _scratchPrevTime
         if dt > 0.001 {
             let sampleDelta = newPos - _scratchPrevPos
@@ -1013,6 +1344,7 @@ final class PCMAudioEngine {
         _position = _scratchPrevPos  // snap to last gesture position (eliminate drift)
         _positionGeneration &+= 1
         _stretchInputRemainder = 0
+        resetLoopWrapsLocked()
         _isScrubbing = false
         _scratchVelocity = 0
         _pendingStretchReset = true  // position jumped — re-prime stretch
@@ -1044,9 +1376,11 @@ final class PCMAudioEngine {
         let oldSamples = samples
         samples = []
         sampleCount = 0
+        _samplesGeneration &+= 1
         _position = 0
         _positionGeneration &+= 1
         _stretchInputRemainder = 0
+        resetLoopWrapsLocked()
         os_unfair_lock_unlock(stateLock)
 
         lifecycleLock.withLock { outputGeneration &+= 1 }
@@ -1071,7 +1405,7 @@ final class PCMAudioEngine {
         if let ctx = stretchCtx {
             stretchInputLatencySamples = Int(SignalsmithStretchInputLatency(ctx))
             stretchOutputLatencySamples = Int(SignalsmithStretchOutputLatency(ctx))
-            stretchLatencySeconds = Double(stretchOutputLatencySamples) / sampleRate
+            stretchSeekLengthSamples = Int(SignalsmithStretchSeekLength(ctx))
             warmUpStretch(ctx)
         }
     }
@@ -1082,6 +1416,13 @@ final class PCMAudioEngine {
         let done = DispatchSemaphore(value: 0)
         lifecycleQueue.async { done.signal() }
         return done.wait(timeout: .now() + timeout) == .success
+    }
+
+    /// Stands in for a device's output latency, which an offline engine lacks.
+    func setOutputLatencyForTesting(_ seconds: Double) {
+        os_unfair_lock_lock(stateLock)
+        outputLatency = seconds
+        os_unfair_lock_unlock(stateLock)
     }
 
     /// The output latency the playback clock uses, in seconds.
@@ -1111,4 +1452,133 @@ final class PCMAudioEngine {
         return output
     }
 #endif
+}
+
+/// Fades the current voice in while earlier voices fade out. A voice that
+/// fades out is read straight from the samples where it left off, or, for
+/// master tempo, rendered ahead into its own buffer. Render thread only.
+private final class Crossfader {
+    /// A jump during a jump's fade keeps both fading; past this many the
+    /// quietest is dropped.
+    private static let tailCapacity = 3
+    private static let length = PCMAudioEngine.crossfadeFrames
+
+    private var positions = [Double](repeating: 0, count: tailCapacity)
+    private var slopes = [Double](repeating: 0, count: tailCapacity)
+    /// Samples at or past this index read as silence.
+    private var readCounts = [Int](repeating: 0, count: tailCapacity)
+    private var isRendered = [Bool](repeating: false, count: tailCapacity)
+    /// The level each voice had when it began to fade.
+    private var startGains = [Float](repeating: 0, count: tailCapacity)
+    /// `length` or more when the slot is free.
+    private var progress = [Int](repeating: Crossfader.length, count: tailCapacity)
+    /// One crossfade of audio per slot, for rendered voices.
+    private let rendered: UnsafeMutablePointer<Float>
+    private var activeTails = 0
+    /// How far the current voice has faded in; `length` at full level.
+    private var mainProgress = Crossfader.length
+
+    init() {
+        rendered = .allocate(capacity: Self.tailCapacity * Self.length)
+        rendered.initialize(repeating: 0, count: Self.tailCapacity * Self.length)
+    }
+
+    deinit {
+        rendered.deallocate()
+    }
+
+    var isIdle: Bool { activeTails == 0 && mainProgress >= Self.length }
+
+    func reset() {
+        for slot in progress.indices { progress[slot] = Self.length }
+        activeTails = 0
+        mainProgress = Self.length
+    }
+
+    /// The current voice starts from silence.
+    func fadeIn() {
+        mainProgress = 0
+    }
+
+    /// The current voice stops at `position` and fades out from there,
+    /// moving `slope` samples per frame; the next voice fades in.
+    func fadeOutVoice(at position: Double, slope: Double, readCount: Int, curve: UnsafePointer<Float>) {
+        guard let slot = takeSlot(curve: curve) else { return }
+        positions[slot] = position
+        slopes[slot] = slope
+        readCounts[slot] = readCount
+        isRendered[slot] = false
+    }
+
+    /// The current voice fades out as `render` continues it; the next voice
+    /// fades in. `render` fills one crossfade of frames at unity gain.
+    func fadeOutRendered(curve: UnsafePointer<Float>, render: (UnsafeMutablePointer<Float>, Int) -> Void) {
+        guard let slot = takeSlot(curve: curve) else { return }
+        isRendered[slot] = true
+        render(rendered + slot * Self.length, Self.length)
+    }
+
+    private func takeSlot(curve: UnsafePointer<Float>) -> Int? {
+        let gain = mainProgress < Self.length ? curve[mainProgress] : 1
+        mainProgress = 0
+        guard gain > 0 else { return nil }
+        var slot = -1
+        var quietest = 0
+        for i in progress.indices {
+            if progress[i] >= Self.length { slot = i; break }
+            if progress[i] > progress[quietest] { quietest = i }
+        }
+        if slot < 0 {
+            slot = quietest
+        } else {
+            activeTails += 1
+        }
+        startGains[slot] = gain
+        progress[slot] = 0
+        return slot
+    }
+
+    /// Fades `buffer[range]`, the current voice at unity gain, and mixes in
+    /// the voices fading out.
+    func apply(to buffer: UnsafeMutablePointer<Float>, range: Range<Int>,
+               samples: UnsafeBufferPointer<Float>, curve: UnsafePointer<Float>) {
+        guard !isIdle else { return }
+        var i = range.lowerBound
+        while mainProgress < Self.length && i < range.upperBound {
+            buffer[i] *= curve[mainProgress]
+            mainProgress += 1
+            i += 1
+        }
+        guard activeTails > 0 else { return }
+        for slot in progress.indices where progress[slot] < Self.length {
+            var step = progress[slot]
+            var position = positions[slot]
+            let gain = startGains[slot]
+            let source = rendered + slot * Self.length
+            var j = range.lowerBound
+            while step < Self.length && j < range.upperBound {
+                let value = isRendered[slot]
+                    ? source[step]
+                    : Self.read(samples, at: position, count: readCounts[slot])
+                buffer[j] += value * gain * (1 - curve[step])
+                position += slopes[slot]
+                step += 1
+                j += 1
+            }
+            progress[slot] = step
+            positions[slot] = position
+            if step >= Self.length { activeTails -= 1 }
+        }
+    }
+
+    /// Linear interpolation; silence outside `0..<count`.
+    @inline(__always)
+    private static func read(_ samples: UnsafeBufferPointer<Float>, at position: Double, count: Int) -> Float {
+        guard position >= 0 else { return 0 }
+        let idx = Int(position)
+        guard idx < count else { return 0 }
+        let a = samples[idx]
+        let b = idx + 1 < count ? samples[idx + 1] : 0
+        return a + (b - a) * Float(position - Double(idx))
+    }
 }

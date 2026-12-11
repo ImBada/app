@@ -461,7 +461,7 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         let engine = makeLoadedEngine(factory: factory)
         let output = factory.output
         engine.play()
-        XCTAssertEqual(output.render(frameCount: 512).samples, Self.loadedSamples(512))
+        assertFadesInToLoadedSamples(output.render(frameCount: 512).samples)
         // Arms the play-start anchor again.
         engine.seek(to: 1)
         let gate = output.stallNext(.stop)
@@ -482,7 +482,7 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
 
         let resumed = output.render(frameCount: 512)
         XCTAssertFalse(resumed.isSilence)
-        XCTAssertEqual(resumed.samples, Self.loadedSamples(512))
+        assertFadesInToLoadedSamples(resumed.samples)
         XCTAssertEqual(engine.offlinePositionSamples, 44_100 + 512)
         XCTAssertEqual(engine.currentTime, 1, accuracy: 0.0001,
                        "the first render on the new device anchors the priming freeze")
@@ -509,7 +509,7 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         secondSwitch.release()
         drain(engine)
 
-        XCTAssertEqual(output.render(frameCount: 512).samples, Self.loadedSamples(512))
+        assertFadesInToLoadedSamples(output.render(frameCount: 512).samples)
         XCTAssertEqual(output.currentDevice, 20)
     }
 
@@ -535,7 +535,7 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         secondSwitch.release()
         drain(engine)
 
-        XCTAssertEqual(output.render(frameCount: 512).samples, Self.loadedSamples(512))
+        assertFadesInToLoadedSamples(output.render(frameCount: 512).samples)
         XCTAssertEqual(output.currentDevice, 20)
     }
 
@@ -912,6 +912,13 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
     /// What the loaded engine renders at unity rate and volume.
     private static func loadedSamples(_ count: Int) -> [Float] {
         [Float](repeating: 0.25, count: count)
+    }
+
+    /// Playback that starts, or resumes on a new device, fades in from
+    /// silence over its first 256 frames.
+    private func assertFadesInToLoadedSamples(_ samples: [Float], file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertLessThan(samples[0], 0.01, "starts from silence", file: file, line: line)
+        XCTAssertEqual(Array(samples[256...]), Self.loadedSamples(samples.count - 256), file: file, line: line)
     }
 
     private static func format(_ seconds: TimeInterval) -> String {

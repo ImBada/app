@@ -34,9 +34,9 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var _isLooping: Bool = true
     var isLooping: Bool {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _isLooping }
-        set { stateLock.lock(); _isLooping = newValue; stateLock.unlock()
-              // Don't propagate to pcmAudio — its internal looping stays disabled.
-              // The decode loop's handleEOF() resets both video and audio in sync.
+        set {
+            stateLock.lock(); _isLooping = newValue; stateLock.unlock()
+            syncAudioLoop()
         }
     }
 
@@ -381,11 +381,9 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     outputDevice: settingsSnapshot.selectedOutputDevice
                 )
                 #endif
-                // Disable PCMAudioEngine's internal looping — the decode loop's
-                // handleEOF() manages loop resets for both video and audio in sync.
-                engine.isLooping = false
                 engine.setMasterTempo(settingsSnapshot.masterTempo)
                 self.pcmAudio = engine
+                syncAudioLoop()
                 #if VJDECK_TESTING
                 if let audioReadyGateForTesting {
                     await audioReadyGateForTesting(audioURL)
@@ -1337,6 +1335,24 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             _playbackBounds = bounds
             stateLock.unlock()
             pcmAudio?.setPlayableEnd(seconds: bounds.earlyEnd)
+            applyAudioLoop(bounds)
+        }
+    }
+
+    /// Lets the audio loop the section by itself, so its end runs into its
+    /// start without a gap; the decode loop follows with the video. Without
+    /// a known end, the decode loop restarts both at EOF.
+    private func syncAudioLoop() {
+        playbackBoundsUpdateLock.withLock { applyAudioLoop(playbackBounds) }
+    }
+
+    /// playbackBoundsUpdateLock held, so the newest loop setting lands last.
+    private func applyAudioLoop(_ bounds: PlaybackBounds) {
+        guard let audio = pcmAudio else { return }
+        if isLooping, let end = bounds.end, end > bounds.start {
+            audio.setLoop(start: bounds.start, end: end)
+        } else {
+            audio.clearLoop()
         }
     }
 
@@ -2064,8 +2080,13 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         outer: while !decodeShouldStop {
             // PTS of the first frame at or after a playback range's out point.
             var passedRangeEndAt: Double?
+            var audioWrapped = false
+            // A frame past the seek's skip point was decoded: the decoder is
+            // no longer catching up from the keyframe.
+            var reachedSkipPoint = false
             while !decodeShouldStop {
                 if let pendingSeek = takePendingDecodeSeek() {
+                    reachedSkipPoint = false
                     frameQueue.flush()
                     decodeSkipPTS = pendingSeek.target
                     seekLibav(to: pendingSeek.target)
@@ -2078,6 +2099,18 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 if isSeekPreviewing {
                     Thread.sleep(forTimeInterval: 0.005)
                     continue
+                }
+
+                // The audio is back at the loop's start before the decoder
+                // reached the end: follow it now. Frames past the clock would
+                // never be shown, and a full queue would keep the decoder from
+                // the end for good. A decoder still catching up from the
+                // keyframe is in the loop already; starting it over would never
+                // let a loop shorter than that catch-up show a frame.
+                let wrapHeard = pcmAudio?.takeLoopWrap() == true
+                if wrapHeard && reachedSkipPoint {
+                    audioWrapped = true
+                    break
                 }
 
                 if frameQueue.isFull {
@@ -2126,6 +2159,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                         av_frame_unref(frame)
                         continue
                     }
+                    reachedSkipPoint = true
 
                     // Frames from the out point on are never shown; treat it as EOF.
                     if let rangeEnd, pts >= rangeEnd - Self.timestampTolerance {
@@ -2158,37 +2192,52 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     av_frame_unref(frame)
                 }
                 libavLock.unlock()
-                // Decoder drained or out point reached; handleEOF below.
+                // Decoder drained or out point reached; handleEOF below,
+                // which also follows an audio loop wrap.
                 if readRet < 0 || passedRangeEndAt != nil { break }
             }
 
             // EOF reached — loop or stop
-            if !handleEOF(passedRangeEndAt: passedRangeEndAt) { break outer }
+            if !handleEOF(passedRangeEndAt: passedRangeEndAt, audioWrapped: audioWrapped) { break outer }
             // Continue after a loop reset, a later out point, or to process a user seek.
         }
     }
 
-    /// Called from decodeLoop on EOF or at a playback range's out point
-    /// (`passedRangeEndAt`). Sets up for seamless loop.
+    /// Called from decodeLoop on EOF, at a playback range's out point
+    /// (`passedRangeEndAt`), or when the audio's loop wrap was heard first
+    /// (`audioWrapped`). Sets up for seamless loop.
     /// Returns true if loop should continue, false to stop.
-    private func handleEOF(passedRangeEndAt: Double? = nil) -> Bool {
+    private func handleEOF(passedRangeEndAt: Double? = nil, audioWrapped wrapHeard: Bool = false) -> Bool {
         if hasPendingDecodeSeek { return true }
         // Without looping, a file EOF ends decoding here and the display link
-        // stops at the end. An out point still waits in case it moves later.
-        guard isLooping || passedRangeEndAt != nil, !decodeShouldStop else { return false }
+        // stops at the end. An out point still waits in case it moves later,
+        // and audio that already wrapped still takes the video with it.
+        let audioWrapPending = wrapHeard || (pcmAudio?.hasPendingLoopWrap ?? false)
+        guard isLooping || passedRangeEndAt != nil || audioWrapPending, !decodeShouldStop else { return false }
 
         // Keep the last video frame visible through its display duration and
         // any remaining audio. An empty frame queue alone does not mean EOF
         // has reached the presentation clock.
-        while !decodeShouldStop {
+        var audioWrapped = wrapHeard
+        while !decodeShouldStop && !audioWrapped {
             if isSeekPreviewing || hasPendingDecodeSeek { return true }
             let bounds = playbackBounds
             if let passedRangeEndAt,
                bounds.earlyEnd.map({ passedRangeEndAt < $0 - Self.timestampTolerance }) ?? true {
                 return true  // The out point moved past the decoder; keep decoding.
             }
-            if hasReachedPlaybackEnd(bounds) { break }
-            if !isLooping && passedRangeEndAt == nil { return false }
+            // Audio that loops by itself, or already wrapped before its loop
+            // was turned off, restarts the video when its wrap is heard.
+            let audioLoops = pcmAudio.map { $0.hasLoop || $0.hasPendingLoopWrap } ?? false
+            if audioLoops {
+                if pcmAudio?.takeLoopWrap() == true {
+                    audioWrapped = true
+                    break
+                }
+            } else if hasReachedPlaybackEnd(bounds) {
+                break
+            }
+            if !isLooping && passedRangeEndAt == nil && !audioLoops { return false }
             Thread.sleep(forTimeInterval: 0.005)
         }
 
@@ -2198,7 +2247,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // A seek can start during the tail wait or before acquiring this lock.
         // Previewing also covers the interval before its decode request is queued.
         if isSeekPreviewing || hasPendingDecodeSeek { return true }
-        guard isLooping else { return false }
+        // Audio already back at the start takes the video with it.
+        guard isLooping || audioWrapped else { return false }
 
         let start = playbackBounds.start
         // Frames decoded before the out point moved earlier must not block the loop.
@@ -2211,9 +2261,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         let primedUntil = primeFrameQueueFromCache(startingAt: start)
         setDecodeSkipPTS(target: start, primedUntil: primedUntil)
 
-        // Sync audio to video loop — PCMAudioEngine's internal looping is disabled
-        // so the EOF handler is the single source of truth for loop resets.
-        pcmAudio?.seek(to: start)
+        // Audio without its own loop restarts here, with the video.
+        if !audioWrapped {
+            pcmAudio?.seek(to: start)
+        }
 
         #if VJDECK_TESTING
         stateLock.withLock { completedLoopsForTesting += 1 }
