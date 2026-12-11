@@ -14,11 +14,12 @@ final class WebBrowserPlaybackClockStore: Sendable {
     }
 }
 
-/// A linked web video's time for the deck waveform, read on its render thread at the moment a
-/// frame appears instead of from the Deck clock a main-thread timer moves.
+/// A linked web video's time. The deck waveform reads it on its render thread at the moment a
+/// frame appears; the Deck clock reads it too, so both show the same time.
 ///
-/// While the page plays, the time is its exact clock sample carried forward. A seek or scratch
-/// the Deck just made shows at once from the link's clock, until the page has reported from there.
+/// The time is the page's exact clock sample, carried forward while the video plays. A seek the
+/// tab makes holds the sample at its target until the page reports from there. While a scratch
+/// seek waits to be sent, the time is the link's clock, which jumped there already.
 final class WebBrowserDeckClock: Sendable {
     /// What the link knows, copied in on the main thread whenever it changes.
     struct LinkState: Equatable, Sendable {
@@ -32,8 +33,8 @@ final class WebBrowserDeckClock: Sendable {
         var rate: Double = 1
         var rateWallTime: Double = -.infinity
         var isPlaying = false
-        /// When the Deck last moved the video itself (a seek or scratch), in wall-clock seconds.
-        var jumpWallTime: Double = -.infinity
+        /// A scratch seek the tab has not been sent yet: the page's time is from before it.
+        var followsLink = false
     }
 
     struct Reading: Equatable {
@@ -70,7 +71,7 @@ final class WebBrowserDeckClock: Sendable {
         let base: Double
         var seconds: Double
         var rate: Double
-        if let sample = samples.current, sample.wallTime >= state.jumpWallTime {
+        if !state.followsLink, let sample = samples.current {
             base = sample.mediaTime
             seconds = base
             rate = 0
@@ -112,12 +113,15 @@ final class WebBrowserDeckClock: Sendable {
 
     /// Carries the time from frame to frame at its rate and eases into each new reading, so a
     /// new exact time from the page (every ~180 ms) bends the waveform's motion instead of
-    /// stepping it. A held time, a seek and a gap between frames show at once.
+    /// stepping it. A held time, a seek, a loop and a gap between frames show at once.
     struct Smoother {
         /// How quickly a difference from the reading closes.
         static let easingTime: Double = 0.1
         /// A difference this large is a seek, not drift.
         static let snapDistance: Double = 0.25
+        /// Behind by this much is a loop or a seek back: shorter than any playback range
+        /// (0.1 s at least), longer than the link's own clock corrects by.
+        static let backwardSnapDistance: Double = 0.095
         /// Frames further apart than this start over from the reading.
         static let maxGap: CFTimeInterval = 0.25
 
@@ -134,7 +138,7 @@ final class WebBrowserDeckClock: Sendable {
             }
             let carried = shown + reading.rate * dt
             let difference = reading.seconds - carried
-            guard abs(difference) <= Self.snapDistance else {
+            guard difference <= Self.snapDistance, difference >= -Self.backwardSnapDistance else {
                 self.shown = reading.seconds
                 return reading.seconds
             }

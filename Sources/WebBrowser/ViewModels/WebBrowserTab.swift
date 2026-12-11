@@ -694,9 +694,11 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             cuePointSeconds = clampedCue
             pageController?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(clampedCue));")
         } else {
-            // If paused at a different position, save it as the new cue point (DJ CDJ behavior).
-            if abs(media.currentTime - clampedCue) > 0.15 {
-                cuePointSeconds = max(0, min(media.duration, media.currentTime))
+            // If paused at a different position, save it as the new cue point (DJ CDJ behavior):
+            // the page's exact time, where the Deck's waveform shows it, over the rounded report.
+            let paused = playbackClockSample.flatMap { $0.isAdvancing ? nil : $0.mediaTime } ?? media.currentTime
+            if abs(paused - clampedCue) > 0.15 {
+                cuePointSeconds = max(0, min(media.duration, paused))
             }
             isCuePreviewing = true
             let cue = cuePointSeconds

@@ -97,7 +97,6 @@ final class WebBrowserDeckLink {
     private var lastReportedTime: Double?
     private var lastShownTime: Double = 0
     private var rateWallTime: Double = -.infinity
-    private var jumpWallTime: Double = -.infinity
 
     // Throttled seeks for scratching and playhead drags.
     private var lastScrubSeekUptime: CFTimeInterval = 0
@@ -222,7 +221,7 @@ final class WebBrowserDeckLink {
             rate: anchorRate,
             rateWallTime: rateWallTime,
             isPlaying: anchorPlaying,
-            jumpWallTime: jumpWallTime
+            followsLink: pendingScrubSeek != nil
         ))
     }
 
@@ -232,19 +231,12 @@ final class WebBrowserDeckLink {
         return anchorTime + elapsed * anchorRate
     }
 
-    /// The tab's playback time for the Deck clock; nil without a video.
+    /// The tab's playback time for the Deck clock; nil without a video. The same time the
+    /// waveform draws (see `WebBrowserDeckClock`), so a cue or a scratch starts where it shows.
     func currentTime(at now: CFTimeInterval = CACurrentMediaTime()) -> Double? {
-        guard state.hasVideo else { return nil }
-        var time = max(0, interpolatedTime(at: now))
-        if state.duration > 0 {
-            var limit = state.duration
-            if let range = state.playbackRange {
-                let end = range.end * state.duration
-                if lastShownTime <= end + 0.05 { limit = end }
-            }
-            time = min(time, limit)
-        }
-        if anchorPlaying, time < lastShownTime, lastShownTime - time < Self.backwardJitterWindow {
+        guard let reading = clock.reading(atUptime: now) else { return nil }
+        var time = reading.seconds
+        if reading.rate > 0, time < lastShownTime, lastShownTime - time < Self.backwardJitterWindow {
             time = lastShownTime
         }
         lastShownTime = time
@@ -270,8 +262,6 @@ final class WebBrowserDeckLink {
         anchorTime = seconds
         anchorUptime = CACurrentMediaTime()
         lastShownTime = seconds
-        jumpWallTime = Date().timeIntervalSince1970
-        publishClock()
     }
 
     // MARK: - Deck → Tab
@@ -280,6 +270,7 @@ final class WebBrowserDeckLink {
         cancelPendingScrubSeek()
         jumpClock(to: seconds)
         tab?.seek(to: seconds)
+        publishClock()
     }
 
     /// Seeks for scratching and playhead drags, throttled; the last one always lands.
@@ -291,9 +282,11 @@ final class WebBrowserDeckLink {
             pendingScrubSeek = nil
             lastScrubSeekUptime = now
             tab?.seek(to: seconds)
+            publishClock()
             return
         }
         pendingScrubSeek = seconds
+        publishClock()
         guard scrubSeekTimer == nil else { return }
         let timer = Timer(timeInterval: Self.scrubSeekInterval - elapsed, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -312,6 +305,7 @@ final class WebBrowserDeckLink {
         pendingScrubSeek = nil
         lastScrubSeekUptime = CACurrentMediaTime()
         tab?.seek(to: target)
+        publishClock()
     }
 
     private func cancelPendingScrubSeek() {

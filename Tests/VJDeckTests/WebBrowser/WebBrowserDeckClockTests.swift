@@ -62,13 +62,16 @@ final class WebBrowserDeckClockTests: XCTestCase {
         XCTAssertEqual(read(wall: 1005), .init(seconds: 12.345, rate: 0))
     }
 
-    func testASeekOrScratchShowsAtOnceUntilThePageReportsFromThere() {
-        sample(10, at: 1000)
-        linked { $0.isPlaying = false; $0.anchorTime = 42; $0.jumpWallTime = 1000.2 }
-        XCTAssertEqual(read(wall: 1000.3), .init(seconds: 42, rate: 0), "the page's time is from before")
+    func testWhileAScratchSeekWaitsTheLinksClockShows() {
+        // The page reports an earlier scratch seek after the Deck's next one, still unsent.
+        sample(41.9, at: 1000.3, advancing: false)
+        linked { $0.isPlaying = false; $0.anchorTime = 42; $0.followsLink = true }
+        XCTAssertEqual(read(wall: 1000.4), .init(seconds: 42, rate: 0))
 
-        sample(42.01, at: 1000.4, advancing: false)
-        XCTAssertEqual(read(wall: 1000.5), .init(seconds: 42.01, rate: 0))
+        // Sent: the tab holds its sample at the target.
+        sample(42, at: 1000.4, advancing: false)
+        linked { $0.isPlaying = false; $0.anchorTime = 42 }
+        XCTAssertEqual(read(wall: 1000.5), .init(seconds: 42, rate: 0))
     }
 
     func testWithoutExactTimesTheLinksClockRuns() throws {
@@ -116,6 +119,7 @@ final class WebBrowserDeckClockTests: XCTestCase {
         XCTAssertEqual(smoother.seconds(for: .init(seconds: 10.517, rate: 1), at: 0.033), 10.517, accuracy: 1e-9,
                        "plays on from where it held")
         XCTAssertEqual(smoother.seconds(for: .init(seconds: 30, rate: 1), at: 0.05), 30, "a seek")
+        XCTAssertEqual(smoother.seconds(for: .init(seconds: 29.9, rate: 1), at: 0.066), 29.9, "a short loop back")
         XCTAssertEqual(smoother.seconds(for: .init(seconds: 30.1, rate: 1), at: 1), 30.1, "after a gap")
     }
 }
@@ -160,6 +164,22 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         deck.browserVideoClock()?.reading(atUptime: CACurrentMediaTime())
     }
 
+    func testAScratchSeekTheTabHasNotBeenSentShowsOverThePagesEarlierTime() throws {
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        report(playing: false, time: 31.0, precise: (31.0, Date().timeIntervalSince1970, false))
+        let link = WebBrowserDeckLink(tab: tab) { _ in }
+        defer { link.invalidate() }
+        link.scrubSeek(toSeconds: 40)
+        link.scrubSeek(toSeconds: 41)  // within the throttle: waits
+        // The page's report of the first seek arrives after the second.
+        tab.recordPlaybackClockSample(
+            WebBrowserPlaybackClockSample(mediaTime: 40, wallTime: Date().timeIntervalSince1970, rate: 1, isAdvancing: false),
+            seekSerial: 1_000)
+        XCTAssertEqual(link.clock.reading(atUptime: CACurrentMediaTime())?.seconds, 41)
+        link.flushScrubSeek()
+        XCTAssertEqual(link.clock.reading(atUptime: CACurrentMediaTime())?.seconds, 41)
+    }
+
     func testTheLinkedVideosClockFollowsTheTabAndTheDeck() throws {
         XCTAssertNil(deck.browserVideoClock())
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
@@ -167,6 +187,12 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
 
         report(playing: false, time: 31.0, precise: (31.007, Date().timeIntervalSince1970, false))
         XCTAssertEqual(try XCTUnwrap(reading()).seconds, 31.007, accuracy: 1e-9)
+        XCTAssertEqual(deck.currentTimeSeconds, 31.007, accuracy: 1e-6, "the Deck clock shows the same time")
+
+        // Paused there, CUE sets the cue where the waveform shows the playhead.
+        tab.cuePress()
+        tab.cueRelease()
+        XCTAssertEqual(tab.cuePointSeconds, 31.007, accuracy: 1e-9)
 
         XCTAssertTrue(deck.seek(toNormalized: 0.5))
         XCTAssertEqual(try XCTUnwrap(reading()).seconds, 90, accuracy: 1e-9, "a seek shows at once")

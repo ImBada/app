@@ -114,6 +114,7 @@ final class WaveformMetalDriver {
     private var smoothedTempo = SmoothedValue()
     private var smoothedSeconds = SmoothedValue()
     private var webClockSmoother = WebBrowserDeckClock.Smoother()
+    private var webClockID: ObjectIdentifier?
     private var uploadedVersion = -1
     private var drawn: DrawnWaveform?
     /// Bound in place of the bins while there are none to draw, so the marks still are.
@@ -269,7 +270,12 @@ final class WaveformMetalDriver {
             webClockSmoother.reset()
             playheadSeconds = state.seconds
             heardTempo = state.tempo
-        } else if let reading = playerViewModel?.browserVideoClock()?.reading(atUptime: targetTime) {
+        } else if let clock = playerViewModel?.browserVideoClock(), let reading = clock.reading(atUptime: targetTime) {
+            // Another tab's video is another time: start over from it.
+            if webClockID != ObjectIdentifier(clock) {
+                webClockID = ObjectIdentifier(clock)
+                webClockSmoother.reset()
+            }
             playheadSeconds = webClockSmoother.seconds(for: reading, at: targetTime)
             heardTempo = deckTempo
         } else {
