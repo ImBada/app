@@ -294,20 +294,22 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
     func testALinkedTabReadsTheDecksClock() throws {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         let clock = try XCTUnwrap(deck.browserVideoClock())
-        XCTAssertTrue(tab.deckClock === clock)
+        XCTAssertTrue(tab.deckClocks.count == 1 && tab.deckClocks[0] === clock)
 
-        // The Deck's clock knows of a scratch seek still waiting; the tab's samples do not.
+        // A second Deck's clock knows of its scratch seek still waiting; the tab's samples do not.
         report(playing: false, time: 31.0, precise: (31.007, Date().timeIntervalSince1970, false))
         let link = WebBrowserDeckLink(tab: tab) { _ in }
+        XCTAssertEqual(tab.deckClocks.count, 2)
         let now = CACurrentMediaTime()
         link.scrubSeek(toSeconds: 40, now: now)
         link.scrubSeek(toSeconds: 41, now: now)  // within the throttle: waits
         XCTAssertEqual(tab.exactCurrentTime(), 41)
-        link.invalidate()
-        XCTAssertNil(tab.deckClock, "its link let go; the Deck's link was replaced by it")
 
+        // That Deck lets go: the first Deck's clock stays, until it lets go too.
+        link.invalidate()
+        XCTAssertTrue(tab.deckClocks.count == 1 && tab.deckClocks[0] === clock)
         deck.disconnectBrowserInput()
-        XCTAssertNil(tab.deckClock)
+        XCTAssertTrue(tab.deckClocks.isEmpty)
     }
 }
 

@@ -408,13 +408,14 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertEqual(harness.lastPayload?["preciseTime"] as? Double, 70.25)
         XCTAssertEqual(harness.lastPayload?["clockAdvancing"] as? Bool, false)
 
-        // Reloading its source, it repeats its last time without an exact one.
+        // Reloading its source, it repeats its last time (the seek's) without an exact one.
         harness.eval("""
             main.seeking = false; main.readyState = 0; main.duration = NaN; main.currentTime = 0;
             main.networkState = HTMLMediaElement.NETWORK_LOADING;
             window.__vjdeckForceReport();
         """)
         XCTAssertEqual(harness.lastPayload?["found"] as? Bool, true)
+        XCTAssertEqual(harness.lastPayload?["currentTime"] as? Double, 70.3)
         XCTAssertNil(harness.lastPayload?["preciseTime"])
 
         // A seek it cannot run then is still echoed, with the time it plays from instead.
@@ -465,6 +466,15 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertNil(tab.playbackClockSample)
         XCTAssertEqual(tab.exactCurrentTime(), 0)
         XCTAssertEqual(deck.autoSyncPlaybackTime, deck.currentTimeSeconds, "the Deck clock's time")
+
+        // Not while a seek made here holds it at its target, unless the page never ran the seek.
+        report(playing: false, time: 10.0, precise: (10.0, Date().timeIntervalSince1970, false))
+        tab.seek(to: 100)
+        let now = DispatchTime.now().uptimeNanoseconds
+        tab.noteReportWithoutExactTime(0, isPlaying: false, nowNs: now)
+        XCTAssertEqual(tab.playbackClockSample?.mediaTime, 100)
+        tab.noteReportWithoutExactTime(0, isPlaying: false, nowNs: now + 2_000_000_000)
+        XCTAssertNil(tab.playbackClockSample)
 
         browser.handleTrackerMessage(["found": false], for: tab.id)
         XCTAssertNil(tab.playbackClockSample)

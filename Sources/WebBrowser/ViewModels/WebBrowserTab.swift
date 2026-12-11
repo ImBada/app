@@ -89,9 +89,18 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
     /// `playbackClockSample` for a linked Deck's waveform, which reads it on its render thread.
     nonisolated let playbackClockStore = WebBrowserPlaybackClockStore()
-    /// The clock of the Deck this tab is linked to, which knows what the tab does not: the Deck's
+    /// The clocks of the Decks linked to this tab, which know what the tab does not: the Decks'
     /// rate changes since the page's last exact time, and a scratch seek still waiting.
-    weak var deckClock: WebBrowserDeckClock?
+    private let linkedDeckClocks = NSHashTable<WebBrowserDeckClock>.weakObjects()
+    var deckClocks: [WebBrowserDeckClock] { linkedDeckClocks.allObjects }
+
+    func attachDeckClock(_ clock: WebBrowserDeckClock) {
+        linkedDeckClocks.add(clock)
+    }
+
+    func detachDeckClock(_ clock: WebBrowserDeckClock) {
+        linkedDeckClocks.remove(clock)
+    }
     @Published var cuePointSeconds: Double = 0 {
         didSet { if cuePointSeconds != oldValue { saveCueState() } }
     }
@@ -318,7 +327,10 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     /// its rounded report. Nil without a video source.
     func exactCurrentTime() -> Double? {
         guard let media = detectedMedia, media.sourceMode == .video else { return nil }
-        if let reading = deckClock?.reading(atUptime: CACurrentMediaTime()) {
+        // A Deck scratching the video knows where it is going; any other linked Deck reads the same.
+        let clocks = deckClocks
+        if let clock = clocks.first(where: \.followsLink) ?? clocks.first,
+           let reading = clock.reading(atUptime: CACurrentMediaTime()) {
             return reading.seconds
         }
         let sample = playbackClockSample
@@ -652,19 +664,29 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     ) {
         if let pending = pendingClockSeek {
             let echoed = reportedSerial.map { $0 >= pending.serial } ?? false
-            let expired = nowNs >= pending.uptimeNs && nowNs - pending.uptimeNs >= Self.clockSeekGraceNs
-            guard echoed || expired else { return }
+            guard echoed || !isClockSeekWaiting(nowNs: nowNs) else { return }
             pendingClockSeek = nil
         }
         playbackClockSample = sample
     }
 
+    /// A seek made here still holds the exact time at its target: not yet echoed by the page, and
+    /// not past `clockSeekGraceNs` (a seek the page never ran).
+    private func isClockSeekWaiting(nowNs: UInt64) -> Bool {
+        guard let pending = pendingClockSeek else { return false }
+        return nowNs < pending.uptimeNs || nowNs - pending.uptimeNs < Self.clockSeekGraceNs
+    }
+
     /// A video report without an exact time (a held video loading its source). Far from the last
     /// exact time (a new source at its start), that time no longer describes the video; stopped
     /// (loading a source stops it), it holds where it had run to.
-    func noteReportWithoutExactTime(_ reportedTime: Double, isPlaying: Bool) {
+    func noteReportWithoutExactTime(
+        _ reportedTime: Double,
+        isPlaying: Bool,
+        nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+    ) {
         guard let last = playbackClockSample else { return }
-        if pendingClockSeek == nil, abs(last.mediaTime - reportedTime) > Self.staleClockDistance {
+        if !isClockSeekWaiting(nowNs: nowNs), abs(last.mediaTime - reportedTime) > Self.staleClockDistance {
             playbackClockSample = nil
         } else if !isPlaying {
             stopPlaybackClockSample()

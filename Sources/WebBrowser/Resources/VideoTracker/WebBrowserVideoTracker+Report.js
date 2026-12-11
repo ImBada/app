@@ -68,11 +68,14 @@
             duration: isLive ? 0 : Math.round(dur * 10) / 10,
             isLive
           };
-          if (!c.holding) activeTiming = timing;
           // A held video that seeks has its exact time too: the seek target. Without it, a seek
           // the page makes into unbuffered media would leave VJDeck its time from before. One
-          // held while its source loads may not have its position back yet.
-          if (!c.holding || v.seeking) clockVideo = v;
+          // held while its source loads may not have its position back yet. A held video with no
+          // length repeats this time, which so stays the one its last exact time came with.
+          if (!c.holding || v.seeking) {
+            activeTiming = timing;
+            clockVideo = v;
+          }
         }
         payload = {
           found: true,

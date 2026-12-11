@@ -64,6 +64,9 @@ final class WebBrowserDeckClock: Sendable {
         link.withLock { $0 = state }
     }
 
+    /// A scratch seek the Deck has not sent the tab yet.
+    var followsLink: Bool { link.withLock { $0.followsLink } }
+
     /// The video's time at `uptime` (`CACurrentMediaTime`); nil without a video.
     func reading(atUptime uptime: CFTimeInterval) -> Reading? {
         reading(atUptime: uptime, wallTime: Date().timeIntervalSince1970 + (uptime - CACurrentMediaTime()))
