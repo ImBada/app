@@ -63,6 +63,14 @@ struct WebBrowserPlaybackClockSample: Equatable {
     let rate: Double
     /// Playing and not seeking or starved, so the time moves on from `mediaTime`.
     let isAdvancing: Bool
+
+    /// The time at `wallTime`: carried on at `rate` while it runs, for at most
+    /// `WebBrowserDeckClock.maxPreciseExtrapolation` (past that the page has stalled).
+    func mediaTime(atWallTime wallTime: Double) -> Double {
+        guard isAdvancing, rate.isFinite, rate > 0 else { return mediaTime }
+        let elapsed = min(max(0, wallTime - self.wallTime), WebBrowserDeckClock.maxPreciseExtrapolation)
+        return mediaTime + elapsed * rate
+    }
 }
 
 struct WebBrowserDetectedSourceItem: Identifiable, Equatable {

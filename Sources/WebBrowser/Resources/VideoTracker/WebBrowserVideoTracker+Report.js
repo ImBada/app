@@ -57,9 +57,16 @@
         if (!v.requestVideoFrameCallback) ensureCanvasLoop();
         const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
         const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
+        const src = mediaURLWithoutHash(v);
         let timing;
         if (c.holding && activeTiming && !(Number.isFinite(v.duration) && v.duration > 0)) {
-          timing = activeTiming;
+          // A new source keeps the length until its own arrives, so the bar does not blink to
+          // LIVE, but not the old source's time: it starts at its own.
+          timing = activeTimingSrc === src ? activeTiming : {
+            currentTime: Number.isFinite(v.currentTime) && v.currentTime >= 0 ? Math.round(v.currentTime * 10) / 10 : 0,
+            duration: activeTiming.duration,
+            isLive: activeTiming.isLive
+          };
         } else {
           const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
           const isLive = isLiveVideo(v);
@@ -68,11 +75,15 @@
             duration: isLive ? 0 : Math.round(dur * 10) / 10,
             isLive
           };
-          if (!c.holding) activeTiming = timing;
           // A held video that seeks has its exact time too: the seek target. Without it, a seek
           // the page makes into unbuffered media would leave VJDeck its time from before. One
-          // held while its source loads may not have its position back yet.
-          if (!c.holding || v.seeking) clockVideo = v;
+          // held while its source loads may not have its position back yet. A held video with no
+          // length repeats this time, which so stays the one its last exact time came with.
+          if (!c.holding || v.seeking) {
+            activeTiming = timing;
+            activeTimingSrc = src;
+            clockVideo = v;
+          }
         }
         payload = {
           found: true,
@@ -92,7 +103,7 @@
           activeIndex: picked.index,
           activeSourceId: getSourceId(c.el),
           corsBlocked: lastCORSBlocked,
-          mediaSrc: mediaURLWithoutHash(v),
+          mediaSrc: src,
           // Time moves (not paused, seeking or starved), so the exact time below can be extrapolated.
           clockAdvancing: c.playing && !v.seeking && v.readyState >= 3
         };

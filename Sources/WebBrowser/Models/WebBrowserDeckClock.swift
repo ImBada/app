@@ -64,6 +64,9 @@ final class WebBrowserDeckClock: Sendable {
         link.withLock { $0 = state }
     }
 
+    /// A scratch seek the Deck has not sent the tab yet.
+    var followsLink: Bool { link.withLock { $0.followsLink } }
+
     /// The video's time at `uptime` (`CACurrentMediaTime`); nil without a video.
     func reading(atUptime uptime: CFTimeInterval) -> Reading? {
         reading(atUptime: uptime, wallTime: Date().timeIntervalSince1970 + (uptime - CACurrentMediaTime()))
@@ -97,20 +100,24 @@ final class WebBrowserDeckClock: Sendable {
                 if uptime - state.anchorUptime < Self.maxExtrapolation, !state.followsLink { rate = state.rate }
             }
         }
-        if state.duration > 0 {
-            var limit = state.duration
-            // The page loops (or stops) a playing video at the range end, though it may read a
-            // time a little past it first; only a paused video stays past it.
-            if let range = state.playbackRange {
-                let end = range.end * state.duration
-                if plays || base <= end + 0.05 { limit = end }
-            }
-            if seconds >= limit {
-                seconds = limit
-                rate = 0
-            }
+        if let limit = Self.limit(from: base, playing: plays, duration: state.duration, range: state.playbackRange),
+           seconds >= limit {
+            seconds = limit
+            rate = 0
         }
         return Reading(seconds: max(0, seconds), rate: rate.isFinite ? max(0, rate) : 0)
+    }
+
+    /// How far a video's time runs from `base`: the range end while it plays or sits inside the
+    /// range (the page loops or stops a playing video there, though it may read a time a little
+    /// past it first; only a paused video stays past it), else the video's end. Nil without one.
+    static func limit(from base: Double, playing: Bool, duration: Double, range: PlaybackRange?) -> Double? {
+        guard duration > 0 else { return nil }
+        if let range {
+            let end = range.end * duration
+            if playing || base <= end + 0.05 { return end }
+        }
+        return duration
     }
 
     /// The exact time at `wallTime`, carried from the sample read before it, and the sample's
@@ -132,7 +139,7 @@ final class WebBrowserDeckClock: Sendable {
         let end = min(max(wallTime, sample.wallTime), sample.wallTime + maxPreciseExtrapolation)
         let change = state.rateWallTime
         guard change > sample.wallTime, end > change else {
-            return (sample.mediaTime + (end - sample.wallTime) * sample.rate, sample.rate)
+            return (sample.mediaTime(atWallTime: wallTime), sample.rate)
         }
         // Carried from this sample when the rate changed, so the changes before count too; a
         // sample the page read before the change ran at its own rate until then.

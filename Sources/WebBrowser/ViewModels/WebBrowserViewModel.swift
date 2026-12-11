@@ -658,21 +658,21 @@ final class WebBrowserViewModel: ObservableObject {
         let resolvedTime = mode == .video ? tab.resolvedTelemetryCurrentTime(rawCurrentTime, nowNs: nowNs) : 0
         let isPlaying = (dict["isPlaying"] as? Bool) ?? false
         let previousMedia = tab.detectedMedia
+        let mediaSrc = (dict["mediaSrc"] as? String) ?? ""
         if mode != .video {
             tab.clearPlaybackClockSample()
         } else if let sample = Self.playbackClockSample(from: dict, rate: playbackRate) {
             tab.recordPlaybackClockSample(
                 sample,
                 seekSerial: (dict["seekSerial"] as? NSNumber)?.intValue,
+                mediaSrc: mediaSrc,
                 nowNs: nowNs
             )
-        } else if !isPlaying {
-            // Stopped without an exact time (loading a new source stops it).
-            tab.stopPlaybackClockSample()
+        } else {
+            // Otherwise the last exact time stays (it stops running on after a moment) rather
+            // than the smoothed clock, unless this report says it is out of date.
+            tab.noteReportWithoutExactTime(mediaSrc: mediaSrc, isPlaying: isPlaying, nowNs: nowNs)
         }
-        // Otherwise a video report without exact times (a held video loading its source) keeps
-        // the last ones, which stop extrapolating after a moment, rather than falling back to the
-        // smoothed clock.
 
         let info = WebBrowserDetectedMedia(
             sourceMode: mode,
@@ -691,7 +691,7 @@ final class WebBrowserViewModel: ObservableObject {
             activeIndex: max(0, (dict["activeIndex"] as? NSNumber)?.intValue ?? 0),
             isCORSBlocked: corsBlocked,
             activeSourceID: max(0, (dict["activeSourceId"] as? NSNumber)?.intValue ?? 0),
-            mediaSrc: (dict["mediaSrc"] as? String) ?? ""
+            mediaSrc: mediaSrc
         )
 
         if tab.detectedMedia != info {

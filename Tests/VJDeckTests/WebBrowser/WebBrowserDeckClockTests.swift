@@ -77,7 +77,10 @@ final class WebBrowserDeckClockTests: XCTestCase {
             lastRate = rate
         }
         let reading = try XCTUnwrap(read(wall: 1000.1))
-        XCTAssertEqual(reading.seconds, 10 + 0.02 * 1.0 + 0.02 * 1.1 + 0.02 * 1.2 + 0.04 * 1.3, accuracy: 1e-9)
+        // Spelled out step by step: one long literal sum is too slow for CI's type checker.
+        let steps: [Double] = [0.02 * 1.0, 0.02 * 1.1, 0.02 * 1.2, 0.04 * 1.3]
+        let total: Double = steps.reduce(10, +)
+        XCTAssertEqual(reading.seconds, total, accuracy: 1e-9)
         XCTAssertEqual(reading.rate, 1.3)
     }
 
@@ -220,7 +223,7 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         // The page's report of the first seek arrives after the second.
         tab.recordPlaybackClockSample(
             WebBrowserPlaybackClockSample(mediaTime: 40, wallTime: Date().timeIntervalSince1970, rate: 1, isAdvancing: false),
-            seekSerial: 1_000)
+            seekSerial: 1_000, mediaSrc: "")
         // So does the tab's change for the first seek (its time is now 40).
         link.refresh()
         XCTAssertEqual(link.clock.reading(atUptime: CACurrentMediaTime())?.seconds, 41)
@@ -263,6 +266,53 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
 
         deck.disconnectBrowserInput()
         XCTAssertNil(deck.browserVideoClock())
+    }
+
+    func testThePlaybackBarCuesAndStepsFromTheExactTime() throws {
+        // Paused at an exact time the rounded report misses.
+        report(playing: false, time: 31.0, precise: (31.007, Date().timeIntervalSince1970, false))
+        tab.setCuePointHere()
+        XCTAssertEqual(tab.cuePointSeconds, 31.007, accuracy: 1e-9)
+        tab.seekBy(-5)
+        XCTAssertEqual(try XCTUnwrap(tab.exactCurrentTime()), 26.007, accuracy: 1e-9)
+        // A second step goes on from the first one's target, before the page reports it.
+        tab.seekBy(-5)
+        XCTAssertEqual(try XCTUnwrap(tab.exactCurrentTime()), 21.007, accuracy: 1e-9)
+
+        // Playing: the rounded report lags; the exact time runs on from when the page read it.
+        let read = Date().timeIntervalSince1970 - 0.15
+        report(playing: true, time: 39.9, precise: (40.0, read, true), seekSerial: 1_000)
+        tab.setCuePointHere()
+        let elapsed = Date().timeIntervalSince1970 - read
+        XCTAssertGreaterThanOrEqual(tab.cuePointSeconds, 40.15)
+        XCTAssertLessThanOrEqual(tab.cuePointSeconds, 40 + elapsed)
+
+        // Looping a range: not past its end, where the page has looped or stopped the video.
+        tab.setPlaybackRange(PlaybackRange(start: 0.1, end: 0.2))  // 18–36 s
+        report(playing: true, time: 35.9, precise: (35.95, Date().timeIntervalSince1970 - 0.3, true), seekSerial: 1_000)
+        tab.setCuePointHere()
+        XCTAssertEqual(tab.cuePointSeconds, 36, accuracy: 1e-9)
+    }
+
+    func testALinkedTabReadsTheDecksClock() throws {
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        let clock = try XCTUnwrap(deck.browserVideoClock())
+        XCTAssertTrue(tab.deckClocks.count == 1 && tab.deckClocks[0] === clock)
+
+        // A second Deck's clock knows of its scratch seek still waiting; the tab's samples do not.
+        report(playing: false, time: 31.0, precise: (31.007, Date().timeIntervalSince1970, false))
+        let link = WebBrowserDeckLink(tab: tab) { _ in }
+        XCTAssertEqual(tab.deckClocks.count, 2)
+        let now = CACurrentMediaTime()
+        link.scrubSeek(toSeconds: 40, now: now)
+        link.scrubSeek(toSeconds: 41, now: now)  // within the throttle: waits
+        XCTAssertEqual(tab.exactCurrentTime(), 41)
+
+        // That Deck lets go: the first Deck's clock stays, until it lets go too.
+        link.invalidate()
+        XCTAssertTrue(tab.deckClocks.count == 1 && tab.deckClocks[0] === clock)
+        deck.disconnectBrowserInput()
+        XCTAssertTrue(tab.deckClocks.isEmpty)
     }
 }
 
