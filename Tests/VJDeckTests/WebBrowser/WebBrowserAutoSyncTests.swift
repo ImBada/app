@@ -35,13 +35,14 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         duration: Double = 180,
         rate: Double = 1.0,
         precise: (time: Double, wallTime: Double, advancing: Bool)? = nil,
-        seekSerial: Int = 0
+        seekSerial: Int = 0,
+        mediaSrc: String = ""
     ) {
         var message: [String: Any] = [
             "found": true, "mode": "video", "sourceWidth": 1920, "sourceHeight": 1080,
             "isPlaying": playing, "isMuted": false, "volume": tab.volume, "isLooping": tab.isLooping,
             "playbackRate": rate, "currentTime": time, "duration": duration, "isLive": false,
-            "count": 1, "activeIndex": 0, "corsBlocked": false,
+            "count": 1, "activeIndex": 0, "corsBlocked": false, "mediaSrc": mediaSrc,
         ]
         if let precise {
             message["preciseTime"] = precise.time
@@ -460,9 +461,13 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(stopped.mediaTime, 40)
         XCTAssertLessThanOrEqual(stopped.mediaTime, 40 + (Date().timeIntervalSince1970 - start))
 
+        // The same source reloading reports 0 until it has its position back: the time stays.
+        report(playing: true, time: 312.0, precise: (312.0, Date().timeIntervalSince1970, true), mediaSrc: "blob:a")
+        report(playing: false, time: 0, mediaSrc: "blob:a")
+        XCTAssertEqual(try XCTUnwrap(tab.playbackClockSample).mediaTime, 312, accuracy: 0.7)
+
         // A new source at its start, before its first frame: the old exact time is out of date.
-        report(playing: true, time: 312.0, precise: (312.0, Date().timeIntervalSince1970, true))
-        report(playing: false, time: 0)
+        report(playing: false, time: 0, mediaSrc: "blob:b")
         XCTAssertNil(tab.playbackClockSample)
         XCTAssertEqual(tab.exactCurrentTime(), 0)
         XCTAssertEqual(deck.autoSyncPlaybackTime, deck.currentTimeSeconds, "the Deck clock's time")
@@ -471,9 +476,9 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         report(playing: false, time: 10.0, precise: (10.0, Date().timeIntervalSince1970, false))
         tab.seek(to: 100)
         let now = DispatchTime.now().uptimeNanoseconds
-        tab.noteReportWithoutExactTime(0, isPlaying: false, nowNs: now)
+        tab.noteReportWithoutExactTime(fromNewSource: true, isPlaying: false, nowNs: now)
         XCTAssertEqual(tab.playbackClockSample?.mediaTime, 100)
-        tab.noteReportWithoutExactTime(0, isPlaying: false, nowNs: now + 2_000_000_000)
+        tab.noteReportWithoutExactTime(fromNewSource: true, isPlaying: false, nowNs: now + 2_000_000_000)
         XCTAssertNil(tab.playbackClockSample)
 
         browser.handleTrackerMessage(["found": false], for: tab.id)

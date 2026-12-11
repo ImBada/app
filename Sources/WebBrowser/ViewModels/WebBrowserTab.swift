@@ -677,24 +677,22 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         return nowNs < pending.uptimeNs || nowNs - pending.uptimeNs < Self.clockSeekGraceNs
     }
 
-    /// A video report without an exact time (a held video loading its source). Far from the last
-    /// exact time (a new source at its start), that time no longer describes the video; stopped
-    /// (loading a source stops it), it holds where it had run to.
+    /// A video report without an exact time (a held video loading its source). From a new source,
+    /// the last exact time no longer describes the video, unless a seek made here still holds it.
+    /// The same source reloading keeps it, though it may report 0 until it has its position back;
+    /// stopped (loading a source stops it), it holds where it had run to.
     func noteReportWithoutExactTime(
-        _ reportedTime: Double,
+        fromNewSource: Bool,
         isPlaying: Bool,
         nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds
     ) {
-        guard let last = playbackClockSample else { return }
-        if !isClockSeekWaiting(nowNs: nowNs), abs(last.mediaTime - reportedTime) > Self.staleClockDistance {
+        guard playbackClockSample != nil else { return }
+        if fromNewSource, !isClockSeekWaiting(nowNs: nowNs) {
             playbackClockSample = nil
         } else if !isPlaying {
             stopPlaybackClockSample()
         }
     }
-
-    /// Farther than the last exact time runs on before it stops (0.6 s) and the rounding.
-    private static let staleClockDistance: Double = 1
 
     /// The video stopped without a new exact time: the last one, if it ran on, holds where it had
     /// run to.

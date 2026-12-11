@@ -658,6 +658,7 @@ final class WebBrowserViewModel: ObservableObject {
         let resolvedTime = mode == .video ? tab.resolvedTelemetryCurrentTime(rawCurrentTime, nowNs: nowNs) : 0
         let isPlaying = (dict["isPlaying"] as? Bool) ?? false
         let previousMedia = tab.detectedMedia
+        let mediaSrc = (dict["mediaSrc"] as? String) ?? ""
         if mode != .video {
             tab.clearPlaybackClockSample()
         } else if let sample = Self.playbackClockSample(from: dict, rate: playbackRate) {
@@ -669,7 +670,11 @@ final class WebBrowserViewModel: ObservableObject {
         } else {
             // Otherwise the last exact time stays (it stops running on after a moment) rather
             // than the smoothed clock, unless this report says it is out of date.
-            tab.noteReportWithoutExactTime(resolvedTime, isPlaying: isPlaying, nowNs: nowNs)
+            tab.noteReportWithoutExactTime(
+                fromNewSource: previousMedia.map { $0.mediaSrc != mediaSrc } ?? false,
+                isPlaying: isPlaying,
+                nowNs: nowNs
+            )
         }
 
         let info = WebBrowserDetectedMedia(
@@ -689,7 +694,7 @@ final class WebBrowserViewModel: ObservableObject {
             activeIndex: max(0, (dict["activeIndex"] as? NSNumber)?.intValue ?? 0),
             isCORSBlocked: corsBlocked,
             activeSourceID: max(0, (dict["activeSourceId"] as? NSNumber)?.intValue ?? 0),
-            mediaSrc: (dict["mediaSrc"] as? String) ?? ""
+            mediaSrc: mediaSrc
         )
 
         if tab.detectedMedia != info {
