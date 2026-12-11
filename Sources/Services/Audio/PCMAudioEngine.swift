@@ -765,7 +765,10 @@ final class PCMAudioEngine {
                     pos = stretchLoop.start + (before < stretchLoop.end
                         ? overshoot.truncatingRemainder(dividingBy: stretchLoop.length) : 0)
                     wraps += 1
-                    lastWrapSeconds = max(0, stretchLoop.end - before) / playbackRate / sampleRate
+                    // Heard later by the trail a rate change since the prime
+                    // added, as `audiblePositionLocked` counts it.
+                    let trail = (playbackRate - stretchPrimeRate) * Double(stretchOutputLatencySamples)
+                    lastWrapSeconds = (max(0, stretchLoop.end - before) + trail) / playbackRate / sampleRate
                     firstWrapSeconds = lastWrapSeconds
                     // A wrap starts the loop on a whole input sample.
                     stretchInputRemainder = 0
@@ -781,11 +784,12 @@ final class PCMAudioEngine {
                 while true {
                     if let wrapLoop, pos >= wrapLoop.end {
                         // The audio past the loop's end, even past the out
-                        // point, fades out under the loop's start.
+                        // point, fades out under the loop's start. A playhead
+                        // already past a new end goes to the start.
                         let overshoot = pos - wrapLoop.end
                         let tailStart = slope == 1 ? pos.rounded(.towardZero) : pos
                         outputFader.fadeOutVoice(at: tailStart, slope: slope, readCount: fullCount, curve: crossfadeCurve)
-                        pos = wrapLoop.start + (overshoot < wrapLoop.length ? overshoot : 0)
+                        pos = wrapLoop.start + (start > 0 && overshoot < wrapLoop.length ? overshoot : 0)
                         if wraps == 0 { firstWrapSeconds = Double(start) / sampleRate }
                         wraps += 1
                         lastWrapSeconds = Double(start) / sampleRate

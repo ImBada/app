@@ -292,6 +292,23 @@ final class PCMAudioEngineTests: XCTestCase {
         XCTAssertEqual(Double(output.last!) * 2, 0.85, accuracy: 0.03, "plays past the old end, not the loop's start")
     }
 
+    func testALoopEndMovedBeforeThePlayheadGoesToTheLoopStart() {
+        for masterTempo in [false, true] {
+            let player = PCMAudioEngine()
+            player.prepareOffline(samples: sine(seconds: 2))
+            player.setMasterTempo(masterTempo)
+            player.setLoop(start: 0.1, end: 1.6)
+            player.seek(to: 1.0)
+            player.play()
+            _ = render(player, frames: 2_048)
+            // The out point moves 0.25 s behind the playhead, as the video's
+            // loop goes to the start, not 0.25 s into the loop.
+            player.setLoop(start: 0.1, end: 0.8)
+            _ = render(player, frames: 1_024)
+            XCTAssertEqual(player.offlinePositionSamples / 44_100, 0.1, accuracy: 0.03, "master tempo \(masterTempo)")
+        }
+    }
+
     func testALoopShorterThanTheLatencyStillReportsItsWraps() {
         let player = PCMAudioEngine()
         player.prepareOffline(samples: sine(seconds: 1))
