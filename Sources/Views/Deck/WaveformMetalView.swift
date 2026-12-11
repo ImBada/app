@@ -16,7 +16,7 @@ private struct WaveformUniforms {
     var hasBands: Int32
     var markerCount: Int32
     var playheadX: Float
-    var cueX: Float        // WaveformMetalDriver.offscreen when there is no cue
+    var cueX: Float        // -WaveformMetalDriver.offscreen when there is no cue
     var rangeStartX: Float // ±offscreen when the range has no edge there
     var rangeEndX: Float
 }
