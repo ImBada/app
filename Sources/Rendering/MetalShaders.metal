@@ -856,10 +856,11 @@ struct WaveformColumn {
 
 static inline float bandAmplitude(uchar level) {
     // BandLevel: 0 is -72 dBFS and below (silent), 255 is 0 dBFS.
-    return level == 0 ? 0.0 : pow(10.0, (float(level) / 255.0 * 72.0 - 72.0) / 20.0);
+    // 10^(dB / 20) as 2^(dB × log2(10) / 20).
+    return level == 0 ? 0.0 : exp2((float(level) / 255.0 * 72.0 - 72.0) * 0.16609640474);
 }
 
-static inline WaveformBin waveformBin(constant WaveformBin *bins, WaveformLevel level, int index) {
+static inline WaveformBin waveformBin(device const WaveformBin *bins, WaveformLevel level, int index) {
     if (index < 0 || index >= level.count) {
         WaveformBin silent = { half(0), half(0), uchar4(0) };
         return silent;
@@ -869,7 +870,7 @@ static inline WaveformBin waveformBin(constant WaveformBin *bins, WaveformLevel 
 
 // The two bins around the pixel center, interpolated, so a bin wider than a
 // pixel is not drawn as a block.
-static WaveformColumn interpolatedColumn(constant WaveformBin *bins, WaveformLevel level, float x) {
+static WaveformColumn interpolatedColumn(device const WaveformBin *bins, WaveformLevel level, float x) {
     // Bin i's center is at i + 0.5.
     float position = level.frac + x * level.binsPerPixel - 0.5;
     float index = floor(position);
@@ -886,7 +887,7 @@ static WaveformColumn interpolatedColumn(constant WaveformBin *bins, WaveformLev
 
 // The bins the pixel covering [x - 0.5, x + 0.5] overlaps, merged: the highest
 // peak, and RMS and band power averaged by how much of the pixel each covers.
-static WaveformColumn mergedColumn(constant WaveformBin *bins, WaveformLevel level, float x) {
+static WaveformColumn mergedColumn(device const WaveformBin *bins, WaveformLevel level, float x) {
     WaveformColumn column = { 0, 0, float3(0) };
     float start = level.frac + (x - 0.5) * level.binsPerPixel;
     float end = start + level.binsPerPixel;
@@ -916,7 +917,7 @@ static WaveformColumn mergedColumn(constant WaveformBin *bins, WaveformLevel lev
 // a bin or more a pixel, interpolated when zoomed in further. Between half a bin
 // and a bin a pixel it fades from one to the other, so the peaks do not jump
 // where the merge takes over.
-static WaveformColumn waveformColumn(constant WaveformBin *bins, WaveformLevel level, float x) {
+static WaveformColumn waveformColumn(device const WaveformBin *bins, WaveformLevel level, float x) {
     float bpp = level.binsPerPixel;
     if (bpp >= 1.0) return mergedColumn(bins, level, x);
     WaveformColumn column = interpolatedColumn(bins, level, x);
@@ -954,7 +955,8 @@ static float3 waveformColor(WaveformColumn column, constant WaveformUniforms &u)
     // the hue says which band leads instead of washing toward gray.
     float3 weighted = column.bands * float3(1.0, 1.4, 2.6);
     float heaviest = max(weighted.x, max(weighted.y, weighted.z));
-    float3 balance = heaviest > 0 ? pow(weighted / heaviest, float3(2.0)) : float3(0.33);
+    float3 relative = heaviest > 0 ? weighted / heaviest : float3(0.57);
+    float3 balance = relative * relative;
     float3 color = balance.x * float3(1.0, 0.15, 0.1)
                  + balance.y * float3(0.15, 1.0, 0.2)
                  + balance.z * float3(0.15, 0.45, 1.0);
@@ -969,7 +971,7 @@ static float3 waveformColor(WaveformColumn column, constant WaveformUniforms &u)
 
 fragment float4 waveformFragment(VertexOut in [[stage_in]],
                                   constant WaveformUniforms &u [[buffer(0)]],
-                                  constant WaveformBin *bins [[buffer(1)]],
+                                  device const WaveformBin *bins [[buffer(1)]],
                                   constant float *markers [[buffer(3)]],
                                   constant float4 *hotCues [[buffer(4)]]) {
     float x = in.texCoord.x * u.viewWidth;

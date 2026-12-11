@@ -115,6 +115,8 @@ final class WaveformMetalDriver {
     private var smoothedSeconds = SmoothedValue()
     private var uploadedVersion = -1
     private var drawn: DrawnWaveform?
+    /// Bound in place of the bins while there are none to draw, so the marks still are.
+    private var noBins: MTLBuffer?
 
     /// The bins on the GPU and what the shader needs to read them.
     private struct DrawnWaveform {
@@ -160,6 +162,10 @@ final class WaveformMetalDriver {
         targetVisibleSeconds = visibleSeconds
         colorStyle = newStyle
         lock.unlock()
+    }
+
+    private static func waitsForLevels(_ waveform: WaveformData) -> Bool {
+        waveform.detail == nil && waveform.detailPending
     }
 
     /// Whether the bins on the GPU for `old` serve `new` too: a file's levels by
@@ -226,10 +232,11 @@ final class WaveformMetalDriver {
         let gain = waveform?.detail != nil ? waveform?.detailGain ?? 1 : 1
         lock.unlock()
         if version != uploadedVersion {
-            uploadedVersion = version
             drawn = waveform.flatMap { upload($0, device: renderer.device) }
+            // A buffer the GPU did not give is asked for again next frame.
+            if drawn != nil || waveform.map(Self.waitsForLevels) ?? true { uploadedVersion = version }
         }
-        guard let pipeline = waveformPipeline, !frameBuffers.isEmpty, let drawn else {
+        guard let pipeline = waveformPipeline, !frameBuffers.isEmpty, let binsBuffer = drawn?.bins ?? noBins else {
             if let drawable = layer.nextDrawable() {
                 renderer.clearDrawable(drawable)
             }
@@ -291,9 +298,10 @@ final class WaveformMetalDriver {
         func pixelX(normalized: Double) -> Float {
             pixelX(seconds: normalized * mediaDuration)
         }
-        let detail = drawn.detail
+        // Until a track's levels arrive, the marks are drawn over no waveform.
+        let detail = drawn?.detail
         func levelUniform(_ index: Int) -> WaveformLevelUniform {
-            guard detail.levels.indices.contains(index) else { return .none }
+            guard let detail, detail.levels.indices.contains(index) else { return .none }
             let level = detail.levels[index]
             let startBin = leftSeconds / level.binDuration
             guard startBin.isFinite else { return .none }
@@ -303,7 +311,8 @@ final class WaveformMetalDriver {
                 base: Int32(base), frac: Float(startBin - base),
                 binsPerPixel: Float(secondsPerPixel / level.binDuration))
         }
-        let choice = detail.levelChoice(secondsPerPixel: secondsPerPixel)
+        let choice = detail?.levelChoice(secondsPerPixel: secondsPerPixel)
+            ?? WaveformDetail.LevelChoice(level: 0, next: 0, blend: 0)
 
         // Markers, cues and range edges are stored as positions in the media;
         // they are drawn on the same time axis as the audio.
@@ -341,12 +350,12 @@ final class WaveformMetalDriver {
             blend: Float(choice.blend),
             gain: gain,
             colorStyle: style.shaderValue,
-            hasRMS: detail.hasRMS ? 1 : 0,
-            hasBands: drawn.hasBands ? 1 : 0,
+            hasRMS: detail?.hasRMS == true ? 1 : 0,
+            hasBands: drawn?.hasBands == true ? 1 : 0,
             markerCount: Int32(markerCount),
             playheadX: Float(playheadX),
             audioStartX: pixelX(seconds: 0),
-            audioEndX: pixelX(seconds: detail.duration),
+            audioEndX: pixelX(seconds: detail?.duration ?? 0),
             cueX: cueX,
             rangeStartX: rangeStartX,
             rangeEndX: rangeEndX
@@ -361,7 +370,7 @@ final class WaveformMetalDriver {
               let enc = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBuffer(buffers.uniforms, offset: 0, index: 0)
-        enc.setFragmentBuffer(drawn.bins, offset: 0, index: 1)
+        enc.setFragmentBuffer(binsBuffer, offset: 0, index: 1)
         enc.setFragmentBuffer(buffers.markers, offset: 0, index: 3)
         enc.setFragmentBuffer(buffers.hotCues, offset: 0, index: 4)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
@@ -380,8 +389,8 @@ final class WaveformMetalDriver {
     /// A web video's waveform has no levels of its own; they are built from its peaks.
     private func upload(_ waveform: WaveformData, device: MTLDevice) -> DrawnWaveform? {
         let fileDetail = waveform.detail
-        // A file's levels are on their way: draw nothing for the moment, not its peaks.
-        if fileDetail == nil && waveform.detailPending { return nil }
+        // A file's levels are on their way: draw no waveform for the moment, not its peaks.
+        if Self.waitsForLevels(waveform) { return nil }
         guard let detail = fileDetail ?? WaveformDetail(legacy: waveform), !detail.bins.isEmpty,
               let bins = detail.bins.withUnsafeBytes({ bytes in
                   device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
@@ -409,8 +418,11 @@ final class WaveformMetalDriver {
             }
             return WaveformFrameBuffers(uniforms: uniforms, markers: markers, hotCues: hotCues)
         }
-        guard newFrameBuffers.count == Self.maxFramesInFlight else { return }
+        guard newFrameBuffers.count == Self.maxFramesInFlight,
+              let noBins = device.makeBuffer(length: MemoryLayout<WaveformDetail.Bin>.stride, options: .storageModeShared)
+        else { return }
 
+        self.noBins = noBins
         waveformPipeline = pipeline
         frameBuffers = newFrameBuffers
         frameBufferIndex = 0
