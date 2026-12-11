@@ -666,9 +666,9 @@ final class WebBrowserViewModel: ObservableObject {
                 nowNs: nowNs
             )
         }
-        // A video report without exact times (a candidate the page holds on to) keeps the last
-        // ones, which stop extrapolating after a moment, rather than falling back to the
-        // smoothed clock.
+        // A video report without exact times (a held video reloading its source, which repeats
+        // its last rounded time) keeps the last ones, which stop extrapolating after a moment,
+        // rather than falling back to the smoothed clock.
 
         let info = WebBrowserDetectedMedia(
             sourceMode: mode,

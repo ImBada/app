@@ -1986,8 +1986,8 @@ final class PlayerViewModel: ObservableObject {
         return isVideoLoaded && !isStillImage && !syphonInputActive
     }
 
-    /// The playback time Auto Sync measures drift against. A routed tab's comes from the page's
-    /// exact time; the Deck clock smooths its 0.1 s reports and runs behind.
+    /// The playback time Auto Sync measures drift against. A routed tab's is the page's exact
+    /// time as is; the Deck clock holds through small backward steps.
     var autoSyncPlaybackTime: Double {
         if let link = browserLink {
             return link.precisePlaybackTime() ?? currentTimeSeconds
@@ -2062,7 +2062,8 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    /// Runs the Deck clock on the routed tab's interpolated playback time.
+    /// Runs the Deck clock on the routed tab's playback time (the page's exact time carried
+    /// forward, as the waveform shows it).
     private func advanceBrowserClock() {
         guard let link = browserLink, let time = link.currentTime() else { return }
         // Seeks made in the page (or while paused) show at once, not on the clock's next redraw.

@@ -53,7 +53,8 @@ struct WebBrowserDetectedMedia: Equatable {
 }
 
 /// The page's exact playback time and the wall-clock time it was read there. The tracker's
-/// `currentTime` is rounded to 0.1 s and arrives late; Auto Sync needs milliseconds.
+/// `currentTime` is rounded to 0.1 s and arrives late; the Deck's waveform and Auto Sync need
+/// milliseconds (`WebBrowserDeckClock` carries it forward).
 struct WebBrowserPlaybackClockSample: Equatable {
     /// `<video>.currentTime`, unrounded.
     let mediaTime: Double
@@ -62,14 +63,6 @@ struct WebBrowserPlaybackClockSample: Equatable {
     let rate: Double
     /// Playing and not seeking or starved, so the time moves on from `mediaTime`.
     let isAdvancing: Bool
-
-    /// The time `now`, assuming it keeps moving at `rate` for at most `maxExtrapolation`
-    /// (a stall the page has not reported yet must not run the clock ahead forever).
-    func mediaTime(atWallTime now: Double, maxExtrapolation: Double) -> Double {
-        guard isAdvancing, rate.isFinite, rate > 0 else { return mediaTime }
-        let elapsed = min(max(0, now - wallTime), maxExtrapolation)
-        return mediaTime + elapsed * rate
-    }
 }
 
 struct WebBrowserDetectedSourceItem: Identifiable, Equatable {

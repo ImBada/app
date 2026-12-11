@@ -147,16 +147,21 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         browser = nil
     }
 
-    private func report(playing: Bool, time: Double, precise: (time: Double, wallTime: Double, advancing: Bool),
+    private func report(playing: Bool, time: Double, precise: (time: Double, wallTime: Double, advancing: Bool)?,
                         seekSerial: Int = 0) {
-        browser.handleTrackerMessage([
+        var message: [String: Any] = [
             "found": true, "mode": "video", "sourceWidth": 1920, "sourceHeight": 1080,
             "isPlaying": playing, "isMuted": false, "volume": tab.volume, "isLooping": tab.isLooping,
             "playbackRate": 1.0, "currentTime": time, "duration": 180.0, "isLive": false,
             "count": 1, "activeIndex": 0, "corsBlocked": false,
-            "preciseTime": precise.time, "clockWallMs": precise.wallTime * 1000,
-            "clockAdvancing": precise.advancing, "seekSerial": seekSerial,
-        ], for: tab.id)
+        ]
+        if let precise {
+            message["preciseTime"] = precise.time
+            message["clockWallMs"] = precise.wallTime * 1000
+            message["clockAdvancing"] = precise.advancing
+            message["seekSerial"] = seekSerial
+        }
+        browser.handleTrackerMessage(message, for: tab.id)
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
     }
 
@@ -175,6 +180,8 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         tab.recordPlaybackClockSample(
             WebBrowserPlaybackClockSample(mediaTime: 40, wallTime: Date().timeIntervalSince1970, rate: 1, isAdvancing: false),
             seekSerial: 1_000)
+        // So does the tab's change for the first seek (its time is now 40).
+        link.refresh()
         XCTAssertEqual(link.clock.reading(atUptime: CACurrentMediaTime())?.seconds, 41)
         link.flushScrubSeek()
         XCTAssertEqual(link.clock.reading(atUptime: CACurrentMediaTime())?.seconds, 41)
@@ -193,6 +200,12 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         tab.cuePress()
         tab.cueRelease()
         XCTAssertEqual(tab.cuePointSeconds, 31.007, accuracy: 1e-9)
+
+        // A report without an exact time moved on: the last exact one is older than it.
+        report(playing: false, time: 33.0, precise: nil)
+        tab.cuePress()
+        tab.cueRelease()
+        XCTAssertEqual(tab.cuePointSeconds, 33, accuracy: 1e-9)
 
         XCTAssertTrue(deck.seek(toNormalized: 0.5))
         XCTAssertEqual(try XCTUnwrap(reading()).seconds, 90, accuracy: 1e-9, "a seek shows at once")

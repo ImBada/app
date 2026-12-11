@@ -267,16 +267,6 @@ final class WebBrowserAutoSyncTests: XCTestCase {
 
     // MARK: - Clock
 
-    func testClockSampleExtrapolatesOnlyWhileAdvancingAndForALimitedTime() {
-        let sample = WebBrowserPlaybackClockSample(mediaTime: 10, wallTime: 100, rate: 1.5, isAdvancing: true)
-        XCTAssertEqual(sample.mediaTime(atWallTime: 100.2, maxExtrapolation: 0.6), 10.3, accuracy: 1e-9)
-        XCTAssertEqual(sample.mediaTime(atWallTime: 105, maxExtrapolation: 0.6), 10.9, accuracy: 1e-9)
-        XCTAssertEqual(sample.mediaTime(atWallTime: 99, maxExtrapolation: 0.6), 10, accuracy: 1e-9)
-
-        let held = WebBrowserPlaybackClockSample(mediaTime: 10, wallTime: 100, rate: 1, isAdvancing: false)
-        XCTAssertEqual(held.mediaTime(atWallTime: 100.5, maxExtrapolation: 0.6), 10, accuracy: 1e-9)
-    }
-
     func testAutoSyncMeasuresAgainstThePagesExactTime() {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         let now = Date().timeIntervalSince1970
@@ -408,6 +398,24 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         // Starved: the time does not move.
         harness.eval("main.readyState = 2; window.__vjdeckForceReport();")
         XCTAssertEqual(harness.lastPayload?["clockAdvancing"] as? Bool, false)
+
+        // The page seeks into media it has not loaded: the held video's time is the target.
+        harness.eval("""
+            main.readyState = 1; main.seeking = true; main.currentTime = 70.25;
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["currentTime"] as? Double, 70.3)
+        XCTAssertEqual(harness.lastPayload?["preciseTime"] as? Double, 70.25)
+        XCTAssertEqual(harness.lastPayload?["clockAdvancing"] as? Bool, false)
+
+        // Reloading its source, it repeats its last time without an exact one.
+        harness.eval("""
+            main.seeking = false; main.readyState = 0; main.duration = NaN; main.currentTime = 0;
+            main.networkState = HTMLMediaElement.NETWORK_LOADING;
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.lastPayload?["found"] as? Bool, true)
+        XCTAssertNil(harness.lastPayload?["preciseTime"])
     }
 
     func testExactClockDoesNotRunPastThePlaybackRangeEnd() {
