@@ -77,7 +77,10 @@ final class WebBrowserDeckClockTests: XCTestCase {
             lastRate = rate
         }
         let reading = try XCTUnwrap(read(wall: 1000.1))
-        XCTAssertEqual(reading.seconds, 10 + 0.02 * 1.0 + 0.02 * 1.1 + 0.02 * 1.2 + 0.04 * 1.3, accuracy: 1e-9)
+        // Spelled out step by step: one long literal sum is too slow for CI's type checker.
+        let steps: [Double] = [0.02 * 1.0, 0.02 * 1.1, 0.02 * 1.2, 0.04 * 1.3]
+        let total: Double = steps.reduce(10, +)
+        XCTAssertEqual(reading.seconds, total, accuracy: 1e-9)
         XCTAssertEqual(reading.rate, 1.3)
     }
 
