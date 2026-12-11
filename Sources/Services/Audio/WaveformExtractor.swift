@@ -22,9 +22,11 @@ final class WaveformExtractor {
     func generateWaveform(from allSamples: [Float], duration: Double, targetSampleCount: Int = 500) -> WaveformData? {
         guard !allSamples.isEmpty else { return nil }
 
-        // Downsample to target count
-        let samplesPerBin = allSamples.count / targetSampleCount
-        guard samplesPerBin > 0 else { return nil }
+        // Downsample to target count. Bin edges fall at fractional positions
+        // so the bins span every sample: the waveform lays them out evenly
+        // over `duration`, and whole-sample bins would leave up to a bin's
+        // worth of samples off the end, drawing the end of a track late.
+        guard allSamples.count >= targetSampleCount, targetSampleCount > 0 else { return nil }
 
         var downsampledAmplitudes = [Float](repeating: 0, count: targetSampleCount)
         var frequencyBands = [FrequencyBand](repeating: FrequencyBand(low: 0, mid: 0, high: 0), count: targetSampleCount)
@@ -51,8 +53,8 @@ final class WaveformExtractor {
         var magnitudes = [Float](repeating: 0, count: halfN)
 
         for i in 0..<targetSampleCount {
-            let start = i * samplesPerBin
-            let end = min(start + samplesPerBin, allSamples.count)
+            let start = i * allSamples.count / targetSampleCount
+            let end = (i + 1) * allSamples.count / targetSampleCount
             let binCount = end - start
 
             // Peak detection via vDSP
@@ -63,7 +65,7 @@ final class WaveformExtractor {
             downsampledAmplitudes[i] = min(maxVal, 1.0)
 
             // FFT for frequency bands
-            let fftCenter = start + samplesPerBin / 2
+            let fftCenter = (start + end) / 2
             let fftStart = max(0, fftCenter - halfN)
             let fftEnd = min(allSamples.count, fftStart + fftSize)
             let available = fftEnd - fftStart

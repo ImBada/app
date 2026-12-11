@@ -18,6 +18,13 @@ import os
 final class PCMAudioEngine {
     private static let logger = Logger(subsystem: "VJDeck", category: "PCMAudio")
     private static let scratchVelocityLifetime: Double = 0.05
+    /// How far past the last render's buffer `displayTime` may extrapolate:
+    /// a display frame is asked for up to one frame ahead, down to 24 Hz
+    /// when the display slows, plus callback jitter.
+    private static let displayExtrapolationMargin: Double = 0.05
+    /// How late past its buffer the next render callback may be before the
+    /// output counts as stalled, for example during a device switch.
+    private static let stalledCallbackLateness: Double = 0.005
     /// Failed restarts are retried this many times.
     private static let restartRetryLimit = 3
 
@@ -144,6 +151,23 @@ final class PCMAudioEngine {
     /// plus the rate times its output latency, so after a rate change the
     /// output trails `_position` by the change times the output latency.
     private var _stretchPrimeRate: Double?
+    // The render that last moved `_position`: when it started, the position
+    // it started from, how fast it moved the position (source samples per
+    // second), how long its buffer lasts, and the loop it wrapped at.
+    // `displayTime(at:)` extrapolates from it between callbacks. The start
+    // position, not the end, pairs with the start time: that sample is heard
+    // one output latency later, the same model the post-play freeze uses, so
+    // the hand-off from the freeze is smooth.
+    private var _renderAnchorTime: CFTimeInterval = 0
+    private var _renderAnchorPosition: Double = 0
+    private var _renderAnchorSlope: Double = 0
+    private var _renderAnchorDuration: Double = 0
+    private var _renderAnchorGeneration: UInt64 = 0
+    private var _renderAnchorLoopStart: Double = 0
+    private var _renderAnchorLoopEnd: Double = .infinity
+    /// The display frame time `displayTime(at:)` was last asked for: the
+    /// frame drawn for the coming vsync, which a pause or a scratch keeps.
+    private var _lastDisplayTarget: CFTimeInterval = 0
 
     // Render thread only.
     private var lastVoice: Voice?
@@ -700,6 +724,9 @@ final class PCMAudioEngine {
         var wraps = 0
         var firstWrapSeconds = 0.0
         var lastWrapSeconds = 0.0
+        // Where `displayTime` carries on from; a jump to the loop's start
+        // made before anything played moves it there.
+        var renderStartPosition = pos
         localSamples.withUnsafeBufferPointer { src in
             switch path {
             case .scratch:
@@ -773,6 +800,7 @@ final class PCMAudioEngine {
                     let overshoot = pos - stretchLoop.end
                     pos = stretchLoop.start + (before < stretchLoop.end
                         ? overshoot.truncatingRemainder(dividingBy: stretchLoop.length) : 0)
+                    if before >= stretchLoop.end { renderStartPosition = pos - Double(inputCount) }
                     wraps += 1
                     // Heard later by the trail a rate change since the prime
                     // added, as `audiblePositionLocked` counts it.
@@ -799,6 +827,7 @@ final class PCMAudioEngine {
                         let tailStart = slope == 1 ? pos.rounded(.towardZero) : pos
                         outputFader.fadeOutVoice(at: tailStart, slope: slope, readCount: fullCount, curve: crossfadeCurve)
                         pos = wrapLoop.start + (start > 0 && overshoot < wrapLoop.length ? overshoot : 0)
+                        if start == 0 { renderStartPosition = pos }
                         if wraps == 0 { firstWrapSeconds = Double(start) / sampleRate }
                         wraps += 1
                         lastWrapSeconds = Double(start) / sampleRate
@@ -830,7 +859,13 @@ final class PCMAudioEngine {
             _position = pos
             _stretchInputRemainder = stretchInputRemainder
             _stretchPrimeRate = path == .stretch ? stretchPrimeRate : nil
-            if wraps > 0, let wrapLoop = path == .stretch ? stretchLoop : loop {
+            let renderLoop: LoopRegion?
+            switch path {
+            case .stretch: renderLoop = stretchLoop
+            case .plain: renderLoop = slope > 0 ? loop : nil
+            case .scratch: renderLoop = nil
+            }
+            if wraps > 0, let wrapLoop = renderLoop {
                 // Wraps within one callback are heard together.
                 if _wrapTimesCount == Self.wrapTimesCapacity {
                     _wrapTimesHead = (_wrapTimesHead + 1) % Self.wrapTimesCapacity
@@ -843,6 +878,13 @@ final class PCMAudioEngine {
                 _wrapLoopStart = wrapLoop.start
                 _wrapLoopLength = wrapLoop.length
             }
+            _renderAnchorTime = renderTime
+            _renderAnchorPosition = renderStartPosition
+            _renderAnchorSlope = slope * sampleRate
+            _renderAnchorDuration = Double(frames) / sampleRate
+            _renderAnchorGeneration = positionGeneration
+            _renderAnchorLoopStart = renderLoop?.start ?? 0
+            _renderAnchorLoopEnd = renderLoop?.end ?? .infinity
         }
         os_unfair_lock_unlock(stateLock)
 
@@ -1017,31 +1059,27 @@ final class PCMAudioEngine {
     }
 
     func pause() {
+        let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
+        let shown = heldPositionLocked(at: now)
+        let wasPlaying = _isPlaying
         _isPlaying = false
         _stretchInputRemainder = 0
         _positionGeneration &+= 1
+        if wasPlaying && !_isScrubbing {
+            // Rewind `_position` to the position the waveform shows, so it
+            // stays put across the pause, in any direction and with or
+            // without latency compensation. With compensation this also
+            // removes the `rate × latency` forward jump the next play press
+            // used to make. Pause during priming freezes at `_playStartPos`.
+            // The output still plays its pre-pause tail, so rapid pause→play
+            // within `latency` can briefly duplicate audio. The frame kept can
+            // also run a few ms past what was rendered, which resuming then
+            // skips. Both are trade-offs accepted for smooth visuals.
+            _position = max(0, shown)
+        }
         if _latencyDisplay && _playbackRate > 0 {
-            // Collapse the latency-compensated display into raw pos: rewind
-            // `_position` to the last-displayed source position, then clear
-            // `_latencyDisplay`. Keeps the same visible position across pause
-            // and eliminates the `rate × latency` forward jump that used to
-            // happen at the next play press (when freeze showed raw pos while
-            // paused formula was `pos − rate × latency`). Pause during priming
-            // freezes at `_playStartPos`; steady state collapses `pos − rate
-            // × latency`. HW buffer still plays its pre-pause tail, so rapid
-            // pause→play within `latency` can briefly duplicate audio — a
-            // rare trade-off accepted for smooth visuals.
-            let now = CACurrentMediaTime()
-            let freezeDuration = outputLatency
-            let displayPos: Double
-            // Matches `currentTime`: nothing has rendered since play.
-            if _needsPlayStartAnchor || now - _playStartWallTime < freezeDuration {
-                displayPos = _playStartPos
-            } else {
-                displayPos = audiblePositionLocked(at: now, freezeDuration: freezeDuration)
-            }
-            _position = max(0, displayPos)
+            // `_position` above is already what is shown.
             _latencyDisplay = false
             _stretchPrimeRate = nil
         }
@@ -1115,21 +1153,60 @@ final class PCMAudioEngine {
     var currentTime: Double {
         let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
-        let position = displayedPositionLocked(at: now)
+        let position = displayedPositionLocked(at: now, extrapolationMargin: nil)
         os_unfair_lock_unlock(stateLock)
         return max(0, position / sampleRate)
     }
 
-    /// The source position `currentTime` shows at `now`, in samples. stateLock held.
-    private func displayedPositionLocked(at now: CFTimeInterval) -> Double {
+    /// `currentTime` for a display frame shown at `time` (`CACurrentMediaTime`
+    /// seconds). `currentTime` moves once per render callback; this carries the
+    /// position on from the last render at its speed, so a view redrawn every
+    /// display frame moves by the same amount each frame. Same rules as
+    /// `currentTime` for scratching, reverse, pause, loops, and the post-play freeze.
+    /// Ask only for frames that will be drawn: the last time asked for is the
+    /// frame a pause or a scratch keeps.
+    func displayTime(at time: CFTimeInterval) -> Double {
+        os_unfair_lock_lock(stateLock)
+        _lastDisplayTarget = time
+        let position = displayedPositionLocked(at: time, extrapolationMargin: Self.displayExtrapolationMargin)
+        os_unfair_lock_unlock(stateLock)
+        return max(0, position / sampleRate)
+    }
+
+    /// Where a pause or a scratch taking over at `now` holds the position,
+    /// in samples: where the frame drawn for the coming vsync shows it. If
+    /// callbacks have stalled, nothing past the last render plays, so it is
+    /// held at most where that render ends. stateLock held.
+    private func heldPositionLocked(at now: CFTimeInterval) -> Double {
+        let stalled = now - _renderAnchorTime > _renderAnchorDuration + Self.stalledCallbackLateness
+        return displayedPositionLocked(at: max(now, _lastDisplayTarget),
+                                       extrapolationMargin: stalled ? 0 : Self.displayExtrapolationMargin)
+    }
+
+    /// The source position shown at `now`, in samples. With a margin, carried
+    /// on from the last render up to that far past its buffer; without one,
+    /// where the last render left it. stateLock held.
+    private func displayedPositionLocked(at now: CFTimeInterval, extrapolationMargin: Double?) -> Double {
         if _isScrubbing { return _scratchPrevPos }
+        var position = _position
+        var anchorLoop: LoopRegion?
+        if let extrapolationMargin, _isPlaying, _renderAnchorGeneration == _positionGeneration, _renderAnchorTime > 0 {
+            // A late callback holds the position a little past one buffer
+            // rather than running on; the next render corrects it.
+            let limit = _renderAnchorDuration + extrapolationMargin
+            let elapsed = min(max(0, now - _renderAnchorTime), limit)
+            position = _renderAnchorPosition + _renderAnchorSlope * elapsed
+            if _renderAnchorLoopEnd.isFinite {
+                anchorLoop = LoopRegion(start: _renderAnchorLoopStart, end: _renderAnchorLoopEnd)
+            }
+        }
         // Reverse playback: use raw engine pos. Forward presentation formula
         // (`pos - latency`) doesn't apply (engine pos is behind audible during
         // reverse), and switching formulas at direction transitions caused
         // a 2×latency snap. Raw pos → display lags audible by `latency`, but
         // no jumps at enter/exit — and reverse exit pairs with the
         // `setRate()` `_latencyDisplay` clear for clean forward handoff.
-        if !_latencyDisplay || _playbackRate < 0 { return _position }
+        if !_latencyDisplay || _playbackRate < 0 { return Self.wrapped(position, into: anchorLoop) }
         // Until the first render after play/seek/endScratch nothing is
         // audible and the position has not moved, however long the output
         // takes to (re)start, for example during a device switch.
@@ -1137,18 +1214,26 @@ final class PCMAudioEngine {
         if _isPlaying && (_needsPlayStartAnchor || now - _playStartWallTime < freezeDuration) {
             return _playStartPos
         }
-        return audiblePositionLocked(at: now, freezeDuration: freezeDuration)
+        let audible = audiblePositionLocked(from: position, at: now, freezeDuration: freezeDuration)
+        return Self.wrapped(audible, into: anchorLoop)
+    }
+
+    /// A position extrapolated past `loop`'s end, from a render that started
+    /// before its wrap, wrapped back in: the output has wrapped by then too.
+    private static func wrapped(_ position: Double, into loop: LoopRegion?) -> Double {
+        guard let loop, position >= loop.end else { return position }
+        return loop.start + (position - loop.end).truncatingRemainder(dividingBy: loop.length)
     }
 
     /// The source position playing forward out of the device at `now`, in
     /// samples. stateLock held.
-    private func audiblePositionLocked(at now: CFTimeInterval, freezeDuration: Double) -> Double {
+    private func audiblePositionLocked(from position: Double, at now: CFTimeInterval, freezeDuration: Double) -> Double {
         // Forward: rate-scaled latency. Engine pos advances at `rate × SR` so
         // `pos − rate × latency` is the audible source position for any
         // forward rate (1.0x ≡ `pos − latency`; 1.2x ≡ `pos − 1.2 × latency`,
         // etc.). Eliminates the steady-state drift that `pos − latency`
         // produced at non-unity rates.
-        var audible = _position - _playbackRate * freezeDuration * sampleRate
+        var audible = position - _playbackRate * freezeDuration * sampleRate
         if let primeRate = _stretchPrimeRate {
             // Master tempo's output trails its input more at a higher rate.
             audible -= (_playbackRate - primeRate) * Double(stretchOutputLatencySamples)
@@ -1304,7 +1389,7 @@ final class PCMAudioEngine {
         os_unfair_lock_lock(stateLock)
         // Scratch from what is heard and shown, not from the render ahead of
         // it, which may already be back at a loop's start.
-        let heard = max(0, displayedPositionLocked(at: now))
+        let heard = max(0, heldPositionLocked(at: now))
         _isScrubbing = true
         _position = heard
         _positionGeneration &+= 1

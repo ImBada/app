@@ -185,3 +185,17 @@ final class AudioExtractionLifecycleTests: XCTestCase {
         XCTAssertLessThan(cancelledAt.duration(to: clock.now), .seconds(1))
     }
 }
+
+final class WaveformExtractorBinTests: XCTestCase {
+    /// The bars are laid out evenly over the duration, so together they
+    /// must cover every sample, even when the count does not divide evenly.
+    func testBinsCoverEverySampleUpToTheEnd() throws {
+        var samples = [Float](repeating: 0, count: 10_007)
+        samples[samples.count - 1] = 1
+        samples[5_003] = 0.5  // the middle sample lands in the middle bar
+        let waveform = try XCTUnwrap(WaveformExtractor().generateWaveform(
+            from: samples, duration: Double(samples.count) / 44_100, targetSampleCount: 5
+        ))
+        XCTAssertEqual(waveform.samples, [0, 0, 0.5, 0, 1])
+    }
+}

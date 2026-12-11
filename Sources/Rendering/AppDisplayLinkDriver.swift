@@ -6,17 +6,25 @@ import QuartzCore
 /// the main thread. At most one render can be queued per driver, preventing a
 /// slow frame from building an unbounded callback backlog.
 final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
-    private let callback: () -> Void
+    /// Receives the time the frame being drawn will appear on screen
+    /// (`CADisplayLink.targetTimestamp`, in `CACurrentMediaTime` seconds).
+    private let callback: (CFTimeInterval) -> Void
     private let renderQueue: DispatchQueue
     private let renderQueueKey = DispatchSpecificKey<UInt8>()
     private let stateLock = NSLock()
     private var displayLink: CADisplayLink?
     private var boundScreen: NSScreen?
     private var renderScheduled = false
+    private var targetTimestamp: CFTimeInterval = 0
     private var invalidated = false
 
-    init(label: String, callback: @escaping () -> Void) {
-        self.callback = callback
+    convenience init(label: String, callback: @escaping () -> Void) {
+        self.init(label: label, frameCallback: { _ in callback() })
+    }
+
+    /// For drawing that moves with time: the callback gets the time its frame will be shown.
+    init(label: String, frameCallback: @escaping (CFTimeInterval) -> Void) {
+        self.callback = frameCallback
         self.renderQueue = DispatchQueue(label: label, qos: .userInteractive)
         self.renderQueue.setSpecific(key: renderQueueKey, value: 1)
     }
@@ -101,7 +109,14 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
 
     @objc private func displayLinkDidFire(_ link: CADisplayLink) {
         stateLock.lock()
-        guard !invalidated, !renderScheduled, displayLink === link else {
+        guard !invalidated, displayLink === link else {
+            stateLock.unlock()
+            return
+        }
+        // A render still waiting on the queue draws for this frame, not the
+        // one that scheduled it.
+        targetTimestamp = link.targetTimestamp
+        guard !renderScheduled else {
             stateLock.unlock()
             return
         }
@@ -116,10 +131,11 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
     private func runScheduledRender() {
         stateLock.lock()
         let shouldRender = !invalidated
+        let target = targetTimestamp
         stateLock.unlock()
 
         if shouldRender {
-            callback()
+            callback(target)
         }
 
         stateLock.lock()

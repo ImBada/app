@@ -171,7 +171,8 @@ final class DeckWaveformStripView: NSView {
                 addSubview(view, positioned: .below, relativeTo: playheadHost)
                 metalView = view
             }
-            metalView?.update(samples: waveform.samples, bands: waveform.bands, visibleSamples: visibleSamples)
+            metalView?.update(samples: waveform.samples, bands: waveform.bands,
+                              duration: waveform.duration, visibleSamples: visibleSamples)
         } else if let metalView {
             metalView.removeFromSuperview()
             self.metalView = nil
@@ -232,7 +233,8 @@ final class DeckWaveformStripView: NSView {
         visibleSamples = max(50, min(600, visibleSamples + delta))
         UserDefaults.standard.set(visibleSamples, forKey: Self.zoomKey)
         if let waveform, !waveform.isEmpty {
-            metalView?.update(samples: waveform.samples, bands: waveform.bands, visibleSamples: visibleSamples)
+            metalView?.update(samples: waveform.samples, bands: waveform.bands,
+                              duration: waveform.duration, visibleSamples: visibleSamples)
         }
         zoomLabel.stringValue = "\(Int(round(200.0 / Double(visibleSamples) * 100)))%"
         layoutZoomLabel()
@@ -297,8 +299,13 @@ final class DeckWaveformStripView: NSView {
             if !isScratchDragging {
                 isScratchDragging = true
                 scratchStartPosition = player.normalizedPosition
-                if let samples = waveform?.samples, !samples.isEmpty {
-                    scratchVisibleFraction = Double(visibleSamples) / Double(samples.count)
+                if let waveform, !waveform.samples.isEmpty {
+                    // The bars span the audio's own length, which can differ
+                    // from the media's that the position is a fraction of.
+                    var fraction = Double(visibleSamples) / Double(waveform.samples.count)
+                    let mediaDuration = player.durationSeconds
+                    if waveform.duration > 0 && mediaDuration > 0 { fraction *= waveform.duration / mediaDuration }
+                    scratchVisibleFraction = fraction
                 } else {
                     // No waveform (a routed web video): the strip spans about 10 seconds.
                     let duration = player.durationSeconds

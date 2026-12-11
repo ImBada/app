@@ -762,17 +762,16 @@ fragment float4 masterBlendFragment(VertexOut in [[stage_in]],
 struct WaveformUniforms {
     float viewWidth;
     float viewHeight;
-    int visibleSamples;
-    int halfVisible;
+    int barCount;       // bars in the sample buffer
+    float originX;      // left edge of the buffer's first bar, in pixels
     float barWidth;
     float gap;
     int hasBands;
     int markerCount;
-    float pos;
-    float visibleFraction;
-    float cuePoint;
-    float rangeStart;  // normalized playback range; -1…2 when unset
-    float rangeEnd;
+    float playheadX;
+    float cueX;         // far offscreen when there is no cue
+    float rangeStartX;  // far offscreen when the range has no edge there
+    float rangeEndX;
 };
 
 vertex VertexOut waveformVertex(uint vertexID [[vertex_id]]) {
@@ -790,46 +789,41 @@ vertex VertexOut waveformVertex(uint vertexID [[vertex_id]]) {
     return out;
 }
 
-// Returns marker/cue bar color at (x,y) or -1 if fragment is outside the bar.
-// triH = triangle height, triHW = half-width at base,
-// lineW = half-width of vertical line, fill = fill color, edge = edge color.
-float4 markerBar(float x, float y, float viewHeight, float markerX,
-                 float triH, float triHW, float lineW,
-                 float3 fill, float3 edge) {
-    float dx = abs(x - markerX);
+// How much of the pixel [x - 0.5, x + 0.5] the span [a, b) covers, 0…1.
+// Everything that scrolls is drawn with this so it moves smoothly by
+// fractions of a pixel instead of snapping to whole pixels.
+static inline float spanCoverage(float x, float a, float b) {
+    return clamp(min(x + 0.5, b) - max(x - 0.5, a), 0.0, 1.0);
+}
 
-    // Top triangle (pointing down from top edge)
-    if (y < triH) {
-        float w = triHW * (1.0 - y / triH);
-        if (dx < w + 1.0) {
-            return dx >= w ? float4(edge, 1) : float4(fill, 1);
-        }
+// Draws a marker or cue bar at markerX over `base`: a vertical line with a
+// triangle at the top and bottom edges. triH = triangle height, triHW =
+// half-width at its base, lineW = half-width of the line; fill is outlined by edge.
+float3 drawMarker(float3 base, float x, float y, float viewHeight, float markerX,
+                  float triH, float triHW, float lineW, float3 fill, float3 edge) {
+    if (abs(x - markerX) > max(triHW, lineW + 2.0) + 2.0) return base;
+    float fillCoverage = spanCoverage(x, markerX - lineW, markerX + lineW);
+    float edgeCoverage = spanCoverage(x, markerX - lineW - 2.0, markerX + lineW + 2.0);
+    float fromEdge = min(y, viewHeight - y);
+    if (fromEdge < triH) {
+        float w = triHW * (1.0 - fromEdge / triH);
+        fillCoverage = max(fillCoverage, spanCoverage(x, markerX - w, markerX + w));
+        edgeCoverage = max(edgeCoverage, spanCoverage(x, markerX - w - 1.0, markerX + w + 1.0));
     }
-
-    // Bottom triangle (pointing up from bottom edge)
-    float fromBot = viewHeight - y;
-    if (fromBot < triH) {
-        float w = triHW * (1.0 - fromBot / triH);
-        if (dx < w + 1.0) {
-            return dx >= w ? float4(edge, 1) : float4(fill, 1);
-        }
-    }
-
-    // Vertical line
-    if (dx < lineW + 2.0) {
-        return dx < lineW ? float4(fill, 1) : float4(edge, 1);
-    }
-
-    return float4(-1);  // not a bar fragment
+    float3 color = mix(base, edge, edgeCoverage);
+    return mix(color, fill, fillCoverage);
 }
 
 // White bracket at a playback range edge, opening toward the playable section.
 // direction: +1 for the in point ("["), -1 for the out point ("]").
-float4 rangeBracket(float x, float y, float viewHeight, float edgeX, float direction) {
-    float inward = (x - edgeX) * direction;
-    if (inward < 0.0 || inward >= 7.0) return float4(-1);
-    if (inward < 2.0 || y < 2.0 || y > viewHeight - 2.0) return float4(1);
-    return float4(-1);
+float3 drawRangeBracket(float3 base, float x, float y, float viewHeight, float edgeX, float direction) {
+    float stroke = direction > 0 ? edgeX : edgeX - 2.0;
+    float coverage = spanCoverage(x, stroke, stroke + 2.0);
+    if (y < 2.0 || y > viewHeight - 2.0) {
+        float cap = direction > 0 ? edgeX : edgeX - 7.0;
+        coverage = max(coverage, spanCoverage(x, cap, cap + 7.0));
+    }
+    return mix(base, float3(1), coverage);
 }
 
 fragment float4 waveformFragment(VertexOut in [[stage_in]],
@@ -842,88 +836,58 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
     float y = in.texCoord.y * u.viewHeight;
     float midY = u.viewHeight * 0.5;
     float3 bg = float3(0.05, 0.05, 0.07);
+    float3 color = bg;
 
-    // Hot cue entries preserve their slot color; a negative position means unset/disabled.
-    for (int slot = 0; slot < 8; slot++) {
-        float4 hotCue = hotCues[slot];
-        if (hotCue.w < 0.0) continue;
-        float offset = (hotCue.w - u.pos) / u.visibleFraction;
-        float hx = u.viewWidth * (0.5 + offset);
-        float4 c = markerBar(x, y, u.viewHeight, hx, 8.0, 5.0, 2.0,
-                              hotCue.rgb, hotCue.rgb * 0.3);
-        if (c.a >= 0) return c;
-    }
-
-    // Markers — white bar with triangle indicators
-    for (int m = 0; m < u.markerCount && m < 16; m++) {
-        float offset = (markers[m] - u.pos) / u.visibleFraction;
-        float mx = u.viewWidth * (0.5 + offset);
-        float4 c = markerBar(x, y, u.viewHeight, mx, 8.0, 5.0, 2.0,
-                              float3(0, 0.85, 0), float3(0, 0.3, 0));
-        if (c.a >= 0) return c;
-    }
-
-    // Cue point — yellow bar with triangle indicators
-    if (u.cuePoint >= 0.0) {
-        float offset = (u.cuePoint - u.pos) / u.visibleFraction;
-        float cx = u.viewWidth * (0.5 + offset);
-        float4 c = markerBar(x, y, u.viewHeight, cx, 8.0, 5.0, 1.5,
-                              float3(1), float3(0));
-        if (c.a >= 0) return c;
-    }
-
-    // Playback range edges
-    if (u.rangeStart > 0.0) {
-        float sx = u.viewWidth * (0.5 + (u.rangeStart - u.pos) / u.visibleFraction);
-        float4 c = rangeBracket(x, y, u.viewHeight, sx, 1.0);
-        if (c.a >= 0) return c;
-    }
-    if (u.rangeEnd < 1.0) {
-        float ex = u.viewWidth * (0.5 + (u.rangeEnd - u.pos) / u.visibleFraction);
-        float4 c = rangeBracket(x, y, u.viewHeight, ex, -1.0);
-        if (c.a >= 0) return c;
-    }
-
-    // Center line (white at 8% blended over bg)
     if (abs(y - midY) < 0.5) {
-        return float4(float3(1) * 0.08 + bg * 0.92, 1.0);
-    }
-
-    // Bar index
-    int barIdx = int(x / u.barWidth);
-    if (barIdx < 0 || barIdx >= u.visibleSamples) {
-        return float4(bg, 1.0);
-    }
-
-    // Gap between bars
-    float barLocalX = x - float(barIdx) * u.barWidth;
-    if (u.gap > 0 && (barLocalX < u.gap * 0.5 || barLocalX > u.barWidth - u.gap * 0.5)) {
-        return float4(bg, 1.0);
-    }
-
-    // Amplitude (buffer pre-padded to visibleSamples length)
-    float amplitude = max(samples[barIdx] * midY * 0.92, 0.5);
-    if (abs(y - midY) > amplitude) {
-        return float4(bg, 1.0);
-    }
-
-    bool isPast = barIdx < u.halfVisible;
-    float alpha = (y < midY) ? 1.0 : 0.7;
-    // Audio outside the playback range never plays; draw it faintly.
-    float barPos = u.pos + float(barIdx - u.halfVisible) * u.visibleFraction / float(u.visibleSamples);
-    if (barPos < u.rangeStart || barPos > u.rangeEnd) {
-        alpha *= 0.3;
-    }
-
-    float3 color;
-    if (u.hasBands != 0) {
-        float3 band = float3(bands[barIdx]);
-        float brightness = isPast ? 0.55 : 1.0;
-        color = max(band * brightness, float3(0.15 * brightness));
+        // Center line (white at 8% blended over bg)
+        color = float3(1) * 0.08 + bg * 0.92;
     } else {
-        color = isPast ? float3(0.1, 0.35, 0.38) : float3(0.2, 0.65, 0.72);
+        // Bars. A pixel can overlap two bars (more when bars are under a
+        // pixel wide); each adds its color by the share of the pixel it covers.
+        float alpha = (y < midY) ? 1.0 : 0.7;
+        // Audio outside the playback range never plays; draw it faintly.
+        if (x < u.rangeStartX || x > u.rangeEndX) alpha *= 0.3;
+        // Played audio, left of the playhead, is dimmer.
+        float brightness = x < u.playheadX ? 0.55 : 1.0;
+        float distance = abs(y - midY);
+        int first = max(int(floor((x - 0.5 - u.originX) / u.barWidth)), 0);
+        int last = min(int(floor((x + 0.5 - u.originX) / u.barWidth)), u.barCount - 1);
+        float3 sum = float3(0);
+        float weight = 0;
+        for (int bar = first; bar <= last && bar < first + 4; bar++) {
+            float amplitude = max(samples[bar] * midY * 0.92, 0.5);
+            if (distance > amplitude) continue;
+            float left = u.originX + float(bar) * u.barWidth;
+            float coverage = spanCoverage(x, left + u.gap * 0.5, left + u.barWidth - u.gap * 0.5);
+            if (coverage <= 0) continue;
+            float3 barColor;
+            if (u.hasBands != 0) {
+                barColor = max(float3(bands[bar]) * brightness, float3(0.15 * brightness));
+            } else {
+                barColor = x < u.playheadX ? float3(0.1, 0.35, 0.38) : float3(0.2, 0.65, 0.72);
+            }
+            sum += barColor * coverage * alpha;
+            weight += coverage * alpha;
+        }
+        color = sum + bg * (1.0 - weight);
     }
 
-    // Pre-blend alpha against background (output fully opaque)
-    return float4(color * alpha + bg * (1.0 - alpha), 1.0);
+    // Marks over the bars, lowest first: range edges, cue, markers, hot cues.
+    color = drawRangeBracket(color, x, y, u.viewHeight, u.rangeStartX, 1.0);
+    color = drawRangeBracket(color, x, y, u.viewHeight, u.rangeEndX, -1.0);
+    // Cue point — white bar with black edges
+    color = drawMarker(color, x, y, u.viewHeight, u.cueX, 8.0, 5.0, 1.5, float3(1), float3(0));
+    // Markers — green bar with triangle indicators
+    for (int m = min(u.markerCount, 16) - 1; m >= 0; m--) {
+        color = drawMarker(color, x, y, u.viewHeight, markers[m], 8.0, 5.0, 2.0,
+                           float3(0, 0.85, 0), float3(0, 0.3, 0));
+    }
+    // Hot cues keep their slot color; slot 0 on top.
+    for (int slot = 7; slot >= 0; slot--) {
+        float4 hotCue = hotCues[slot];
+        color = drawMarker(color, x, y, u.viewHeight, hotCue.w, 8.0, 5.0, 2.0,
+                           hotCue.rgb, hotCue.rgb * 0.3);
+    }
+
+    return float4(color, 1.0);
 }
