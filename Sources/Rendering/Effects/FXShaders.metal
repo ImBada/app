@@ -370,3 +370,191 @@ fragment float4 fxEdgeDetect(FXVertex in [[stage_in]],
     float edge = saturate(length(float2(gx, gy)) * 0.25f * u.parameters[0].x);
     return fxBlend(dry, fxPremultiply(u.parameters[1].rgb * edge, dry.a), u);
 }
+
+// MARK: Glitch · Motion
+//
+// Distances are fractions of the frame height. Random patterns hash the shared
+// clock with integer PCG, which gives the same bits on every GPU and at any
+// uptime, unlike sin-based hashes, so a deck preview and Master match.
+
+// PCG hash (Jarzynski and Olano, "Hash Functions for GPU Rendering", 2020).
+inline uint fxHash(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+inline uint fxHash(uint a, uint b, uint c) {
+    return fxHash(a ^ fxHash(b ^ fxHash(c)));
+}
+
+// Uniform in [0, 1).
+inline float fxRandom(uint hash) {
+    return float(hash >> 8) * (1.0f / 16777216.0f);
+}
+
+// Whole periods of the clock at the given rate. A rate of 0 holds period 0.
+inline uint fxTick(float time, float rate) {
+    return as_type<uint>(int(floor(time * rate)));
+}
+
+// Red moves along the angle and blue against it. Angles turn clockwise from
+// the right, like Transform. Each channel comes from its own premultiplied
+// sample and alpha is their maximum, which keeps RGB within alpha. The edge
+// clamps, so an opaque frame stays opaque.
+fragment float4 fxRGBShift(FXVertex in [[stage_in]],
+                           texture2d<float> input [[texture(0)]],
+                           constant FXUniforms &u [[buffer(0)]]) {
+    float4 dry = input.sample(fxSampler, in.uv);
+    float rad = u.parameters[1].x * (3.14159265f / 180.0f);
+    float2 offset = float2(cos(rad) / u.aspect, sin(rad)) * u.parameters[0].x;
+    float4 red = input.sample(fxSampler, in.uv - offset);
+    float4 blue = input.sample(fxSampler, in.uv + offset);
+    return fxBlend(dry, float4(red.r, dry.g, blue.b, max3(red.a, dry.a, blue.a)), u);
+}
+
+constexpr sampler fxWrapSampler(coord::normalized, s_address::repeat, t_address::clamp_to_edge,
+                                filter::linear);
+
+// Horizontal bands slide sideways and some square blocks split red and blue
+// apart. The pattern holds for each 1 / speed seconds of the shared clock.
+// Offsets are whole pixels, so moved content stays sharp, and rows wrap
+// around, so an opaque frame stays opaque.
+fragment float4 fxGlitch(FXVertex in [[stage_in]],
+                         texture2d<float> input [[texture(0)]],
+                         constant FXUniforms &u [[buffer(0)]]) {
+    float4 dry = input.sample(fxSampler, in.uv);
+    float amount = u.parameters[0].x;
+    float size = u.parameters[1].x;
+    uint tick = fxTick(u.time, u.parameters[2].x);
+    float2 uv = in.uv;
+    // Up to 60% of bands slide, by up to 30% of the frame height either way.
+    uint band = fxHash(tick, uint(in.uv.y / size), 1u);
+    if (fxRandom(band) < amount * 0.6f) {
+        float shift = (fxRandom(fxHash(band)) - 0.5f) * amount * 0.6f;
+        uv.x += round(shift * u.resolution.y) / u.resolution.x;
+    }
+    // Up to 25% of blocks split, by up to a block size each way.
+    uint2 cell = uint2(float2(in.uv.x * u.aspect, in.uv.y) / size);
+    uint block = fxHash(tick, cell.x | (cell.y << 16), 2u);
+    float4 wet = input.sample(fxWrapSampler, uv);
+    if (fxRandom(block) < amount * 0.25f) {
+        float split = (0.25f + 0.75f * fxRandom(fxHash(block))) * amount * size;
+        float2 d = float2(round(split * u.resolution.y) / u.resolution.x, 0.0f);
+        float4 red = input.sample(fxWrapSampler, uv - d);
+        float4 blue = input.sample(fxWrapSampler, uv + d);
+        wet = float4(red.r, wet.g, blue.b, max3(red.a, wet.a, blue.a));
+    }
+    return fxBlend(dry, wet, u);
+}
+
+// FCC YIQ chroma of linear (here premultiplied) RGB, and RGB for a chroma change.
+inline float2 fxIQ(float3 rgb) {
+    return float2(dot(rgb, float3(0.595716f, -0.274453f, -0.321263f)),
+                  dot(rgb, float3(0.211456f, -0.522591f, 0.311135f)));
+}
+
+inline float3 fxFromIQ(float2 iq) {
+    return float3(dot(iq, float2(0.956296f, 0.621024f)),
+                  dot(iq, float2(-0.272122f, -0.647381f)),
+                  dot(iq, float2(-1.106989f, 1.704615f)));
+}
+
+// A worn tape in one pass of ten taps. Grain, row jitter and tap spacing are
+// in 1080-line pixels and change every 1/60 s of the shared clock.
+// - Scanlines: 240 per frame height, with a cosine profile averaged over each
+//   pixel's height (a sinc factor). A small frame gets an even gray instead of
+//   moiré, and the mean brightness is 1 − scanlines / 2 at any resolution.
+// - Wobble: rows jitter and sway sideways, and a tracking band rolls down the
+//   frame every 11 s with stronger shifts and grain.
+// - Color bleed: luma softens and YIQ chroma trails to the right.
+fragment float4 fxVHS(FXVertex in [[stage_in]],
+                      texture2d<float> input [[texture(0)]],
+                      constant FXUniforms &u [[buffer(0)]]) {
+    float4 dry = input.sample(fxSampler, in.uv);
+    float scanlines = u.parameters[0].x, noise = u.parameters[1].x;
+    float wobble = u.parameters[2].x, bleed = u.parameters[3].x;
+    constexpr float line = 1.0f / 1080.0f;
+    uint frame = fxTick(u.time, 60.0f);
+    uint row = uint(in.uv.y * 1080.0f);
+    float center = fract(u.time / 11.0f) * 1.4f - 0.2f;
+    float band = saturate(1.0f - abs(in.uv.y - center) * 25.0f);
+    float jitter = fxRandom(fxHash(frame, row, 3u)) - 0.5f;
+    float sway = sin(6.2831853f * fract(in.uv.y * 2.0f + u.time * 0.3f));
+    float tracking = band * (4.0f + 16.0f * fxRandom(fxHash(frame, row, 4u)));
+    float shift = wobble * line * (2.0f * jitter + 1.5f * sway + tracking);
+    float2 uv = float2(in.uv.x + shift / u.aspect, in.uv.y);
+
+    float2 dx = float2(bleed * line / u.aspect, 0.0f);
+    float4 color = 0.5f * input.sample(fxSampler, uv)
+                 + 0.25f * (input.sample(fxSampler, uv - dx) + input.sample(fxSampler, uv + dx));
+    // Chroma differences, so no bleed leaves the color exactly as it was.
+    float2 base = fxIQ(color.rgb), drift = 0.0f;
+    float total = 1.0f;
+    for (int k = 1; k <= 6; k++) {
+        float w = exp2(-0.5f * float(k));
+        drift += (fxIQ(input.sample(fxSampler, uv - dx * (3.0f * float(k))).rgb) - base) * w;
+        total += w;
+    }
+    float3 rgb = color.rgb + fxFromIQ(drift / total);
+
+    float wave = cos(6.2831853f * fract(240.0f * in.uv.y));
+    float halfPixel = 3.14159265f * 240.0f / u.resolution.y;
+    rgb *= 1.0f - scanlines * 0.5f * (1.0f - wave * sin(halfPixel) / halfPixel);
+    uint2 grain = uint2(in.uv * float2(1080.0f * u.aspect, 1080.0f));
+    rgb += (fxRandom(fxHash(frame, grain.x, grain.y)) - 0.5f) * (noise + wobble * band) * 0.4f * color.a;
+    return fxBlend(dry, float4(clamp(rgb, 0.0f, color.a), color.a), u);
+}
+
+constexpr sampler fxPixelSampler(coord::pixel, address::clamp_to_zero, filter::linear);
+
+// Lightens the input with the previous output, faded, zoomed and rotated
+// about the frame center, per premultiplied channel. The current frame shows
+// at full strength with trails behind it, and keyed layers fade the trails'
+// coverage too. Outside the previous frame is transparent. Amount, zoom and
+// rotation are per 1/60 s and scale with the history's age, so trails move
+// and fade alike at any refresh rate and age 0 changes nothing. Positive zoom
+// spreads trails outward, and positive rotation turns them clockwise like
+// Transform.
+fragment float4 fxFeedback(FXVertex in [[stage_in]],
+                           texture2d<float> input [[texture(0)]],
+                           texture2d<float> previous [[texture(2)]],
+                           constant FXUniforms &u [[buffer(0)]]) {
+    float4 dry = input.sample(fxSampler, in.uv);
+    float frames = u.historyAge * 60.0f;
+    // Unlike pow, gives 1 for amount 0 at age 0.
+    float fade = exp2(frames * log2(max(u.parameters[0].x, 1e-6f)));
+    float zoom = exp2(frames * log2(1.0f + u.parameters[1].x));
+    float rad = frames * u.parameters[2].x * (3.14159265f / 180.0f);
+    // In pixels, so rotation keeps the aspect, and without zoom or rotation
+    // each pixel reads exactly its own texel and a still frame never drifts.
+    float2 center = u.resolution * 0.5f;
+    float2 d = (in.position.xy - center) / zoom;
+    if (rad != 0.0f) {
+        float c = cos(rad), s = sin(rad);
+        d = float2(d.x * c + d.y * s, d.y * c - d.x * s);
+    }
+    float4 trail = previous.sample(fxPixelSampler, center + d) * fade;
+    // Round to 8-bit codes up with the probability of the fraction, so the
+    // trail fades by the expected amount at any rate instead of sticking where
+    // one frame's fade rounds back to the same code. All four channels share
+    // the offset, which keeps RGB within alpha, and the margins absorb float
+    // error on exact codes.
+    uint2 pixel = uint2(in.position.xy);
+    float offset = 0.001f + 0.998f * fxRandom(fxHash(pixel.x, pixel.y, as_type<uint>(u.time)));
+    trail = floor(trail * 255.0f + offset) / 255.0f;
+    return fxBlend(dry, max(dry, trail), u);
+}
+
+// Flashes the color over the input's coverage for the first half of each
+// cycle, so a keyed deck flashes only its content. The clock starts on the
+// first frame drawn after the step appears, so that frame flashes, and speed 0
+// holds the flash. Leading by 1% of a cycle keeps frames that land on a half
+// cycle, as 30 Hz does at 60 Hz, on its later side despite float rounding.
+fragment float4 fxStrobe(FXVertex in [[stage_in]],
+                         texture2d<float> input [[texture(0)]],
+                         constant FXUniforms &u [[buffer(0)]]) {
+    float4 dry = input.sample(fxSampler, in.uv);
+    if (fract(u.time * u.parameters[0].x + 0.01f) >= 0.5f) return dry;
+    return fxBlend(dry, fxPremultiply(u.parameters[1].rgb, dry.a), u);
+}

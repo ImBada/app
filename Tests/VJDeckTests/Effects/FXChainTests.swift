@@ -223,5 +223,8 @@ final class FXChainTests: XCTestCase {
         // Just below the top rounds to the same text as the top.
         XCTAssertEqual(fine.text(0.0996), "10.0%")
         XCTAssertEqual(fine.text(0.1), "10.0%")
+        XCTAssertEqual(fine.text(-0.1), "-10.0%")
+        XCTAssertEqual(FXParameter.ValueFormat.fineDegrees.text(-1.5), "-1.5°")
+        XCTAssertEqual(FXParameter.ValueFormat.hertz.text(8), "8.0 Hz")
     }
 }

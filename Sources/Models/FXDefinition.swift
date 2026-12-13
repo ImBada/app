@@ -12,9 +12,11 @@ struct FXParameter: Sendable {
     }
 
     enum ValueFormat: Sendable {
-        case decimal, degrees, integer, percent
+        case decimal, degrees, integer, percent, hertz
         /// One decimal, for fractions up to 10% such as radii.
         case finePercent
+        /// One decimal, for small per-frame angles.
+        case fineDegrees
 
         func text(_ value: Float) -> String {
             switch self {
@@ -23,6 +25,8 @@ struct FXParameter: Sendable {
             case .integer: return "\(Int(value.rounded()))"
             case .percent: return "\(Int((value * 100).rounded()))%"
             case .finePercent: return String(format: "%.1f%%", value * 100)
+            case .fineDegrees: return String(format: "%.1f°", value)
+            case .hertz: return String(format: "%.1f Hz", value)
             }
         }
     }
@@ -248,9 +252,53 @@ struct FXDefinition: Sendable {
         ], fragment: "fxEdgeDetect"
     )
 
+    static let rgbShift = FXDefinition(
+        id: "rgb-shift", displayName: "RGB Shift", category: .glitchMotion, parameters: [
+            FXParameter(id: "distance", kind: .slider(range: 0...0.05, default: 0.01), label: "Distance", format: .finePercent),
+            FXParameter(id: "angle", kind: .slider(range: -180...180, default: 0), label: "Angle", format: .degrees)
+        ], fragment: "fxRGBShift", identityWhen: { u in u.parameters.0.x == 0 }
+    )
+
+    static let glitch = FXDefinition(
+        id: "glitch", displayName: "Glitch", category: .glitchMotion, parameters: [
+            FXParameter(id: "amount", kind: .slider(range: 0...1, default: 0.3), label: "Amount"),
+            FXParameter(id: "block", kind: .slider(range: 0.01...0.25, default: 0.05), label: "Block size", format: .percent),
+            FXParameter(id: "speed", kind: .slider(range: 0...30, default: 8), label: "Speed", format: .hertz)
+        ], fragment: "fxGlitch", animated: true, identityWhen: { u in u.parameters.0.x == 0 }
+    )
+
+    static let vhs = FXDefinition(
+        id: "vhs", displayName: "VHS", category: .glitchMotion, parameters: [
+            FXParameter(id: "scanlines", kind: .slider(range: 0...1, default: 0.5), label: "Scanlines"),
+            FXParameter(id: "noise", kind: .slider(range: 0...1, default: 0.2), label: "Noise"),
+            FXParameter(id: "wobble", kind: .slider(range: 0...1, default: 0.3), label: "Wobble"),
+            FXParameter(id: "bleed", kind: .slider(range: 0...1, default: 0.5), label: "Color bleed")
+        ], fragment: "fxVHS", animated: true, identityWhen: { u in
+            u.parameters.0.x == 0 && u.parameters.1.x == 0 && u.parameters.2.x == 0 && u.parameters.3.x == 0
+        }
+    )
+
+    /// Amount, zoom and rotation apply per 1/60 s. The shader scales them by
+    /// the time since its last frame, so trails look the same at any refresh rate.
+    static let feedback = FXDefinition(
+        id: "feedback", displayName: "Feedback", category: .glitchMotion, parameters: [
+            FXParameter(id: "amount", kind: .slider(range: 0...1, default: 0.85), label: "Amount"),
+            FXParameter(id: "zoom", kind: .slider(range: -0.1...0.1, default: 0.01), label: "Zoom", format: .finePercent),
+            FXParameter(id: "rotation", kind: .slider(range: -10...10, default: 0), label: "Rotation", format: .fineDegrees)
+        ], fragment: "fxFeedback", needsPreviousFrame: true, identityWhen: { u in u.parameters.0.x == 0 }
+    )
+
+    static let strobe = FXDefinition(
+        id: "strobe", displayName: "Strobe", category: .glitchMotion, parameters: [
+            FXParameter(id: "speed", kind: .slider(range: 0...30, default: 8), label: "Speed", format: .hertz),
+            FXParameter(id: "color", kind: .color(default: SIMD4(1, 1, 1, 1)), label: "Color")
+        ], fragment: "fxStrobe", animated: true, timeFromAppearance: true
+    )
+
     private static let colorEffects: [FXDefinition] = [.colorAdjust, .duotone, .invert, .posterize, .lumaKey]
     private static let geometryEffects: [FXDefinition] = [.transform, .mirror, .kaleidoscope, .tile, .waveWarp, .pixelate]
     private static let blurLightEffects: [FXDefinition] = [.blur, .glow, .edgeDetect]
+    private static let glitchMotionEffects: [FXDefinition] = [.rgbShift, .glitch, .vhs, .feedback, .strobe]
 
-    static let all = colorEffects + geometryEffects + blurLightEffects
+    static let all = colorEffects + geometryEffects + blurLightEffects + glitchMotionEffects
 }

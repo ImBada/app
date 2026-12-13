@@ -57,6 +57,17 @@ final class EffectsViewModelTests: XCTestCase {
         XCTAssertEqual(model.targets, [.deck(1), .master])
     }
 
+    func testOnOffCanBeSetByValueForPianoMappings() {
+        let master = MasterOutputViewModel()
+        let model = EffectsViewModel(master: master)
+        let id = model.add(.strobe)
+        for on in [true, true, false, false, true] {
+            model.update(id) { $0.enabled = on }
+            XCTAssertEqual(master.fxChain.effects[0].enabled, on)
+            XCTAssertEqual(master.fxChain.steps.map(\.clockID), on ? [id] : [])
+        }
+    }
+
     func testMasterParameterResetAndContinuousEditsPublishOnlyValues() {
         let master = MasterOutputViewModel()
         let model = EffectsViewModel(master: master)

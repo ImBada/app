@@ -32,7 +32,12 @@ final class FXSlider: NSView {
 
     override func layout() {
         super.layout()
-        let width: CGFloat = format == .percent || format == .finePercent ? 39 : 64
+        // Room for "100%", and for "-10.0%" with one decimal.
+        let width: CGFloat = switch format {
+        case .percent: 39
+        case .finePercent: 44
+        default: 64
+        }
         slider.frame = NSRect(x: 0, y: 1, width: bounds.width - width, height: 22)
         readout.frame = NSRect(x: bounds.width - width, y: 4, width: width, height: 16)
     }

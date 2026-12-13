@@ -1038,6 +1038,282 @@ final class FXProcessorTests: XCTestCase {
         }
     }
 
+    // MARK: Glitch · Motion
+
+    private func mean(_ pixels: [UInt8], channel: Int) -> Double {
+        Double(stride(from: channel, to: pixels.count, by: 4).reduce(0) { $0 + Int(pixels[$1]) }) / Double(pixels.count / 4)
+    }
+
+    /// Sum of one channel along row y, or along column x, in units of 255.
+    private func lineSum(_ pixels: [UInt8], width: Int, height: Int, channel: Int,
+                         row: Int? = nil, column: Int? = nil) -> Double {
+        let indices = row.map { y in (0..<width).map { y * width + $0 } } ?? (0..<height).map { $0 * width + column! }
+        return Double(indices.reduce(0) { $0 + Int(pixels[$1 * 4 + channel]) }) / 255
+    }
+
+    func testRGBShiftMovesRedAndBlueTheSameShareOfTheFrameAtAnyResolution() throws {
+        for height in [1080, 2160] {
+            let width = height / 10
+            let vertical = try step(width: width, height: height, edge: width / 2, [0, 0, 0, 255], [255, 255, 255, 255])
+            let horizontal = try step(width: width, height: height, edge: height / 2, [0, 0, 0, 255],
+                                      [255, 255, 255, 255], vertical: false)
+            // Red moves right by 1% of the height and blue left. BGRA channels.
+            let right = try readAllPixels(run(vertical, [FXInstance(.rgbShift)]))
+            let row = height / 3
+            let shift = Double(height) * 0.01
+            XCTAssertEqual(lineSum(right, width: width, height: height, channel: 2, row: row),
+                           Double(width / 2) - shift, accuracy: 0.05, "height \(height)")
+            XCTAssertEqual(lineSum(right, width: width, height: height, channel: 0, row: row),
+                           Double(width / 2) + shift, accuracy: 0.05, "height \(height)")
+            XCTAssertEqual(lineSum(right, width: width, height: height, channel: 1, row: row), Double(width / 2))
+            // +90° turns clockwise, so red moves down.
+            let down = try readAllPixels(run(horizontal, [FXInstance(.rgbShift, parameters: ["angle": .slider(90)])]))
+            XCTAssertEqual(lineSum(down, width: width, height: height, channel: 2, column: width / 3),
+                           Double(height / 2) - shift, accuracy: 0.05, "height \(height)")
+            XCTAssertEqual(lineSum(down, width: width, height: height, channel: 0, column: width / 3),
+                           Double(height / 2) + shift, accuracy: 0.05, "height \(height)")
+            XCTAssertTrue(stride(from: 3, to: right.count, by: 4).allSatisfy { right[$0] == 255 && down[$0] == 255 })
+        }
+    }
+
+    func testRGBShiftTakesAlphaFromTheMostOpaqueChannelSample() throws {
+        let input = try step(width: 100, height: 100, edge: 50, [0, 0, 0, 0], [255, 255, 255, 255])
+        let pixels = try readAllPixels(run(input, [FXInstance(.rgbShift, parameters: ["distance": .slider(0.05)])]))
+        let row = 50 * 100 * 4
+        // Left of the edge only the blue sample is opaque, right of it red is missing.
+        XCTAssertEqual(Array(pixels[(row + 47 * 4)..<(row + 48 * 4)]), [255, 0, 0, 255])
+        XCTAssertEqual(Array(pixels[(row + 52 * 4)..<(row + 53 * 4)]), [255, 255, 0, 255])
+        XCTAssertEqual(Array(pixels[(row + 40 * 4)..<(row + 41 * 4)]), [0, 0, 0, 0])
+        for p in stride(from: 0, to: pixels.count, by: 4) {
+            XCTAssertLessThanOrEqual(max(pixels[p], pixels[p + 1], pixels[p + 2]), pixels[p + 3])
+        }
+        XCTAssertTrue(try run(input, [FXInstance(.rgbShift, parameters: ["distance": .slider(0)])]) === input)
+    }
+
+    private func glitchInput() throws -> MTLTexture {
+        try customTexture(width: 192, height: 108) { x, y in
+            [UInt8(x * 255 / 191), UInt8((x / 4 + y / 4) % 2 * 200), UInt8(y * 255 / 107), 255]
+        }
+    }
+
+    func testGlitchDependsOnlyOnTheSharedClockAndHoldsEachPeriod() throws {
+        let input = try glitchInput()
+        let glitch = [FXInstance(.glitch, parameters: ["amount": .slider(1)])]
+        // 8 Hz: 12.01 s and 12.1 s share period 96, 12.13 s is period 97.
+        let first = try readAllPixels(run(input, glitch, time: 12.01))
+        let other = try FXProcessor(device: device)
+        let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+        let shared = other.process(input: input, chain: FXChain(glitch),
+                                   targetTimestamp: FXProcessor.timeEpoch + 12.01, commandBuffer: buffer)
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertEqual(try readAllPixels(shared), first)
+        XCTAssertEqual(try readAllPixels(run(input, glitch, time: 12.1)), first)
+        let next = try readAllPixels(run(input, glitch, time: 12.13))
+        XCTAssertNotEqual(next, first)
+        XCTAssertNotEqual(first, try readAllPixels(input))
+        let frozen = [FXInstance(.glitch, parameters: ["amount": .slider(1), "speed": .slider(0)])]
+        XCTAssertEqual(try readAllPixels(run(input, frozen, time: 12)), try readAllPixels(run(input, frozen, time: 500)))
+    }
+
+    func testGlitchKeepsOpaqueFramesOpaqueAndSkipsAtZeroAmount() throws {
+        let input = try glitchInput()
+        for block in [0.01, 0.05, 0.25] as [Float] {
+            for time in stride(from: 12.0, to: 14.0, by: 0.25) {
+                let pixels = try readAllPixels(run(input, [FXInstance(.glitch, parameters: [
+                    "amount": .slider(1), "block": .slider(block)
+                ])], time: time))
+                XCTAssertTrue(stride(from: 3, to: pixels.count, by: 4).allSatisfy { pixels[$0] == 255 },
+                              "block \(block) time \(time)")
+            }
+        }
+        let encoders = processor.encoderCount
+        XCTAssertTrue(try run(input, [FXInstance(.glitch, parameters: ["amount": .slider(0)])]) === input)
+        XCTAssertEqual(processor.encoderCount, encoders)
+    }
+
+    func testVHSKeepsMeanBrightnessAcrossResolutionsWithoutMoire() throws {
+        var means: [Double] = []
+        for height in [1080, 2160] {
+            let input = try texture(width: height / 10, height: height, pixel: [128, 128, 128, 255])
+            let pixels = try readAllPixels(run(input, [FXInstance(.vhs)]))
+            means.append(mean(pixels, channel: 1))
+            XCTAssertTrue(stride(from: 3, to: pixels.count, by: 4).allSatisfy { pixels[$0] == 255 })
+        }
+        // Scanlines 0.5 darken by a quarter on average.
+        XCTAssertEqual(means[0], 96, accuracy: 1)
+        XCTAssertEqual(means[0], means[1], accuracy: 0.3)
+
+        // 240 lines show at 1080 but average out to an even gray at 216.
+        func rowMeans(_ height: Int) throws -> [Double] {
+            let input = try texture(width: 192, height: height, pixel: [128, 128, 128, 255])
+            let pixels = try readAllPixels(run(input, [FXInstance(.vhs)]))
+            return (0..<height).map { y in mean(Array(pixels[(y * 192 * 4)..<((y + 1) * 192 * 4)]), channel: 1) }
+        }
+        let full = try rowMeans(1080), small = try rowMeans(216)
+        XCTAssertGreaterThan(full.max()! - full.min()!, 40)
+        XCTAssertLessThan(small.map { abs($0 - 96) }.max()!, 8)
+    }
+
+    func testVHSStaysOpaqueAndFiniteAtEverySetting() throws {
+        let all: [String: FXValue] = ["noise": .slider(1), "wobble": .slider(1), "bleed": .slider(1)]
+        for (width, height) in [(1, 1), (7, 1), (3, 2), (192, 108)] {
+            let input = try customTexture(width: width, height: height) { x, y in
+                [UInt8(80 + x % 2 * 90), UInt8(110 + y % 2 * 30), 140, 255]
+            }
+            for time in [12.0, 15.3, 17.9] {
+                // Without scanlines no pixel can reach black, so a NaN, which
+                // stores as 0, would show.
+                let pixels = try readAllPixels(run(input, [FXInstance(.vhs, parameters: all.merging(
+                    ["scanlines": .slider(0)]) { $1 })], time: time))
+                for p in stride(from: 0, to: pixels.count, by: 4) {
+                    XCTAssertEqual(pixels[p + 3], 255)
+                    XCTAssertGreaterThan(Int(pixels[p]) + Int(pixels[p + 1]) + Int(pixels[p + 2]), 0)
+                }
+            }
+        }
+        let gray = try texture(width: 64, height: 64, pixel: [128, 128, 128, 255])
+        let bleed = try readAllPixels(run(gray, [FXInstance(.vhs, parameters: [
+            "scanlines": .slider(0), "noise": .slider(0), "wobble": .slider(0), "bleed": .slider(1)
+        ])]))
+        XCTAssertTrue(bleed.allSatisfy { $0 == 128 || $0 == 255 })
+        let off: [String: FXValue] = ["scanlines": .slider(0), "noise": .slider(0), "wobble": .slider(0), "bleed": .slider(0)]
+        XCTAssertTrue(try run(gray, [FXInstance(.vhs, parameters: off)]) === gray)
+    }
+
+    /// One frame per timestamp, the first from `first` and the rest from `rest`.
+    private func feedbackFrames(_ effect: FXInstance, first: MTLTexture, rest: MTLTexture,
+                                start: TimeInterval = 12, interval: TimeInterval = 1.0 / 60,
+                                count: Int) throws -> [UInt8] {
+        var output = try run(first, [effect], time: start)
+        for n in 1..<count {
+            output = try run(rest, [effect], time: start + Double(n) * interval)
+        }
+        return try readAllPixels(output)
+    }
+
+    func testFeedbackTrailsFadeToExactlyBlack() throws {
+        let black = try texture(width: 32, height: 32, pixel: [0, 0, 0, 255])
+        let dot = try customTexture(width: 32, height: 32) { x, y in
+            x == 20 && y == 12 ? [255, 255, 255, 255] : [0, 0, 0, 255]
+        }
+        for zoom in [0, 0.01] as [Float] {
+            let effect = FXInstance(.feedback, parameters: ["zoom": .slider(zoom)])
+            let trail = try feedbackFrames(effect, first: dot, rest: black, count: 20)
+            XCTAssertGreaterThan(trail.max()!, 0, "zoom \(zoom)")
+            processor = try FXProcessor(device: device)
+            let faded = try feedbackFrames(effect, first: dot, rest: black, count: 150)
+            XCTAssertTrue(faded.enumerated().allSatisfy { $0.offset % 4 == 3 || $0.element == 0 }, "zoom \(zoom)")
+            processor = try FXProcessor(device: device)
+        }
+    }
+
+    func testFeedbackWithoutZoomOrRotationNeverDrifts() throws {
+        let noise = try customTexture(width: 40, height: 30) { x, y in
+            let v = UInt8((x * 7919 + y * 104729) % 251)
+            return [v, v &* 3, v &* 7, 255]
+        }
+        let still = FXInstance(.feedback, parameters: ["amount": .slider(1), "zoom": .slider(0)])
+        XCTAssertEqual(try feedbackFrames(still, first: noise, rest: noise, count: 30), try readAllPixels(noise))
+        // A lone pixel keeps its place and stays sharp.
+        processor = try FXProcessor(device: device)
+        let black = try texture(width: 40, height: 30, pixel: [0, 0, 0, 255])
+        let dot = try customTexture(width: 40, height: 30) { x, y in
+            x == 9 && y == 21 ? [255, 255, 255, 255] : [0, 0, 0, 255]
+        }
+        XCTAssertEqual(try feedbackFrames(still, first: dot, rest: black, count: 30), try readAllPixels(dot))
+    }
+
+    func testFeedbackLooksTheSameAt60And120Hz() throws {
+        let black = try texture(width: 96, height: 96, pixel: [0, 0, 0, 255])
+        let square = try customTexture(width: 96, height: 96) { x, y in
+            (56..<72).contains(x) && (30..<46).contains(y) ? [255, 255, 255, 255] : [0, 0, 0, 255]
+        }
+        func green(_ pixels: [UInt8]) -> [Double] { stride(from: 1, to: pixels.count, by: 4).map { Double(pixels[$0]) } }
+        func centroid(_ values: [Double]) -> SIMD2<Double> {
+            let total = values.reduce(0, +)
+            return values.enumerated().reduce(.zero) { $0 + SIMD2(Double($1.offset % 96), Double($1.offset / 96)) * $1.element } / total
+        }
+        // One second after a single frame of the square, at 60 and 120 Hz.
+        func trails(_ settings: [String: FXValue]) throws -> (at60: [Double], at120: [Double]) {
+            let effect = FXInstance(.feedback, parameters: settings)
+            processor = try FXProcessor(device: device)
+            let at60 = try feedbackFrames(effect, first: square, rest: black, count: 61)
+            processor = try FXProcessor(device: device)
+            let at120 = try feedbackFrames(effect, first: square, rest: black, interval: 1.0 / 120, count: 121)
+            return (green(at60), green(at120))
+        }
+        // 0.98⁶⁰ leaves 30%: 76 of 255. Only the stochastic rounding differs.
+        let fade = try trails(["amount": .slider(0.98), "zoom": .slider(0)])
+        XCTAssertEqual(fade.at60.max()!, 76, accuracy: 10)
+        XCTAssertLessThanOrEqual(zip(fade.at60, fade.at120).map { abs($0 - $1) }.max()!, 10)
+        XCTAssertEqual(fade.at60.reduce(0, +), fade.at120.reduce(0, +), accuracy: 0.002 * fade.at60.reduce(0, +))
+
+        // A quarter turn and 1.01⁶⁰ = 1.82× bring the same fade to the same place.
+        // Twice the resamplings soften the 120 Hz trail a little more.
+        let moved = try trails(["amount": .slider(0.98), "zoom": .slider(0.01), "rotation": .slider(1.5)])
+        let sum60 = moved.at60.reduce(0, +), sum120 = moved.at120.reduce(0, +)
+        XCTAssertEqual(sum60, sum120, accuracy: 0.03 * sum60)
+        let center60 = centroid(moved.at60), center120 = centroid(moved.at120)
+        // Clockwise, the square right of and above the center goes below and right of it.
+        XCTAssertEqual(center60.x, 48 + 10 * 1.82, accuracy: 2)
+        XCTAssertEqual(center60.y, 48 + 16 * 1.82, accuracy: 2)
+        XCTAssertLessThan(((center60 - center120) * (center60 - center120)).sum().squareRoot(), 1)
+    }
+
+    func testFeedbackStartsWithoutATrailAfterBypassAndFreesItsTextureOnRemoval() throws {
+        var effect = FXInstance(.feedback)
+        let black = try texture(width: 32, height: 32, pixel: [0, 0, 0, 255])
+        let dot = try customTexture(width: 32, height: 32) { x, y in
+            x == 16 && y == 16 ? [255, 255, 255, 255] : [0, 0, 0, 255]
+        }
+        XCTAssertGreaterThan(try feedbackFrames(effect, first: dot, rest: black, count: 3).max()!, 0)
+        effect.enabled = false
+        processor.prepareHistory(for: FXChain([effect]))
+        effect.enabled = true
+        XCTAssertEqual(try readAllPixels(run(black, [effect], time: 13)), try readAllPixels(black))
+        XCTAssertEqual(processor.textureCount, 3)
+        _ = try run(black, [FXInstance(.invert)], time: 14)
+        _ = try run(black, [effect], time: 15)
+        XCTAssertEqual(processor.textureCount, 4)
+    }
+
+    func testStrobeFlashesOnItsFirstFrameAndAlternatesAt30HzOn60Hz() throws {
+        let input = try texture(pixel: [40, 80, 120, 255])
+        let white: [UInt8] = [255, 255, 255, 255]
+        var strobe = FXInstance(.strobe)
+        // The shared clock would be off at 12.07 s (8 Hz: 96.56 cycles).
+        try check(input, [strobe], expected: white, at: 12.07)
+        try check(input, [strobe], expected: [40, 80, 120, 255], at: 12.07 + 1.0 / 16)
+        // Republishing the same state, as a held key does, keeps the phase.
+        strobe.enabled = true
+        try check(input, [strobe], expected: [40, 80, 120, 255], at: 12.07 + 1.1 / 16)
+        try check(input, [strobe], expected: white, at: 12.07 + 2.0 / 16)
+
+        // Off through prepareHistory alone, then on: the cycle restarts.
+        strobe.enabled = false
+        processor.prepareHistory(for: FXChain([strobe]))
+        strobe.enabled = true
+        try check(input, [strobe], expected: white, at: 13.07 + 1.0 / 16)
+
+        let fast = FXInstance(.strobe, parameters: ["speed": .slider(30)])
+        for n in 0..<120 {
+            try check(input, [fast], expected: n.isMultiple(of: 2) ? white : [40, 80, 120, 255], at: 20 + Double(n) / 60)
+        }
+        let held = FXInstance(.strobe, parameters: ["speed": .slider(0), "color": .color(SIMD4(1, 0, 0, 1))])
+        for n in 0..<30 {
+            try check(input, [held], expected: [0, 0, 255, 255], at: 30 + Double(n) * 0.37)
+        }
+    }
+
+    func testStrobeKeepsTheInputCoverage() throws {
+        let keyed = try texture(width: 2, height: 1, pixel: [20, 30, 40, 128])
+        let pixels = try readAllPixels(run(keyed, [FXInstance(.strobe, parameters: ["color": .color(SIMD4(1, 0.5, 0, 1))])]))
+        XCTAssertEqual(Array(pixels[0..<4]).map(Int.init), [0, 64, 128, 128])
+        let clear = try texture(pixel: [0, 0, 0, 0])
+        try check(clear, [FXInstance(.strobe)], expected: [0, 0, 0, 0])
+    }
+
     private func texture(width: Int = 1, height: Int = 1, pixel: [UInt8]? = nil) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
@@ -1051,10 +1327,10 @@ final class FXProcessorTests: XCTestCase {
     }
 
     @discardableResult
-    private func check(_ input: MTLTexture, _ effects: [FXInstance], expected: [UInt8],
+    private func check(_ input: MTLTexture, _ effects: [FXInstance], expected: [UInt8], at time: TimeInterval = 12,
                        file: StaticString = #filePath, line: UInt = #line) throws -> MTLTexture {
         let buffer = try XCTUnwrap(queue.makeCommandBuffer())
-        let result = processor.process(input: input, chain: FXChain(effects), targetTimestamp: FXProcessor.timeEpoch + 12,
+        let result = processor.process(input: input, chain: FXChain(effects), targetTimestamp: FXProcessor.timeEpoch + time,
                                        commandBuffer: buffer)
         let readback = try XCTUnwrap(device.makeBuffer(length: 256, options: .storageModeShared))
         let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())

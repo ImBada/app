@@ -206,3 +206,36 @@ about 1.26 pixels (0.05% at 4K), the Gaussian passes have nothing to add and
 stop after one tap, which is why that row is cheaper than 0.2%. Glow costs
 about the same as Blur plus its four-texel extract. Edge Detect is one pass
 with eight taps.
+
+## Glitch · Motion
+
+Every effect here is one full-size pass. Feedback also reads its previous
+output, which the processor keeps as one extra full-size texture.
+
+| Case | Taps | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Invert alone (reference) | 1 | 0.136 / 3.027 | 0.732 / 9.342 |
+| RGB Shift (default) | 3 | 0.155 / 3.605 | 0.749 / 9.445 |
+| Glitch (default) | 2–4 | 0.201 / 4.651 | 0.907 / 9.752 |
+| VHS (default) | 10 | 0.351 / 4.662 | 1.675 / 10.640 |
+| Feedback, zoom 0, rotation 0 | 2 | 0.278 / 2.551 | 1.330 / 10.126 |
+| Feedback (default: amount 0.85, zoom +1%) | 2 | 0.243 / 3.639 | 1.063 / 9.741 |
+| Feedback, zoom +1%, rotation 2° | 2 | 0.235 / 3.450 | 1.047 / 9.600 |
+| Strobe (default) | 1 | 0.125 / 1.257 | 0.618 / 8.845 |
+
+- Same harness, input and statistics as above (three interleaved runs, 40
+  warm-up and 200 recorded frames per case and run, 600 pooled samples per
+  cell, no outliers removed), from the Release Metal library of the
+  Glitch · Motion commit. One `FXProcessor` per case, so each Feedback case
+  kept its own history. Frames were 1/60 s apart on the shader clock, so
+  Feedback ran one 1/60 s step per frame and Glitch changed its pattern every
+  1/8 s. Normal blend and 100% Mix throughout.
+- The desktop load average was 4.2–5.6 during the runs.
+
+VHS is the most expensive: ten taps (the dry pixel, three for softened luma
+and six for chroma that trails to the right) plus three hashes per pixel.
+Glitch reads two samples, or four in blocks that split their channels.
+Feedback costs 1.4 to 2 times Invert, for the second texture read and the
+stochastic rounding. Zoom and rotation did not add measurable time. The
+still case was the slowest Feedback case at both sizes, though it does the
+same arithmetic. These measurements do not show why.
