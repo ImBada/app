@@ -69,9 +69,13 @@ shared GPU rather than per-effect cost.
 ### Tile and Transform with mips
 
 Tile with more than one column or row and Transform below scale 1 sample a mip
-chain of their input. As the first step, the processor draws the external input
-into a mipmapped pair texture, generates its mips, then runs the effect. After
-another effect, it generates mips on that effect's output in place.
+chain of their input. After another effect, the processor generates mips on
+that effect's output in place. As the first step, it does the same on an input
+that already has mip levels. It draws any other input into a mipmapped pair
+texture first. This table measured the copy path for every first step. The
+anisotropic Tile below renders square counts the same as when this table was
+measured (bit-identical at powers of two, within 1/255 otherwise), so these
+timings still apply.
 
 | Case | Work per frame | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) | Before, single pass, 1080p / 4K median (ms) |
 | --- | --- | ---: | ---: | ---: |
@@ -106,3 +110,50 @@ pass (0.7–1.0 ms, slowest at 2 × 2, which reads the largest level). The
 1080p p95 values in this run were much higher than in the main table with
 the same method. Only one of the three runs had a clean 1080p tail, so treat
 these p95 values as scheduling noise.
+
+### In-place mips and anisotropic Tile
+
+DeckFXOutput's conversion texture has mip levels while the chain contains Tile
+or Transform, so NV12, P010 and Syphon decks skip the copy. BGRA pixel buffers
+(swizzled views) and the Master composite still go through the copy.
+
+| First step, 3840 × 2160 unless noted | Converted input, in place: median / p95 (ms) | BGRA input, copy: median / p95 (ms) |
+| --- | ---: | ---: |
+| Invert alone (reference) | 0.783 / 9.233 | |
+| Tile 16 × 16 | 1.089 / 9.739 | 1.611 / 10.676 |
+| Transform scale 0.75 | 1.063 / 9.946 | 1.589 / 10.551 |
+| Tile 3 × 1 | 1.460 / 10.417 | 2.091 / 11.107 |
+| Tile 16 × 1 | 4.232 / 12.376 | 5.659 / 13.303 |
+| Tile 16 × 16, 1920 × 1080 | 0.274 / 6.968 | 0.377 / 6.757 |
+| Transform scale 0.75, 1920 × 1080 | 0.285 / 6.331 | 0.365 / 5.802 |
+| Tile 3 × 1, 1920 × 1080 | 0.348 / 7.367 | 0.435 / 7.672 |
+| Tile 16 × 1, 1920 × 1080 | 0.707 / 6.742 | 0.798 / 7.974 |
+
+- Same harness and statistics, from the Release Metal library of the in-place
+  commit. Each in-place case used its own private mipmapped texture holding the
+  noise, standing in for the conversion texture. The conversion pass itself is
+  not included, because those decks run it with or without FX.
+- A first set of three runs, under heavier desktop load (load average up to
+  22), was slower across the board: Invert alone took 0.915 ms and Tile 16 × 1
+  in place 9.1 ms at 4K. The table uses the second set. Invert alone here was
+  also slower than in the earlier tables (0.66 ms), so compare rows within
+  this table.
+
+Skipping the copy saves about 0.5–0.6 ms per 4K frame. Master FX still pays it
+for a first-step Tile or shrinking Transform, because its composite has no mip
+levels.
+
+Non-square tiles filter anisotropically with constant gradients. The level
+comes from the shorter axis, so 3 × 1 keeps full vertical resolution. The cost
+grows with the ratio, because each output pixel then reads up to 16 full-level
+texels along the longer axis, about 16 times the frame for 16 × 1. That case
+is also the most sensitive to memory contention. Medians of three alternating
+rounds, 100 frames each, converted input at 4K, with the anisotropy limit
+compiled in at 4, 8 and 16:
+
+| `max_anisotropy` | 3 × 1 (ms) | 8 × 1 (ms) | 16 × 1 (ms) | 16 × 16 (ms) | Vertical resolution at 16 × 1 |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 16 (shipped) | 1.38–1.47 | 1.94–2.04 | 3.10–3.45 | 1.08–1.15 | full |
+| 8 | 1.36–1.49 | 1.90–2.07 | 1.71–1.84 | 1.05–1.12 | half |
+| 4 | 1.32–1.59 | 1.16–1.34 | 1.11–1.29 | 0.93–1.10 | quarter (half at 8 × 1) |
+

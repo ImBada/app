@@ -6,6 +6,8 @@ import QuartzCore
 /// time with an immutable chain snapshot and an external BGRA input. The caller
 /// commits in order and must order any cross-queue reads before the next reuse
 /// of the returned texture. The processor never submits or waits for GPU work.
+/// If the input has mip levels, a first step that needs mips regenerates them
+/// in place, so pass a mipmapped input only when its owner allows that.
 final class FXProcessor {
     // Deck and Master must see the same time for a given display-link tick.
     static let timeEpoch = CACurrentMediaTime()
@@ -40,6 +42,7 @@ final class FXProcessor {
     private(set) var encoderCount = 0
     private(set) var textureCount = 0
     private(set) var mipmapCount = 0
+    private(set) var copyCount = 0
     #endif
 
     convenience init(device: MTLDevice) throws {
@@ -98,11 +101,14 @@ final class FXProcessor {
             uniforms.aspect = aspect
 
             if step.mipmappedInput {
-                // A later step's input is our own mipmapped texture, so its mips
-                // are generated in place. The external input has no levels and may
-                // be a swizzled view that a blit would copy without its opaque
-                // alpha, so draw it into the pair texture this step does not write.
-                if source === input {
+                // Our own textures, and an input that already has levels, get
+                // their mips in place. Any other input is drawn into the pair
+                // texture this step does not write. Drawing keeps a swizzled
+                // view's opaque alpha, which a blit would copy back out.
+                if source === input && input.mipmapLevelCount == 1 {
+                    #if VJDECK_TESTING
+                    copyCount += 1
+                    #endif
                     let copy = targets[index + 1]
                     guard encode(pipelines.copy, from: source, to: copy, original: nil, previous: nil,
                                  uniforms: &uniforms, commandBuffer: commandBuffer) else { return input }

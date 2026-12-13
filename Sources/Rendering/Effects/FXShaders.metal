@@ -154,15 +154,17 @@ fragment float4 fxTile(FXVertex in [[stage_in]],
                        constant FXUniforms &u [[buffer(0)]]) {
     float4 dry = input.sample(fxSampler, in.uv);
     float2 count = max(float2(1.0f), floor(float2(u.parameters[0].x, u.parameters[1].x) + 0.5f));
+    // 1 × 1 is the identity, and the engine skipped mips for it.
+    if (count.x * count.y <= 1.0f) return fxBlend(dry, dry, u);
     float2 scaled = in.uv * count;
-    // Each output pixel spans `count` input texels. One explicit level for the
-    // frame avoids the broken derivatives fract() would cause at tile seams,
-    // and it is exactly 0 for 1 × 1, where the engine skips mips.
-    float minification = max(count.x, count.y);
-    float lod = minification > 1.0f ? log2(minification) : 0.0f;
+    // Each output pixel spans count.x by count.y input texels. Constant
+    // gradients of the unwrapped coordinate avoid the jumps fract() would put
+    // in derivatives at tile seams. Anisotropic filtering takes the level
+    // from the shorter axis, so 3 × 1 keeps its full vertical resolution.
+    gradient2d footprint(float2(count.x / u.resolution.x, 0.0f), float2(0.0f, count.y / u.resolution.y));
     float4 wet = u.parameters[2].x > 0.0f
-        ? input.sample(fxMipMirrorSampler, scaled, level(lod))
-        : input.sample(fxMipSampler, fract(scaled), level(lod));
+        ? input.sample(fxAnisoMirrorSampler, scaled, footprint)
+        : input.sample(fxAnisoSampler, fract(scaled), footprint);
     return fxBlend(dry, wet, u);
 }
 

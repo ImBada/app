@@ -10,14 +10,19 @@ struct FXVertex {
 constexpr sampler fxSampler(coord::normalized, address::clamp_to_edge, filter::linear);
 constexpr sampler fxMirrorSampler(coord::normalized, address::mirrored_repeat, filter::linear);
 
-// Only for effects with FXDefinition.mipmappedInputWhen. Sample with an explicit
-// level() that is 0 whenever the engine skipped mip generation, because the
-// other levels then hold stale data. FX inputs and outputs share one size, so
-// the level is log2 of the minification with no derivatives.
+// Only for effects with FXDefinition.mipmappedInputWhen, and only when the
+// level is 0 whenever the engine skipped mip generation, because the other
+// levels then hold stale data. FX inputs and outputs share one size, so the
+// minification is known per frame: pass level() or constant gradients
+// instead of relying on implicit derivatives.
 constexpr sampler fxMipSampler(coord::normalized, address::clamp_to_edge,
                                filter::linear, mip_filter::linear);
-constexpr sampler fxMipMirrorSampler(coord::normalized, address::mirrored_repeat,
-                                     filter::linear, mip_filter::linear);
+// Anisotropic variants take the level from the shorter gradient axis and
+// filter along the longer one, up to a 16:1 ratio.
+constexpr sampler fxAnisoSampler(coord::normalized, address::clamp_to_edge,
+                                 filter::linear, mip_filter::linear, max_anisotropy(16));
+constexpr sampler fxAnisoMirrorSampler(coord::normalized, address::mirrored_repeat,
+                                       filter::linear, mip_filter::linear, max_anisotropy(16));
 
 // Every FX texture, including scratch and history, carries premultiplied RGBA.
 // Do color math on straight RGB, then premultiply before blending or storing.

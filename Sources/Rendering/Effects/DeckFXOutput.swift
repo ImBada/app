@@ -46,6 +46,11 @@ final class DeckFXOutput: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard chain.version != snapshot.version else { return }
+        // Give the conversion texture mip levels whenever the chain may need
+        // them, so the processor generates them in place instead of copying.
+        if let conversion, (conversion.mipmapLevelCount > 1) != snapshot.mipmappedTextures {
+            setConversion(width: conversion.width, height: conversion.height, mipmapped: snapshot.mipmappedTextures)
+        }
         chain = snapshot
         keyed.store(snapshot.producesAlpha, ordering: .relaxed)
         result = nil
@@ -130,13 +135,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let width = source.width
         let height = source.height
         if conversion?.width != width || conversion?.height != height {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
-            )
-            descriptor.storageMode = .private
-            descriptor.usage = [.shaderRead, .renderTarget]
-            conversion = renderer.device.makeTexture(descriptor: descriptor)
-            conversionPass.colorAttachments[0].texture = conversion
+            setConversion(width: width, height: height, mipmapped: chain.mipmappedTextures)
         }
         guard let conversion, let encoder = buffer.makeRenderCommandEncoder(descriptor: conversionPass) else {
             return nil
@@ -150,4 +149,20 @@ final class DeckFXOutput: @unchecked Sendable {
         encoder.endEncoding()
         return conversion
     }
+
+    private func setConversion(width: Int, height: Int, mipmapped: Bool) {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: mipmapped
+        )
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .renderTarget]
+        conversion = renderer.device.makeTexture(descriptor: descriptor)
+        conversionPass.colorAttachments[0].texture = conversion
+    }
+
+    #if VJDECK_TESTING
+    var conversionLevels: Int { conversion?.mipmapLevelCount ?? 0 }
+    var fxCopyCount: Int { processor.copyCount }
+    var fxMipmapCount: Int { processor.mipmapCount }
+    #endif
 }

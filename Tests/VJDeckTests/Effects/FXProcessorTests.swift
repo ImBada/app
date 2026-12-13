@@ -554,6 +554,69 @@ final class FXProcessorTests: XCTestCase {
         }
     }
 
+    func testNonSquareTilesKeepTheShortAxisSharpAndFilterTheLongOne() throws {
+        let rows = try customTexture(width: 48, height: 32) { _, y in
+            y.isMultiple(of: 2) ? [0, 0, 0, 255] : [255, 255, 255, 255]
+        }
+        let columns = try customTexture(width: 48, height: 32) { x, _ in
+            x.isMultiple(of: 2) ? [0, 0, 0, 255] : [255, 255, 255, 255]
+        }
+        for count in [3, 16] {
+            let tile = [FXInstance(.tile, parameters: ["columns": .slider(Float(count)), "rows": .slider(1)])]
+            // Rows map 1:1, so one-pixel lines stay black and white.
+            let sharp = try readAllPixels(run(rows, tile))
+            // Columns shrink count times. Point sampling would hit only odd or
+            // only even columns at 3 × 1 and alias to pure black and white.
+            let averaged = try readAllPixels(run(columns, tile))
+            for y in [0, 1, 6, 17, 31] {
+                for x in [0, 1, 2, 7, 15, 16, 30, 47] {
+                    let index = (y * 48 + x) * 4
+                    XCTAssertEqual(Int(sharp[index]), y.isMultiple(of: 2) ? 0 : 255, accuracy: 4,
+                                   "\(count) × 1 rows at (\(x),\(y))")
+                    XCTAssertTrue((64...192).contains(Int(averaged[index])),
+                                  "\(count) × 1 columns at (\(x),\(y)): \(averaged[index])")
+                }
+            }
+        }
+    }
+
+    func testFirstStepGeneratesMipsInPlaceOnAMipmappedInput() throws {
+        var seed: UInt32 = 11
+        let plain = try customTexture(width: 64, height: 40) { _, _ in
+            seed = seed &* 1664525 &+ 1013904223
+            return [UInt8(seed >> 24), UInt8((seed >> 16) & 255), UInt8((seed >> 8) & 255), 255]
+        }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: 64, height: 40, mipmapped: true
+        )
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .renderTarget]
+        let mipmapped = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let fill = try XCTUnwrap(queue.makeCommandBuffer())
+        let blit = try XCTUnwrap(fill.makeBlitCommandEncoder())
+        blit.copy(from: plain, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: 64, height: 40, depth: 1),
+                  to: mipmapped, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+        blit.endEncoding()
+        fill.commit()
+        fill.waitUntilCompleted()
+
+        for effect in [
+            FXInstance(.tile, parameters: ["columns": .slider(3), "rows": .slider(2), "mirror": .toggle(true)]),
+            FXInstance(.transform, parameters: ["scale": .slider(0.6), "rotation": .slider(20)])
+        ] {
+            let (copies, mips, encoders) = (processor.copyCount, processor.mipmapCount, processor.encoderCount)
+            let copied = try readAllPixels(run(plain, [effect]))
+            XCTAssertEqual(processor.copyCount - copies, 1, effect.kindID)
+            XCTAssertEqual(processor.encoderCount - encoders, 2, effect.kindID)
+            let inPlace = try readAllPixels(run(mipmapped, [effect]))
+            XCTAssertEqual(processor.copyCount - copies, 1, effect.kindID)
+            XCTAssertEqual(processor.encoderCount - encoders, 3, effect.kindID)
+            XCTAssertEqual(processor.mipmapCount - mips, 2, effect.kindID)
+            XCTAssertEqual(copied, inPlace, effect.kindID)
+        }
+    }
+
     func testMipWorkRunsOnlyPastThresholdsAndMipsAreAllocatedPerChain() throws {
         let input = try texture(width: 32, height: 16, pixel: bgra)
         func mipmaps(_ effects: [FXInstance]) throws -> (count: Int, encoders: Int, output: MTLTexture) {

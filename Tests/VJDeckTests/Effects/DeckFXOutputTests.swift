@@ -161,6 +161,36 @@ final class DeckFXOutputTests: XCTestCase {
         for (x, y) in [(0, 0), (3, 1), (4, 2), (7, 3)] {
             try assertPixel(tiled.texture, x: x, y: y, equals: [48, 128, 224, 255])
         }
+        XCTAssertEqual(output.fxCopyCount, 1)
+        XCTAssertEqual(output.fxMipmapCount, 1)
+    }
+
+    func testConvertedSourcesGetMipsInPlaceWithoutACopy() throws {
+        output.setChain(FXChain([FXInstance(.tile, parameters: ["columns": .slider(1), "rows": .slider(1)])]))
+        let nv12 = frame(try pixels(format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange))
+        let identity = try encode(nv12)
+        XCTAssertGreaterThan(output.conversionLevels, 1)
+        XCTAssertEqual(output.fxMipmapCount, 0)
+        // Read now: the next encode reuses the processor's textures.
+        let cb = try command()
+        let top = try readTopPixel(identity.texture, into: cb)
+        cb.commit()
+        cb.waitUntilCompleted()
+        let flat = Array(UnsafeBufferPointer(start: top.contents().assumingMemoryBound(to: UInt8.self), count: 4))
+
+        output.setChain(FXChain([FXInstance(.tile, parameters: ["columns": .slider(4), "rows": .slider(2)])]))
+        let tiled = try encode(nv12)
+        XCTAssertEqual(output.fxCopyCount, 0)
+        XCTAssertEqual(output.fxMipmapCount, 1)
+        for (x, y) in [(0, 0), (1, 1), (2, 2), (7, 3)] {
+            try assertPixel(tiled.texture, x: x, y: y, equals: flat)
+        }
+
+        // Dropping the last mip-capable effect reallocates at chain set.
+        output.setChain(FXChain([FXInstance(.invert)]))
+        XCTAssertEqual(output.conversionLevels, 1)
+        _ = try encode(nv12)
+        XCTAssertEqual(output.conversionLevels, 1)
     }
 
     func testNV12AndP010ConvertAtSourceSizeBeforeInvert() throws {
