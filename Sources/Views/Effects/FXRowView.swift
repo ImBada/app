@@ -85,7 +85,7 @@ final class FXRowView: NSView {
         parameters = expanded ? effect.definition.parameters.map {
             FXParameterView(parameter: $0, effect: effect, model: model)
         } : []
-        mix = FXSlider(range: 0...1, value: effect.mix, percent: true) { value in
+        mix = FXSlider(range: 0...1, value: effect.mix, format: .percent) { value in
             model.update(id) { $0.mix = value }
         }
         super.init(frame: .zero)

@@ -47,6 +47,76 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(processor.encoderCount, 2)
     }
 
+    func testColorAdjustDefaultsOrderHueAndMix() throws {
+        let input = try texture()
+        try check(input, [FXInstance(.colorAdjust)], expected: bgra)
+        try check(input, [FXInstance(.colorAdjust, parameters: ["saturation": .slider(0)])],
+                  expected: [112, 112, 112, 133])
+        let settings: [String: FXValue] = [
+            "brightness": .slider(0.1), "contrast": .slider(1.2), "saturation": .slider(0.5),
+            "gamma": .slider(2), "hue": .slider(120)
+        ]
+        // Before the 120° hue rotation, adjusted BGR is (153, 182, 219).
+        try check(input, [FXInstance(.colorAdjust, parameters: settings)], expected: [182, 219, 153, 133])
+        try check(input, [FXInstance(.colorAdjust, mix: 0.5, parameters: settings)], expected: [107, 157, 172, 133])
+        try check(texture(pixel: [0, 0, 255, 255]),
+                  [FXInstance(.colorAdjust, parameters: ["hue": .slider(-60)])], expected: [255, 0, 255, 255])
+        XCTAssertEqual(processor.encoderCount, 5)
+    }
+
+    func testDuotoneInterpolatesBetweenColorsByRec709Luma() throws {
+        let effect = FXInstance(.duotone)
+        try check(texture(pixel: [0, 0, 0, 255]), [effect], expected: [82, 23, 15, 255])
+        try check(texture(pixel: [255, 255, 255, 255]), [effect], expected: [56, 168, 255, 255])
+        try check(texture(), [effect], expected: [70, 87, 120, 133])
+        let gray: [String: FXValue] = ["shadows": .color(SIMD4(0, 0, 0, 1)), "highlights": .color(.one)]
+        try check(texture(pixel: [0, 0, 255, 255]), [FXInstance(.duotone, mix: 0.5, parameters: gray)],
+                  expected: [27, 27, 155, 255])
+        XCTAssertEqual(processor.encoderCount, 4)
+    }
+
+    func testLegacyInvertDefaultsToRGBAndLumaOnlyRetainsHue() throws {
+        let legacy = """
+        {"formatVersion":1,"effects":[{"id":"00000000-0000-0000-0000-000000000001","kindID":"invert",
+        "enabled":true,"mix":1,"blendMode":0,"parameters":{}}]}
+        """
+        let decoded = try JSONDecoder().decode(FXChain.self, from: Data(legacy.utf8))
+        try check(texture(), decoded.effects, expected: [223, 159, 63, 133])
+        let luma = FXInstance(.invert, parameters: ["channel": .dropdown("Luma only")])
+        try check(texture(), [luma], expected: [64, 128, 223, 133])
+        try check(texture(pixel: [64, 64, 64, 255]), [luma], expected: [191, 191, 191, 255])
+        try check(texture(pixel: [0, 0, 255, 255]), [luma], expected: [186, 186, 255, 255])
+        try check(texture(pixel: [255, 255, 255, 255]), [luma], expected: [0, 0, 0, 255])
+        XCTAssertEqual(processor.encoderCount, 5)
+    }
+
+    func testPosterizeUsesWholeLevelsIncludingEndpoints() throws {
+        let input = try texture()
+        try check(input, [FXInstance(.posterize)], expected: [51, 102, 204, 133])
+        let two: [String: FXValue] = ["levels": .slider(2.4)]
+        try check(input, [FXInstance(.posterize, parameters: two)], expected: [0, 0, 255, 133])
+        try check(input, [FXInstance(.posterize, mix: 0.5, parameters: two)], expected: [16, 48, 224, 133])
+        try check(input, [FXInstance(.posterize, parameters: ["levels": .slider(16)])],
+                  expected: [34, 102, 187, 133])
+        XCTAssertEqual(processor.encoderCount, 4)
+    }
+
+    func testLumaKeyPremultipliesSoftEdgesAndCanKeyEitherEnd() throws {
+        let dark = try texture(pixel: [16, 32, 48, 255])
+        let bright = try texture(pixel: [220, 192, 240, 255])
+        let key = FXInstance(.lumaKey)
+        let reversed = FXInstance(.lumaKey, parameters: ["invert": .toggle(true), "softness": .slider(0)])
+        try check(dark, [key], expected: [0, 0, 0, 0])
+        try check(bright, [key], expected: [220, 192, 240, 255])
+        try check(dark, [reversed], expected: [16, 32, 48, 255])
+        try check(bright, [reversed], expected: [0, 0, 0, 0])
+        try check(dark, [FXInstance(.lumaKey, mix: 0.5)], expected: [8, 16, 24, 128])
+        let soft = FXInstance(.lumaKey, parameters: ["threshold": .slider(128 / 255), "softness": .slider(0.4)])
+        try check(texture(pixel: [128, 128, 128, 255]), [soft], expected: [64, 64, 64, 128])
+        try check(texture(pixel: [128, 128, 128, 128]), [soft], expected: [32, 32, 32, 64])
+        XCTAssertEqual(processor.encoderCount, 7)
+    }
+
     func testBlendModesAndEffectOrder() throws {
         let input = try texture()
         let add = FXInstance(.invert, blendMode: .add)

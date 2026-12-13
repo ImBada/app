@@ -5,11 +5,12 @@ import AppKit
 final class FXSlider: NSView {
     let slider = NSSlider()
     private let readout = NSTextField(labelWithString: "")
-    private let percent: Bool
+    private let format: FXParameter.ValueFormat
     private let changed: (Float) -> Void
 
-    init(range: ClosedRange<Float>, value: Float, percent: Bool = false, changed: @escaping (Float) -> Void) {
-        self.percent = percent
+    init(range: ClosedRange<Float>, value: Float, format: FXParameter.ValueFormat = .decimal,
+         changed: @escaping (Float) -> Void) {
+        self.format = format
         self.changed = changed
         super.init(frame: .zero)
         slider.cell = FXSliderCell()
@@ -31,17 +32,17 @@ final class FXSlider: NSView {
 
     override func layout() {
         super.layout()
-        let width: CGFloat = percent ? 39 : 64
+        let width: CGFloat = format == .percent ? 39 : 64
         slider.frame = NSRect(x: 0, y: 1, width: bounds.width - width, height: 22)
         readout.frame = NSRect(x: bounds.width - width, y: 4, width: width, height: 16)
     }
 
     private func updateText() {
-        readout.stringValue = percent ? "\(Int((slider.floatValue * 100).rounded()))%"
-            : String(format: "%.2f", slider.floatValue)
+        readout.stringValue = format.text(slider.floatValue)
     }
 
     @objc private func slide() {
+        if format == .integer { slider.floatValue = slider.floatValue.rounded() }
         updateText()
         changed(slider.floatValue)
     }
@@ -120,7 +121,7 @@ final class FXParameterView: NSView {
         let value = parameter.uniform(effect.parameters[key])
         switch parameter.kind {
         case .slider(let range, _):
-            control = FXSlider(range: range, value: value.x) { send(.slider($0)) }
+            control = FXSlider(range: range, value: value.x, format: parameter.format) { send(.slider($0)) }
         case .toggle:
             let button = NSButton(checkboxWithTitle: "", target: nil, action: #selector(toggle(_:)))
             button.state = value.x == 0 ? .off : .on

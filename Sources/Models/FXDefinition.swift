@@ -11,9 +11,23 @@ struct FXParameter: Sendable {
         case point(default: SIMD2<Float>)
     }
 
+    enum ValueFormat: Sendable {
+        case decimal, degrees, integer, percent
+
+        func text(_ value: Float) -> String {
+            switch self {
+            case .decimal: return String(format: "%.2f", value)
+            case .degrees: return "\(Int(value.rounded()))°"
+            case .integer: return "\(Int(value.rounded()))"
+            case .percent: return "\(Int((value * 100).rounded()))%"
+            }
+        }
+    }
+
     let id: String
     let kind: Kind
     var label: String? = nil
+    var format: ValueFormat = .decimal
     var displayName: String { label ?? id.capitalized }
 
     // Resolve missing or incompatible preset values on edit, off the render thread.
@@ -71,7 +85,44 @@ struct FXDefinition: Sendable {
     var needsPreviousFrame = false
     var animated = false
 
-    static let invert = FXDefinition(id: "invert", displayName: "Invert", fragment: "fxInvert")
+    static let colorAdjust = FXDefinition(
+        id: "color-adjust", displayName: "Color Adjust", parameters: [
+            FXParameter(id: "brightness", kind: .slider(range: -1...1, default: 0), label: "Brightness"),
+            FXParameter(id: "contrast", kind: .slider(range: 0...2, default: 1), label: "Contrast"),
+            FXParameter(id: "saturation", kind: .slider(range: 0...2, default: 1), label: "Saturation"),
+            FXParameter(id: "gamma", kind: .slider(range: 0.1...4, default: 1), label: "Gamma"),
+            FXParameter(id: "hue", kind: .slider(range: -180...180, default: 0), label: "Hue rotation", format: .degrees)
+        ], fragment: "fxColorAdjust"
+    )
+
+    static let duotone = FXDefinition(
+        id: "duotone", displayName: "Duotone", parameters: [
+            FXParameter(id: "shadows", kind: .color(default: SIMD4(0.06, 0.09, 0.32, 1)), label: "Shadows"),
+            FXParameter(id: "highlights", kind: .color(default: SIMD4(1, 0.66, 0.22, 1)), label: "Highlights")
+        ], fragment: "fxDuotone"
+    )
+
+    static let invert = FXDefinition(
+        id: "invert", displayName: "Invert", parameters: [
+            FXParameter(id: "channel", kind: .dropdown(options: ["RGB", "Luma only"], default: "RGB"), label: "Channel")
+        ], fragment: "fxInvert"
+    )
+
+    static let posterize = FXDefinition(
+        id: "posterize", displayName: "Posterize", parameters: [
+            FXParameter(id: "levels", kind: .slider(range: 2...16, default: 6), label: "Levels", format: .integer)
+        ], fragment: "fxPosterize"
+    )
+
+    static let lumaKey = FXDefinition(
+        id: "luma-key", displayName: "Luma Key", parameters: [
+            FXParameter(id: "threshold", kind: .slider(range: 0...1, default: 0.5), label: "Threshold"),
+            FXParameter(id: "softness", kind: .slider(range: 0...1, default: 0.1), label: "Softness"),
+            FXParameter(id: "invert", kind: .toggle(default: false), label: "Invert")
+        ], fragment: "fxLumaKey"
+    )
+
+    private static let colorEffects: [FXDefinition] = [.colorAdjust, .duotone, .invert, .posterize, .lumaKey]
 
     #if DEBUG
     // A live fixture for exercising all five parameter controls before the
@@ -86,8 +137,8 @@ struct FXDefinition: Sendable {
             FXParameter(id: "center", kind: .point(default: SIMD2(0.5, 0.5)))
         ], fragment: "fxDebugSpot"
     )
-    static let all: [FXDefinition] = [.invert, .controlTest]
+    static let all = colorEffects + [.controlTest]
     #else
-    static let all: [FXDefinition] = [.invert]
+    static let all = colorEffects
     #endif
 }

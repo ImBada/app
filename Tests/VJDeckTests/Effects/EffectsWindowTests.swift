@@ -4,6 +4,19 @@ import XCTest
 #if DEBUG
 @MainActor
 final class EffectsWindowTests: XCTestCase {
+    func testColorEffectValueFormatsAndWholeLevelEdits() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        model.add(.posterize)
+        let control = try XCTUnwrap(view.rows[0].parameters.first?.control as? FXSlider)
+        control.slider.floatValue = 8.6
+        control.slider.sendAction(control.slider.action, to: control.slider.target)
+        XCTAssertEqual(model.chain.effects[0].parameters["levels"], .slider(9))
+        XCTAssertEqual(FXDefinition.posterize.parameters[0].format.text(9), "9")
+        let hue = try XCTUnwrap(FXDefinition.colorAdjust.parameters.first { $0.id == "hue" })
+        XCTAssertEqual(hue.format.text(-45), "-45°")
+    }
+
     func testControlsEditTheDeckAndClosingKeepsItsChain() throws {
         let previous = PlaylistViewModel.shared.activeDecks
         let first = PlayerViewModel()
@@ -33,7 +46,14 @@ final class EffectsWindowTests: XCTestCase {
         try XCTUnwrap(matches.first).performClick(nil)
         let firstID = try XCTUnwrap(model.chain.effects.first?.id)
         XCTAssertEqual(model.chain.effects.first?.kindID, "invert")
-        model.add(.invert)
+        let channel = try XCTUnwrap(view.rows[0].parameters.first?.control as? NSPopUpButton)
+        XCTAssertEqual(channel.titleOfSelectedItem, "RGB")
+        channel.selectItem(withTitle: "Luma only")
+        channel.sendAction(channel.action, to: channel.target)
+        XCTAssertEqual(model.chain.effects[0].parameters["channel"], .dropdown("Luma only"))
+        model.toggleDisclosure(firstID)
+        let secondID = model.add(.invert)
+        model.toggleDisclosure(secondID)
         let testID = model.add(.controlTest)
         let row = view.rows[0]
         row.mix.slider.floatValue = 0.75
