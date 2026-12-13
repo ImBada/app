@@ -145,6 +145,8 @@ final class MasterOutputViewModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var crossfadeSaveWork: DispatchWorkItem?
     private var knownDecks = Set<Int>()
+    private struct WeakRenderer { weak var value: MasterMixerRenderer? }
+    private var fxRenderers: [WeakRenderer] = []
 
     var playerA: PlayerViewModel? {
         guard let a = deckA else { return nil }
@@ -218,8 +220,19 @@ final class MasterOutputViewModel: ObservableObject {
 
     var fxChain: FXChain { renderState.fxChain }
 
+    /// Every edit also reaches each Master renderer's processor, like a deck's
+    /// `setChain`, so bypass resets Feedback trails and Strobe phase even while
+    /// Master draws nothing.
     func setFXChain(_ chain: FXChain) {
         updateRenderState { $0.fxChain = chain }
+        for renderer in fxRenderers { renderer.value?.prepareFX(for: chain) }
+    }
+
+    /// The preview and fullscreen renderers each keep their own FX history.
+    func attachFXRenderer(_ renderer: MasterMixerRenderer) {
+        fxRenderers.removeAll { $0.value == nil || $0.value === renderer }
+        fxRenderers.append(WeakRenderer(value: renderer))
+        renderer.prepareFX(for: fxChain)
     }
 
     func setDeckA(_ number: Int?) {

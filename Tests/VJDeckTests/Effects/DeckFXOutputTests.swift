@@ -297,6 +297,44 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(master.conversionCount, 9)
     }
 
+    /// Master bypass must restart Strobe and Feedback in both the preview and
+    /// fullscreen renderers, even while neither draws between the two edits.
+    @MainActor
+    func testMasterEditsPrepareEveryRendererWhileItDrawsNothing() throws {
+        let viewModel = MasterOutputViewModel()
+        let renderers = [try XCTUnwrap(MasterMixerRenderer()), try XCTUnwrap(MasterMixerRenderer())]
+        renderers.forEach(viewModel.attachFXRenderer)
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 16, height: 8)
+        var strobe = FXInstance(.strobe)
+        func render(_ master: MasterMixerRenderer, at time: Double) throws -> UInt8 {
+            let session = master.activate()
+            defer { master.deactivate(renderSessionID: session) }
+            let (cb, final) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: nil, frameB: nil, targetTimestamp: time,
+                crossfade: 0, fxChain: viewModel.renderSnapshot().fxChain,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            return try topBlue(final)
+        }
+
+        viewModel.setFXChain(FXChain([strobe]))
+        for master in renderers {
+            XCTAssertEqual(try render(master, at: 12.07), 255, "first frame flashes")
+            XCTAssertEqual(try render(master, at: 12.07 + 1.0 / 16), 0)
+        }
+        strobe.enabled = false
+        viewModel.setFXChain(FXChain([strobe]))
+        strobe.enabled = true
+        viewModel.setFXChain(FXChain([strobe]))
+        // Without the restart, the clock started at 12.07 is off here.
+        for master in renderers {
+            XCTAssertEqual(try render(master, at: 13.07 + 1.0 / 16), 255)
+        }
+    }
+
     func testMasterSkipsFXOnHiddenDecksAndBothWhenBlack() throws {
         output.setChain(FXChain([FXInstance(.invert)]))
         let hidden = frame(try pixels())

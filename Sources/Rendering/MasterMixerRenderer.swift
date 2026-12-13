@@ -208,6 +208,14 @@ final class MasterMixerRenderer {
         return (commandBuffer, output)
     }
 
+    /// Called on the main thread for each Master chain edit. Waits for a frame
+    /// being encoded, like the deck lock in `DeckFXOutput.setChain`.
+    func prepareFX(for chain: FXChain) {
+        renderLock.lock()
+        defer { renderLock.unlock() }
+        fxProcessor.prepareHistory(for: chain)
+    }
+
     /// Starts a new display-link session. The ID prevents callbacks left over
     /// from an older view lifecycle from rendering into this renderer.
     func activate() -> UInt64 {
