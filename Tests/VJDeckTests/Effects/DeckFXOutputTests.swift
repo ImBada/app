@@ -402,6 +402,87 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(try render(at: 14.07 + 1.0 / 16), 255, "Mix 0 restarts the clock")
     }
 
+    /// #128: Master's composite gets mips while its chain may need them, so a
+    /// first Tile builds them in place instead of drawing a copy, with the
+    /// same pixels as the copy.
+    func testMasterCompositeGetsMipsInPlaceWithoutACopy() throws {
+        var pb: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]]
+        CVPixelBufferCreate(nil, 16, 8, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &pb)
+        let gradient = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(gradient, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(gradient))
+        for y in 0..<8 {
+            let row = (base + y * CVPixelBufferGetBytesPerRow(gradient)).assumingMemoryBound(to: UInt32.self)
+            for x in 0..<16 { row[x] = 0xff000000 | UInt32(x * 16) << 16 | UInt32(y * 32) << 8 | UInt32((x * y * 7) % 256) }
+        }
+        CVPixelBufferUnlockBaseAddress(gradient, [])
+        let deck = Frame(pixelBuffer: gradient, renderState: .identity, sourceID: nil)
+
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 64, height: 32)
+        func render(_ chain: FXChain?) throws -> MTLTexture {
+            let (cb, final) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: deck, frameB: nil, targetTimestamp: 1, crossfade: 0,
+                fxChain: chain, toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            cb.waitUntilCompleted()
+            XCTAssertEqual(cb.status, .completed)
+            return final
+        }
+        func contents(_ texture: MTLTexture) throws -> [UInt8] {
+            let length = texture.width * texture.height * 4
+            let bytes = try XCTUnwrap(renderer.device.makeBuffer(length: length, options: .storageModeShared))
+            let cb = try command()
+            let blit = try XCTUnwrap(cb.makeBlitCommandEncoder())
+            blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                      sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1), to: bytes,
+                      destinationOffset: 0, destinationBytesPerRow: texture.width * 4, destinationBytesPerImage: length)
+            blit.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+            return Array(UnsafeBufferPointer(start: bytes.contents().assumingMemoryBound(to: UInt8.self), count: length))
+        }
+
+        // The copy path: the composite without FX, in a plain texture.
+        let composite = try render(nil)
+        XCTAssertEqual(composite.mipmapLevelCount, 1)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 64, height: 32,
+                                                                  mipmapped: false)
+        descriptor.usage = [.shaderRead, .renderTarget]
+        let plain = try XCTUnwrap(renderer.device.makeTexture(descriptor: descriptor))
+        let copy = try command()
+        let blit = try XCTUnwrap(copy.makeBlitCommandEncoder())
+        blit.copy(from: composite, to: plain)
+        blit.endEncoding()
+        let tile = FXChain([FXInstance(.tile, parameters: ["columns": .slider(5), "rows": .slider(3)])])
+        let processor = try FXProcessor(device: renderer.device)
+        let reference = processor.process(input: plain, chain: tile, targetTimestamp: 1, commandBuffer: copy)
+        copy.commit()
+        copy.waitUntilCompleted()
+        XCTAssertEqual(processor.copyCount, 1)
+        let expected = try contents(reference)
+
+        let tiled = try render(tile)
+        let mipmapped = try XCTUnwrap(master.compositeForTesting)
+        XCTAssertGreaterThan(mipmapped.mipmapLevelCount, 1)
+        XCTAssertEqual(master.fxCopyCount, 0)
+        XCTAssertEqual(master.fxMipmapCount, 1)
+        XCTAssertEqual(try contents(tiled), expected)
+        _ = try render(tile)
+        XCTAssertTrue(master.compositeForTesting === mipmapped, "the same need keeps the texture")
+
+        // Dropping the last mip-capable effect reallocates without levels.
+        _ = try render(FXChain([FXInstance(.invert)]))
+        XCTAssertEqual(master.compositeForTesting?.mipmapLevelCount, 1)
+        XCTAssertEqual(master.fxCopyCount, 0)
+    }
+
     func testMasterSkipsFXOnHiddenDecksAndBothWhenBlack() throws {
         output.setChain(FXChain([FXInstance(.invert)]))
         let hidden = frame(try pixels())

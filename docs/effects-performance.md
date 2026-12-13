@@ -178,6 +178,34 @@ A deck edit still takes its deck's lock, because the snapshot swap needs it.
   1920 × 1080 BGRA frame through a `DeckFXOutput` that received every
   published deck chain. A temporary timer around `lock()` measured the waits.
 
+## Master's composite with mips
+
+Tile and a shrinking Transform sample mip levels. A deck's conversion texture
+already had them while its chain held such an effect, so a first Tile built
+them in place. Master's composite had one level, so a first Tile on Master
+drew a full-size copy each frame and built the mips on that. The composite now
+gets mip levels whenever the Master chain holds Tile or Transform, enabled or
+not, so the processor builds them in place too. It is reallocated only when
+that changes, not on value or bypass edits.
+
+| 3840 × 2160, Tile 16 × 16 first on Master | 60 Hz, not waiting | Waiting for each buffer |
+| --- | ---: | ---: |
+| One-level composite, copy (before) | 2.721–2.751 / 2.810–3.581 ms | 0.732–0.745 / 1.015–1.126 ms |
+| Mipmapped composite, in place (after) | 2.098–2.141 / 2.450–3.265 ms | 0.553–0.573 / 0.592–0.598 ms |
+
+GPU time per frame, median / p95, as the range of three sessions. The copy
+cost about 0.6 ms of a paced frame and 0.18 ms of an unpaced one, a quarter
+of the frame either way.
+
+- 2026-12-14, the machine and display of the reference table, load average
+  3.3–4.0, thermal state fair throughout.
+- A temporary build of the `scripts/fx-bench.sh` harness: the app's Release
+  Metal library and the real `FXChain` and `FXProcessor`, with the 4K
+  `testsrc2` frames. Each frame blitted the next frame into a private
+  3840 × 2160 composite, as Master's blend rewrites its level 0, then ran Tile
+  at 16 columns and 16 rows on it. Per session: 3 runs × 180 frames per
+  composite after 30 warm-up frames, alternating which composite ran first.
+
 ## Earlier per-effect measurements
 
 Each table below came from its own session and the older harness: a seeded

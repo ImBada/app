@@ -32,6 +32,9 @@ final class MasterMixerRenderer {
     private(set) var conversionCount = 0
     /// Chain edits that took the render lock.
     private(set) var fxPrepareCount = 0
+    var fxCopyCount: Int { fxProcessor.copyCount }
+    var fxMipmapCount: Int { fxProcessor.mipmapCount }
+    var compositeForTesting: MTLTexture? { compositeTexture }
     #endif
     private let bgraPipelineState: MTLRenderPipelineState
     private let yuvPipelineState: MTLRenderPipelineState
@@ -158,7 +161,11 @@ final class MasterMixerRenderer {
         guard outW > 0, outH > 0 else { return nil }
         let outSize = CGSize(width: outW, height: outH)
 
-        guard let composite = ensureTexture(&compositeTexture, width: outW, height: outH) else { return nil }
+        // Give the composite mip levels whenever the chain may need them, so a
+        // first Tile or shrinking Transform builds them in place instead of
+        // drawing a copy. It is reallocated only when that need changes.
+        guard let composite = ensureTexture(&compositeTexture, width: outW, height: outH,
+                                            mipmapped: fxChain?.mipmappedTextures == true) else { return nil }
 
         // Only a visible keyer can reveal the deck past a fader endpoint.
         let showA = opacity > 0 && (crossfade < 1 || frameB?.fxOutput?.producesAlpha == true)
@@ -269,10 +276,14 @@ final class MasterMixerRenderer {
 
     // MARK: - Private
 
-    private func ensureTexture(_ texture: inout MTLTexture?, width: Int, height: Int) -> MTLTexture? {
-        if texture == nil || texture!.width != width || texture!.height != height {
+    private func ensureTexture(_ texture: inout MTLTexture?, width: Int, height: Int,
+                               mipmapped: Bool = false) -> MTLTexture? {
+        // A 1 × 1 texture has one level either way.
+        let levels = mipmapped && max(width, height) > 1
+        if texture == nil || texture!.width != width || texture!.height != height
+            || (texture!.mipmapLevelCount > 1) != levels {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+                pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: levels
             )
             desc.usage = [.renderTarget, .shaderRead]
             texture = device.makeTexture(descriptor: desc)
