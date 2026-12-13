@@ -46,6 +46,8 @@ final class FXMappingEngine {
     /// Parsed fixed OSC addresses. Senders repeat a few addresses many times a second.
     private var fixedAddresses: [String: FXFixedAddress] = [:]
     private var loggedAddresses = Set<String>()
+    /// Fixed preset addresses and names that matched no preset, logged once each.
+    private var loggedPresetNames = Set<String>()
     private var publishScheduled = false
     /// The app's engine follows the open decks (AppDelegate).
     var deckSubscription: AnyCancellable?
@@ -62,6 +64,7 @@ final class FXMappingEngine {
         self.autosave = autosave
         midi = MIDIViewModel(deck: MIDIMappingStore.effectsDeck, liveInputsEnabled: liveInputsEnabled)
         midi.onEffect = { [weak self] target, event in self?.apply(event, to: target) }
+        midi.onPreset = { [weak self] target in self?.loadPreset(target.id, into: target.scope) }
         midi.onUnmappedOSC = { [weak self] message in self?.receiveFixedOSC(message) }
         if let autosave {
             autosave.liveChain = { [weak self] scope in self?.chain(for: scope) }
@@ -152,9 +155,12 @@ final class FXMappingEngine {
         try presets?.rename(id, to: name)
     }
 
-    func deletePreset(_ id: UUID) {
+    /// Deletes the preset and every input that loads it. Returns how many inputs went.
+    @discardableResult
+    func deletePreset(_ id: UUID) -> Int {
         presets?.delete(id)
         autosave?.forgetPreset(id)
+        return MIDIMappingStore.effects.removePresetMappings(id)
     }
 
     // MARK: - Mapped input
@@ -235,6 +241,23 @@ final class FXMappingEngine {
             guard values.count >= 2 else { return }
             apply(.nearest(values[0]), to: x)
             apply(.nearest(values[1]), to: y)
+        case .preset(let scope):
+            let name: String
+            switch message.arguments.first {
+            case .string(let value)?, .symbol(let value)?: name = value
+            default: return
+            }
+            guard let preset = presets?.preset(named: name) else {
+                let key = address + "\u{0}" + name
+                if loggedPresetNames.count < 64, loggedPresetNames.insert(key).inserted {
+                    print("[OSC] Effects: ignored \(address) \"\(name)\", which names no preset")
+                    #if VJDECK_TESTING
+                    presetNameLogCount += 1
+                    #endif
+                }
+                return
+            }
+            loadPreset(preset.id, into: scope)
         case .invalid:
             if loggedAddresses.count < 64, loggedAddresses.insert(address).inserted {
                 print("[OSC] Effects: ignored \(address), which names no mappable effect control (docs/osc.md)")
@@ -244,6 +267,7 @@ final class FXMappingEngine {
 
     #if VJDECK_TESTING
     func hasLoggedInvalidAddress(_ address: String) -> Bool { loggedAddresses.contains(address) }
+    private(set) var presetNameLogCount = 0
     #endif
 
     /// Reads the control in the newest values, and changes it if `next`

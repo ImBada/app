@@ -144,10 +144,15 @@ private struct FXMappingAssignmentsSection: View {
     @ObservedObject private var midiService = MIDIService.shared
 
     var body: some View {
-        let targets = store.effectMappings.keys.sorted()
+        let presets = store.presetMappings.keys.sorted { lhs, rhs in
+            lhs.scope == rhs.scope
+                ? lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+                : FXScope.all.firstIndex(of: lhs.scope) ?? 0 < FXScope.all.firstIndex(of: rhs.scope) ?? 0
+        }
+        let targets = store.effectMappings.keys.sorted().map(MappingTarget.effect) + presets.map(MappingTarget.preset)
         Section {
             if targets.isEmpty {
-                Text("No effect assignments. Turn on mapping with the link button in the Effects window, then click a control.")
+                Text("No effect assignments. Turn on mapping with the link button in the Effects window, then click a control or choose a preset.")
                     .foregroundStyle(.secondary)
             }
             ForEach(targets, id: \.self) { target in
@@ -164,23 +169,46 @@ private struct FXMappingAssignmentsSection: View {
                 "An assignment follows the effect's kind and number in its chain, such as Blur 2. "
                     + "Toggle flips On/Off on each press; Hold keeps it on while held and then restores it. "
                     + "A dropdown on a CC or OSC control picks by Position; choose Step for a pad or push button. "
-                    + "Fixed OSC addresses such as /deck1/fx/blur/radius work without learning."
+                    + "A preset assignment loads its preset on each press. "
+                    + "Fixed OSC addresses such as /deck1/fx/blur/radius and /deck1/fx/preset \"Name\" work without learning."
             )
         }
     }
 }
 
 private struct FXMappingRow: View {
-    let target: FXMappingTarget
+    /// An effect control or a preset load.
+    let target: MappingTarget
     @ObservedObject var store: MIDIMappingStore
     let availableDevices: [MIDIDeviceOption]
+
+    private var role: FXControlRole? {
+        if case .effect(let effect) = target { return effect.role }
+        return nil
+    }
+
+    private var maps: [MIDIMap] {
+        switch target {
+        case .effect(let effect): return store.mappings(for: effect)
+        case .preset(let preset): return store.mappings(for: preset)
+        case .action: return []
+        }
+    }
+
+    private func remove(_ kind: MappingInputKind) {
+        switch target {
+        case .effect(let effect): store.removeMapping(for: effect, kind: kind)
+        case .preset(let preset): store.removeMapping(for: preset, kind: kind)
+        case .action: return
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(target.title)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            ForEach(store.mappings(for: target)) { map in
+            ForEach(maps) { map in
                 HStack(spacing: 6) {
                     Text(map.kind.badge)
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -194,7 +222,7 @@ private struct FXMappingRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .help(map.inputDisplayString)
 
-                    if target.role == .onOff {
+                    if role == .onOff {
                         Picker("Mode", selection: switchModeBinding(map)) {
                             ForEach(FXSwitchMode.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
@@ -204,7 +232,7 @@ private struct FXMappingRow: View {
                         .help("Toggle flips On/Off on each press. Hold keeps it on while held, then restores it.")
                     }
 
-                    if case .choice = target.role, map.isOSC || (map.isMIDI && map.isCC) {
+                    if case .choice = role, map.isOSC || (map.isMIDI && map.isCC) {
                         Picker("Mode", selection: choiceModeBinding(map)) {
                             ForEach(FXChoiceMode.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
@@ -243,7 +271,7 @@ private struct FXMappingRow: View {
                     }
 
                     Button(role: .destructive) {
-                        store.removeMapping(for: target, kind: map.kind)
+                        remove(map.kind)
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)

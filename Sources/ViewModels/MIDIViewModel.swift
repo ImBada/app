@@ -95,8 +95,11 @@ final class MIDIViewModel: ObservableObject {
     var isMappingMode: Bool { store.isMappingMode }
     var pendingAction: MIDIAction? { store.pendingAction }
     var pendingEffect: FXMappingTarget? { store.pendingEffect }
+    var pendingPreset: FXPresetTarget? { store.pendingPreset }
     private var pendingTarget: MappingTarget? {
-        store.pendingAction.map(MappingTarget.action) ?? store.pendingEffect.map(MappingTarget.effect)
+        store.pendingAction.map(MappingTarget.action)
+            ?? store.pendingEffect.map(MappingTarget.effect)
+            ?? store.pendingPreset.map(MappingTarget.preset)
     }
 
     /// Action handlers — set by DeckController
@@ -111,6 +114,8 @@ final class MIDIViewModel: ObservableObject {
     var onFeedbackSyncRequested: (() -> Void)?
     /// Effect mappings, on the Effects window's handler (`MIDIMappingStore.effectsDeck`).
     var onEffect: ((FXMappingTarget, FXInputEvent) -> Void)?
+    /// Preset mappings, on the Effects window's handler: a press loads the preset.
+    var onPreset: ((FXPresetTarget) -> Void)?
     /// OSC messages that no mapping of this handler claimed, outside learning.
     var onUnmappedOSC: ((OSCInputMessage) -> Void)?
     /// Whether the owner can act on input now. While false, mapped keys go on to the rest of the
@@ -221,8 +226,7 @@ final class MIDIViewModel: ObservableObject {
             if MIDIViewModel.activeMappingHandlerID == id {
                 if let deck = MIDIViewModel.activeMappingDeck {
                     let abandonedStore = MIDIMappingStore.forDeck(deck)
-                    abandonedStore.pendingAction = nil
-                    abandonedStore.pendingEffect = nil
+                    abandonedStore.clearPendingTargets()
                     abandonedStore.isMappingMode = false
                 }
                 MIDIViewModel.activeMappingDeck = nil
@@ -253,8 +257,7 @@ final class MIDIViewModel: ObservableObject {
         mappingSelectionStartedAtNanoseconds = nil
 
         if MIDIViewModel.activeMappingHandlerID == handlerId {
-            store.pendingAction = nil
-            store.pendingEffect = nil
+            store.clearPendingTargets()
             store.isMappingMode = false
             MIDIViewModel.activeMappingDeck = nil
             MIDIViewModel.activeMappingHandlerID = nil
@@ -265,8 +268,7 @@ final class MIDIViewModel: ObservableObject {
             && MIDIViewModel.activeMappingHandlerID != nil
             && MIDIViewModel.activeMappingHandlerID != handlerId
         if !nextStoreOwnedByAnotherHandler {
-            nextStore.pendingAction = nil
-            nextStore.pendingEffect = nil
+            nextStore.clearPendingTargets()
             nextStore.isMappingMode = false
         }
         if MIDIViewModel.activeMappingDeck == nextStore.deck,
@@ -315,8 +317,7 @@ final class MIDIViewModel: ObservableObject {
                 && MIDIViewModel.activeMappingHandlerID != handlerId
             if !ownedByAnotherHandler {
                 store.isMappingMode = false
-                store.pendingAction = nil
-                store.pendingEffect = nil
+                store.clearPendingTargets()
             }
             if MIDIViewModel.activeMappingHandlerID == handlerId {
                 MIDIViewModel.activeMappingDeck = nil
@@ -339,6 +340,12 @@ final class MIDIViewModel: ObservableObject {
     func selectEffectForMapping(_ effect: FXMappingTarget) {
         guard store.deck == MIDIMappingStore.effectsDeck, beginMappingSelection() else { return }
         store.pendingEffect = effect
+    }
+
+    /// The Effects window's handler waits for input to load a preset.
+    func selectPresetForMapping(_ preset: FXPresetTarget) {
+        guard store.deck == MIDIMappingStore.effectsDeck, beginMappingSelection() else { return }
+        store.pendingPreset = preset
     }
 
     private func beginMappingSelection() -> Bool {
@@ -367,8 +374,7 @@ final class MIDIViewModel: ObservableObject {
             && MIDIViewModel.activeMappingHandlerID != nil
             && MIDIViewModel.activeMappingHandlerID != handlerId
         if !ownedByAnotherHandler {
-            store.pendingAction = nil
-            store.pendingEffect = nil
+            store.clearPendingTargets()
             store.isMappingMode = false
         }
         if MIDIViewModel.activeMappingHandlerID == handlerId {
@@ -474,8 +480,7 @@ final class MIDIViewModel: ObservableObject {
                 return .captured
             }
             mappingSelectionStartedAtNanoseconds = nil
-            store.pendingAction = nil
-            store.pendingEffect = nil
+            store.clearPendingTargets()
             ignoredKeyboardKeyUps.insert(input.keyCode)
             print("[Keyboard] Deck \(store.deck): Mapped \(target.title) → \(map.displayString)")
             return .captured
@@ -910,8 +915,7 @@ final class MIDIViewModel: ObservableObject {
         mappingSelectionStartedAtNanoseconds = nil
         relativeMappingCandidates.removeAll()
         pendingRelativeMode = nil
-        store.pendingAction = nil
-        store.pendingEffect = nil
+        store.clearPendingTargets()
         print("[OSC] Deck \(store.deck): Mapped \(map.target.title) → \(map.displayString)")
     }
 
@@ -936,8 +940,15 @@ final class MIDIViewModel: ObservableObject {
     // MARK: - Effects
 
     private func sendEffect(_ map: MIDIMap, _ event: FXInputEvent) {
-        guard let effect = map.effect else { return }
-        onEffect?(effect, event)
+        if let effect = map.effect {
+            onEffect?(effect, event)
+        } else if let preset = map.preset {
+            // A preset loads when its button goes down; the release does nothing.
+            switch event {
+            case .press, .tap: onPreset?(preset)
+            case .value, .nearest, .steps, .release: return
+            }
+        }
     }
 
     private func releaseEffects(_ maps: [MIDIMap]) {
@@ -976,8 +987,11 @@ final class MIDIViewModel: ObservableObject {
             sendEffect(map, .value(value))
         case .choice where !map.stepsThroughChoices:
             sendEffect(map, message.normalizedValue.map(FXInputEvent.value) ?? .tap)
+        case nil:
+            guard map.preset != nil else { return }
+            fallthrough
         case .onOff, .choice:
-            // On/Off, and dropdowns in Step mode, take values as button gestures.
+            // On/Off, dropdowns in Step mode, and preset loads take values as button gestures.
             switch message.buttonGesture {
             case .release:
                 // Nothing was pressed through this address.
@@ -991,8 +1005,6 @@ final class MIDIViewModel: ObservableObject {
                 // A message without a value has no release, so Hold cannot apply.
                 sendEffect(map, .tap)
             }
-        case nil:
-            return
         }
     }
 
@@ -1070,8 +1082,7 @@ final class MIDIViewModel: ObservableObject {
         mappingSelectionStartedAtNanoseconds = nil
         relativeMappingCandidates.removeAll()
         pendingRelativeMode = nil
-        store.pendingAction = nil
-        store.pendingEffect = nil
+        store.clearPendingTargets()
 
         if let action = map.action, let controlKey {
             feedbackRoutes[action] = controlKey

@@ -340,16 +340,20 @@ struct KeyboardInput: Codable, Hashable {
     }
 }
 
-/// What an input drives: a deck, Playlist, Master or Web Browser action, or an
-/// effect control. Learning, conflicts and storage work the same for both.
+/// What an input drives: a deck, Playlist, Master or Web Browser action, an
+/// effect control, or loading an effect preset. Learning, conflicts and storage
+/// work the same for all.
 enum MappingTarget: Hashable {
     case action(MIDIAction)
     case effect(FXMappingTarget)
+    /// A button that loads a preset into a deck's or Master's chain.
+    case preset(FXPresetTarget)
 
     var id: String {
         switch self {
         case .action(let action): return action.rawValue
         case .effect(let effect): return "fx:" + effect.oscAddress
+        case .preset(let preset): return "fx-preset:\(preset.scope.path)/\(preset.id.uuidString)"
         }
     }
 
@@ -357,6 +361,7 @@ enum MappingTarget: Hashable {
         switch self {
         case .action(let action): return action.rawValue
         case .effect(let effect): return effect.title
+        case .preset(let preset): return preset.title
         }
     }
 
@@ -376,6 +381,7 @@ enum MappingTarget: Hashable {
             case .range, .choice: return true
             case .onOff, nil: return false
             }
+        case .preset: return false
         }
     }
 
@@ -388,6 +394,7 @@ enum MappingTarget: Hashable {
             case .onOff, .choice: return true
             case .range, nil: return false
             }
+        case .preset: return true
         }
     }
 
@@ -395,6 +402,7 @@ enum MappingTarget: Hashable {
         switch self {
         case .action(let action): return action.acceptsOSC
         case .effect: return isMappable
+        case .preset: return true
         }
     }
 
@@ -406,6 +414,7 @@ enum MappingTarget: Hashable {
         case .effect(let effect):
             if case .range = effect.role { return true }
             return false
+        case .preset: return false
         }
     }
 
@@ -422,6 +431,7 @@ enum MappingTarget: Hashable {
         case .effect(let effect):
             if case .range = effect.role { return true }
             return false
+        case .preset: return false
         }
     }
 }
@@ -441,6 +451,10 @@ struct MIDIMap: Codable, Identifiable {
         if case .effect(let effect) = target { return effect }
         return nil
     }
+    var preset: FXPresetTarget? {
+        if case .preset(let preset) = target { return preset }
+        return nil
+    }
     var inputKind: MappingInputKind?
     var channel: UInt8       // 0-15, or 255 = any
     var group: UInt8?        // 0-15, nil = any (legacy mappings)
@@ -458,7 +472,7 @@ struct MIDIMap: Codable, Identifiable {
     var choiceMode: FXChoiceMode = .position
 
     private enum CodingKeys: String, CodingKey {
-        case action, effect, inputKind, channel, group, noteOrCC, isCC
+        case action, effect, preset, inputKind, channel, group, noteOrCC, isCC
         case deviceID, deviceName, keyboardInput, oscAddress, relativeMode, relativeDirection
         case switchMode, choiceMode
     }
@@ -503,7 +517,7 @@ struct MIDIMap: Codable, Identifiable {
         if target.requiresRelativeMode {
             return isCC && relativeMode != nil && abs(Int(relativeDirection)) == 1
         }
-        if effect != nil, relativeMode != nil {
+        if action == nil, relativeMode != nil {
             return isCC && target.allowsRelativeMode && abs(Int(relativeDirection)) == 1
         }
         return target.acceptsButtons || isCC
@@ -594,6 +608,8 @@ struct MIDIMap: Codable, Identifiable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         if container.contains(.action) {
             target = .action(try container.decode(MIDIAction.self, forKey: .action))
+        } else if container.contains(.preset) {
+            target = .preset(try container.decode(FXPresetTarget.self, forKey: .preset))
         } else {
             target = .effect(try container.decode(FXMappingTarget.self, forKey: .effect))
         }
@@ -620,6 +636,7 @@ struct MIDIMap: Codable, Identifiable {
         switch target {
         case .action(let action): try container.encode(action, forKey: .action)
         case .effect(let effect): try container.encode(effect, forKey: .effect)
+        case .preset(let preset): try container.encode(preset, forKey: .preset)
         }
         try container.encodeIfPresent(inputKind, forKey: .inputKind)
         try container.encode(channel, forKey: .channel)
@@ -762,15 +779,15 @@ final class MIDIMappingStore: ObservableObject {
     /// keep capturing input after the user moves to another window.
     static func prepareForMapping(onDeck deck: Int) {
         for (otherDeck, store) in shared where otherDeck != deck {
-            store.pendingAction = nil
-            store.pendingEffect = nil
+            store.clearPendingTargets()
             store.isMappingMode = false
         }
     }
 
     static func isWaitingForMappingInput(onDeck deck: Int) -> Bool {
         guard let store = shared[deck] else { return false }
-        return store.isMappingMode && (store.pendingAction != nil || store.pendingEffect != nil)
+        return store.isMappingMode
+            && (store.pendingAction != nil || store.pendingEffect != nil || store.pendingPreset != nil)
     }
 
     /// A learned mapping on an address takes it over from the fixed effect addresses.
@@ -798,12 +815,24 @@ final class MIDIMappingStore: ObservableObject {
         }
     }
 
+    /// Inputs that load presets, also only in the Effects store.
+    @Published var presetMappings: [FXPresetTarget: [MIDIMap]] = [:] {
+        didSet {
+            indexEffectMappings()
+            indexOSCAddresses()
+            guard !isLoading else { return }
+            saveEffects()
+        }
+    }
+
     /// True when in mapping mode (waiting for MIDI, OSC, or keyboard input to assign)
     @Published var isMappingMode = false
     /// The action currently waiting for input assignment
     @Published var pendingAction: MIDIAction?
     /// The effect control waiting for input, in the Effects store.
     @Published var pendingEffect: FXMappingTarget?
+    /// The preset load waiting for input, in the Effects store.
+    @Published var pendingPreset: FXPresetTarget?
     /// Device scope applied to the next MIDI assignments. This is session-only
     /// UI state; every deck starts in the safe, device-agnostic mode.
     @Published private(set) var mappingTargetDeviceID = MIDIMap.allDevicesID
@@ -863,6 +892,13 @@ final class MIDIMappingStore: ObservableObject {
         return maps.map(\.displayString).joined(separator: " / ")
     }
 
+    /// Nothing waits for input any more.
+    func clearPendingTargets() {
+        pendingAction = nil
+        pendingEffect = nil
+        pendingPreset = nil
+    }
+
     func mappings(for effect: FXMappingTarget) -> [MIDIMap] {
         sortedMappings(effectMappings[effect] ?? [])
     }
@@ -882,6 +918,18 @@ final class MIDIMappingStore: ObservableObject {
         effectMappings.keys.sorted().flatMap { mappings(for: $0) }
     }
 
+    func mappings(for preset: FXPresetTarget) -> [MIDIMap] {
+        sortedMappings(presetMappings[preset] ?? [])
+    }
+
+    func hasMapping(for preset: FXPresetTarget) -> Bool {
+        !(presetMappings[preset] ?? []).isEmpty
+    }
+
+    private var sortedPresetMappings: [MIDIMap] {
+        presetMappings.keys.sorted().flatMap { mappings(for: $0) }
+    }
+
     /// Stores a learned or edited mapping. Any other mapping with the same
     /// input, on any deck or effect, is removed: one input drives one target,
     /// and the last one learned wins.
@@ -898,6 +946,10 @@ final class MIDIMappingStore: ObservableObject {
             var nextMappings = effectMappings
             upsert(map, into: &nextMappings)
             effectMappings = nextMappings
+        case .preset:
+            var nextMappings = presetMappings
+            upsert(map, into: &nextMappings)
+            presetMappings = nextMappings
         }
         return true
     }
@@ -920,6 +972,26 @@ final class MIDIMappingStore: ObservableObject {
         } else {
             effectMappings[effect] = sortedMappings(maps)
         }
+    }
+
+    func removeMapping(for preset: FXPresetTarget, kind: MappingInputKind) {
+        var maps = presetMappings[preset] ?? []
+        maps.removeAll { $0.kind == kind }
+        presetMappings[preset] = maps.isEmpty ? nil : sortedMappings(maps)
+    }
+
+    /// Removes every input that loads a deleted preset, in any scope. Returns how many.
+    @discardableResult
+    func removePresetMappings(_ id: UUID) -> Int {
+        let removed = presetMappings.filter { $0.key.id == id }
+        guard !removed.isEmpty else { return 0 }
+        presetMappings = presetMappings.filter { $0.key.id != id }
+        return removed.values.reduce(0) { $0 + $1.count }
+    }
+
+    /// How many inputs load the preset, in any scope.
+    func presetMappingCount(_ id: UUID) -> Int {
+        presetMappings.reduce(0) { $0 + ($1.key.id == id ? $1.value.count : 0) }
     }
 
     func setMappingTargetDevice(deviceID: Int32, deviceName: String) {
@@ -952,9 +1024,9 @@ final class MIDIMappingStore: ObservableObject {
         }
     }
 
-    /// Effect mappings belong to the Effects store and actions to the others.
+    /// Effect and preset mappings belong to the Effects store and actions to the others.
     private func canStore(_ map: MIDIMap) -> Bool {
-        map.isValidForAction && (map.effect != nil) == (deck == Self.effectsDeck)
+        map.isValidForAction && (map.action == nil) == (deck == Self.effectsDeck)
     }
 
     private static func removeConflictingMappings(with map: MIDIMap) {
@@ -975,6 +1047,7 @@ final class MIDIMappingStore: ObservableObject {
     private func removeConflictingMappings(with map: MIDIMap) {
         if let next = Self.removing(map, from: mappings) { mappings = next }
         if let next = Self.removing(map, from: effectMappings) { effectMappings = next }
+        if let next = Self.removing(map, from: presetMappings) { presetMappings = next }
     }
 
     /// The table without mappings that conflict with `map`, or nil if none do.
@@ -1038,6 +1111,21 @@ final class MIDIMappingStore: ObservableObject {
         if effectsChanged {
             effectMappings = nextEffects
         }
+
+        var nextPresets: [FXPresetTarget: [MIDIMap]] = [:]
+        var presetsChanged = false
+        for preset in presetMappings.keys.sorted() {
+            let kept = mappings(for: preset).filter { map in
+                guard !claimedMaps.contains(where: { $0.conflicts(with: map) }) else { return false }
+                claimedMaps.append(map)
+                return true
+            }
+            presetsChanged = presetsChanged || kept.count != presetMappings[preset]?.count
+            if !kept.isEmpty { nextPresets[preset] = kept }
+        }
+        if presetsChanged {
+            presetMappings = nextPresets
+        }
     }
 
     private func upsert(_ map: MIDIMap, into table: inout [MIDIAction: [MIDIMap]]) {
@@ -1054,6 +1142,14 @@ final class MIDIMappingStore: ObservableObject {
         maps.removeAll { $0.kind == map.kind }
         maps.append(map)
         table[effect] = sortedMappings(maps)
+    }
+
+    private func upsert(_ map: MIDIMap, into table: inout [FXPresetTarget: [MIDIMap]]) {
+        guard let preset = map.preset else { return }
+        var maps = table[preset] ?? []
+        maps.removeAll { $0.kind == map.kind }
+        maps.append(map)
+        table[preset] = sortedMappings(maps)
     }
 
     /// Find the action mapped to a given MIDI message from a specific device.
@@ -1127,7 +1223,7 @@ final class MIDIMappingStore: ObservableObject {
         effectMIDIIndex.removeAll()
         effectOSCIndex.removeAll()
         effectKeyboardMaps.removeAll()
-        for maps in effectMappings.values {
+        for maps in Array(effectMappings.values) + Array(presetMappings.values) {
             for map in maps {
                 switch map.kind {
                 case .midi: effectMIDIIndex[MIDIInputKey(isCC: map.isCC, number: map.noteOrCC), default: []].append(map)
@@ -1141,6 +1237,7 @@ final class MIDIMappingStore: ObservableObject {
     private func indexOSCAddresses() {
         oscAddresses = Set(mappings.values.joined().compactMap(\.oscAddress))
             .union(effectMappings.values.joined().compactMap(\.oscAddress))
+            .union(presetMappings.values.joined().compactMap(\.oscAddress))
     }
 
     // MARK: - Persistence
@@ -1170,7 +1267,7 @@ final class MIDIMappingStore: ObservableObject {
         guard deck == Self.effectsDeck else { return }
         let key = Self.effectStorageKey
         do {
-            let maps = sortedEffectMappings
+            let maps = sortedEffectMappings + sortedPresetMappings
             if maps.isEmpty && unreadableEffectRecords.isEmpty {
                 if !preservesUnreadableEffectStorage { UserDefaults.standard.removeObject(forKey: key) }
                 return
@@ -1224,6 +1321,7 @@ final class MIDIMappingStore: ObservableObject {
         unreadableEffectRecords = []
         preservesUnreadableEffectStorage = false
         var loaded: [FXMappingTarget: [MIDIMap]] = [:]
+        var loadedPresets: [FXPresetTarget: [MIDIMap]] = [:]
         var cleaned = false
         if let data = UserDefaults.standard.data(forKey: Self.effectStorageKey) {
             guard let records = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
@@ -1231,6 +1329,7 @@ final class MIDIMappingStore: ObservableObject {
                 preservesUnreadableEffectStorage = true
                 isLoading = true
                 effectMappings = [:]
+                presetMappings = [:]
                 isLoading = false
                 return
             }
@@ -1238,16 +1337,23 @@ final class MIDIMappingStore: ObservableObject {
                 guard JSONSerialization.isValidJSONObject(record),
                       let recordData = try? JSONSerialization.data(withJSONObject: record),
                       let map = try? JSONDecoder().decode(MIDIMap.self, from: recordData),
-                      let effect = map.effect, canStore(map) else {
+                      map.action == nil, canStore(map) else {
                     unreadableEffectRecords.append(record)
                     continue
                 }
+                if let preset = map.preset {
+                    if loadedPresets[preset]?.contains(where: { $0.kind == map.kind }) == true { cleaned = true }
+                    upsert(map, into: &loadedPresets)
+                    continue
+                }
+                guard let effect = map.effect else { continue }
                 if loaded[effect]?.contains(where: { $0.kind == map.kind }) == true { cleaned = true }
                 upsert(map, into: &loaded)
             }
         }
         isLoading = true
         effectMappings = loaded
+        presetMappings = loadedPresets
         isLoading = false
         if cleaned { saveEffects() }
     }

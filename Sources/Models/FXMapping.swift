@@ -238,12 +238,49 @@ extension FXMappingTarget: Codable {
     }
 }
 
+/// Loads a preset into a deck's or Master's chain: what a preset mapping drives.
+/// It names the preset by ID, so it survives a rename.
+struct FXPresetTarget: Hashable, Comparable, Sendable {
+    var scope: FXScope
+    var id: UUID
+
+    /// "Deck 1 · Preset · Wash"
+    var title: String {
+        "\(scope.title) · Preset · \(FXPresetLibrary.shared.preset(id: id)?.name ?? "Deleted Preset")"
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.scope.order, lhs.id.uuidString) < (rhs.scope.order, rhs.id.uuidString)
+    }
+}
+
+extension FXPresetTarget: Codable {
+    private enum CodingKeys: String, CodingKey { case scope, id }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard let scope = FXScope(path: try container.decode(String.self, forKey: .scope)) else {
+            throw DecodingError.dataCorruptedError(forKey: .scope, in: container, debugDescription: "Unknown scope")
+        }
+        self.init(scope: scope, id: try container.decode(UUID.self, forKey: .id))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(scope.path, forKey: .scope)
+        try container.encode(id, forKey: .id)
+    }
+}
+
 /// What a fixed OSC address reaches, without learning (docs/osc.md):
 /// `/deck1/fx/blur/radius`, `/master/fx/rgb-shift-2/on`, `/deck2/fx/transform/position/x`.
 enum FXFixedAddress: Equatable, Sendable {
     case control(FXMappingTarget)
     /// A point parameter's own address takes both axes as two arguments.
     case point(x: FXMappingTarget, y: FXMappingTarget)
+    /// `/deck1/fx/preset "Wash"` loads a preset by name. No effect kind is
+    /// called "preset" (FXFixedOSCTests), so the address is unambiguous.
+    case preset(FXScope)
     /// Starts like an effect address but names nothing mappable. Ignored and logged.
     case invalid
 
@@ -253,6 +290,10 @@ enum FXFixedAddress: Equatable, Sendable {
         let parts = address.split(separator: "/", omittingEmptySubsequences: false)
         // "", scope, "fx", effect, control[, axis]
         guard parts.count >= 3, parts[2] == "fx" else { return nil }
+        if parts.count == 4, parts[3] == "preset", let scope = FXScope(path: parts[1]) {
+            self = .preset(scope)
+            return
+        }
         guard (5...6).contains(parts.count),
               let scope = FXScope(path: parts[1]),
               case let (kindID, number)? = Self.effect(parts[3]),

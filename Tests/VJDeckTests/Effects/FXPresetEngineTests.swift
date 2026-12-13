@@ -47,11 +47,11 @@ final class FXPresetEngineTests: XCTestCase {
 
     private func resetStores() {
         for store in MIDIMappingStore.shared.values {
-            store.pendingAction = nil
-            store.pendingEffect = nil
+            store.clearPendingTargets()
             store.isMappingMode = false
             store.mappings = [:]
             store.effectMappings = [:]
+            store.presetMappings = [:]
         }
         MIDIViewModel.activeMappingDeck = nil
     }
@@ -182,15 +182,25 @@ final class FXPresetEngineTests: XCTestCase {
         XCTAssertFalse(engine.isEdited(.deck(1)))
     }
 
-    func testDeletingAPresetForgetsItEverywhere() throws {
+    func testDeletingAPresetRemovesTheInputsThatLoadIt() throws {
         let wash = try library.save(named: "Wash", chain: try washChain())
+        let dark = try library.save(named: "Dark", chain: try darkChain())
         engine.loadPreset(wash.id, into: .deck(1))
-        engine.loadPreset(wash.id, into: .master)
-        engine.deletePreset(wash.id)
+        let effects = MIDIMappingStore.effects
+        XCTAssertTrue(effects.setMapping(MIDIMap(target: .preset(FXPresetTarget(scope: .deck(1), id: wash.id)),
+                                                 channel: 0, noteOrCC: 36, isCC: false, deviceID: 0, deviceName: "All")))
+        XCTAssertTrue(effects.setMapping(MIDIMap(target: .preset(FXPresetTarget(scope: .master, id: wash.id)),
+                                                 oscAddress: "/pad/1")))
+        XCTAssertTrue(effects.setMapping(MIDIMap(target: .preset(FXPresetTarget(scope: .master, id: dark.id)),
+                                                 oscAddress: "/pad/2")))
+        XCTAssertEqual(effects.presetMappingCount(wash.id), 2)
+
+        XCTAssertEqual(engine.deletePreset(wash.id), 2)
+        XCTAssertEqual(Array(effects.presetMappings.keys), [FXPresetTarget(scope: .master, id: dark.id)])
         XCTAssertNil(engine.currentPreset(for: .deck(1)))
         XCTAssertNil(autosave.currentPresets[.deck(1)])
-        XCTAssertNil(autosave.currentPresets[.master])
         XCTAssertNil(library.preset(id: wash.id))
+        XCTAssertFalse(MIDIMappingStore.hasLearnedOSCAddress("/pad/1"))
     }
 
     // MARK: - Autosave and restore
