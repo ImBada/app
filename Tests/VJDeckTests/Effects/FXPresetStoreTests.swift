@@ -320,6 +320,31 @@ final class FXPresetStoreTests: XCTestCase {
         XCTAssertNotNil((file["chains"] as? [String: Any])?["deck1"])
     }
 
+    func testAutosaveWithAChainFromALaterBuildIsKeptUntilTheFirstEdit() throws {
+        let later = Data("""
+            {"formatVersion": 1,
+             "chains": {"deck1": {"formatVersion": 2, "effects": [{"kindID": "blur"}], "lanes": []},
+                        "deck2": "not a chain",
+                        "master": {"formatVersion": 1, "effects": [{"kindID": "vhs"}]}},
+             "presets": {"master": "8A1E9F3C-1111-4C7A-9E43-2B7C2E3D4F50"}}
+            """.utf8)
+        try later.write(to: autosaveURL)
+        let deck = try sampleChain()
+        let autosave = FXChainAutosave(url: autosaveURL)
+        autosave.liveChain = { $0 == .deck(1) ? deck : nil }
+        XCTAssertTrue(autosave.chains.isEmpty, "one later chain keeps the whole file from loading")
+        XCTAssertTrue(autosave.currentPresets.isEmpty)
+
+        autosave.setCurrentPreset(UUID(), for: .deck(1))
+        autosave.flush()
+        XCTAssertEqual(try Data(contentsOf: autosaveURL), later, "the later chain is not dropped")
+
+        autosave.chainDidChange()
+        autosave.flush()
+        let chains = try XCTUnwrap(try json(at: autosaveURL)["chains"] as? [String: Any])
+        XCTAssertEqual((chains["deck1"] as? [String: Any])?["formatVersion"] as? Int, 1)
+    }
+
     func testUnreadableAutosaveIsKeptUntilTheFirstEdit() throws {
         let garbage = Data("{\"formatVersion\": ".utf8)
         try garbage.write(to: autosaveURL)

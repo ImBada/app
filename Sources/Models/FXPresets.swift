@@ -253,13 +253,19 @@ final class FXChainAutosave {
 
     private func load() {
         guard let data = try? Data(contentsOf: url) else { return }
-        guard let file = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let version = file["formatVersion"] as? Int, version <= Self.formatVersion else {
+        let file = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let chainValues = (file?["chains"] as? [String: Any]) ?? [:]
+        // A chain from a later build makes the whole file later, as it does for a preset.
+        let hasLaterChain = chainValues.values.contains {
+            (($0 as? [String: Any])?["formatVersion"] as? Int ?? 0) > FXChain.formatVersion
+        }
+        guard let file, let version = file["formatVersion"] as? Int, version <= Self.formatVersion,
+              !hasLaterChain else {
             print("[FX] Keeping \(url.lastPathComponent) unchanged: it is from a later build or unreadable")
             preservesFile = true
             return
         }
-        for (path, value) in file["chains"] as? [String: Any] ?? [:] {
+        for (path, value) in chainValues {
             guard let scope = FXScope(path: path), JSONSerialization.isValidJSONObject(value),
                   let chainData = try? JSONSerialization.data(withJSONObject: value),
                   let chain = try? JSONDecoder().decode(FXChain.self, from: chainData) else { continue }
