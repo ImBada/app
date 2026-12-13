@@ -40,6 +40,9 @@ final class FXMappingEngine {
     }
     /// Hold buttons that are down, with the state to restore on release.
     private var holds: [FXMappingTarget: Hold] = [:]
+    /// Parsed fixed OSC addresses. Senders repeat a few addresses many times a second.
+    private var fixedAddresses: [String: FXFixedAddress] = [:]
+    private var loggedAddresses = Set<String>()
     private var publishScheduled = false
     /// The app's engine follows the open decks (AppDelegate).
     var deckSubscription: AnyCancellable?
@@ -53,6 +56,7 @@ final class FXMappingEngine {
         self.master = master
         midi = MIDIViewModel(deck: MIDIMappingStore.effectsDeck, liveInputsEnabled: liveInputsEnabled)
         midi.onEffect = { [weak self] target, event in self?.apply(event, to: target) }
+        midi.onUnmappedOSC = { [weak self] message in self?.receiveFixedOSC(message) }
     }
 
     func updateDecks(_ players: [Int: PlayerViewModel]) {
@@ -81,7 +85,7 @@ final class FXMappingEngine {
     func apply(_ event: FXInputEvent, to target: FXMappingTarget) {
         guard let role = target.role else { return }
         switch (role, event) {
-        case (.range(let range, let whole), .value(let value)):
+        case (.range(let range, let whole), .value(let value)), (.range(let range, let whole), .nearest(let value)):
             let scaled = range.lowerBound + value * (range.upperBound - range.lowerBound)
             update(target) { _ in whole ? scaled.rounded() : scaled }
         case (.range(let range, let whole), .steps(let steps)):
@@ -92,6 +96,8 @@ final class FXMappingEngine {
             }
         case (.onOff, .value(let value)):
             update(target) { _ in value > 0 ? 1 : 0 }
+        case (.onOff, .nearest(let value)):
+            update(target) { _ in value >= 0.5 ? 1 : 0 }
         case (.onOff, .press(.toggle)), (.onOff, .tap):
             update(target) { current in current > 0 ? 0 : 1 }
         case (.onOff, .press(.hold)):
@@ -116,12 +122,52 @@ final class FXMappingEngine {
         case (.choice(let options), .value(let value)):
             // Each option gets an equal share of the fader's travel.
             update(target) { _ in Float(min(options.count - 1, Int(value * Float(options.count)))) }
+        case (.choice(let options), .nearest(let value)):
+            update(target) { _ in (value * Float(options.count - 1)).rounded() }
         case (.choice(let options), .press), (.choice(let options), .tap):
             update(target) { current in Float((Int(current) + 1) % options.count) }
         default:
             return
         }
     }
+
+    /// An OSC message no learned mapping claimed. Addresses under `/deck{n}/fx/`
+    /// and `/master/fx/` reach effects without learning (docs/osc.md).
+    private func receiveFixedOSC(_ message: OSCInputMessage) {
+        let address = message.address
+        let fixed: FXFixedAddress
+        if let cached = fixedAddresses[address] {
+            fixed = cached
+        } else {
+            guard let parsed = FXFixedAddress(address) else { return }
+            fixed = parsed
+            if fixedAddresses.count < 512 { fixedAddresses[address] = parsed }
+        }
+        // A learned address belongs to its mapping, wherever it was learned.
+        guard !MIDIMappingStore.hasLearnedOSCAddress(address) else { return }
+        switch fixed {
+        case .control(let target):
+            guard let value = message.normalizedValue else {
+                // No value (impulse): toggles On/Off and checkboxes, steps dropdowns.
+                apply(.tap, to: target)
+                return
+            }
+            apply(.nearest(value), to: target)
+        case .point(let x, let y):
+            let values = message.arguments.compactMap(\.numericValue).map { Float(min(1, max(0, $0))) }
+            guard values.count >= 2 else { return }
+            apply(.nearest(values[0]), to: x)
+            apply(.nearest(values[1]), to: y)
+        case .invalid:
+            if loggedAddresses.count < 64, loggedAddresses.insert(address).inserted {
+                print("[OSC] Effects: ignored \(address), which names no mappable effect control (docs/osc.md)")
+            }
+        }
+    }
+
+    #if VJDECK_TESTING
+    func hasLoggedInvalidAddress(_ address: String) -> Bool { loggedAddresses.contains(address) }
+    #endif
 
     /// Reads the control in the newest values, and changes it if `next`
     /// returns a different number. A chain without the effect is left alone.

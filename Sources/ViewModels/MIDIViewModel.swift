@@ -111,6 +111,8 @@ final class MIDIViewModel: ObservableObject {
     var onFeedbackSyncRequested: (() -> Void)?
     /// Effect mappings, on the Effects window's handler (`MIDIMappingStore.effectsDeck`).
     var onEffect: ((FXMappingTarget, FXInputEvent) -> Void)?
+    /// OSC messages that no mapping of this handler claimed, outside learning.
+    var onUnmappedOSC: ((OSCInputMessage) -> Void)?
     /// Whether the owner can act on input now. While false, mapped keys go on to the rest of the
     /// app instead of being consumed (e.g. the Web Browser's mappings while its window is closed).
     var isInputActive: () -> Bool = { true }
@@ -840,7 +842,10 @@ final class MIDIViewModel: ObservableObject {
             return
         }
 
-        guard let action = store.action(forOSCAddress: address) else { return }
+        guard let action = store.action(forOSCAddress: address) else {
+            onUnmappedOSC?(message)
+            return
+        }
         guard !wasReceivedDuringLocalEditing(
             at: receivedAt,
             action: localEditingGuardAction(for: action)

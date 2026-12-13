@@ -1,0 +1,112 @@
+# OSC
+
+VJDeck은 OSC 메시지를 두 가지 방식으로 받습니다.
+
+- **학습한 주소**: 매핑 모드에서 컨트롤을 클릭한 뒤 컨트롤러를 움직이면 그 컨트롤러가 보내는 주소가 지정됩니다. 덱·Master Output·브라우저·이펙트 모두 이 방식으로 매핑할 수 있습니다. 사용법은 [README](../README.md)의 "MIDI·OSC·키보드 매핑"을 참고하세요.
+- **이펙트 고정 주소**: 학습하지 않아도 아래 주소로 보내면 바로 이펙트를 조작합니다. 스크립트, TouchDesigner, Max 같은 도구에서 쓰기 좋습니다.
+
+OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜야 동작합니다. 기본 UDP 포트는 8000입니다.
+
+## 이펙트 고정 주소
+
+```
+/deck{1-4}/fx/{kind-id}[-{n}]/{control}
+/master/fx/{kind-id}[-{n}]/{control}
+```
+
+| 부분 | 뜻 |
+|---|---|
+| `deck1`–`deck4`, `master` | 어느 체인인지. 열려 있지 않은 덱으로 보낸 메시지는 아무 일도 하지 않습니다. |
+| `{kind-id}` | 이펙트 종류. 아래 표의 kind ID입니다. 예: `blur`, `rgb-shift` |
+| `-{n}` | 같은 종류가 체인에 둘 이상일 때 위에서 n번째. 첫 번째는 붙이지 않고, 두 번째부터 `blur-2`, `blur-3`처럼 씁니다. 이펙트 창의 행 제목("Blur 2")과 같습니다. `blur-1`이나 `blur-02`는 잘못된 주소입니다. |
+| `{control}` | `on`, `mix`, 또는 아래 표의 파라미터 ID. XY 파라미터는 `position/x`, `position/y`로 한 축씩 보낼 수도 있습니다. |
+
+예시:
+
+```
+/deck1/fx/blur/radius 0.5        Deck 1 첫 번째 Blur의 반경을 범위 가운데로
+/deck1/fx/blur/on 1              켜기 (0이면 끄기)
+/deck1/fx/blur/on                인자 없음(impulse): 켜짐과 꺼짐을 바꿈
+/deck1/fx/blur-2/mix 0.25        두 번째 Blur의 Mix를 25%로
+/deck2/fx/transform/position 0.2 0.8   Transform 위치 X와 Y를 함께
+/deck2/fx/transform/position/x 0.4     X만
+/master/fx/rgb-shift/distance 1  Master의 RGB Shift 거리를 최대로
+```
+
+이펙트는 "그 체인에서 n번째 Blur"로 찾습니다. 체인 순서를 바꿔도 Blur가 하나뿐이면 같은 Blur가 움직이고, 이펙트를 지웠다가 다시 추가해도 같은 주소로 움직입니다. 같은 종류 둘의 순서를 서로 바꾸면 `blur`와 `blur-2`가 가리키는 이펙트도 바뀝니다. 그 이펙트가 체인에 없으면 아무 일도 하지 않습니다.
+
+### 값
+
+값은 첫 번째 숫자 인자를 씁니다(int, float, double, bool 모두). 0–1을 벗어난 값은 끝값으로 맞춥니다.
+
+| 컨트롤 | 값 |
+|---|---|
+| `mix`, 슬라이더 | 0–1을 그 범위에 그대로 매핑합니다. 덱 페이더 OSC와 같습니다. |
+| 정수 슬라이더 | 범위에 매핑한 뒤 가장 가까운 정수로 맞춥니다. |
+| 선택(드롭다운) | 선택지를 0–1에 고르게 놓고 가장 가까운 것을 고릅니다. 선택지가 3개면 0, 0.5, 1입니다. 인자가 없으면 다음 선택지로 넘어갑니다. |
+| `on`, 켜기·끄기 파라미터 | 0.5 이상이면 켜고, 미만이면 끕니다(1과 0을 보내면 됩니다). 인자가 없으면(impulse) 켜짐과 꺼짐을 바꿉니다. |
+| XY | 축마다 0–1입니다. 파라미터 주소 하나에 인자 2개(X, Y)를 보내거나 `/x`, `/y` 하위 주소로 하나씩 보냅니다. 인자가 하나뿐이면 무시합니다. |
+| 색 | 매핑하지 않습니다. |
+
+고정 주소는 값을 그대로 정하므로 Toggle·Hold 모드가 없습니다. 누르는 동안만 켜는 Hold는 학습한 매핑에서 고를 수 있습니다.
+
+### 우선순위와 잘못된 주소
+
+- 학습한 매핑이 같은 주소를 쓰면 그 매핑이 우선입니다. 예를 들어 `/deck1/fx/blur/on`을 덱 1의 재생 버튼에 학습시키면 그 주소는 더 이상 Blur를 켜고 끄지 않습니다.
+- 매핑 모드에서 대상이 입력을 기다리는 동안에는 실행하지 않습니다. 대상을 클릭한 뒤 새로 들어온 주소는 그 대상에 학습됩니다.
+- `/deck{n}/fx/`나 `/master/fx/`로 시작하지만 이펙트 컨트롤을 가리키지 않는 주소(없는 덱, 없는 종류나 파라미터, 색 파라미터, `blur-1` 등)는 무시하고, 주소마다 한 번만 로그에 `[OSC] Effects: ignored …`를 남깁니다.
+- 여러 메시지가 한 프레임 안에 들어오면 값은 모두 반영되지만 체인은 한 프레임에 한 번만 갱신됩니다.
+
+### 주소표
+
+모든 이펙트는 `on`과 `mix`를 받습니다. 값 열은 0과 1을 보냈을 때 이펙트 창에 표시되는 값입니다.
+
+| 이펙트 | kind ID | 컨트롤 주소 끝 | 이름 | 값 |
+|---|---|---|---|---|
+| Color Adjust | `color-adjust` | `brightness` | Brightness | 0 → -1.00, 1 → 1.00 |
+|  |  | `contrast` | Contrast | 0 → 0.00, 1 → 2.00 |
+|  |  | `saturation` | Saturation | 0 → 0.00, 1 → 2.00 |
+|  |  | `gamma` | Gamma | 0 → 0.10, 1 → 4.00 |
+|  |  | `hue` | Hue rotation | 0 → -180°, 1 → 180° |
+| Duotone | `duotone` | `shadows` | Shadows | 매핑하지 않음 (색) |
+|  |  | `highlights` | Highlights | 매핑하지 않음 (색) |
+| Invert | `invert` | `channel` | Channel | 선택: 0 RGB, 1 Luma only |
+| Posterize | `posterize` | `levels` | Levels | 0 → 2, 1 → 16 (정수) |
+| Luma Key | `luma-key` | `threshold` | Threshold | 0 → 0.00, 1 → 1.00 |
+|  |  | `softness` | Softness | 0 → 0.00, 1 → 1.00 |
+|  |  | `invert` | Invert | 켜기·끄기 |
+| Transform | `transform` | `position`, `position/x`, `position/y` | Position | 0–1 (X는 왼쪽→오른쪽, Y는 위→아래) |
+|  |  | `scale` | Scale | 0 → 0.10, 1 → 4.00 |
+|  |  | `rotation` | Rotation | 0 → -180°, 1 → 180° |
+| Mirror | `mirror` | `mode` | Mode | 선택: 0 Left → Right, 0.5 Top → Bottom, 1 Quad |
+| Kaleidoscope | `kaleidoscope` | `segments` | Segments | 0 → 2, 1 → 16 (정수) |
+|  |  | `angle` | Angle | 0 → -180°, 1 → 180° |
+|  |  | `center`, `center/x`, `center/y` | Center | 0–1 (X는 왼쪽→오른쪽, Y는 위→아래) |
+| Tile | `tile` | `columns` | Columns | 0 → 1, 1 → 16 (정수) |
+|  |  | `rows` | Rows | 0 → 1, 1 → 16 (정수) |
+|  |  | `mirror` | Mirror | 켜기·끄기 |
+| Wave Warp | `wave-warp` | `amount` | Amount | 0 → 0.00, 1 → 0.25 |
+|  |  | `frequency` | Frequency | 0 → 0.50, 1 → 20.00 |
+|  |  | `speed` | Speed | 0 → -5.00, 1 → 5.00 |
+|  |  | `direction` | Direction | 선택: 0 Horizontal, 1 Vertical |
+| Pixelate | `pixelate` | `size` | Block size | 0 → 0.00, 1 → 0.25 |
+| Blur | `blur` | `radius` | Radius | 0 → 0.0%, 1 → 10.0% |
+| Glow | `glow` | `threshold` | Threshold | 0 → 0.00, 1 → 1.00 |
+|  |  | `intensity` | Intensity | 0 → 0.00, 1 → 5.00 |
+|  |  | `radius` | Radius | 0 → 0.2%, 1 → 10.0% |
+| Edge Detect | `edge-detect` | `strength` | Strength | 0 → 0.00, 1 → 8.00 |
+|  |  | `color` | Line color | 매핑하지 않음 (색) |
+| RGB Shift | `rgb-shift` | `distance` | Distance | 0 → 0.0%, 1 → 5.0% |
+|  |  | `angle` | Angle | 0 → -180°, 1 → 180° |
+| Glitch | `glitch` | `amount` | Amount | 0 → 0.00, 1 → 1.00 |
+|  |  | `block` | Block size | 0 → 1%, 1 → 25% |
+|  |  | `speed` | Speed | 0 → 0.0 Hz, 1 → 30.0 Hz |
+| VHS | `vhs` | `scanlines` | Scanlines | 0 → 0.00, 1 → 1.00 |
+|  |  | `noise` | Noise | 0 → 0.00, 1 → 1.00 |
+|  |  | `wobble` | Wobble | 0 → 0.00, 1 → 1.00 |
+|  |  | `bleed` | Color bleed | 0 → 0.00, 1 → 1.00 |
+| Feedback | `feedback` | `amount` | Amount | 0 → 0.00, 1 → 1.00 |
+|  |  | `zoom` | Zoom | 0 → -10.0%, 1 → 10.0% |
+|  |  | `rotation` | Rotation | 0 → -10.0°, 1 → 10.0° |
+| Strobe | `strobe` | `speed` | Speed | 0 → 0.0 Hz, 1 → 30.0 Hz |
+|  |  | `color` | Color | 매핑하지 않음 (색) |

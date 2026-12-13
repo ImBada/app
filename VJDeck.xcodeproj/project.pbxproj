@@ -302,6 +302,7 @@
 		96A03CDFF09EEB73C3FF61F2 /* FXParameterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A25A174671ECF16595E6FC3C /* FXParameterView.swift */; };
 		96DE1E06E7845F5CC2638887 /* MicCaptureSampleBufferConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D970F46A4E4212536947C6 /* MicCaptureSampleBufferConverter.swift */; };
 		972D5AB6A42201247A4F4215 /* README.md in Resources */ = {isa = PBXBuildFile; fileRef = 04A4EF720D867EAA4EBFCAF7 /* README.md */; };
+		97765E861B7503A88E34A8F9 /* FXFixedOSCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 716584767373FEE769A69602 /* FXFixedOSCTests.swift */; };
 		9817D4F1C6CDD75D59AD42B4 /* PlaylistSearchDrag.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46004816D61194D66559EF60 /* PlaylistSearchDrag.swift */; };
 		98304A6FA256271B04AEB310 /* main.c in Sources */ = {isa = PBXBuildFile; fileRef = C2E1CA0177E5E057D67CCE09 /* main.c */; };
 		98363820CBD18B60C58A7548 /* WebBrowserVideoTracker+Output.js in Resources */ = {isa = PBXBuildFile; fileRef = 2A4CD272D22C7D99EA83C08E /* WebBrowserVideoTracker+Output.js */; };
@@ -776,6 +777,7 @@
 		7087393BF9FB62B385774FBD /* Credits.rtf */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; path = Credits.rtf; sourceTree = "<group>"; };
 		70E6FB310BB68D6C071744BF /* LICENSE-signalsmith-stretch.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE-signalsmith-stretch.txt"; sourceTree = "<group>"; };
 		714EC35822B60301B2ED39A9 /* AudioDeviceSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDeviceSelection.swift; sourceTree = "<group>"; };
+		716584767373FEE769A69602 /* FXFixedOSCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXFixedOSCTests.swift; sourceTree = "<group>"; };
 		719FC1B23A0F899EBFEB00F0 /* AppUpdaterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdaterTests.swift; sourceTree = "<group>"; };
 		71B5EBE995807189E8C50929 /* VJDeckCEFInternal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VJDeckCEFInternal.h; sourceTree = "<group>"; };
 		72117B6F2646A0F78574262D /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
@@ -1027,6 +1029,7 @@
 		07259BB0A7B4BFEB28FC9269 /* Control */ = {
 			isa = PBXGroup;
 			children = (
+				716584767373FEE769A69602 /* FXFixedOSCTests.swift */,
 				83CF0992B769435000EF6E37 /* FXMappingBehaviorTests.swift */,
 				4CE5ADF593ACD67F806C442A /* FXMappingModelTests.swift */,
 				BFEEAB6A15848A2E25F3872B /* MIDIBehaviorTests.swift */,
@@ -2427,6 +2430,7 @@
 				A73228E99B4C3F93B61FEF94 /* FXChain.swift in Sources */,
 				98C395A9AE67275A139DBC3A /* FXChainTests.swift in Sources */,
 				B1D59668047AE20D6CE0E78B /* FXDefinition.swift in Sources */,
+				97765E861B7503A88E34A8F9 /* FXFixedOSCTests.swift in Sources */,
 				18F8C7DC13ABE76BADB7A0BD /* FXMapping.swift in Sources */,
 				E492DB06283FF7097A3AE5E8 /* FXMappingBehaviorTests.swift in Sources */,
 				9E4BF1F437FD08AD4E7C09DB /* FXMappingEngine.swift in Sources */,

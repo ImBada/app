@@ -220,10 +220,60 @@ extension FXMappingTarget: Codable {
     }
 }
 
+/// What a fixed OSC address reaches, without learning (docs/osc.md):
+/// `/deck1/fx/blur/radius`, `/master/fx/rgb-shift-2/on`, `/deck2/fx/transform/position/x`.
+enum FXFixedAddress: Equatable, Sendable {
+    case control(FXMappingTarget)
+    /// A point parameter's own address takes both axes as two arguments.
+    case point(x: FXMappingTarget, y: FXMappingTarget)
+    /// Starts like an effect address but names nothing mappable. Ignored and logged.
+    case invalid
+
+    /// Nil for addresses outside `/deck{n}/fx/` and `/master/fx/`.
+    init?(_ address: String) {
+        guard address.hasPrefix("/deck") || address.hasPrefix("/master/fx/") else { return nil }
+        let parts = address.split(separator: "/", omittingEmptySubsequences: false)
+        // "", scope, "fx", effect, control[, axis]
+        guard parts.count >= 3, parts[2] == "fx" else { return nil }
+        guard (5...6).contains(parts.count),
+              let scope = FXScope(path: parts[1]),
+              case let (kindID, number)? = Self.effect(parts[3]),
+              let control = FXControl(path: parts[4...].joined(separator: "/")) else {
+            self = .invalid
+            return
+        }
+        let target = FXMappingTarget(scope: scope, kindID: kindID, number: number, control: control)
+        if target.role != nil {
+            self = .control(target)
+        } else if case .parameter(let id) = control,
+                  case .point = target.definition?.parameters.first(where: { $0.id == id })?.kind {
+            self = .point(x: FXMappingTarget(scope: scope, kindID: kindID, number: number, control: .axis(id, .x)),
+                          y: FXMappingTarget(scope: scope, kindID: kindID, number: number, control: .axis(id, .y)))
+        } else {
+            self = .invalid
+        }
+    }
+
+    /// "blur" is the first Blur and "blur-2" the second. No kind ID ends in
+    /// "-" and digits (FXMappingModelTests), so the suffix is unambiguous.
+    private static func effect(_ segment: Substring) -> (String, Int)? {
+        if FXDefinition.byID[String(segment)] != nil { return (String(segment), 1) }
+        guard let dash = segment.lastIndex(of: "-") else { return nil }
+        let kindID = String(segment[..<dash])
+        let suffix = segment[segment.index(after: dash)...]
+        guard FXDefinition.byID[kindID] != nil, let number = Int(suffix), number >= 2,
+              String(number) == suffix else { return nil }
+        return (kindID, number)
+    }
+}
+
 /// One input to an effect control, decoded from MIDI, OSC or a key.
 enum FXInputEvent: Equatable, Sendable {
     /// A fader position, 0–1.
     case value(Float)
+    /// A value sent to a fixed OSC address, 0–1. Sliders span their range;
+    /// whole numbers, dropdowns and On/Off take the nearest value.
+    case nearest(Float)
     /// Encoder ticks from a relative CC.
     case steps(Int)
     /// A button went down or up. On/Off and checkboxes follow the mapping's mode;
