@@ -44,6 +44,7 @@
 		0DC11934F98A041E76CED5A0 /* DeckWaveformStripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC8E138291920616B5793D7C /* DeckWaveformStripView.swift */; };
 		0E09B0981C82EE8E4442C6F1 /* PlaylistSearchEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE3D2368E2C97D477E681B8 /* PlaylistSearchEngine.swift */; };
 		0E8ACCC8817F908DD08CC660 /* FileDropURLLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 756C332D69F0FEF0558E3AD6 /* FileDropURLLoader.swift */; };
+		0EB489175CB0FB7709349AB1 /* FXMappingModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CE5ADF593ACD67F806C442A /* FXMappingModelTests.swift */; };
 		0EB96F1D0438FBAF8649ED44 /* DeckHotCueRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 571C89F2D70E529AB09C0AE5 /* DeckHotCueRowView.swift */; };
 		0F82B82A1A744F5F9789CC29 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = ED74C4B981FEFC072FF01C77 /* libsqlite3.tbd */; };
 		1090AEFEEBE1B9C0935B8639 /* DeckMIDIHoldState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51EA20F30C0A26FE93862A93 /* DeckMIDIHoldState.swift */; };
@@ -53,6 +54,7 @@
 		157B79B619CEDE9459CB08A1 /* MIDIBehaviorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFEEAB6A15848A2E25F3872B /* MIDIBehaviorTests.swift */; };
 		15CF6BB118C4960BD0C1BD95 /* libavfilter.dylib in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = CE0516CEFE87F1053042C30E /* libavfilter.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		16AC51629CA45B4C5AB897B3 /* WebBrowserPlaybackBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3DCABB2518AA59E6316EAFA /* WebBrowserPlaybackBar.swift */; };
+		18F8C7DC13ABE76BADB7A0BD /* FXMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92FD6FB58025436516F73920 /* FXMapping.swift */; };
 		194D17A4573452FA9EA03E98 /* WebBrowserHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCEF4B8268C0138B36D7EEF1 /* WebBrowserHistoryStore.swift */; };
 		1A8EAE2A44A8AC47EA6AE3F5 /* DeckStatusLineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E40FE5823C4FEFF04E34562 /* DeckStatusLineView.swift */; };
 		1B7EFA979308CB4A48916E76 /* HLSManifestParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FFB6F14457657F97F1C7C4B /* HLSManifestParser.swift */; };
@@ -408,6 +410,7 @@
 		CB1E407EE294D8E1C656AB57 /* OSCService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 372B15DB0138AAF781791894 /* OSCService.swift */; };
 		CB2FD34239AA4AD75226A7B8 /* AudioSyncClockTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C8EB926F9D013A8D8B684A5 /* AudioSyncClockTracker.swift */; };
 		CB7454A1240405DFFE4BEC7A /* MIDIViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31CFD68F800C547546D16EBF /* MIDIViewModel.swift */; };
+		CB9E8CA62F5E4A4D54EE5EAA /* FXMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92FD6FB58025436516F73920 /* FXMapping.swift */; };
 		CBE73A5BBF0A505EC37EFFD1 /* StillImageDecoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 962421F2A310CA301DBD678B /* StillImageDecoderTests.swift */; };
 		CCA67F4AD80D1B93CD4D442C /* PlaylistSearchResultCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D18D29EB3699A269F11F01E /* PlaylistSearchResultCell.swift */; };
 		CE100BD984A0AFE951D6628F /* SyphonOutputService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D7A880A58E0041BC6DC3CC6 /* SyphonOutputService.swift */; };
@@ -723,6 +726,7 @@
 		468D6C27681220893729B1C0 /* PlaylistSearchBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchBar.swift; sourceTree = "<group>"; };
 		46FBCF0D52860EF18AFFA2BE /* WebBrowserDeckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserDeckTests.swift; sourceTree = "<group>"; };
 		4C1A91ADE669F0457BD36825 /* DeckMediaLockedNoticeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckMediaLockedNoticeView.swift; sourceTree = "<group>"; };
+		4CE5ADF593ACD67F806C442A /* FXMappingModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXMappingModelTests.swift; sourceTree = "<group>"; };
 		4D7BDF6F7C97C8A543EC2A74 /* WindowCloseDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowCloseDelegate.swift; sourceTree = "<group>"; };
 		50E1963216EEA0E17C377C62 /* WebBrowserFaviconStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserFaviconStore.swift; sourceTree = "<group>"; };
 		51EA20F30C0A26FE93862A93 /* DeckMIDIHoldState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckMIDIHoldState.swift; sourceTree = "<group>"; };
@@ -816,6 +820,7 @@
 		91F4ECA93B5E71CAB93B524F /* AudioSyncOrchestrator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSyncOrchestrator.swift; sourceTree = "<group>"; };
 		92816F5F286C06911DA3FCC4 /* libavformat.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libavformat.dylib; path = Frameworks/FFmpeg/lib/libavformat.dylib; sourceTree = "<group>"; };
 		92AF5699E3F6EF8B1C7B932F /* MasterMixerRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasterMixerRenderer.swift; sourceTree = "<group>"; };
+		92FD6FB58025436516F73920 /* FXMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXMapping.swift; sourceTree = "<group>"; };
 		938F469EFA298F2B8FFFC15F /* PCMAudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMAudioEngine.swift; sourceTree = "<group>"; };
 		942998708E27EED066E9CB2D /* DeckLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckLayout.swift; sourceTree = "<group>"; };
 		9449719A4F798456F58DDE16 /* PlaylistSearchResultsTableTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchResultsTableTests.swift; sourceTree = "<group>"; };
@@ -1017,6 +1022,7 @@
 		07259BB0A7B4BFEB28FC9269 /* Control */ = {
 			isa = PBXGroup;
 			children = (
+				4CE5ADF593ACD67F806C442A /* FXMappingModelTests.swift */,
 				BFEEAB6A15848A2E25F3872B /* MIDIBehaviorTests.swift */,
 				1CC17832601AFDD3E0953A31 /* MIDIMappingTests.swift */,
 				F56C24BC113804970144E24E /* OSCMappingTests.swift */,
@@ -1333,6 +1339,7 @@
 				8DFCC5A1F6044D02BC4407C6 /* DeckTutorialState.swift */,
 				28260AC53ECF04F436F9FB44 /* FXChain.swift */,
 				27313EAE46F031D4118CC123 /* FXDefinition.swift */,
+				92FD6FB58025436516F73920 /* FXMapping.swift */,
 				7475E4E4243561C4F3550D12 /* M3UPlaylistParser.swift */,
 				2A1C7C7CE53B3F9652A17115 /* MIDIMapping.swift */,
 				DAF46411CBC17493678FEF4E /* OSCMessage.swift */,
@@ -2172,6 +2179,7 @@
 				4BBB654D3EDFCF527E0A0A85 /* FFmpegInProcessPlayer.swift in Sources */,
 				40F1821428E0061723F1E021 /* FXChain.swift in Sources */,
 				D016616F1C149EA7BAF61E8C /* FXDefinition.swift in Sources */,
+				CB9E8CA62F5E4A4D54EE5EAA /* FXMapping.swift in Sources */,
 				B8EF584FB1F5F515B0FEA94A /* FXParameterView.swift in Sources */,
 				FBB7E68E05277ADB7ACA08C4 /* FXPipelines.swift in Sources */,
 				0D185B6C9F24DCA4D0D26F4F /* FXProcessor.swift in Sources */,
@@ -2411,6 +2419,8 @@
 				A73228E99B4C3F93B61FEF94 /* FXChain.swift in Sources */,
 				98C395A9AE67275A139DBC3A /* FXChainTests.swift in Sources */,
 				B1D59668047AE20D6CE0E78B /* FXDefinition.swift in Sources */,
+				18F8C7DC13ABE76BADB7A0BD /* FXMapping.swift in Sources */,
+				0EB489175CB0FB7709349AB1 /* FXMappingModelTests.swift in Sources */,
 				96A03CDFF09EEB73C3FF61F2 /* FXParameterView.swift in Sources */,
 				6E86F7334C20800BEF0A0B0C /* FXPipelines.swift in Sources */,
 				88843C389FBAE76E5AC744B2 /* FXProcessor.swift in Sources */,

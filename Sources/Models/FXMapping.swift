@@ -1,0 +1,221 @@
+import Foundation
+
+/// A chain that effect mappings reach.
+enum FXScope: Hashable, Sendable {
+    case deck(Int)
+    case master
+
+    static let all: [FXScope] = (1...4).map(FXScope.deck) + [.master]
+
+    /// "deck1"…"deck4" or "master", in fixed OSC addresses and in storage.
+    var path: String {
+        switch self {
+        case .deck(let number): return "deck\(number)"
+        case .master: return "master"
+        }
+    }
+
+    init?<S: StringProtocol>(path: S) {
+        if path == "master" {
+            self = .master
+        } else if path.count == 5, path.hasPrefix("deck"), let number = Int(path.dropFirst(4)), (1...4).contains(number) {
+            self = .deck(number)
+        } else {
+            return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .deck(let number): return "Deck \(number)"
+        case .master: return "Master"
+        }
+    }
+
+    fileprivate var order: Int {
+        switch self {
+        case .deck(let number): return number
+        case .master: return 5
+        }
+    }
+}
+
+enum FXAxis: String, Sendable, CaseIterable {
+    case x, y
+}
+
+/// One mappable control of an effect. Point parameters map each axis on its own.
+enum FXControl: Hashable, Sendable {
+    case on
+    case mix
+    case parameter(String)
+    case axis(String, FXAxis)
+
+    /// "on", "mix", "radius" or "position/x": the end of the fixed OSC address.
+    /// Parameter IDs are never "on" or "mix" (FXMappingModelTests).
+    var path: String {
+        switch self {
+        case .on: return "on"
+        case .mix: return "mix"
+        case .parameter(let id): return id
+        case .axis(let id, let axis): return "\(id)/\(axis.rawValue)"
+        }
+    }
+
+    init?<S: StringProtocol>(path: S) {
+        switch path {
+        case "on": self = .on
+        case "mix": self = .mix
+        default:
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+            if parts.count == 1, !parts[0].isEmpty {
+                self = .parameter(String(parts[0]))
+            } else if parts.count == 2, !parts[0].isEmpty, let axis = FXAxis(rawValue: String(parts[1])) {
+                self = .axis(String(parts[0]), axis)
+            } else {
+                return nil
+            }
+        }
+    }
+}
+
+/// How a control takes input. Colors are not mappable.
+enum FXControlRole: Equatable, Sendable {
+    /// Faders and knobs: 0–1 spans the range. Whole-number sliders round.
+    case range(ClosedRange<Float>, whole: Bool)
+    /// On/Off and checkboxes. Buttons toggle or hold (`FXSwitchMode`).
+    case onOff
+    /// Dropdowns. Faders split their travel among the options; buttons step to the next one.
+    case choice([String])
+}
+
+/// How a button drives On/Off or a checkbox.
+enum FXSwitchMode: String, Codable, CaseIterable, Sendable {
+    /// Each press flips the state.
+    case toggle
+    /// Piano: on while held. Release restores the state from before the press,
+    /// so holding an effect that was already on leaves it on.
+    case hold
+
+    var title: String {
+        switch self {
+        case .toggle: return "Toggle"
+        case .hold: return "Hold"
+        }
+    }
+}
+
+/// A control of the n-th effect of one kind in a chain. Mappings find their
+/// effect by kind and number, not by instance ID, because loading a preset
+/// creates new IDs. Reordering a chain keeps a lone Blur mapped. Swapping two
+/// Blurs swaps which one "Blur" and "Blur 2" mean, by design: the number
+/// follows the row titles in the Effects window, top to bottom.
+///
+/// Mappings to other things, such as loading a preset (#123), get their own
+/// stored record. This build keeps records it cannot read (`MIDIMappingStore`).
+struct FXMappingTarget: Hashable, Comparable, Sendable {
+    var scope: FXScope
+    var kindID: String
+    /// 1 for the chain's first effect of this kind, 2 for "Blur 2", and so on.
+    var number: Int
+    var control: FXControl
+
+    var definition: FXDefinition? { FXDefinition.byID[kindID] }
+
+    /// Nil for colors, and for effects and controls this build does not have.
+    var role: FXControlRole? {
+        guard number >= 1, let definition else { return nil }
+        switch control {
+        case .on:
+            return .onOff
+        case .mix:
+            return .range(0...1, whole: false)
+        case .parameter(let id):
+            guard let parameter = definition.parameters.first(where: { $0.id == id }) else { return nil }
+            switch parameter.kind {
+            case .slider(let range, _): return .range(range, whole: parameter.format == .integer)
+            case .toggle: return .onOff
+            case .dropdown(let options, _): return .choice(options)
+            case .color, .point: return nil
+            }
+        case .axis(let id, _):
+            guard case .point = definition.parameters.first(where: { $0.id == id })?.kind else { return nil }
+            return .range(0...1, whole: false)
+        }
+    }
+
+    /// "Blur" or "Blur 2", as the Effects window titles the row.
+    var effectTitle: String {
+        Self.effectTitle(definition?.displayName ?? kindID, number: number)
+    }
+
+    static func effectTitle(_ name: String, number: Int) -> String {
+        number > 1 ? "\(name) \(number)" : name
+    }
+
+    var controlTitle: String {
+        switch control {
+        case .on: return "On/Off"
+        case .mix: return "Mix"
+        case .parameter(let id):
+            return definition?.parameters.first { $0.id == id }?.displayName ?? id
+        case .axis(let id, let axis):
+            let name = definition?.parameters.first { $0.id == id }?.displayName ?? id
+            return "\(name) \(axis.rawValue.uppercased())"
+        }
+    }
+
+    /// "Deck 1 · Blur 2 · Radius"
+    var title: String { "\(scope.title) · \(effectTitle) · \(controlTitle)" }
+
+    /// The fixed address that reaches this control without learning,
+    /// e.g. "/deck1/fx/blur-2/radius".
+    var oscAddress: String {
+        "/\(scope.path)/fx/\(kindID)\(number > 1 ? "-\(number)" : "")/\(control.path)"
+    }
+
+    /// Scope, then the picker's effect order, then number, then the row's control order.
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.sortKey.lexicographicallyPrecedes(rhs.sortKey)
+    }
+
+    private var sortKey: [Int] {
+        let kinds = FXDefinition.all
+        let parameters = definition?.parameters ?? []
+        let control: [Int]
+        switch self.control {
+        case .on: control = [0, 0]
+        case .mix: control = [1, 0]
+        case .parameter(let id): control = [2 + (parameters.firstIndex { $0.id == id } ?? parameters.count), 0]
+        case .axis(let id, let axis):
+            control = [2 + (parameters.firstIndex { $0.id == id } ?? parameters.count), axis == .x ? 1 : 2]
+        }
+        return [scope.order, kinds.firstIndex { $0.id == kindID } ?? kinds.count, number] + control
+    }
+}
+
+extension FXMappingTarget: Codable {
+    private enum CodingKeys: String, CodingKey { case scope, kind, number, control }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let scopePath = try container.decode(String.self, forKey: .scope)
+        let controlPath = try container.decode(String.self, forKey: .control)
+        guard let scope = FXScope(path: scopePath) else {
+            throw DecodingError.dataCorruptedError(forKey: .scope, in: container, debugDescription: "Unknown scope")
+        }
+        guard let control = FXControl(path: controlPath) else {
+            throw DecodingError.dataCorruptedError(forKey: .control, in: container, debugDescription: "Unknown control")
+        }
+        self.init(scope: scope, kindID: try container.decode(String.self, forKey: .kind),
+                  number: try container.decode(Int.self, forKey: .number), control: control)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(scope.path, forKey: .scope)
+        try container.encode(kindID, forKey: .kind)
+        try container.encode(number, forKey: .number)
+        try container.encode(control.path, forKey: .control)
+    }
+}

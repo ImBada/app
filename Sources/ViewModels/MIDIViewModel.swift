@@ -811,7 +811,9 @@ final class MIDIViewModel: ObservableObject {
         }
 
         let address = message.address
-        if map.action.isContinuous {
+        // Faders skip only the learning packet. A dropdown is a fader when the
+        // message carries a value.
+        if map.target.oscRequiresValue || (map.target.learnsCCAsFader && message.value != nil) {
             let suppression = TransientMIDISuppression(
                 ownerID: handlerId,
                 receivedAtNanoseconds: message.receivedAtNanoseconds
@@ -834,7 +836,7 @@ final class MIDIViewModel: ObservableObject {
         relativeMappingCandidates.removeAll()
         pendingRelativeMode = nil
         store.pendingAction = nil
-        print("[OSC] Deck \(store.deck): Mapped \(map.action.rawValue) → \(map.displayString)")
+        print("[OSC] Deck \(store.deck): Mapped \(map.target.title) → \(map.displayString)")
     }
 
     private func releaseOSCInput(for address: String) {
@@ -910,13 +912,14 @@ final class MIDIViewModel: ObservableObject {
             return
         }
 
-        if map.action.isRelative, let controlKey {
+        let isFader = map.isCC && map.target.learnsCCAsFader
+        if map.target.requiresRelativeMode, let controlKey {
             suppressRelativeMappingGesture(
                 controlKey,
                 mode: map.relativeMode,
                 message: message
             )
-        } else if map.action.requiresMIDICC, let controlKey {
+        } else if isFader, let controlKey {
             suppressCurrentMappingPacket(controlKey, message: message)
         }
         mappingSelectionStartedAtNanoseconds = nil
@@ -924,16 +927,16 @@ final class MIDIViewModel: ObservableObject {
         pendingRelativeMode = nil
         store.pendingAction = nil
 
-        if let controlKey {
-            feedbackRoutes[map.action] = controlKey
+        if let action = map.action, let controlKey {
+            feedbackRoutes[action] = controlKey
         }
 
-        if !map.action.requiresMIDICC, let controlKey {
+        if !isFader && !map.target.requiresRelativeMode, let controlKey {
             MIDIViewModel.mappingGestureSuppressions[controlKey] = handlerId
         } else {
             onFeedbackSyncRequested?()
         }
-        print("[MIDI] Deck \(store.deck): Mapped \(map.action.rawValue) → \(map.displayString)")
+        print("[MIDI] Deck \(store.deck): Mapped \(map.target.title) → \(map.displayString)")
     }
 
     private func suppressCurrentMappingPacket(

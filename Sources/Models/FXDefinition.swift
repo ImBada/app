@@ -301,4 +301,5 @@ struct FXDefinition: Sendable {
     private static let glitchMotionEffects: [FXDefinition] = [.rgbShift, .glitch, .vhs, .feedback, .strobe]
 
     static let all = colorEffects + geometryEffects + blurLightEffects + glitchMotionEffects
+    static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
 }
