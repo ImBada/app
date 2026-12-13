@@ -192,6 +192,18 @@ final class FXChainTests: XCTestCase {
         XCTAssertFalse(FXChain([FXInstance(.invert), FXInstance(.tile)]).usesPyramid)
     }
 
+    func testHistoryCountIncludesBypassedEffectsAndClocksFollowSteps() {
+        let history = FXDefinition(id: "test-history", fragment: "fxInvert", needsPreviousFrame: true)
+        let clock = FXDefinition(id: "test-clock", fragment: "fxInvert", timeFromAppearance: true)
+        let a = FXInstance(history), b = FXInstance(history, enabled: false), c = FXInstance(clock, mix: 0)
+        let chain = FXChain([a, b, c, FXInstance(clock)])
+        XCTAssertEqual(chain.historyCount, 2)
+        XCTAssertEqual(chain.steps.map(\.historyID), [a.id, nil])
+        XCTAssertEqual(chain.steps[0].clockID, nil)
+        XCTAssertEqual(chain.steps[1].clockID, chain.effects[3].id)
+        XCTAssertEqual(FXChain([FXInstance(.invert)]).historyCount, 0)
+    }
+
     func testIdentitySettingsSkipOnlyUnderNormalBlend() {
         let zero: [String: FXValue] = ["radius": .slider(0)]
         XCTAssertTrue(FXChain([FXInstance(.blur, parameters: zero)]).steps.isEmpty)

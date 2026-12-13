@@ -88,6 +88,11 @@ struct FXDefinition: Sendable {
     let fragment: String
     var needsPreviousFrame = false
     var animated = false
+    /// The shader time of this effect counts seconds from the first frame drawn
+    /// after the step appears (added, enabled, or Mix raised from 0), instead of
+    /// the clock decks and Master share. A strobe can then flash on the frame a
+    /// key goes down.
+    var timeFromAppearance = false
     var producesAlpha = false
     /// Replaces `producesAlpha` when set. `FXChain.prepare()` calls it off the render
     /// thread with the resolved (defaulted, clamped) shader uniforms.

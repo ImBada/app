@@ -49,3 +49,10 @@ fragment float4 fxTestPyramidFinal(FXVertex in [[stage_in]],
     float4 color = pyramid.sample(fxLevelSampler, fxPyramidUV(pyramid, in.uv, u), level(float(u.level)));
     return float4(color.rg, float(u.level) / 8.0f, 1.0f);
 }
+
+// Red is the history age over 0.2 s, green the step time over 4 s, and blue
+// shows a negative age or time. Shared time is never negative in tests.
+fragment float4 fxTestClock(FXVertex in [[stage_in]],
+                            constant FXUniforms &u [[buffer(0)]]) {
+    return float4(u.historyAge / 0.2f, u.time / 4.0f, -min(u.historyAge, u.time) * 10.0f, 1.0f);
+}

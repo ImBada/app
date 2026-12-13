@@ -82,6 +82,8 @@ struct FXChain: Codable, Sendable {
     struct Step: Sendable {
         let kindID: String
         let historyID: UUID?
+        /// Set for effects whose time starts when the step appears.
+        let clockID: UUID?
         let mipmappedInput: Bool
         /// Smallest pyramid texel, as a fraction of the frame height. Nil when
         /// the effect does not use a pyramid.
@@ -92,6 +94,9 @@ struct FXChain: Codable, Sendable {
     private(set) var needsPreviousFrame = false
     private(set) var isAnimated = false
     private(set) var producesAlpha = false
+    /// Effects that keep a previous frame, enabled or not. Bypass keeps their
+    /// storage for the next frame they run. Removal frees it.
+    private(set) var historyCount = 0
     /// Any effect in the chain can need mips, enabled or not, so only edits that
     /// add or remove such an effect change it. Slider and bypass changes never do.
     private(set) var mipmappedTextures = false
@@ -111,6 +116,7 @@ struct FXChain: Codable, Sendable {
         producesAlpha = false
         mipmappedTextures = effects.contains { $0.definition.mipmappedInputWhen != nil }
         usesPyramid = effects.contains { $0.definition.pyramidTexelWhen != nil }
+        historyCount = effects.count(where: { $0.definition.needsPreviousFrame })
         for effect in effects where effect.enabled && effect.mix > 0 {
             let definition = effect.definition
             var uniforms = FXUniforms()
@@ -131,6 +137,7 @@ struct FXChain: Codable, Sendable {
             producesAlpha = producesAlpha || definition.producesAlpha(for: uniforms)
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
+                              clockID: definition.timeFromAppearance ? effect.id : nil,
                               mipmappedInput: definition.mipmappedInputWhen?(uniforms) ?? false,
                               pyramidTexel: definition.pyramidTexelWhen?(uniforms),
                               uniforms: uniforms))

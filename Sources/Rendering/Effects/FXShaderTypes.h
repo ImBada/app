@@ -23,6 +23,8 @@ typedef struct {
     FXFloat2 resolution;
     // Pyramid level the scratch passes of the current step render at.
     unsigned int level;
-    unsigned int padding;
+    // Seconds since a Feedback step last wrote its history, clamped to
+    // 0...0.1. 0 on its first frame and for steps without history.
+    float historyAge;
     FXFloat4 parameters[FX_PARAMETER_COUNT];
 } FXUniforms;

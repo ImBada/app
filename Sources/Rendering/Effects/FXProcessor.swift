@@ -39,9 +39,19 @@ final class FXProcessor {
     /// the one above exactly, so each reduction maps texels onto texels.
     private var pyramid: Pair?
     static let pyramidLevels = Int(FX_PYRAMID_MARGIN).trailingZeroBitCount + 1
-    private var histories: [UUID: MTLTexture] = [:]
+    private struct History {
+        let texture: MTLTexture
+        /// The latest timestamp written. A display link that samples slightly
+        /// earlier cannot age the history twice.
+        let time: TimeInterval
+    }
+    private var histories: [UUID: History] = [:]
     private var spareHistories: [MTLTexture] = []
     private var historyVersion: UInt64 = 0
+    /// Longest gap a Feedback step bridges in one frame.
+    static let maxHistoryAge: TimeInterval = 0.1
+    /// When each `timeFromAppearance` step was first drawn.
+    private var clockStarts: [UUID: TimeInterval] = [:]
 
     #if VJDECK_TESTING
     private(set) var encoderCount = 0
@@ -61,21 +71,28 @@ final class FXProcessor {
         pass.colorAttachments[0].storeAction = .store
     }
 
-    /// Also called on deck edits so bypass resets Feedback even when the
-    /// renderer skips this processor entirely.
+    /// Also called on deck edits so bypass resets Feedback and appearance
+    /// clocks even when the renderer skips this processor entirely.
     func prepareHistory(for chain: FXChain) {
-        if historyVersion != chain.version {
-            // Discard trails on removal or bypass, but reuse the storage if
-            // the fader comes back up. Reordering keeps the instance IDs.
-            for id in histories.keys where !chain.steps.contains(where: { $0.historyID == id }) {
-                if let spare = histories.removeValue(forKey: id) { spareHistories.append(spare) }
-            }
-            historyVersion = chain.version
+        guard historyVersion != chain.version else { return }
+        // Discard trails on removal or bypass, but reuse the storage if the
+        // fader comes back up. Reordering keeps the instance IDs.
+        for id in histories.keys where !chain.steps.contains(where: { $0.historyID == id }) {
+            if let spare = histories.removeValue(forKey: id) { spareHistories.append(spare.texture) }
         }
+        // Effects removed from the chain free their storage.
+        let unused = histories.count + spareHistories.count - chain.historyCount
+        if unused > 0 { spareHistories.removeLast(min(unused, spareHistories.count)) }
+        for id in clockStarts.keys where !chain.steps.contains(where: { $0.clockID == id }) {
+            clockStarts.removeValue(forKey: id)
+        }
+        historyVersion = chain.version
     }
 
     /// targetTimestamp is CADisplayLink.targetTimestamp in seconds. On resource
     /// failure return the original input. A gap in Feedback starts fresh.
+    /// Display links of different rates may call this at any interval, so
+    /// Feedback shaders scale by `historyAge` rather than counting calls.
     func process(input: MTLTexture, chain: FXChain, targetTimestamp: TimeInterval,
                  commandBuffer: MTLCommandBuffer) -> MTLTexture {
         prepareHistory(for: chain)
@@ -118,6 +135,15 @@ final class FXProcessor {
                 while level < Self.pyramidLevels - 1 && Float(2 << level) < pixels { level += 1 }
             }
             uniforms.level = UInt32(level)
+            if let id = step.clockID {
+                // Another display link may sample slightly before the first frame.
+                if let start = clockStarts[id] {
+                    uniforms.time = Float(max(targetTimestamp - start, 0))
+                } else {
+                    clockStarts[id] = targetTimestamp
+                    uniforms.time = 0
+                }
+            }
 
             if step.mipmappedInput {
                 // Our own textures, and an input that already has levels, get
@@ -144,8 +170,13 @@ final class FXProcessor {
             // Keep the effect input alive throughout all scratch passes for
             // blending and for effects that composite against the original.
             var current = source
-            let previous = step.historyID.flatMap { histories[$0] }
+            let history = step.historyID.flatMap { histories[$0] }
+            let previous = history?.texture
+            // Without a history yet, the step reads its own input at age 0.
             let feedback = step.historyID == nil ? nil : (previous ?? source)
+            if let history {
+                uniforms.historyAge = Float(min(max(targetTimestamp - history.time, 0), Self.maxHistoryAge))
+            }
             if !program.scratch.isEmpty {
                 let pyramidStep = step.pyramidTexel != nil
                 guard let pair = pyramidStep ? pyramid
@@ -190,7 +221,7 @@ final class FXProcessor {
                 else { return input }
                 targets[index] = spare
                 full = targets
-                histories[id] = target
+                histories[id] = History(texture: target, time: max(history?.time ?? targetTimestamp, targetTimestamp))
             }
             source = target
         }

@@ -222,11 +222,12 @@ final class FXProcessorTests: XCTestCase {
         try check(changed, [feedback], expected: bgra)
         XCTAssertEqual(processor.encoderCount, 5)
         XCTAssertEqual(processor.textureCount, 3)
+        // Removal frees the history, so adding it back allocates again.
         try check(input, [], expected: bgra)
         try check(changed, [feedback], expected: other)
-        XCTAssertEqual(processor.textureCount, 3)
+        XCTAssertEqual(processor.textureCount, 4)
         try check(texture(width: 3), [feedback], expected: bgra)
-        XCTAssertEqual(processor.textureCount, 6)
+        XCTAssertEqual(processor.textureCount, 7)
     }
 
     func testFeedbackTrailsFollowInstanceIDsThroughReordering() throws {
@@ -263,7 +264,97 @@ final class FXProcessorTests: XCTestCase {
         feedback.mix = 1
         try check(changed, [feedback], expected: other)
         XCTAssertEqual(processor.encoderCount, 7)
-        XCTAssertEqual(processor.textureCount, 3)
+        // Only the removal reallocated.
+        XCTAssertEqual(processor.textureCount, 4)
+    }
+
+    func testRemovingFeedbackFreesItsStorageAndBypassKeepsIt() throws {
+        let definition = try feedbackProcessor()
+        var a = FXInstance(definition)
+        var b = FXInstance(definition)
+        let input = try texture()
+        try check(input, [a, b], expected: bgra)
+        XCTAssertEqual(processor.textureCount, 4)
+        a.enabled = false
+        b.mix = 0
+        try check(input, [a, b, FXInstance(.invert)], expected: [223, 159, 63, 255])
+        a.enabled = true
+        b.mix = 1
+        try check(input, [a, b], expected: bgra)
+        XCTAssertEqual(processor.textureCount, 4)
+
+        // Removing B, even while bypassed, frees one texture: a new Feedback allocates.
+        b.enabled = false
+        try check(input, [a, b], expected: bgra)
+        try check(input, [a], expected: bgra)
+        try check(input, [a, FXInstance(definition)], expected: bgra)
+        XCTAssertEqual(processor.textureCount, 5)
+        // An empty chain skips rendering but still frees every history.
+        try check(input, [], expected: bgra)
+        try check(input, [a, b], expected: bgra)
+        XCTAssertEqual(processor.textureCount, 6)
+    }
+
+    private func clockDefinitions() throws -> (age: FXDefinition, clock: FXDefinition) {
+        let age = FXDefinition(id: "test-age", fragment: "fxTestClock", needsPreviousFrame: true)
+        let clock = FXDefinition(id: "test-clock", fragment: "fxTestClock", timeFromAppearance: true)
+        processor = FXProcessor(pipelines: try FXPipelines(device: device, definitions: [age, clock, .invert]))
+        return (age, clock)
+    }
+
+    func testHistoryAgeIsTheTimeSinceTheLastWriteWhateverTheCallRate() throws {
+        let definitions = try clockDefinitions()
+        let feedback = FXInstance(definitions.age)
+        let input = try texture()
+        func age(at time: TimeInterval, _ effects: [FXInstance]? = nil) throws -> Double {
+            let pixel = try readAllPixels(run(input, effects ?? [feedback], time: time))
+            XCTAssertEqual(pixel[0], 0, "negative at \(time)")
+            return Double(pixel[2]) / 255 * 0.2
+        }
+        XCTAssertEqual(try age(at: 10), 0)
+        XCTAssertEqual(try age(at: 10 + 1.0 / 60), 1.0 / 60, accuracy: 0.0005)
+        XCTAssertEqual(try age(at: 10 + 1.0 / 60 + 1.0 / 120), 1.0 / 120, accuracy: 0.0005)
+        // A second display link slightly behind ages nothing, and the next
+        // frame ages from the latest time written.
+        XCTAssertEqual(try age(at: 10 + 1.0 / 60), 0)
+        XCTAssertEqual(try age(at: 10 + 2.0 / 60), 1.0 / 120, accuracy: 0.0005)
+        XCTAssertEqual(try age(at: 12), 0.1, accuracy: 0.0005)
+        // Steps without history, and a Feedback coming back from bypass, read 0.
+        XCTAssertEqual(try age(at: 13, [FXInstance(definitions.clock)]), 0)
+        XCTAssertEqual(try age(at: 14), 0)
+        XCTAssertEqual(try age(at: 14.05), 0.05, accuracy: 0.0005)
+    }
+
+    func testAppearanceClocksStartOnTheFirstDrawnFrame() throws {
+        var effect = FXInstance(try clockDefinitions().clock)
+        let input = try texture()
+        func time(at time: TimeInterval, _ effects: [FXInstance]? = nil) throws -> Double {
+            let pixel = try readAllPixels(run(input, effects ?? [effect], time: time))
+            XCTAssertEqual(pixel[0], 0, "negative at \(time)")
+            return Double(pixel[1]) / 255 * 4
+        }
+        XCTAssertEqual(try time(at: 100), 0)
+        XCTAssertEqual(try time(at: 99.95), 0)
+        XCTAssertEqual(try time(at: 101.5), 1.5, accuracy: 0.01)
+        // Edits and reordering keep the clock running.
+        effect.blendMode = .screen
+        XCTAssertEqual(try time(at: 102, [FXInstance(.invert), effect]), 2, accuracy: 0.01)
+        effect.blendMode = .normal
+
+        // Bypass seen only through prepareHistory, as when a deck edit arrives
+        // while the renderer skips this processor, still restarts it.
+        effect.enabled = false
+        processor.prepareHistory(for: FXChain([effect]))
+        effect.enabled = true
+        XCTAssertEqual(try time(at: 103), 0)
+        XCTAssertEqual(try time(at: 103.25), 0.25, accuracy: 0.01)
+        effect.mix = 0
+        processor.prepareHistory(for: FXChain([effect]))
+        effect.mix = 1
+        XCTAssertEqual(try time(at: 104), 0)
+        processor.prepareHistory(for: FXChain())
+        XCTAssertEqual(try time(at: 105), 0)
+        XCTAssertEqual(try time(at: 106), 1, accuracy: 0.01)
     }
 
     func testTransformIdentityScalePositionAspectRotationAndMix() throws {
