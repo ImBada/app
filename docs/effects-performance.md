@@ -239,3 +239,60 @@ Feedback costs 1.4 to 2 times Invert, for the second texture read and the
 stochastic rounding. Zoom and rotation did not add measurable time. The
 still case was the slowest Feedback case at both sizes, though it does the
 same arithmetic. These measurements do not show why.
+
+## Preset switches
+
+Loading a preset replaces the whole chain in one snapshot. The pipelines are
+built at launch, so a switch builds none. On its first frame, the processor
+allocates what the new chain needs and the old one lacked: the half-size
+pyramid pair for Blur and Glow and one history texture per Feedback. It frees
+them when a chain without those effects arrives. Wash below is
+Blur + Glow + Feedback and Dark is Glitch + VHS + Kaleidoscope. Every switch
+into Wash therefore allocates on the render thread, and every switch into Dark
+frees.
+
+CPU time is `process` plus `commit` on the render thread, in milliseconds.
+Steady frames are frames 10–29 after every switch.
+
+| Into | Size | Steady median / p95 | Cold switch median / max | Warm switch median / max |
+| --- | --- | ---: | ---: | ---: |
+| Wash | 1920 × 1080 | 0.065 / 0.20 | 0.206 / 0.60 | 0.108 / 0.90 |
+| Dark | 1920 × 1080 | 0.022 / 0.10 | 0.066 / 0.20 | 0.036 / 0.31 |
+| Wash | 3840 × 2160 | 0.083 / 0.31 | 0.270 / 0.65 | 0.139 / 1.74 |
+| Dark | 3840 × 2160 | 0.027 / 0.14 | 0.069 / 0.33 | 0.043 / 0.81 |
+
+GPU time is command-buffer elapsed time in milliseconds. Frame 0 is the
+switch frame, pooled over cold and warm switches.
+
+| Into | Size | Frame 0 median | Frame 1 median | Steady median | Cold switch median | Over 8.3 ms: steady / cold / warm |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Wash | 1920 × 1080 | 0.95 | 0.97 | 0.85 | 1.00 | 5.0% / 0% / 5.7% |
+| Dark | 1920 × 1080 | 0.70 | 0.69 | 0.69 | 0.83 | 3.8% / 0% / 4.3% |
+| Wash | 3840 × 2160 | 3.23 | 4.16 | 3.42 | 3.15 | 19.9% / 16.7% / 22.8% |
+| Dark | 3840 × 2160 | 3.39 | 3.09 | 3.11 | 3.13 | 18.2% / 13.3% / 16.3% |
+
+- Same machine as above. A temporary harness, compiled with `-O`, used
+  `FXChain`, `FXDefinition`, `FXPipelines` and `FXProcessor` from the preset
+  commit and the app's Release Metal library. The shaders had not changed since
+  the Glitch · Motion commit. All effects used their defaults, Normal blend and
+  100% Mix. The input was the seeded pseudorandom texture used above.
+- Each process created its `FXProcessor`, which compiles every pipeline as the
+  app does at launch. It then drew 120 frames of its first preset, then 21
+  phases of 30 frames that alternated between the two presets. Each phase used
+  a fresh copy with new instance IDs, as loading a preset does. Phase 1 is the
+  cold switch, the first switch in the process. Phases 2–21 are warm switches.
+  Frames were 1/120 s apart on the shader clock. The harness waited for each
+  command buffer to complete before encoding the next.
+- 120 processes: 30 for each starting preset at each size. Each preset and size
+  had 30 cold switches, 600 warm switches and 12,600 steady frames. The load
+  average was 5.5–12 during the runs. No outliers were removed.
+
+No switch came near the 8.3 ms frame budget of a 120 Hz display. The slowest
+switch frame encoded in 1.74 ms on the CPU, and the slowest cold switch in
+0.65 ms. Switch frames exceeded 8.3 ms of GPU time about as often as steady
+frames did, so those overruns match the desktop spikes noted in the first
+section. By median, a switch into Wash, which allocates, took 0.14–0.19 ms
+more CPU time than a steady frame when cold and 0.04–0.06 ms more when warm.
+At 4K, the frame after it took 0.74 ms more GPU time than the steady median.
+These measurements do not show why. Because the cold switch
+stays within budget, the processor does not prepare resources before a switch.
