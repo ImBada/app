@@ -1,10 +1,165 @@
 # Effects GPU timings
 
-Times are milliseconds per frame for one enabled effect. The two values in each
-resolution column are the median and the 95th percentile of command-buffer GPU
-elapsed time.
+Times are milliseconds per frame for one enabled effect, from command-buffer
+GPU elapsed time (`gpuEndTime - gpuStartTime`). The reference table below is
+the one to compare against. Later sections keep older measurements.
 
-## Color
+## Reference: every effect in one session
+
+Measured with `scripts/fx-bench.sh` (defaults) on 2026-12-14: one session,
+every effect at its default settings, frames committed at 60 Hz without
+waiting for the GPU, as the app's display links do. Each cell is the median
+/ 95th percentile of 540 frames. Invert is the usual reference for a
+single-pass, one-tap effect.
+
+| Effect | Category | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) |
+| --- | --- | ---: | ---: |
+| Color Adjust | Color | 0.289 / 9.45 | 1.101 / 6.73 |
+| Duotone | Color | 0.227 / 4.69 | 0.856 / 8.97 |
+| Invert | Color | 0.278 / 5.75 | 1.050 / 5.69 |
+| Posterize | Color | 0.254 / 5.67 | 0.954 / 12.22 |
+| Luma Key | Color | 0.240 / 0.39 | 1.770 / 12.24 |
+| Transform | Geometry | 0.239 / 7.23 | 0.915 / 13.46 |
+| Mirror | Geometry | 0.190 / 4.92 | 0.709 / 4.64 |
+| Kaleidoscope | Geometry | 0.339 / 3.40 | 1.296 / 12.82 |
+| Tile | Geometry | 0.599 / 0.92 | 2.105 / 11.81 |
+| Wave Warp | Geometry | 0.270 / 2.66 | 1.013 / 13.02 |
+| Pixelate | Geometry | 0.233 / 9.84 | 0.856 / 8.21 |
+| Blur | Blur · Light | 0.777 / 10.81 | 2.348 / 12.96 |
+| Glow | Blur · Light | 0.837 / 10.94 | 2.486 / 11.51 |
+| Edge Detect | Blur · Light | 0.719 / 3.07 | 2.821 / 12.39 |
+| RGB Shift | Glitch · Motion | 0.264 / 9.61 | 0.980 / 12.27 |
+| Glitch | Glitch · Motion | 0.527 / 10.32 | 2.028 / 12.92 |
+| VHS | Glitch · Motion | 0.910 / 11.43 | 3.610 / 12.97 |
+| Feedback | Glitch · Motion | 0.342 / 5.04 | 1.301 / 12.72 |
+| Strobe | Glitch · Motion | 0.183 / 7.84 | 0.677 / 9.12 |
+
+The same session also ran the other two paces. Medians only (ms):
+
+| Effect | 60 Hz 1080p | 60 Hz 4K | 120 Hz 1080p | 120 Hz 4K | Waiting 1080p | Waiting 4K |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Color Adjust | 0.289 | 1.101 | 0.300 | 1.139 | 0.099 | 0.306 |
+| Duotone | 0.227 | 0.856 | 0.231 | 0.871 | 0.079 | 0.284 |
+| Invert | 0.278 | 1.050 | 0.281 | 1.050 | 0.084 | 0.328 |
+| Posterize | 0.254 | 0.954 | 0.179 | 0.692 | 0.075 | 0.315 |
+| Luma Key | 0.240 | 1.770 | 0.243 | 0.748 | 0.066 | 0.310 |
+| Transform | 0.239 | 0.915 | 0.237 | 0.912 | 0.062 | 0.299 |
+| Mirror | 0.190 | 0.709 | 0.189 | 0.704 | 0.050 | 0.238 |
+| Kaleidoscope | 0.339 | 1.296 | 0.337 | 1.288 | 0.081 | 0.403 |
+| Tile | 0.599 | 2.105 | 0.421 | 1.165 | 0.145 | 0.724 |
+| Wave Warp | 0.270 | 1.013 | 0.269 | 1.013 | 0.067 | 0.361 |
+| Pixelate | 0.233 | 0.856 | 0.235 | 0.645 | 0.060 | 0.310 |
+| Blur | 0.777 | 2.348 | 0.780 | 1.255 | 0.197 | 0.839 |
+| Glow | 0.837 | 2.486 | 0.816 | 1.381 | 0.231 | 0.962 |
+| Edge Detect | 0.719 | 2.821 | 0.719 | 2.810 | 0.212 | 1.081 |
+| RGB Shift | 0.264 | 0.980 | 0.257 | 0.726 | 0.081 | 0.369 |
+| Glitch | 0.527 | 2.028 | 0.529 | 1.414 | 0.145 | 0.694 |
+| VHS | 0.910 | 3.610 | 1.912 | 2.447 | 0.261 | 1.252 |
+| Feedback | 0.342 | 1.301 | 0.341 | 1.085 | 0.100 | 0.454 |
+| Strobe | 0.183 | 0.677 | 0.382 | 0.670 | 0.054 | 0.235 |
+
+Waiting for each buffer, the older method, gave medians about a third of the
+paced ones (a factor of 2.9 at 4K and 3.6 at 1080p, median over the effects)
+and a p95 of at most 0.27 ms at 1080p and 1.42 ms at 4K. Paced at 60 or
+120 Hz, most effects had a p95 between 5 and 13 ms at either size. Paced
+frames leave the GPU idle between short bursts, which plausibly runs it at a
+lower clock, and the 120 Hz medians were no lower than the 60 Hz ones. These
+measurements do not isolate either cause. For the live frame budget, use the
+paced medians. The paced p95 includes the stalls a frame can meet in the app.
+
+Encoding and committing took 0.05–0.19 ms of CPU time per frame at 1080p and
+0.07–0.22 ms at 4K (medians), with Tile, Blur and Glow highest.
+
+### Method
+
+- `scripts/fx-bench.sh [--size 1080p|4k|both] [--pace 60|120|none]` builds
+  VJDeck in Release for its Metal library, compiles the app's `FXChain`,
+  `FXDefinition`, `FXPipelines` and `FXProcessor` with `-O` into a small bench
+  app, and prints the tables. It is not part of the test target.
+- Input: eight frames of ffmpeg's `testsrc2` pattern (moving color bars, a
+  gradient, shapes and a counter), 0.25 s apart, uploaded once into private,
+  render-target textures like a deck's conversion texture or Master's
+  composite. Frames cycle every draw. Unlike the seeded noise of the older
+  tables, this content leaves the GPU's lossless texture compression effective.
+- Each case is one effect at its defaults in an otherwise empty chain, with a
+  fresh `FXProcessor`. Three runs interleaved all 19 cases at both sizes, in
+  table order. Each case discarded 30 warm-up frames per run and recorded the
+  next 180. A paced frame is committed on a `mach_wait_until` schedule and
+  never waited for; GPU times come from completion handlers. Shader time is
+  the wall clock, so animated effects move as they do in the app.
+- Median: mean of the middle pair. p95: nearest rank (the 513th of 540
+  sorted values). No outliers were removed.
+- Apple M5 (Mac17,4), 10 GPU cores, 24 GB, macOS 27.2.1, with two external
+  5120 × 2880 displays and the built-in one off. The main display ran at
+  60 Hz, the other at 30 Hz. Load average 7.0 → 3.7 during the 60 Hz run, 5.4 → 3.4 at 120 Hz
+  and 5.8 → 5.5 waiting. Thermal state `fair` throughout.
+
+## Preset switches
+
+Loading a preset replaces the whole chain in one snapshot. The pipelines are
+built at launch, so a switch builds none. On its first frame, the processor
+allocates what the new chain needs and the old one lacked: the half-size
+pyramid pair for Blur and Glow and one history texture per Feedback. It frees
+them when a chain without those effects arrives. Wash below is
+Blur + Glow + Feedback and Dark is Glitch + VHS + Kaleidoscope. Every switch
+into Wash therefore allocates on the render thread, and every switch into Dark
+frees.
+
+CPU time is `process` plus `commit` on the render thread, in milliseconds.
+Steady frames are frames 10–29 after every switch.
+
+| Into | Size | Steady median / p95 | Cold switch median / max | Warm switch median / max |
+| --- | --- | ---: | ---: | ---: |
+| Wash | 1920 × 1080 | 0.065 / 0.20 | 0.206 / 0.60 | 0.108 / 0.90 |
+| Dark | 1920 × 1080 | 0.022 / 0.10 | 0.066 / 0.20 | 0.036 / 0.31 |
+| Wash | 3840 × 2160 | 0.083 / 0.31 | 0.270 / 0.65 | 0.139 / 1.74 |
+| Dark | 3840 × 2160 | 0.027 / 0.14 | 0.069 / 0.33 | 0.043 / 0.81 |
+
+GPU time is command-buffer elapsed time in milliseconds. Frame 0 is the
+switch frame, pooled over cold and warm switches.
+
+| Into | Size | Frame 0 median | Frame 1 median | Steady median | Cold switch median | Over 8.3 ms: steady / cold / warm |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Wash | 1920 × 1080 | 0.95 | 0.97 | 0.85 | 1.00 | 5.0% / 0% / 5.7% |
+| Dark | 1920 × 1080 | 0.70 | 0.69 | 0.69 | 0.83 | 3.8% / 0% / 4.3% |
+| Wash | 3840 × 2160 | 3.23 | 4.16 | 3.42 | 3.15 | 19.9% / 16.7% / 22.8% |
+| Dark | 3840 × 2160 | 3.39 | 3.09 | 3.11 | 3.13 | 18.2% / 13.3% / 16.3% |
+
+- Same machine as above. A temporary harness, compiled with `-O`, used
+  `FXChain`, `FXDefinition`, `FXPipelines` and `FXProcessor` from the preset
+  commit and the app's Release Metal library. The shaders had not changed since
+  the Glitch · Motion commit. All effects used their defaults, Normal blend and
+  100% Mix. The input was the seeded pseudorandom texture of the earlier
+  per-effect tables below.
+- Each process created its `FXProcessor`, which compiles every pipeline as the
+  app does at launch. It then drew 120 frames of its first preset, then 21
+  phases of 30 frames that alternated between the two presets. Each phase used
+  a fresh copy with new instance IDs, as loading a preset does. Phase 1 is the
+  cold switch, the first switch in the process. Phases 2–21 are warm switches.
+  Frames were 1/120 s apart on the shader clock. The harness waited for each
+  command buffer to complete before encoding the next.
+- 120 processes: 30 for each starting preset at each size. Each preset and size
+  had 30 cold switches, 600 warm switches and 12,600 steady frames. The load
+  average was 5.5–12 during the runs. No outliers were removed.
+
+No switch came near the 8.3 ms frame budget of a 120 Hz display. The slowest
+switch frame encoded in 1.74 ms on the CPU, and the slowest cold switch in
+0.65 ms. Switch frames exceeded 8.3 ms of GPU time about as often as steady
+frames did, so those overruns match the desktop spikes noted under the
+earlier Color table. By median, a switch into Wash, which allocates, took 0.14–0.19 ms
+more CPU time than a steady frame when cold and 0.04–0.06 ms more when warm.
+At 4K, the frame after it took 0.74 ms more GPU time than the steady median.
+These measurements do not show why. Because the cold switch
+stays within budget, the processor does not prepare resources before a switch.
+
+## Earlier per-effect measurements
+
+Each table below came from its own session and the older harness: a seeded
+pseudorandom input and a wait for each command buffer. Desktop load differed
+between sessions (Invert at 4K took 0.66–1.16 ms), so compare rows within one
+table only, and use the reference table across categories.
+
+### Color
 
 | Effect | Passes | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) | Machine | Date |
 | --- | ---: | ---: | ---: | --- | --- |
@@ -15,7 +170,7 @@ elapsed time.
 | Luma Key | 1 | 0.132 / 1.249 | 0.758 / 9.541 | MacBook Air M5 | 2026-12-13 |
 | Invert (Luma only) | 1 | 0.129 / 0.800 | 0.700 / 9.934 | MacBook Air M5 | 2026-12-13 |
 
-### Method
+#### Method
 
 - Apple M5, 10 GPU cores, 24 GB unified memory, macOS 27.2.1. A temporary
   optimized Swift harness used the app's Release Metal library and `FXProcessor`.
@@ -37,7 +192,7 @@ shared with the desktop. These elapsed times include any scheduling interruption
 during execution, and the measurements do not isolate the cause of the spikes.
 Measure a whole chain separately when estimating the live frame budget.
 
-## Geometry
+### Geometry
 
 | Effect | Passes | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) | Machine | Date |
 | --- | ---: | ---: | ---: | --- | --- |
@@ -48,7 +203,7 @@ Measure a whole chain separately when estimating the live frame budget.
 | Wave Warp | 1 | 0.108 / 0.177 | 0.509 / 1.358 | MacBook Air M5 | 2026-12-13 |
 | Pixelate | 1 | 0.099 / 0.162 | 0.350 / 0.973 | MacBook Air M5 | 2026-12-13 |
 
-### Method
+#### Method
 
 - Same machine, harness, input texture, warm-up, run count and statistics as
   the Color table above (three interleaved runs, 600 pooled samples per cell,
@@ -66,7 +221,7 @@ read the same texel. The 4K p95 values in this table are much lower than in the
 Color run, with the same method, which again points to scheduling noise on a
 shared GPU rather than per-effect cost.
 
-### Tile and Transform with mips
+#### Tile and Transform with mips
 
 Tile with more than one column or row and Transform below scale 1 sample a mip
 chain of their input. After another effect, the processor generates mips on
@@ -111,7 +266,7 @@ pass (0.7–1.0 ms, slowest at 2 × 2, which reads the largest level). The
 the same method. Only one of the three runs had a clean 1080p tail, so treat
 these p95 values as scheduling noise.
 
-### In-place mips and anisotropic Tile
+#### In-place mips and anisotropic Tile
 
 DeckFXOutput's conversion texture has mip levels while the chain contains Tile
 or Transform, so NV12, P010 and Syphon decks skip the copy. BGRA pixel buffers
@@ -158,7 +313,7 @@ compiled in at 4, 8 and 16:
 | 4 | 1.32–1.59 | 1.16–1.34 | 1.11–1.29 | 0.93–1.10 | quarter (half at 8 × 1) |
 
 
-## Blur · Light
+### Blur · Light
 
 Blur and Glow run on a half-size pyramid. Their first pass writes level 0, one
 reduction per level brings it to the level the radius needs, two Gaussian
@@ -207,7 +362,7 @@ stop after one tap, which is why that row is cheaper than 0.2%. Glow costs
 about the same as Blur plus its four-texel extract. Edge Detect is one pass
 with eight taps.
 
-## Glitch · Motion
+### Glitch · Motion
 
 Every effect here is one full-size pass. Feedback also reads its previous
 output, which the processor keeps as one extra full-size texture.
@@ -239,60 +394,3 @@ Feedback costs 1.4 to 2 times Invert, for the second texture read and the
 stochastic rounding. Zoom and rotation did not add measurable time. The
 still case was the slowest Feedback case at both sizes, though it does the
 same arithmetic. These measurements do not show why.
-
-## Preset switches
-
-Loading a preset replaces the whole chain in one snapshot. The pipelines are
-built at launch, so a switch builds none. On its first frame, the processor
-allocates what the new chain needs and the old one lacked: the half-size
-pyramid pair for Blur and Glow and one history texture per Feedback. It frees
-them when a chain without those effects arrives. Wash below is
-Blur + Glow + Feedback and Dark is Glitch + VHS + Kaleidoscope. Every switch
-into Wash therefore allocates on the render thread, and every switch into Dark
-frees.
-
-CPU time is `process` plus `commit` on the render thread, in milliseconds.
-Steady frames are frames 10–29 after every switch.
-
-| Into | Size | Steady median / p95 | Cold switch median / max | Warm switch median / max |
-| --- | --- | ---: | ---: | ---: |
-| Wash | 1920 × 1080 | 0.065 / 0.20 | 0.206 / 0.60 | 0.108 / 0.90 |
-| Dark | 1920 × 1080 | 0.022 / 0.10 | 0.066 / 0.20 | 0.036 / 0.31 |
-| Wash | 3840 × 2160 | 0.083 / 0.31 | 0.270 / 0.65 | 0.139 / 1.74 |
-| Dark | 3840 × 2160 | 0.027 / 0.14 | 0.069 / 0.33 | 0.043 / 0.81 |
-
-GPU time is command-buffer elapsed time in milliseconds. Frame 0 is the
-switch frame, pooled over cold and warm switches.
-
-| Into | Size | Frame 0 median | Frame 1 median | Steady median | Cold switch median | Over 8.3 ms: steady / cold / warm |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Wash | 1920 × 1080 | 0.95 | 0.97 | 0.85 | 1.00 | 5.0% / 0% / 5.7% |
-| Dark | 1920 × 1080 | 0.70 | 0.69 | 0.69 | 0.83 | 3.8% / 0% / 4.3% |
-| Wash | 3840 × 2160 | 3.23 | 4.16 | 3.42 | 3.15 | 19.9% / 16.7% / 22.8% |
-| Dark | 3840 × 2160 | 3.39 | 3.09 | 3.11 | 3.13 | 18.2% / 13.3% / 16.3% |
-
-- Same machine as above. A temporary harness, compiled with `-O`, used
-  `FXChain`, `FXDefinition`, `FXPipelines` and `FXProcessor` from the preset
-  commit and the app's Release Metal library. The shaders had not changed since
-  the Glitch · Motion commit. All effects used their defaults, Normal blend and
-  100% Mix. The input was the seeded pseudorandom texture used above.
-- Each process created its `FXProcessor`, which compiles every pipeline as the
-  app does at launch. It then drew 120 frames of its first preset, then 21
-  phases of 30 frames that alternated between the two presets. Each phase used
-  a fresh copy with new instance IDs, as loading a preset does. Phase 1 is the
-  cold switch, the first switch in the process. Phases 2–21 are warm switches.
-  Frames were 1/120 s apart on the shader clock. The harness waited for each
-  command buffer to complete before encoding the next.
-- 120 processes: 30 for each starting preset at each size. Each preset and size
-  had 30 cold switches, 600 warm switches and 12,600 steady frames. The load
-  average was 5.5–12 during the runs. No outliers were removed.
-
-No switch came near the 8.3 ms frame budget of a 120 Hz display. The slowest
-switch frame encoded in 1.74 ms on the CPU, and the slowest cold switch in
-0.65 ms. Switch frames exceeded 8.3 ms of GPU time about as often as steady
-frames did, so those overruns match the desktop spikes noted in the first
-section. By median, a switch into Wash, which allocates, took 0.14–0.19 ms
-more CPU time than a steady frame when cold and 0.04–0.06 ms more when warm.
-At 4K, the frame after it took 0.74 ms more GPU time than the steady median.
-These measurements do not show why. Because the cold switch
-stays within budget, the processor does not prepare resources before a switch.
