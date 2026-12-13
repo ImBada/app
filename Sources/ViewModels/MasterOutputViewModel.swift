@@ -65,6 +65,7 @@ final class MasterOutputViewModel: ObservableObject {
         let transitionOrigin: Float
         let blendMode: Int32
         let masterOpacity: Float
+        let fxChain: FXChain
         let playerA: PlayerViewModel?
         let playerB: PlayerViewModel?
     }
@@ -75,6 +76,7 @@ final class MasterOutputViewModel: ObservableObject {
         var transitionOrigin: Float = 0.5
         var blendMode: Int32 = MasterBlendMode.crossfade.rawValue
         var masterOpacity: Float = 1.0
+        var fxChain = FXChain()
         var playerA: PlayerViewModel?
         var playerB: PlayerViewModel?
     }
@@ -214,6 +216,12 @@ final class MasterOutputViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
+    var fxChain: FXChain { renderState.fxChain }
+
+    func setFXChain(_ chain: FXChain) {
+        updateRenderState { $0.fxChain = chain }
+    }
+
     func setDeckA(_ number: Int?) {
         pendingDeckA = nil
         deckA = number
@@ -275,6 +283,7 @@ final class MasterOutputViewModel: ObservableObject {
             transitionOrigin: state.transitionOrigin,
             blendMode: state.blendMode,
             masterOpacity: state.masterOpacity,
+            fxChain: state.fxChain,
             playerA: state.playerA,
             playerB: state.playerB
         )

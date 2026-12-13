@@ -18,6 +18,11 @@ final class MasterMixerRenderer {
 
     let device: MTLDevice
     private let commandQueue: MTLCommandQueue
+    private let fxProcessor: FXProcessor
+    #if VJDECK_TESTING
+    var fxEncoderCount: Int { fxProcessor.encoderCount }
+    private(set) var conversionCount = 0
+    #endif
     private let bgraPipelineState: MTLRenderPipelineState
     private let yuvPipelineState: MTLRenderPipelineState
     private let blendPipelineState: MTLRenderPipelineState
@@ -80,6 +85,7 @@ final class MasterMixerRenderer {
         blendDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
 
         do {
+            self.fxProcessor = try FXProcessor(device: device)
             self.bgraPipelineState = try device.makeRenderPipelineState(descriptor: bgraDesc)
             self.yuvPipelineState = try device.makeRenderPipelineState(descriptor: yuvDesc)
             self.blendPipelineState = try device.makeRenderPipelineState(descriptor: blendDesc)
@@ -99,7 +105,8 @@ final class MasterMixerRenderer {
         self.blackTexture = black
     }
 
-    /// Render blended A/B output to drawable. Returns (commandBuffer, compositeTexture) for Syphon.
+    /// Display and Syphon consume the same final texture. The caller must
+    /// commit the returned buffer, which may already have a queue reservation.
     func renderBlended(
         renderSessionID: UInt64,
         frameA: PlayerViewModel.MediaFrameSnapshot?,
@@ -110,6 +117,7 @@ final class MasterMixerRenderer {
         transitionOrigin: Float = 0.5,
         blendMode: Int32 = 0,
         opacity: Float = 1.0,
+        fxChain: FXChain? = nil,
         toDrawable drawable: CAMetalDrawable,
         viewSize: CGSize
     ) -> (MTLCommandBuffer, MTLTexture)? {
@@ -127,6 +135,9 @@ final class MasterMixerRenderer {
 
         guard let composite = ensureTexture(&compositeTexture, width: outW, height: outH) else { return nil }
 
+        // Cull before conversion or deck FX, including partially faded endpoints.
+        let frameA = opacity > 0 && crossfade < 1 ? frameA : nil
+        let frameB = opacity > 0 && crossfade > 0 ? frameB : nil
         let (fxA, fxB) = DeckFXOutput.encode(frameA, frameB, at: targetTimestamp, into: commandBuffer)
         // A queue reservation cannot be abandoned on a later allocation failure.
         var handedOff = false
@@ -237,10 +248,15 @@ final class MasterMixerRenderer {
                   transitionOrigin: transitionOrigin, blendMode: blendMode, opacity: opacity)
         }
 
-        render(texture: composite, toDrawable: drawable, commandBuffer: commandBuffer)
+        // Run after opacity, even on the clear-to-black path. Each Master
+        // renderer owns its own history and uses its display link's timestamp.
+        let output = fxChain.map {
+            fxProcessor.process(input: composite, chain: $0, targetTimestamp: targetTimestamp, commandBuffer: commandBuffer)
+        } ?? composite
+        render(texture: output, toDrawable: drawable, commandBuffer: commandBuffer)
         commandBuffer.present(drawable)
         handedOff = true
-        return (commandBuffer, composite)
+        return (commandBuffer, output)
     }
 
     /// Starts a new display-link session. The ID prevents callbacks left over
@@ -442,6 +458,9 @@ final class MasterMixerRenderer {
     ) -> MTLTexture? {
         guard let pixelBuffer = pixelBuffer, let cache = textureCache else { return nil }
 
+        #if VJDECK_TESTING
+        conversionCount += 1
+        #endif
         if MetalRenderer.isNV12(pixelBuffer) {
             // NV12 → BGRA conversion via offscreen render pass
             let w = CVPixelBufferGetWidth(pixelBuffer)

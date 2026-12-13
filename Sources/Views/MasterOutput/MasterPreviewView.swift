@@ -175,6 +175,7 @@ struct MasterPreviewView: NSViewRepresentable {
                     transitionOrigin: snapshot.transitionOrigin,
                     blendMode: snapshot.blendMode,
                     opacity: snapshot.masterOpacity,
+                    fxChain: snapshot.fxChain,
                     toDrawable: drawable,
                     viewSize: size
                 ) {

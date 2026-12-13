@@ -200,6 +200,66 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertNil(player.copyDeckFrame(at: 2, presentationTime: 2).fxOutput)
     }
 
+    func testMasterFXRunsAfterBlendAndOpacityOnEveryOutputPath() throws {
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let a = Frame(pixelBuffer: try pixels(), renderState: .identity, sourceID: nil)
+        let b = Frame(pixelBuffer: try pixels(top: 120), renderState: .identity, sourceID: nil)
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 16, height: 8)
+        let invert = FXChain([FXInstance(.invert)])
+        func render(_ fade: Float, _ opacity: Float, _ chain: FXChain) throws -> UInt8 {
+            let (cb, final) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: a, frameB: b, targetTimestamp: 1,
+                crossfade: fade, blendMode: 1, opacity: opacity, fxChain: chain,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            XCTAssertEqual(final.width, 16)
+            XCTAssertEqual(final.height, 8)
+            return try topBlue(final)
+        }
+
+        XCTAssertEqual(try render(0, 1, FXChain()), 32)
+        XCTAssertEqual(try render(1, 1, FXChain([FXInstance(.invert, enabled: false)])), 120)
+        XCTAssertEqual(master.fxEncoderCount, 0)
+        XCTAssertEqual(master.conversionCount, 2)
+        XCTAssertEqual(try render(0, 1, invert), 223)
+        XCTAssertEqual(try render(1, 1, invert), 135)
+        XCTAssertEqual(try render(0.5, 1, invert), 179)
+        XCTAssertEqual(try render(0.5, 0.5, invert), 217)
+        XCTAssertEqual(try render(0, 0.5, invert), 239)
+        XCTAssertEqual(try render(0.5, 0, invert), 255)
+        XCTAssertEqual(master.fxEncoderCount, 6)
+        XCTAssertEqual(master.conversionCount, 9)
+    }
+
+    func testMasterSkipsFXOnHiddenDecksAndBothWhenBlack() throws {
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let hidden = frame(try pixels())
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+        for fade: Float in [0, 1, 0.5] {
+            let (cb, _) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: fade == 0 ? nil : hidden, frameB: fade == 1 ? nil : hidden,
+                targetTimestamp: 1, crossfade: fade, opacity: fade == 0.5 ? 0 : 0.5,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            XCTAssertEqual(cb.status, .notEnqueued)
+            cb.commit()
+            cb.waitUntilCompleted()
+        }
+        // The first visible request must still be the producer.
+        XCTAssertEqual(try encode(hidden).revision, 1)
+        XCTAssertEqual(master.conversionCount, 0)
+    }
+
     // MARK: - GPU fixtures
 
     private func pixels(top: UInt8 = 32, format: OSType = kCVPixelFormatType_32BGRA) throws -> CVPixelBuffer {

@@ -2,6 +2,20 @@ import XCTest
 
 final class MasterOutputViewModelLifecycleTests: XCTestCase {
     @MainActor
+    func testMasterFXSnapshotIsIndependentOfLaterEdits() {
+        let master = MasterOutputViewModel()
+        XCTAssertTrue(master.renderSnapshot().fxChain.steps.isEmpty)
+        var chain = FXChain([FXInstance(.invert)])
+        master.setFXChain(chain)
+        let previous = master.renderSnapshot()
+        chain.effects[0].enabled = false
+        master.setFXChain(chain)
+        XCTAssertEqual(previous.fxChain.steps.count, 1)
+        XCTAssertEqual(master.renderSnapshot().fxChain.version, chain.version)
+        XCTAssertTrue(master.renderSnapshot().fxChain.steps.isEmpty)
+    }
+
+    @MainActor
     func testDeckRegistrationRemovalAndRenderStateSession() {
         let defaults = UserDefaults.standard
         let savedA = defaults.object(forKey: "masterOutputDeckA")
