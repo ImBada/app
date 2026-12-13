@@ -89,6 +89,13 @@ struct FXDefinition: Sendable {
     /// thread with the resolved (defaulted, clamped) shader uniforms.
     var producesAlphaWhen: (@Sendable (FXUniforms) -> Bool)? = nil
 
+    /// For effects that minify their input. When this returns true for the resolved
+    /// uniforms, the processor generates the step input's mip levels that frame. Any
+    /// effect that sets it makes the processor allocate mipmapped textures when the
+    /// chain is set, so crossing the threshold on a slider only switches per-frame
+    /// work. Shaders pick an explicit level that is 0 whenever this returns false.
+    var mipmappedInputWhen: (@Sendable (FXUniforms) -> Bool)? = nil
+
     func producesAlpha(for uniforms: FXUniforms) -> Bool {
         producesAlphaWhen?(uniforms) ?? producesAlpha
     }
@@ -143,7 +150,7 @@ struct FXDefinition: Sendable {
             return u.parameters.2.x != 0
                 || position.x < 1 - half || position.x > half
                 || position.y < 1 - half || position.y > half
-        }
+        }, mipmappedInputWhen: { u in u.parameters.1.x < 1 }
     )
 
     static let mirror = FXDefinition(
@@ -165,7 +172,9 @@ struct FXDefinition: Sendable {
             FXParameter(id: "columns", kind: .slider(range: 1...16, default: 2), label: "Columns", format: .integer),
             FXParameter(id: "rows", kind: .slider(range: 1...16, default: 2), label: "Rows", format: .integer),
             FXParameter(id: "mirror", kind: .toggle(default: false), label: "Mirror")
-        ], fragment: "fxTile"
+        ], fragment: "fxTile",
+        // The shader rounds columns and rows, so 1.5 is the first value that tiles.
+        mipmappedInputWhen: { u in max(u.parameters.0.x, u.parameters.1.x) >= 1.5 }
     )
 
     static let waveWarp = FXDefinition(

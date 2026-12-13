@@ -82,12 +82,16 @@ struct FXChain: Codable, Sendable {
     struct Step: Sendable {
         let kindID: String
         let historyID: UUID?
+        let mipmappedInput: Bool
         var uniforms: FXUniforms
     }
     private(set) var steps: [Step] = []
     private(set) var needsPreviousFrame = false
     private(set) var isAnimated = false
     private(set) var producesAlpha = false
+    /// Any effect in the chain can need mips, enabled or not, so only edits that
+    /// add or remove such an effect change it. Slider and bypass changes never do.
+    private(set) var mipmappedTextures = false
 
     init(_ effects: [FXInstance] = []) {
         self.effects = effects
@@ -100,6 +104,7 @@ struct FXChain: Codable, Sendable {
         needsPreviousFrame = false
         isAnimated = false
         producesAlpha = false
+        mipmappedTextures = effects.contains { $0.definition.mipmappedInputWhen != nil }
         for effect in effects where effect.enabled && effect.mix > 0 {
             let definition = effect.definition
             needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
@@ -117,6 +122,7 @@ struct FXChain: Codable, Sendable {
             producesAlpha = producesAlpha || definition.producesAlpha(for: uniforms)
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
+                              mipmappedInput: definition.mipmappedInputWhen?(uniforms) ?? false,
                               uniforms: uniforms))
         }
     }

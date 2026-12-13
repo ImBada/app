@@ -29,6 +29,8 @@ final class FXProcessor {
     private let pipelines: FXPipelines
     private let pass = MTLRenderPassDescriptor()
     private var full: Pair?
+    /// Whether every full-size texture (pair, history, spare) has mip levels.
+    private var mipmapped = false
     private var scratch: [Int: Pair] = [:]
     private var histories: [UUID: MTLTexture] = [:]
     private var spareHistories: [MTLTexture] = []
@@ -37,6 +39,7 @@ final class FXProcessor {
     #if VJDECK_TESTING
     private(set) var encoderCount = 0
     private(set) var textureCount = 0
+    private(set) var mipmapCount = 0
     #endif
 
     convenience init(device: MTLDevice) throws {
@@ -71,9 +74,13 @@ final class FXProcessor {
 
         let width = input.width
         let height = input.height
-        if full?.first.width != width || full?.first.height != height {
-            full = makePair(width: width, height: height)
-            scratch.removeAll()
+        let resized = full?.first.width != width || full?.first.height != height
+        if resized || mipmapped != chain.mipmappedTextures {
+            // Adding or removing the only mip-capable effect also restarts
+            // Feedback, so every full-size texture agrees on having mips.
+            mipmapped = chain.mipmappedTextures
+            full = makePair(width: width, height: height, mipmapped: mipmapped)
+            if resized { scratch.removeAll() }
             histories.removeAll()
             spareHistories.removeAll()
         }
@@ -89,6 +96,25 @@ final class FXProcessor {
             uniforms.time = time
             uniforms.resolution = resolution
             uniforms.aspect = aspect
+
+            if step.mipmappedInput {
+                // A later step's input is our own mipmapped texture, so its mips
+                // are generated in place. The external input has no levels and may
+                // be a swizzled view that a blit would copy without its opaque
+                // alpha, so draw it into the pair texture this step does not write.
+                if source === input {
+                    let copy = targets[index + 1]
+                    guard encode(pipelines.copy, from: source, to: copy, original: nil, previous: nil,
+                                 uniforms: &uniforms, commandBuffer: commandBuffer) else { return input }
+                    source = copy
+                }
+                #if VJDECK_TESTING
+                mipmapCount += 1
+                #endif
+                guard let blit = commandBuffer.makeBlitCommandEncoder() else { return input }
+                blit.generateMipmaps(for: source)
+                blit.endEncoding()
+            }
 
             // Keep the effect input alive throughout all scratch passes for
             // blending and for effects that composite against the original.
@@ -114,7 +140,8 @@ final class FXProcessor {
             if let id = step.historyID {
                 // Save this step before downstream effects run. Its previous
                 // texture can immediately rejoin the writable pair, without a blit.
-                guard let spare = previous ?? spareHistories.popLast() ?? makeTexture(width: width, height: height)
+                guard let spare = previous ?? spareHistories.popLast()
+                        ?? makeTexture(width: width, height: height, mipmapped: mipmapped)
                 else { return input }
                 targets[index] = spare
                 full = targets
@@ -145,23 +172,23 @@ final class FXProcessor {
 
     private func scratchPair(width: Int, height: Int, divisor: Int) -> Pair? {
         if let pair = scratch[divisor] { return pair }
-        let pair = makePair(width: max(1, width / divisor), height: max(1, height / divisor))
+        let pair = makePair(width: max(1, width / divisor), height: max(1, height / divisor), mipmapped: false)
         scratch[divisor] = pair
         return pair
     }
 
-    private func makePair(width: Int, height: Int) -> Pair? {
-        guard let first = makeTexture(width: width, height: height),
-              let second = makeTexture(width: width, height: height) else { return nil }
+    private func makePair(width: Int, height: Int, mipmapped: Bool) -> Pair? {
+        guard let first = makeTexture(width: width, height: height, mipmapped: mipmapped),
+              let second = makeTexture(width: width, height: height, mipmapped: mipmapped) else { return nil }
         return Pair(first: first, second: second)
     }
 
-    private func makeTexture(width: Int, height: Int) -> MTLTexture? {
+    private func makeTexture(width: Int, height: Int, mipmapped: Bool) -> MTLTexture? {
         #if VJDECK_TESTING
         textureCount += 1
         #endif
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: mipmapped
         )
         descriptor.usage = [.renderTarget, .shaderRead]
         descriptor.storageMode = .private

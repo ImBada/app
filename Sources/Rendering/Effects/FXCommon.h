@@ -10,6 +10,15 @@ struct FXVertex {
 constexpr sampler fxSampler(coord::normalized, address::clamp_to_edge, filter::linear);
 constexpr sampler fxMirrorSampler(coord::normalized, address::mirrored_repeat, filter::linear);
 
+// Only for effects with FXDefinition.mipmappedInputWhen. Sample with an explicit
+// level() that is 0 whenever the engine skipped mip generation, because the
+// other levels then hold stale data. FX inputs and outputs share one size, so
+// the level is log2 of the minification with no derivatives.
+constexpr sampler fxMipSampler(coord::normalized, address::clamp_to_edge,
+                               filter::linear, mip_filter::linear);
+constexpr sampler fxMipMirrorSampler(coord::normalized, address::mirrored_repeat,
+                                     filter::linear, mip_filter::linear);
+
 // Every FX texture, including scratch and history, carries premultiplied RGBA.
 // Do color math on straight RGB, then premultiply before blending or storing.
 // A mask that changes coverage scales all four channels together.

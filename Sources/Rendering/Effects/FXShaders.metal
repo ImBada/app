@@ -6,6 +6,13 @@ vertex FXVertex fxVertex(uint id [[vertex_id]]) {
     return {float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), uv};
 }
 
+// Same-size copy of the external input into a mipmapped texture. Reading
+// through the input keeps a swizzled view's opaque alpha, which a blit drops.
+fragment float4 fxCopy(FXVertex in [[stage_in]],
+                       texture2d<float> input [[texture(0)]]) {
+    return input.read(uint2(in.position.xy));
+}
+
 inline float fxLuma(float3 rgb) {
     return dot(rgb, float3(0.2126, 0.7152, 0.0722));
 }
@@ -101,9 +108,13 @@ fragment float4 fxTransform(FXVertex in [[stage_in]],
     float2 p = float2(d.x * u.aspect, d.y) / scale;
     p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
     float2 sampleUV = float2(p.x / u.aspect, p.y) + 0.5f;
+    // Rotation and the aspect round trip keep lengths, so the minification is
+    // 1/scale in every direction. The level is exactly 0 when the engine skips
+    // mips, and unlike implicit derivatives it stays defined in this branch.
+    float lod = scale < 1.0f ? -log2(scale) : 0.0f;
     float4 wet = float4(0.0f);
     if (sampleUV.x >= 0.0f && sampleUV.x <= 1.0f && sampleUV.y >= 0.0f && sampleUV.y <= 1.0f) {
-        wet = input.sample(fxSampler, sampleUV);
+        wet = input.sample(fxMipSampler, sampleUV, level(lod));
     }
     return fxBlend(dry, wet, u);
 }
@@ -144,9 +155,14 @@ fragment float4 fxTile(FXVertex in [[stage_in]],
     float4 dry = input.sample(fxSampler, in.uv);
     float2 count = max(float2(1.0f), floor(float2(u.parameters[0].x, u.parameters[1].x) + 0.5f));
     float2 scaled = in.uv * count;
+    // Each output pixel spans `count` input texels. One explicit level for the
+    // frame avoids the broken derivatives fract() would cause at tile seams,
+    // and it is exactly 0 for 1 × 1, where the engine skips mips.
+    float minification = max(count.x, count.y);
+    float lod = minification > 1.0f ? log2(minification) : 0.0f;
     float4 wet = u.parameters[2].x > 0.0f
-        ? input.sample(fxMirrorSampler, scaled)
-        : input.sample(fxSampler, fract(scaled));
+        ? input.sample(fxMipMirrorSampler, scaled, level(lod))
+        : input.sample(fxMipSampler, fract(scaled), level(lod));
     return fxBlend(dry, wet, u);
 }
 

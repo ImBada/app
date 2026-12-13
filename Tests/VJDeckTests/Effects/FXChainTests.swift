@@ -150,4 +150,25 @@ final class FXChainTests: XCTestCase {
         XCTAssertFalse(opaqueGeometry.producesAlpha)
         XCTAssertTrue(opaqueGeometry.isAnimated)
     }
+
+    func testMipmapNeedsFollowThresholdsAndAllocationFollowsMembership() {
+        func needs(_ effect: FXInstance) -> Bool { FXChain([effect]).steps[0].mipmappedInput }
+        XCTAssertFalse(needs(FXInstance(.tile, parameters: ["columns": .slider(1), "rows": .slider(1.4)])))
+        XCTAssertTrue(needs(FXInstance(.tile, parameters: ["columns": .slider(1), "rows": .slider(1.5)])))
+        XCTAssertTrue(needs(FXInstance(.tile)))
+        XCTAssertFalse(needs(FXInstance(.transform)))
+        XCTAssertFalse(needs(FXInstance(.transform, parameters: ["scale": .slider(3)])))
+        XCTAssertTrue(needs(FXInstance(.transform, parameters: ["scale": .slider(0.99)])))
+        XCTAssertFalse(needs(FXInstance(.pixelate)))
+
+        XCTAssertFalse(FXChain([FXInstance(.invert), FXInstance(.pixelate)]).mipmappedTextures)
+        // Bypassed or silent mip-capable effects keep the allocation, so
+        // re-enabling them or raising their mix never allocates.
+        var chain = FXChain([FXInstance(.invert), FXInstance(.tile, enabled: false)])
+        XCTAssertTrue(chain.mipmappedTextures)
+        chain.effects[1] = FXInstance(.tile, mix: 0)
+        XCTAssertTrue(chain.mipmappedTextures)
+        chain.effects.remove(at: 1)
+        XCTAssertFalse(chain.mipmappedTextures)
+    }
 }

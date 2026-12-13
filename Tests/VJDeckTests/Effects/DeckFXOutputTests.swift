@@ -151,6 +151,18 @@ final class DeckFXOutputTests: XCTestCase {
         try assertPixel(syphon.texture, x: 0, y: 3, equals: [32, 96, 192, 255])
     }
 
+    func testMipmappedFirstStepKeepsStraightAlphaBGRAOpaque() throws {
+        // Tile as the first step copies the swizzled view before its mips.
+        // A blit would read the stored alpha and bring the translucency back.
+        output.setChain(FXChain([FXInstance(.tile)]))
+        let translucent: [UInt8] = [48, 128, 224, 64]
+        let pb = try bgraPixels(width: 8, height: 4, top: translucent, bottom: translucent)
+        let tiled = try encode(frame(pb))
+        for (x, y) in [(0, 0), (3, 1), (4, 2), (7, 3)] {
+            try assertPixel(tiled.texture, x: x, y: y, equals: [48, 128, 224, 255])
+        }
+    }
+
     func testNV12AndP010ConvertAtSourceSizeBeforeInvert() throws {
         output.setChain(FXChain([FXInstance(.invert)]))
         for format in [kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,

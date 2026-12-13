@@ -492,6 +492,115 @@ final class FXProcessorTests: XCTestCase {
         }
     }
 
+    func testTileAndShrunkTransformAverageAOnePixelCheckerboard() throws {
+        let input = try customTexture(width: 64, height: 64) { x, y in
+            (x + y).isMultiple(of: 2) ? [0, 0, 0, 255] : [255, 255, 255, 255]
+        }
+        let gray: [UInt8] = [128, 128, 128, 255]
+        for mirror in [false, true] {
+            let tiled = try run(input, [FXInstance(.tile, parameters: [
+                "columns": .slider(8), "rows": .slider(8), "mirror": .toggle(mirror)
+            ])])
+            // Seams at multiples of 8, their neighbours and tile interiors.
+            for (x, y) in [(0, 0), (7, 8), (8, 7), (8, 8), (12, 13), (31, 32), (63, 63)] {
+                try assertPixel(tiled, x: x, y: y, expected: gray, accuracy: 2)
+            }
+        }
+
+        let shrunk = try run(input, [FXInstance(.transform, parameters: ["scale": .slider(0.25)])])
+        for (x, y) in [(25, 25), (30, 33), (38, 38)] {
+            try assertPixel(shrunk, x: x, y: y, expected: gray, accuracy: 2)
+        }
+        try assertPixel(shrunk, x: 4, y: 4, expected: [0, 0, 0, 0], accuracy: 0)
+    }
+
+    func testTileSeamsMatchTileInteriors() throws {
+        let flat: [UInt8] = [30, 140, 200, 255]
+        let flatInput = try texture(width: 48, height: 48, pixel: flat)
+        for mirror in [false, true] {
+            let tiled = try readAllPixels(run(flatInput, [FXInstance(.tile, parameters: [
+                "columns": .slider(4), "rows": .slider(4), "mirror": .toggle(mirror)
+            ])]))
+            for (x, y) in [(11, 5), (12, 5), (5, 11), (5, 12), (11, 12), (24, 24), (6, 6)] {
+                let index = (y * 48 + x) * 4
+                XCTAssertEqual(Array(tiled[index..<index + 4]), flat, "mirror \(mirror) at (\(x),\(y))")
+            }
+        }
+
+        // 9-pixel tiles put some seams inside a 2 × 2 shading quad, where
+        // derivatives of fract() would jump. Every tile must still match.
+        let gradient = try customTexture(width: 36, height: 36) { x, y in
+            [UInt8(x * 7), UInt8(y * 7), UInt8((x + y) * 3), 255]
+        }
+        let repeated = try readAllPixels(run(gradient, [FXInstance(.tile, parameters: [
+            "columns": .slider(4), "rows": .slider(4)
+        ])]))
+        let mirrored = try readAllPixels(run(gradient, [FXInstance(.tile, parameters: [
+            "columns": .slider(4), "rows": .slider(4), "mirror": .toggle(true)
+        ])]))
+        func assertSame(_ pixels: [UInt8], _ a: (Int, Int), _ b: (Int, Int), line: UInt = #line) {
+            for channel in 0..<4 {
+                XCTAssertEqual(Int(pixels[(a.1 * 36 + a.0) * 4 + channel]),
+                               Int(pixels[(b.1 * 36 + b.0) * 4 + channel]), accuracy: 1,
+                               "\(a) vs \(b) channel \(channel)", line: line)
+            }
+        }
+        for y in [0, 4, 8, 9, 17, 26, 35] {
+            for x in 0..<27 { assertSame(repeated, (x, y), (x + 9, y)) }
+            for x in 0..<9 { assertSame(mirrored, (x, y), (17 - x, y)) }
+        }
+        for x in [0, 8, 9, 20] {
+            for y in 0..<27 { assertSame(repeated, (x, y), (x, y + 9)) }
+        }
+    }
+
+    func testMipWorkRunsOnlyPastThresholdsAndMipsAreAllocatedPerChain() throws {
+        let input = try texture(width: 32, height: 16, pixel: bgra)
+        func mipmaps(_ effects: [FXInstance]) throws -> (count: Int, encoders: Int, output: MTLTexture) {
+            let (mips, encoders) = (processor.mipmapCount, processor.encoderCount)
+            let output = try run(input, effects)
+            return (processor.mipmapCount - mips, processor.encoderCount - encoders, output)
+        }
+
+        // Chains without a mip-capable effect never get mip levels.
+        XCTAssertEqual(try mipmaps([FXInstance(.invert)]).output.mipmapLevelCount, 1)
+        XCTAssertEqual(processor.textureCount, 2)
+
+        // Below the threshold: mipmapped textures, but no mip or copy work.
+        for effect in [
+            FXInstance(.tile, parameters: ["columns": .slider(1), "rows": .slider(1)]),
+            FXInstance(.transform),
+            FXInstance(.transform, parameters: ["scale": .slider(2)])
+        ] {
+            let result = try mipmaps([effect])
+            XCTAssertEqual(result.count, 0, effect.kindID)
+            XCTAssertEqual(result.encoders, 1, effect.kindID)
+            XCTAssertGreaterThan(result.output.mipmapLevelCount, 1)
+        }
+        XCTAssertEqual(processor.textureCount, 4)
+
+        // Crossing the threshold only adds per-frame work. As the first step,
+        // the external input is drawn into a pair texture before its mips.
+        for effect in [
+            FXInstance(.tile, parameters: ["columns": .slider(2), "rows": .slider(1)]),
+            FXInstance(.transform, parameters: ["scale": .slider(0.5)])
+        ] {
+            let first = try mipmaps([effect])
+            XCTAssertEqual(first.count, 1, effect.kindID)
+            XCTAssertEqual(first.encoders, 2, effect.kindID)
+            let later = try mipmaps([FXInstance(.invert, mix: 0.5), effect])
+            XCTAssertEqual(later.count, 1, effect.kindID)
+            XCTAssertEqual(later.encoders, 2, effect.kindID)
+        }
+        XCTAssertEqual(processor.textureCount, 4)
+
+        // A bypassed mip-capable effect keeps the allocation, so turning it
+        // back on or dragging its mix never allocates.
+        _ = try mipmaps([FXInstance(.invert), FXInstance(.tile, enabled: false)])
+        _ = try mipmaps([FXInstance(.invert), FXInstance(.tile, mix: 0.3)])
+        XCTAssertEqual(processor.textureCount, 4)
+    }
+
     private func texture(width: Int = 1, height: Int = 1, pixel: [UInt8]? = nil) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false

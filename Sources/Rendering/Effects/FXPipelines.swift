@@ -24,6 +24,8 @@ final class FXPipelines {
 
     let device: MTLDevice
     let programs: [String: Program]
+    /// Draws the external input into a mipmapped texture before mip generation.
+    let copy: MTLRenderPipelineState
 
     enum SetupError: Error {
         case missingFunction(String)
@@ -62,5 +64,6 @@ final class FXPipelines {
             )
         }
         self.programs = programs
+        self.copy = try pipeline("fxCopy")
     }
 }
