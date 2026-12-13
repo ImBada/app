@@ -664,6 +664,58 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(processor.textureCount, 4)
     }
 
+    func testPyramidLevelsFollowFrameHeightAndNeverAllocateWhileTheyChange() throws {
+        let definition = FXDefinition(id: "test-pyramid", parameters: [
+            FXParameter(id: "texel", kind: .slider(range: 0...1, default: 0))
+        ], scratchFragments: ["fxTestPyramidDown", "fxTestPyramidLevel"],
+           fragment: "fxTestPyramidFinal", pyramidTexelWhen: { u in u.parameters.0.x })
+        processor = FXProcessor(pipelines: try FXPipelines(device: device, definitions: [definition, .invert]))
+        // Level 0 holds 100×60 inside the margin, 256×192 in all. Stripes are 20 pixels wide.
+        func stripes(width: Int, height: Int) throws -> MTLTexture {
+            try customTexture(width: width, height: height) { x, _ in [0, 0, UInt8(x * 200 / width / 20 * 25), 255] }
+        }
+        let input = try stripes(width: 200, height: 120)
+        func level(_ texelPixels: Float, input: MTLTexture) throws -> (level: Int, reductions: Int, output: MTLTexture) {
+            let reductions = processor.reduceCount
+            let texel = texelPixels / Float(input.height)
+            let output = try run(input, [FXInstance(definition, parameters: ["texel": .slider(texel)])])
+            let pixels = try readAllPixels(output)
+            return (Int((Float(pixels[0]) / 255 * 8).rounded()), processor.reduceCount - reductions, output)
+        }
+
+        // Level n texels span 2 << n frame pixels, n reductions from level 0.
+        for (texel, expected) in [(0, 0), (1.9, 0), (2.1, 1), (3.9, 1), (4.1, 2), (60, 5), (65, 6), (1000, 6)]
+            as [(Float, Int)] {
+            let result = try level(texel, input: input)
+            XCTAssertEqual(result.level, expected, "texel \(texel)")
+            XCTAssertEqual(result.reductions, expected, "texel \(texel)")
+        }
+        XCTAssertEqual(processor.textureCount, 4)
+
+        // Up to level 1, every stripe center reads only its own stripe, but
+        // only if the margin is mapped out.
+        for texel in [0, 2.1] as [Float] {
+            let pixels = try readAllPixels(level(texel, input: input).output)
+            for stripe in 0..<10 {
+                let offset = (60 * 200 + stripe * 20 + 10) * 4
+                XCTAssertEqual(Int(pixels[offset + 2]), stripe * 25, accuracy: 1, "texel \(texel) stripe \(stripe)")
+            }
+        }
+
+        // The same fraction of a frame twice as tall is one level deeper.
+        XCTAssertEqual(try level(8.2, input: stripes(width: 400, height: 240)).level, 3)
+        XCTAssertEqual(try level(4.1, input: input).level, 2)
+        XCTAssertEqual(processor.textureCount, 12)
+
+        // A bypassed pyramid effect keeps the pyramid. A chain without one
+        // releases it, so adding the effect back allocates once.
+        _ = try run(input, [FXInstance(.invert), FXInstance(definition, enabled: false)])
+        XCTAssertEqual(processor.textureCount, 12)
+        _ = try run(input, [FXInstance(.invert)])
+        _ = try level(4.1, input: input)
+        XCTAssertEqual(processor.textureCount, 14)
+    }
+
     private func texture(width: Int = 1, height: Int = 1, pixel: [UInt8]? = nil) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false

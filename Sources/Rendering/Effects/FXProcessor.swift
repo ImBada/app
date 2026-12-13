@@ -34,6 +34,11 @@ final class FXProcessor {
     /// Whether every full-size texture (pair, history, spare) has mip levels.
     private var mipmapped = false
     private var scratch: [Int: Pair] = [:]
+    /// Half-size mipmapped scratch for pyramid effects. A margin of clamped
+    /// frame edge surrounds the frame, then padding makes every level halve
+    /// the one above exactly, so each reduction maps texels onto texels.
+    private var pyramid: Pair?
+    static let pyramidLevels = Int(FX_PYRAMID_MARGIN).trailingZeroBitCount + 1
     private var histories: [UUID: MTLTexture] = [:]
     private var spareHistories: [MTLTexture] = []
     private var historyVersion: UInt64 = 0
@@ -42,6 +47,7 @@ final class FXProcessor {
     private(set) var encoderCount = 0
     private(set) var textureCount = 0
     private(set) var mipmapCount = 0
+    private(set) var reduceCount = 0
     private(set) var copyCount = 0
     #endif
 
@@ -87,6 +93,11 @@ final class FXProcessor {
             histories.removeAll()
             spareHistories.removeAll()
         }
+        if !chain.usesPyramid {
+            pyramid = nil
+        } else if pyramid == nil || resized {
+            pyramid = makePyramid(width: width, height: height)
+        }
         guard var targets = full else { return input }
 
         let resolution = SIMD2(Float(width), Float(height))
@@ -99,6 +110,14 @@ final class FXProcessor {
             uniforms.time = time
             uniforms.resolution = resolution
             uniforms.aspect = aspect
+            var level = 0
+            if let texel = step.pyramidTexel {
+                // The finest level whose texels, 2 << level frame pixels tall,
+                // are at least the effect's smallest texel.
+                let pixels = texel * Float(height)
+                while level < Self.pyramidLevels - 1 && Float(2 << level) < pixels { level += 1 }
+            }
+            uniforms.level = UInt32(level)
 
             if step.mipmappedInput {
                 // Our own textures, and an input that already has levels, get
@@ -128,14 +147,34 @@ final class FXProcessor {
             let previous = step.historyID.flatMap { histories[$0] }
             let feedback = step.historyID == nil ? nil : (previous ?? source)
             if !program.scratch.isEmpty {
-                guard let pair = scratchPair(width: width, height: height, divisor: program.divisor) else {
+                let pyramidStep = step.pyramidTexel != nil
+                guard let pair = pyramidStep ? pyramid
+                        : scratchPair(width: width, height: height, divisor: program.divisor) else {
                     return input
                 }
                 for (passIndex, state) in program.scratch.enumerated() {
-                    let target = pair[passIndex]
-                    guard encode(state, from: current, to: target, original: source, previous: feedback,
-                                 uniforms: &uniforms, commandBuffer: commandBuffer) else { return input }
+                    // Pyramid passes after the first follow the reductions in
+                    // the alternation, so no pass reads the texture it writes.
+                    let slot = pyramidStep && passIndex > 0 ? level + passIndex : passIndex
+                    let target = pair[slot]
+                    let targetLevel = pyramidStep && passIndex > 0 ? level : 0
+                    guard encode(state, from: current, to: target, level: targetLevel, original: source,
+                                 previous: feedback, uniforms: &uniforms, commandBuffer: commandBuffer)
+                    else { return input }
                     current = target
+                    if pyramidStep && passIndex == 0 {
+                        for reduced in stride(from: 1, through: level, by: 1) {
+                            #if VJDECK_TESTING
+                            reduceCount += 1
+                            #endif
+                            uniforms.level = UInt32(reduced - 1)
+                            guard encode(pipelines.reduce, from: current, to: pair[reduced], level: reduced,
+                                         original: nil, previous: nil, uniforms: &uniforms,
+                                         commandBuffer: commandBuffer) else { return input }
+                            current = pair[reduced]
+                        }
+                        uniforms.level = UInt32(level)
+                    }
                 }
             }
 
@@ -159,9 +198,10 @@ final class FXProcessor {
     }
 
     private func encode(_ state: MTLRenderPipelineState, from input: MTLTexture, to output: MTLTexture,
-                        original: MTLTexture?, previous: MTLTexture?, uniforms: inout FXUniforms,
-                        commandBuffer: MTLCommandBuffer) -> Bool {
+                        level: Int = 0, original: MTLTexture?, previous: MTLTexture?,
+                        uniforms: inout FXUniforms, commandBuffer: MTLCommandBuffer) -> Bool {
         pass.colorAttachments[0].texture = output
+        pass.colorAttachments[0].level = level
         #if VJDECK_TESTING
         encoderCount += 1
         #endif
@@ -183,19 +223,27 @@ final class FXProcessor {
         return pair
     }
 
-    private func makePair(width: Int, height: Int, mipmapped: Bool) -> Pair? {
-        guard let first = makeTexture(width: width, height: height, mipmapped: mipmapped),
-              let second = makeTexture(width: width, height: height, mipmapped: mipmapped) else { return nil }
+    private func makePyramid(width: Int, height: Int) -> Pair? {
+        let margin = Int(FX_PYRAMID_MARGIN)
+        func padded(_ size: Int) -> Int { ((size + 1) / 2 + 2 * margin + margin - 1) / margin * margin }
+        return makePair(width: padded(width), height: padded(height), mipmapped: true, levels: Self.pyramidLevels)
+    }
+
+    private func makePair(width: Int, height: Int, mipmapped: Bool, levels: Int? = nil) -> Pair? {
+        guard let first = makeTexture(width: width, height: height, mipmapped: mipmapped, levels: levels),
+              let second = makeTexture(width: width, height: height, mipmapped: mipmapped, levels: levels)
+        else { return nil }
         return Pair(first: first, second: second)
     }
 
-    private func makeTexture(width: Int, height: Int, mipmapped: Bool) -> MTLTexture? {
+    private func makeTexture(width: Int, height: Int, mipmapped: Bool, levels: Int? = nil) -> MTLTexture? {
         #if VJDECK_TESTING
         textureCount += 1
         #endif
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: mipmapped
         )
+        if let levels { descriptor.mipmapLevelCount = levels }
         descriptor.usage = [.renderTarget, .shaderRead]
         descriptor.storageMode = .private
         return pipelines.device.makeTexture(descriptor: descriptor)

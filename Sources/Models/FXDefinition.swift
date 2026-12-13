@@ -65,8 +65,9 @@ enum FXValue: Codable, Equatable, Sendable {
 }
 
 /// Each scratch fragment reads the preceding result and writes at 1/divisor
-/// resolution. The final fragment always writes at full resolution and owns
-/// wet/dry blending. E.g. Glow can extract → blur X → blur Y → composite.
+/// resolution, or on a pyramid (see `pyramidTexelWhen`). The final fragment
+/// always writes at full resolution and owns wet/dry blending. E.g. Glow
+/// extracts → blurs X → blurs Y → composites.
 struct FXDefinition: Sendable {
     enum Category: String, CaseIterable, Sendable {
         case color = "Color"
@@ -95,6 +96,21 @@ struct FXDefinition: Sendable {
     /// chain is set, so crossing the threshold on a slider only switches per-frame
     /// work. Shaders pick an explicit level that is 0 whenever this returns false.
     var mipmappedInputWhen: (@Sendable (FXUniforms) -> Bool)? = nil
+
+    /// Settings that leave the image unchanged. The chain then skips the step.
+    var identityWhen: (@Sendable (FXUniforms) -> Bool)? = nil
+
+    /// Runs the scratch passes on a mip pyramid, for blurs whose cost would
+    /// otherwise grow with the radius. Returns the smallest texel the passes can
+    /// work with, as a fraction of the frame height. The first scratch pass writes
+    /// level 0, half the frame size, and the processor reduces it level by level
+    /// to the finest level whose texels are at least that tall (fxPyramidReduce).
+    /// Every later scratch pass writes that level and reads the preceding pass at
+    /// the same level, given in FXUniforms.level. The final pass reads it too.
+    /// The divisor is ignored. Any effect that sets it makes the processor
+    /// allocate the pyramid when the chain is set, so a slider never allocates,
+    /// even across levels.
+    var pyramidTexelWhen: (@Sendable (FXUniforms) -> Float)? = nil
 
     func producesAlpha(for uniforms: FXUniforms) -> Bool {
         producesAlphaWhen?(uniforms) ?? producesAlpha

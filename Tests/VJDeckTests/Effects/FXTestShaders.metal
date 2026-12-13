@@ -28,3 +28,24 @@ fragment float4 fxTestPrevious(FXVertex in [[stage_in]],
                                constant FXUniforms &u [[buffer(0)]]) {
     return fxBlend(input.sample(fxSampler, in.uv), previous.sample(fxSampler, in.uv), u);
 }
+
+// Pyramid: a half-size copy into level 0, a copy at u.level, then the final
+// pass reads that level at frame UV and reports the level in blue.
+fragment float4 fxTestPyramidDown(FXVertex in [[stage_in]],
+                                  texture2d<float> input [[texture(0)]],
+                                  constant FXUniforms &u [[buffer(0)]]) {
+    return input.sample(fxSampler, fxPyramidFrameUV(in.position.xy, u));
+}
+
+fragment float4 fxTestPyramidLevel(FXVertex in [[stage_in]],
+                                   texture2d<float> input [[texture(0)]],
+                                   constant FXUniforms &u [[buffer(0)]]) {
+    return input.sample(fxLevelSampler, in.uv, level(float(u.level)));
+}
+
+fragment float4 fxTestPyramidFinal(FXVertex in [[stage_in]],
+                                   texture2d<float> pyramid [[texture(0)]],
+                                   constant FXUniforms &u [[buffer(0)]]) {
+    float4 color = pyramid.sample(fxLevelSampler, fxPyramidUV(pyramid, in.uv, u), level(float(u.level)));
+    return float4(color.rg, float(u.level) / 8.0f, 1.0f);
+}

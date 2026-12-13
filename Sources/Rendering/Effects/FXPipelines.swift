@@ -26,6 +26,8 @@ final class FXPipelines {
     let programs: [String: Program]
     /// Draws the external input into a mipmapped texture before mip generation.
     let copy: MTLRenderPipelineState
+    /// Builds each pyramid level from the one above.
+    let reduce: MTLRenderPipelineState
 
     enum SetupError: Error {
         case missingFunction(String)
@@ -56,6 +58,7 @@ final class FXPipelines {
         var programs: [String: Program] = [:]
         for definition in definitions {
             precondition(definition.parameters.count <= FX_PARAMETER_COUNT && definition.divisor > 0)
+            precondition(definition.pyramidTexelWhen == nil || !definition.scratchFragments.isEmpty)
             precondition(programs[definition.id] == nil, "Duplicate FX kind: \(definition.id)")
             programs[definition.id] = try Program(
                 scratch: definition.scratchFragments.map(pipeline),
@@ -65,5 +68,6 @@ final class FXPipelines {
         }
         self.programs = programs
         self.copy = try pipeline("fxCopy")
+        self.reduce = try pipeline("fxPyramidReduce")
     }
 }

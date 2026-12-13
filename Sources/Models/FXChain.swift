@@ -83,6 +83,9 @@ struct FXChain: Codable, Sendable {
         let kindID: String
         let historyID: UUID?
         let mipmappedInput: Bool
+        /// Smallest pyramid texel, as a fraction of the frame height. Nil when
+        /// the effect does not use a pyramid.
+        let pyramidTexel: Float?
         var uniforms: FXUniforms
     }
     private(set) var steps: [Step] = []
@@ -92,6 +95,8 @@ struct FXChain: Codable, Sendable {
     /// Any effect in the chain can need mips, enabled or not, so only edits that
     /// add or remove such an effect change it. Slider and bypass changes never do.
     private(set) var mipmappedTextures = false
+    /// Like `mipmappedTextures`, for effects that blur on a pyramid.
+    private(set) var usesPyramid = false
 
     init(_ effects: [FXInstance] = []) {
         self.effects = effects
@@ -105,11 +110,9 @@ struct FXChain: Codable, Sendable {
         isAnimated = false
         producesAlpha = false
         mipmappedTextures = effects.contains { $0.definition.mipmappedInputWhen != nil }
+        usesPyramid = effects.contains { $0.definition.pyramidTexelWhen != nil }
         for effect in effects where effect.enabled && effect.mix > 0 {
             let definition = effect.definition
-            needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
-            isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame
-
             var uniforms = FXUniforms()
             uniforms.mix = effect.mix
             uniforms.blendMode = effect.blendMode.rawValue
@@ -119,10 +122,15 @@ struct FXChain: Codable, Sendable {
                     slots[index] = parameter.uniform(effect.parameters[parameter.id])
                 }
             }
+            if definition.identityWhen?(uniforms) == true { continue }
+
+            needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
+            isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame
             producesAlpha = producesAlpha || definition.producesAlpha(for: uniforms)
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
                               mipmappedInput: definition.mipmappedInputWhen?(uniforms) ?? false,
+                              pyramidTexel: definition.pyramidTexelWhen?(uniforms),
                               uniforms: uniforms))
         }
     }

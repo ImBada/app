@@ -24,6 +24,23 @@ constexpr sampler fxAnisoSampler(coord::normalized, address::clamp_to_edge,
 constexpr sampler fxAnisoMirrorSampler(coord::normalized, address::mirrored_repeat,
                                        filter::linear, mip_filter::linear, max_anisotropy(16));
 
+// Pyramid effects (FXDefinition.pyramidTexelWhen) sample exactly level(u.level).
+// Level 0 holds the frame at half size inside FX_PYRAMID_MARGIN texels of
+// clamped edge, then padding. The first scratch pass, which writes level 0,
+// finds its frame UV with fxPyramidFrameUV. Later passes read the pyramid at
+// their own UV, and the final pass maps frame UV with fxPyramidUV.
+constexpr sampler fxLevelSampler(coord::normalized, address::clamp_to_edge,
+                                 filter::linear, mip_filter::nearest);
+
+inline float2 fxPyramidFrameUV(float2 position, constant FXUniforms &u) {
+    return (position - float(FX_PYRAMID_MARGIN)) * 2.0f / u.resolution;
+}
+
+inline float2 fxPyramidUV(texture2d<float> pyramid, float2 uv, constant FXUniforms &u) {
+    return (uv * u.resolution * 0.5f + float(FX_PYRAMID_MARGIN))
+         / float2(pyramid.get_width(), pyramid.get_height());
+}
+
 // Every FX texture, including scratch and history, carries premultiplied RGBA.
 // Do color math on straight RGB, then premultiply before blending or storing.
 // A mask that changes coverage scales all four channels together.
