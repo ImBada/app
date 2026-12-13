@@ -2337,7 +2337,15 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Rendering (runs on a display-link queue, off main thread)
 
+    #if VJDECK_TESTING
+    /// Chains received, so tests can tell one replacement from several.
+    private(set) var fxChainSetCount = 0
+    #endif
+
     func setFXChain(_ chain: FXChain) {
+        #if VJDECK_TESTING
+        fxChainSetCount += 1
+        #endif
         fxChain = chain
         let active = !chain.steps.isEmpty
         if hasActiveFX != active { hasActiveFX = active }

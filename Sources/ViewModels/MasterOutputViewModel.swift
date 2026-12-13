@@ -223,7 +223,15 @@ final class MasterOutputViewModel: ObservableObject {
     /// Every edit also reaches each Master renderer's processor, like a deck's
     /// `setChain`, so bypass resets Feedback trails and Strobe phase even while
     /// Master draws nothing.
+    #if VJDECK_TESTING
+    /// Chains received, so tests can tell one replacement from several.
+    private(set) var fxChainSetCount = 0
+    #endif
+
     func setFXChain(_ chain: FXChain) {
+        #if VJDECK_TESTING
+        fxChainSetCount += 1
+        #endif
         updateRenderState { $0.fxChain = chain }
         for renderer in fxRenderers { renderer.value?.prepareFX(for: chain) }
     }

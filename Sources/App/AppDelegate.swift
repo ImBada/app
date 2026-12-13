@@ -110,6 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
         PlaylistStore.flushPendingWrites()
+        // Mapped values not yet published belong in the saved chains.
+        FXMappingEngine.shared.flush()
+        FXChainAutosave.shared.flush()
         WebBrowserWaveformService.shared.diskStore?.flushPendingCues()
         FFmpegDecoder.cleanupTempFiles()
         OSCService.shared.stop()
@@ -373,9 +376,14 @@ extension EffectsWindowController {
 @MainActor
 extension FXMappingEngine {
     /// Follows the app's decks from launch, so effect mappings work before the
-    /// Effects window first opens.
+    /// Effects window first opens. Restores Master's saved chain before its
+    /// first frame, and each deck's when its player registers.
     static let shared: FXMappingEngine = {
-        let engine = FXMappingEngine(master: MasterOutputWindowController.shared.viewModel)
+        let engine = FXMappingEngine(
+            master: MasterOutputWindowController.shared.viewModel,
+            presets: .shared,
+            autosave: .shared
+        )
         engine.deckSubscription = PlaylistViewModel.shared.$activeDecks.sink { [weak engine] decks in
             engine?.updateDecks(decks)
         }

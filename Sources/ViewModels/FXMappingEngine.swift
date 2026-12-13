@@ -15,6 +15,9 @@ final class FXMappingEngine {
     let midi: MIDIViewModel
     private let master: MasterOutputViewModel
     private(set) var decks: [Int: PlayerViewModel] = [:]
+    /// Nil for engines of their own, such as in tests and previews.
+    let presets: FXPresetLibrary?
+    let autosave: FXChainAutosave?
     /// Sent after mapped values reach a chain, so the Effects window can show them.
     let published = PassthroughSubject<FXScope, Never>()
 
@@ -52,15 +55,33 @@ final class FXMappingEngine {
     private(set) var publishNanoseconds: UInt64 = 0
     #endif
 
-    init(master: MasterOutputViewModel, liveInputsEnabled: Bool = true) {
+    init(master: MasterOutputViewModel, liveInputsEnabled: Bool = true,
+         presets: FXPresetLibrary? = nil, autosave: FXChainAutosave? = nil) {
         self.master = master
+        self.presets = presets
+        self.autosave = autosave
         midi = MIDIViewModel(deck: MIDIMappingStore.effectsDeck, liveInputsEnabled: liveInputsEnabled)
         midi.onEffect = { [weak self] target, event in self?.apply(event, to: target) }
         midi.onUnmappedOSC = { [weak self] message in self?.receiveFixedOSC(message) }
+        if let autosave {
+            autosave.liveChain = { [weak self] scope in self?.chain(for: scope) }
+            // The engine starts before Master's window, so before its first frame.
+            if let chain = autosave.chains[.master] { master.setFXChain(chain) }
+        }
     }
 
+    /// A deck's chain belongs to its number: a closing deck's chain is kept,
+    /// and a new player under that number starts with it.
     func updateDecks(_ players: [Int: PlayerViewModel]) {
         flush()
+        if let autosave {
+            for (number, player) in decks where players[number] !== player {
+                autosave.remember(player.fxChain, for: .deck(number))
+            }
+            for (number, player) in players where decks[number] !== player {
+                if let chain = autosave.chainToRestore(for: player, deck: number) { player.setFXChain(chain) }
+            }
+        }
         decks = players
     }
 
@@ -78,6 +99,62 @@ final class FXMappingEngine {
         case .deck(let number): decks[number]?.setFXChain(chain)
         case .master: master.setFXChain(chain)
         }
+        autosave?.chainDidChange()
+    }
+
+    // MARK: - Presets
+
+    /// The preset last loaded into or saved from the scope's chain.
+    func currentPreset(for scope: FXScope) -> FXPreset? {
+        guard let id = autosave?.currentPresets[scope] else { return nil }
+        return presets?.preset(id: id)
+    }
+
+    /// The chain no longer matches its current preset. IDs do not count.
+    func isEdited(_ scope: FXScope) -> Bool {
+        guard let preset = currentPreset(for: scope) else { return false }
+        return !(chain(for: scope) ?? FXChain()).hasSameContent(as: preset.chain)
+    }
+
+    /// Replaces the chain with the preset's, with new effect IDs, in one
+    /// publish: the render thread never sees a chain in between. Mapped values
+    /// not yet published on that chain are dropped with it, and Hold buttons
+    /// down on it restore nothing on release.
+    @discardableResult
+    func loadPreset(_ id: UUID, into scope: FXScope) -> Bool {
+        guard let preset = presets?.preset(id: id), chain(for: scope) != nil else { return false }
+        working[scope] = nil
+        flush()
+        holds = holds.filter { $0.key.scope != scope }
+        set(preset.chain.withNewInstanceIDs(), for: scope)
+        autosave?.setCurrentPreset(id, for: scope)
+        published.send(scope)
+        return true
+    }
+
+    @discardableResult
+    func savePreset(named name: String, from scope: FXScope) throws -> FXPreset? {
+        guard let presets else { return nil }
+        flush()
+        let preset = try presets.save(named: name, chain: chain(for: scope) ?? FXChain())
+        autosave?.setCurrentPreset(preset.id, for: scope)
+        return preset
+    }
+
+    /// Stores the scope's chain in its current preset.
+    func overwriteCurrentPreset(from scope: FXScope) {
+        guard let preset = currentPreset(for: scope) else { return }
+        flush()
+        presets?.overwrite(preset.id, with: chain(for: scope) ?? FXChain())
+    }
+
+    func renamePreset(_ id: UUID, to name: String) throws {
+        try presets?.rename(id, to: name)
+    }
+
+    func deletePreset(_ id: UUID) {
+        presets?.delete(id)
+        autosave?.forgetPreset(id)
     }
 
     // MARK: - Mapped input
