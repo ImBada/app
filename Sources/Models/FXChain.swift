@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 enum FXBlendMode: UInt32, Codable, Sendable {
     case normal = 0, add = 1, multiply = 2, screen = 3
@@ -68,20 +69,19 @@ struct FXInstance: Identifiable, Codable, Sendable {
 }
 
 /// Mutate on the control side, then publish a value snapshot to the render thread.
-/// The runtime edit counter is local to this chain. Load a preset by replacing
-/// effects on the live chain so cache keys advance even across preset changes.
+/// Copies share a cache key until edited. Newly built and decoded chains always
+/// get a fresh key, even when replacing a live chain with a preset.
 struct FXChain: Codable, Sendable {
     static let formatVersion = 1
+    private static let versions = Atomic<UInt64>(0)
     private(set) var version: UInt64 = 0
     var effects: [FXInstance] {
-        didSet {
-            version &+= 1
-            prepare()
-        }
+        didSet { prepare() }
     }
 
     struct Step: Sendable {
         let kindID: String
+        let historyID: UUID?
         var uniforms: FXUniforms
     }
     private(set) var steps: [Step] = []
@@ -94,10 +94,11 @@ struct FXChain: Codable, Sendable {
     }
 
     private mutating func prepare() {
+        version = Self.versions.wrappingAdd(1, ordering: .relaxed).newValue
         steps.removeAll(keepingCapacity: true)
         needsPreviousFrame = false
         isAnimated = false
-        for effect in effects where effect.enabled {
+        for effect in effects where effect.enabled && effect.mix > 0 {
             let definition = effect.definition
             needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
             isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame
@@ -111,7 +112,9 @@ struct FXChain: Codable, Sendable {
                     slots[index] = parameter.uniform(effect.parameters[parameter.id])
                 }
             }
-            steps.append(Step(kindID: effect.kindID, uniforms: uniforms))
+            steps.append(Step(kindID: effect.kindID,
+                              historyID: definition.needsPreviousFrame ? effect.id : nil,
+                              uniforms: uniforms))
         }
     }
 

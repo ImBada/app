@@ -7,7 +7,6 @@ final class FXPipelines {
         let scratch: [MTLRenderPipelineState]
         let divisor: Int
         let final: MTLRenderPipelineState
-        let needsPreviousFrame: Bool
     }
 
     private static let lock = NSLock()
@@ -59,8 +58,7 @@ final class FXPipelines {
             programs[definition.id] = try Program(
                 scratch: definition.scratchFragments.map(pipeline),
                 divisor: definition.divisor,
-                final: pipeline(definition.fragment),
-                needsPreviousFrame: definition.needsPreviousFrame
+                final: pipeline(definition.fragment)
             )
         }
         self.programs = programs

@@ -14,6 +14,15 @@ final class FXProcessorTests: XCTestCase {
         processor = try FXProcessor(device: gpu)
     }
 
+    func testShaderTimePreservesFrameIntervalsAtLargeUptime() {
+        let epoch = 1_200_000.0
+        let first = FXProcessor.shaderTime(epoch + 12, since: epoch)
+        let next = FXProcessor.shaderTime(epoch + 12 + 1.0 / 60, since: epoch)
+        XCTAssertEqual(first, 12)
+        XCTAssertEqual(next - first, 1.0 / 60, accuracy: 0.000001)
+        XCTAssertEqual(MemoryLayout<FXUniforms>.stride, 160)
+    }
+
     func testEmptyAndDisabledChainsReturnInputWithoutEncoding() throws {
         let input = try texture()
         let buffer = try XCTUnwrap(queue.makeCommandBuffer())
@@ -29,10 +38,13 @@ final class FXProcessorTests: XCTestCase {
     func testInvertAndMixPreserveAlphaInOnePass() throws {
         let input = try texture()
         try check(input, [FXInstance(.invert, enabled: false)], expected: bgra)
-        try check(input, [FXInstance(.invert, mix: 0)], expected: bgra)
+        let dry = try check(input, [FXInstance(.invert, mix: 0)], expected: bgra)
+        XCTAssertTrue(dry === input)
+        XCTAssertEqual(processor.encoderCount, 0)
+        XCTAssertEqual(processor.textureCount, 0)
         try check(input, [FXInstance(.invert, mix: 0.5)], expected: [128, 128, 128, 133])
         try check(input, [FXInstance(.invert)], expected: [223, 159, 63, 133])
-        XCTAssertEqual(processor.encoderCount, 3)
+        XCTAssertEqual(processor.encoderCount, 2)
     }
 
     func testBlendModesAndEffectOrder() throws {
@@ -83,16 +95,21 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(processor.textureCount, 4)
     }
 
-    func testFeedbackReadsPreviousChainOutputAndResetsOnBypassAndResize() throws {
+    private func feedbackProcessor() throws -> FXDefinition {
         let definition = FXDefinition(id: "test-history", fragment: "fxTestPrevious", needsPreviousFrame: true)
         processor = FXProcessor(pipelines: try FXPipelines(device: device, definitions: [definition, .invert]))
-        let feedback = FXInstance(definition)
+        return definition
+    }
+
+    func testFeedbackKeepsItsOwnOutputBeforeInvertAndResetsOnBypassAndResize() throws {
+        let feedback = FXInstance(try feedbackProcessor())
+        let invert = FXInstance(.invert)
         let input = try texture()
         let other: [UInt8] = [80, 90, 100, 255]
         let changed = try texture(pixel: other)
-        try check(input, [feedback, FXInstance(.invert)], expected: [223, 159, 63, 133])
-        try check(changed, [feedback], expected: [223, 159, 63, 133])
-        try check(changed, [feedback, FXInstance(.invert)], expected: bgra)
+        try check(input, [feedback, invert], expected: [223, 159, 63, 133])
+        try check(changed, [feedback, invert], expected: [223, 159, 63, 133])
+        try check(changed, [feedback], expected: bgra)
         XCTAssertEqual(processor.encoderCount, 5)
         XCTAssertEqual(processor.textureCount, 3)
         try check(input, [], expected: bgra)
@@ -100,6 +117,43 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(processor.textureCount, 3)
         try check(texture(width: 3), [feedback], expected: bgra)
         XCTAssertEqual(processor.textureCount, 6)
+    }
+
+    func testFeedbackTrailsFollowInstanceIDsThroughReordering() throws {
+        let definition = try feedbackProcessor()
+        let a = FXInstance(definition)
+        let b = FXInstance(definition)
+        let input = try texture()
+        let changed = try texture(pixel: [80, 90, 100, 255])
+        // Seed A with the dry pixel and B with its inverse.
+        try check(input, [a, FXInstance(.invert), b], expected: [223, 159, 63, 133])
+        try check(changed, [b, a], expected: bgra)
+        try check(changed, [a, b], expected: [223, 159, 63, 133])
+        try check(changed, [b, a], expected: bgra)
+        XCTAssertEqual(processor.textureCount, 4)
+        XCTAssertEqual(processor.encoderCount, 9)
+    }
+
+    func testFeedbackLosesItsTrailOnRemovalDisableAndZeroMixWhileOtherStepsRun() throws {
+        var feedback = FXInstance(try feedbackProcessor())
+        let invert = FXInstance(.invert)
+        let input = try texture()
+        let other: [UInt8] = [80, 90, 100, 255]
+        let changed = try texture(pixel: other)
+        try check(input, [feedback], expected: bgra)
+        try check(input, [invert], expected: [223, 159, 63, 133])
+        try check(changed, [feedback], expected: other)
+        feedback.enabled = false
+        try check(input, [feedback, invert], expected: [223, 159, 63, 133])
+        feedback.enabled = true
+        try check(input, [feedback], expected: bgra)
+        feedback.mix = 0
+        XCTAssertFalse(FXChain([feedback]).isAnimated)
+        try check(input, [feedback, invert], expected: [223, 159, 63, 133])
+        feedback.mix = 1
+        try check(changed, [feedback], expected: other)
+        XCTAssertEqual(processor.encoderCount, 7)
+        XCTAssertEqual(processor.textureCount, 3)
     }
 
     private func texture(width: Int = 1, height: Int = 1, pixel: [UInt8]? = nil) throws -> MTLTexture {
@@ -118,7 +172,7 @@ final class FXProcessorTests: XCTestCase {
     private func check(_ input: MTLTexture, _ effects: [FXInstance], expected: [UInt8],
                        file: StaticString = #filePath, line: UInt = #line) throws -> MTLTexture {
         let buffer = try XCTUnwrap(queue.makeCommandBuffer())
-        let result = processor.process(input: input, chain: FXChain(effects), targetTimestamp: 12,
+        let result = processor.process(input: input, chain: FXChain(effects), targetTimestamp: FXProcessor.timeEpoch + 12,
                                        commandBuffer: buffer)
         let readback = try XCTUnwrap(device.makeBuffer(length: 256, options: .storageModeShared))
         let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())

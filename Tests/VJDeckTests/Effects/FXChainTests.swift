@@ -4,20 +4,43 @@ final class FXChainTests: XCTestCase {
     func testEditsAdvanceVersionAndDoNotMutatePublishedSnapshot() {
         var chain = FXChain([FXInstance(.invert)])
         let snapshot = chain
+        let initial = snapshot.version
         chain.effects[0].mix = -1
-        XCTAssertEqual(chain.version, 1)
-        XCTAssertEqual(chain.steps[0].uniforms.mix, 0)
+        let muted = chain.version
+        XCTAssertGreaterThan(muted, initial)
+        XCTAssertEqual(chain.effects[0].mix, 0)
+        XCTAssertTrue(chain.steps.isEmpty)
         XCTAssertEqual(snapshot.steps[0].uniforms.mix, 1)
         chain.effects[0].enabled = false
-        XCTAssertEqual(chain.version, 2)
+        let disabled = chain.version
+        XCTAssertGreaterThan(disabled, muted)
         XCTAssertTrue(chain.steps.isEmpty)
         chain.effects.append(FXInstance(.invert, mix: 2))
-        XCTAssertEqual(chain.version, 3)
+        let appended = chain.version
+        XCTAssertGreaterThan(appended, disabled)
         XCTAssertEqual(chain.steps[0].uniforms.mix, 1)
         chain.effects.swapAt(0, 1)
-        XCTAssertEqual(chain.version, 4)
+        XCTAssertGreaterThan(chain.version, appended)
         XCTAssertEqual(chain.effects.last?.id, snapshot.effects.first?.id)
-        XCTAssertEqual(snapshot.version, 0)
+        XCTAssertEqual(snapshot.version, initial)
+    }
+
+    func testIndependentChainsPresetLoadsAndDivergingCopiesGetFreshVersions() throws {
+        let original = FXChain([FXInstance(.invert)])
+        let replacement = FXChain(original.effects)
+        let data = try JSONEncoder().encode(original)
+        let firstLoad = try JSONDecoder().decode(FXChain.self, from: data)
+        let secondLoad = try JSONDecoder().decode(FXChain.self, from: data)
+        XCTAssertGreaterThan(replacement.version, original.version)
+        XCTAssertGreaterThan(firstLoad.version, replacement.version)
+        XCTAssertGreaterThan(secondLoad.version, firstLoad.version)
+
+        var a = original
+        var b = original
+        a.effects[0].mix = 0.25
+        b.effects[0].mix = 0.75
+        XCTAssertGreaterThan(a.version, secondLoad.version)
+        XCTAssertGreaterThan(b.version, a.version)
     }
 
     func testCodableKeepsOrderAndIdentityAndSkipsUnknownEntries() throws {
@@ -56,10 +79,12 @@ final class FXChainTests: XCTestCase {
             "radius": .slider(0.75), "reverse": .toggle(true), "axis": .dropdown("y"),
             "color": .color(SIMD4(1, 0.25, 0.5, 1)), "center": .point(SIMD2(0.25, 0.75))
         ]
+        let initial = chain.version
         chain.effects[0].parameters = try JSONDecoder().decode(
             [String: FXValue].self, from: JSONEncoder().encode(values)
         )
-        XCTAssertEqual(chain.version, 1)
+        let updated = chain.version
+        XCTAssertGreaterThan(updated, initial)
         XCTAssertEqual(chain.effects[0].parameters, values)
         let slots = chain.steps[0].uniforms.parameters
         XCTAssertEqual(slots.0.x, 0.5)
@@ -68,7 +93,7 @@ final class FXChainTests: XCTestCase {
         XCTAssertEqual(slots.3, SIMD4(1, 0.25, 0.5, 1))
         XCTAssertEqual(slots.4, SIMD4(0.25, 0.75, 0, 0))
         chain.effects[0].parameters["radius"] = .slider(0.2)
-        XCTAssertEqual(chain.version, 2)
+        XCTAssertGreaterThan(chain.version, updated)
         XCTAssertEqual(chain.steps[0].uniforms.parameters.0.x, 0.2)
     }
 }

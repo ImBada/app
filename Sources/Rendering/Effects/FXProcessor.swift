@@ -1,11 +1,19 @@
 import Foundation
 import Metal
+import QuartzCore
 
 /// One processor per deck or Master. Call serially on one render thread at a
 /// time with an immutable chain snapshot and an external BGRA input. The caller
 /// commits in order and must order any cross-queue reads before the next reuse
 /// of the returned texture. The processor never submits or waits for GPU work.
 final class FXProcessor {
+    // Deck and Master must see the same time for a given display-link tick.
+    static let timeEpoch = CACurrentMediaTime()
+
+    static func shaderTime(_ targetTimestamp: TimeInterval, since epoch: TimeInterval = timeEpoch) -> Float {
+        Float(targetTimestamp - epoch)
+    }
+
     private struct Pair {
         var first: MTLTexture
         var second: MTLTexture
@@ -22,8 +30,9 @@ final class FXProcessor {
     private let pass = MTLRenderPassDescriptor()
     private var full: Pair?
     private var scratch: [Int: Pair] = [:]
-    private var history: MTLTexture?
-    private var hasHistory = false
+    private var histories: [UUID: MTLTexture] = [:]
+    private var spareHistories: [MTLTexture] = []
+    private var historyVersion: UInt64 = 0
 
     #if VJDECK_TESTING
     private(set) var encoderCount = 0
@@ -44,8 +53,14 @@ final class FXProcessor {
     /// failure return the original input. A gap in Feedback starts fresh.
     func process(input: MTLTexture, chain: FXChain, targetTimestamp: TimeInterval,
                  commandBuffer: MTLCommandBuffer) -> MTLTexture {
-        let hadHistory = hasHistory
-        hasHistory = false
+        if historyVersion != chain.version {
+            // Discard trails on removal or bypass, but reuse the storage if
+            // the fader comes back up. Reordering keeps the instance IDs.
+            for id in histories.keys where !chain.steps.contains(where: { $0.historyID == id }) {
+                if let spare = histories.removeValue(forKey: id) { spareHistories.append(spare) }
+            }
+            historyVersion = chain.version
+        }
         guard !chain.steps.isEmpty else { return input }
 
         let width = input.width
@@ -53,32 +68,27 @@ final class FXProcessor {
         if full?.first.width != width || full?.first.height != height {
             full = makePair(width: width, height: height)
             scratch.removeAll()
-            history = nil
+            histories.removeAll()
+            spareHistories.removeAll()
         }
         guard var targets = full else { return input }
-        let previous = hadHistory ? history : nil
-        if chain.needsPreviousFrame && history == nil {
-            history = makeTexture(width: width, height: height)
-            guard history != nil else { return input }
-        }
 
         let resolution = SIMD2(Float(width), Float(height))
         let aspect = resolution.x / resolution.y
-        let time = Float(targetTimestamp)
-        let residual = Float(targetTimestamp - Double(time))
+        let time = Self.shaderTime(targetTimestamp)
         var source = input
         for (index, step) in chain.steps.enumerated() {
             guard let program = pipelines.programs[step.kindID] else { return input }
             var uniforms = step.uniforms
             uniforms.time = time
-            uniforms.timeResidual = residual
             uniforms.resolution = resolution
             uniforms.aspect = aspect
 
             // Keep the effect input alive throughout all scratch passes for
             // blending and for effects that composite against the original.
             var current = source
-            let feedback = program.needsPreviousFrame ? (previous ?? source) : nil
+            let previous = step.historyID.flatMap { histories[$0] }
+            let feedback = step.historyID == nil ? nil : (previous ?? source)
             if !program.scratch.isEmpty {
                 guard let pair = scratchPair(width: width, height: height, divisor: program.divisor) else {
                     return input
@@ -95,15 +105,16 @@ final class FXProcessor {
             guard encode(program.final, from: current, to: target,
                          original: program.scratch.isEmpty ? nil : source, previous: feedback,
                          uniforms: &uniforms, commandBuffer: commandBuffer) else { return input }
+            if let id = step.historyID {
+                // Save this step before downstream effects run. Its previous
+                // texture can immediately rejoin the writable pair, without a blit.
+                guard let spare = previous ?? spareHistories.popLast() ?? makeTexture(width: width, height: height)
+                else { return input }
+                targets[index] = spare
+                full = targets
+                histories[id] = target
+            }
             source = target
-        }
-
-        // Rotate the final chain output out of the writable pair. No history blit.
-        if chain.needsPreviousFrame, let spare = history {
-            targets[chain.steps.count - 1] = spare
-            full = targets
-            history = source
-            hasHistory = true
         }
         return source
     }

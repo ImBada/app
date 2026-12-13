@@ -18,7 +18,6 @@ typedef struct {
     float time;
     float aspect;
     FXFloat2 resolution;
-    float timeResidual; // For fine phase at long uptimes use fract(time) + timeResidual.
-    float padding;
+    FXFloat2 padding;
     FXFloat4 parameters[FX_PARAMETER_COUNT];
 } FXUniforms;
