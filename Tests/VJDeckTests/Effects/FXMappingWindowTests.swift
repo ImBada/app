@@ -62,8 +62,10 @@ final class FXMappingWindowTests: XCTestCase {
         )
     }
 
-    private func nextTurn() {
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+    /// Lets the main queue run what the window scheduled. A nested run loop
+    /// does not drain the main queue while a test runs from it.
+    private func nextTurn() async {
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
     }
 
     // MARK: - Titles
@@ -87,7 +89,7 @@ final class FXMappingWindowTests: XCTestCase {
 
     /// #127 (a): ON/OFF, Mix, sliders, XY, dropdowns and checkboxes follow
     /// mapped values, and showing them sends nothing back.
-    func testWindowShowsMappedValuesWithoutSendingThemBack() throws {
+    func testWindowShowsMappedValuesWithoutSendingThemBack() async throws {
         XCTAssertTrue(window.isVisible)
         model.add(.blur)
         model.add(.transform)
@@ -111,7 +113,7 @@ final class FXMappingWindowTests: XCTestCase {
         let version = player.fxChain.version
         let publishes = engine.publishCount
         XCTAssertEqual(view.rows[0].enabled.title, "ON", "the window shows values on the next turn")
-        nextTurn()
+        await nextTurn()
 
         XCTAssertEqual(view.rows[0].enabled.title, "OFF")
         XCTAssertFalse(view.rows[0].isOn)
@@ -126,12 +128,12 @@ final class FXMappingWindowTests: XCTestCase {
         XCTAssertFalse(player.fxChain.effects[0].enabled)
     }
 
-    func testHiddenWindowCatchesUpWhenShown() {
+    func testHiddenWindowCatchesUpWhenShown() async {
         model.add(.blur)
         map(target("blur", .mix), cc: 21)
         window.orderOut(nil)
         cc(21, 0)
-        nextTurn()
+        await nextTurn()
         XCTAssertEqual(player.fxChain.effects[0].mix, 0)
         XCTAssertEqual(view.rows[0].mix.slider.floatValue, 1, "a hidden window does no work")
         let row = view.rows[0]
@@ -143,7 +145,7 @@ final class FXMappingWindowTests: XCTestCase {
 
     // MARK: - Mapping mode
 
-    func testMappingModeMarksControlsAndPicksTargets() throws {
+    func testMappingModeMarksControlsAndPicksTargets() async throws {
         model.add(.blur)
         model.add(.blur)
         model.add(.transform)
@@ -153,7 +155,7 @@ final class FXMappingWindowTests: XCTestCase {
 
         view.mapping.performClick(nil)
         XCTAssertTrue(engine.midi.isMappingMode)
-        nextTurn()
+        await nextTurn()
         XCTAssertTrue(view.mapping.isActive)
         view.layoutSubtreeIfNeeded()
 
@@ -173,17 +175,17 @@ final class FXMappingWindowTests: XCTestCase {
 
         second.markers[0].performClick(nil)
         XCTAssertEqual(engine.midi.pendingEffect, target("blur", .on, number: 2))
-        nextTurn()
+        await nextTurn()
         XCTAssertEqual(second.markers[0].borderWidth, 2)
         engine.midi.processMIDIForTesting(MIDIMessageWithSource(status: 0x90, data1: 60, data2: 100, sourceID: 42, sourceName: "Test"))
         XCTAssertNil(engine.midi.pendingEffect)
         XCTAssertEqual(MIDIMappingStore.effects.mappings(for: target("blur", .on, number: 2)).first?.noteOrCC, 60)
-        nextTurn()
+        await nextTurn()
         XCTAssertEqual(second.markers[0].borderColor, .systemGreen.withAlphaComponent(0.6))
         XCTAssertTrue(player.fxChain.effects[1].enabled, "the learning press is not applied")
 
         view.mapping.performClick(nil)
-        nextTurn()
+        await nextTurn()
         XCTAssertFalse(view.mapping.isActive)
         XCTAssertTrue(second.markers.allSatisfy(\.isHidden))
         XCTAssertTrue(view.rows[2].parameters[0].markers.allSatisfy(\.isHidden))
