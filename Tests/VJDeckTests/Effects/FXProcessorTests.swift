@@ -716,6 +716,226 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(processor.textureCount, 14)
     }
 
+    // MARK: Blur · Light
+
+    private func blur(_ radius: Float) -> FXInstance { FXInstance(.blur, parameters: ["radius": .slider(radius)]) }
+
+    private func step(width: Int, height: Int, edge: Int, _ before: [UInt8], _ after: [UInt8],
+                      vertical: Bool = true) throws -> MTLTexture {
+        try customTexture(width: width, height: height) { x, y in (vertical ? x : y) < edge ? before : after }
+    }
+
+    private func largestDifference(_ a: [UInt8], _ b: [UInt8]) -> Int {
+        zip(a, b).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+    }
+
+    func testBlurAtZeroSkipsTheStepAndOtherRadiiRunFourPassesPlusReductions() throws {
+        let input = try texture(width: 640, height: 360, pixel: bgra)
+        XCTAssertTrue(try run(input, [blur(0)]) === input)
+        XCTAssertEqual(processor.encoderCount, 0)
+        // Sigma 0.18, 3.6 and 36 pixels: level 3 has texels of 16 ≥ 36 / 3.
+        for (radius, reductions) in [(0.0005, 0), (0.01, 0), (0.1, 3)] as [(Float, Int)] {
+            let (encoders, reduced) = (processor.encoderCount, processor.reduceCount)
+            _ = try run(input, [blur(radius)])
+            XCTAssertEqual(processor.reduceCount - reduced, reductions, "radius \(radius)")
+            XCTAssertEqual(processor.encoderCount - encoders, 4 + reductions, "radius \(radius)")
+        }
+    }
+
+    func testBlurKeepsFlatColorFlatAndOpaqueUpToTheFrameEdges() throws {
+        let color: [UInt8] = [40, 160, 220, 255]
+        let input = try texture(width: 200, height: 120, pixel: color)
+        let flat = Array(repeating: color, count: 200 * 120).flatMap { $0 }
+        for radius in [0.002, 0.01, 0.1] as [Float] {
+            let pixels = try readAllPixels(run(input, [blur(radius)]))
+            XCTAssertLessThanOrEqual(largestDifference(pixels, flat), 1, "radius \(radius)")
+        }
+    }
+
+    func testBlurStepEdgeCrossesHalfwayAtTheEdgeAndStaysPremultiplied() throws {
+        // On and off the pyramid's power-of-two grid.
+        for edge in [320, 333] {
+            let input = try step(width: 640, height: 360, edge: edge, [0, 0, 0, 255], [255, 255, 255, 255])
+            for radius in [0.005, 0.02, 0.08] as [Float] {
+                let pixels = try readAllPixels(run(input, [blur(radius)]))
+                let row = Array(pixels[(180 * 640 * 4)..<(181 * 640 * 4)])
+                let before = Int(row[(edge - 1) * 4 + 1]), after = Int(row[edge * 4 + 1])
+                XCTAssertEqual(before + after, 255, accuracy: 4, "edge \(edge) radius \(radius)")
+                XCTAssertLessThan(before, 128, "edge \(edge) radius \(radius)")
+                XCTAssertGreaterThan(after, 127, "edge \(edge) radius \(radius)")
+                for x in 1..<640 { XCTAssertGreaterThanOrEqual(row[x * 4 + 1], row[(x - 1) * 4 + 1]) }
+                XCTAssertTrue(stride(from: 3, to: row.count, by: 4).allSatisfy { row[$0] == 255 })
+            }
+        }
+
+        // Transparent beside opaque red: coverage spreads, the color stays red.
+        let keyed = try step(width: 640, height: 360, edge: 320, [0, 0, 0, 0], [0, 0, 255, 255])
+        let pixels = try readAllPixels(run(keyed, [blur(0.02)]))
+        for x in 290..<350 {
+            let p = (180 * 640 + x) * 4
+            XCTAssertEqual(pixels[p], 0)
+            XCTAssertEqual(pixels[p + 1], 0)
+            XCTAssertEqual(Int(pixels[p + 2]), Int(pixels[p + 3]), accuracy: 1, "x \(x)")
+        }
+        XCTAssertGreaterThan(pixels[(180 * 640 + 300) * 4 + 3], 0)
+        XCTAssertLessThan(pixels[(180 * 640 + 325) * 4 + 3], 255)
+    }
+
+    func testBlurLevelSwitchesAreInvisible() throws {
+        let height = 360
+        let input = try customTexture(width: 640, height: height) { x, y in
+            if x > 400 && x < 470 && y > 100 && y < 170 { return [255, 255, 255, 255] }
+            return (x / 7 + y / 7) % 2 == 0 ? [30, 60, 90, 255] : [200, 160, 120, 255]
+        }
+        // The fade-in ends where the half-size path's own variance is reached,
+        // then level n serves sigmas up to 2.5 of its 2 << n pixel texels.
+        var switches = [Float(0.25 + 4.0 / 3.0).squareRoot() / Float(height)]
+        for level in 0..<3 { switches.append(3 * Float(2 << level) / Float(height)) }
+        for radius in switches {
+            let below = try readAllPixels(run(input, [blur(radius * 0.999)]))
+            let reductions = processor.reduceCount
+            let above = try readAllPixels(run(input, [blur(radius * 1.001)]))
+            if radius == switches[1] { XCTAssertEqual(processor.reduceCount - reductions, 1) }
+            XCTAssertLessThanOrEqual(largestDifference(below, above), 2, "radius \(radius)")
+        }
+    }
+
+    func testBlurMatchesAcrossResolutions() throws {
+        // A deck at 540 lines against Master at 1080. Below a few pixels of
+        // sigma the fixed half-size path shapes the smaller frame's kernel.
+        let (width, height) = (288, 540)
+        // The larger frame repeats every pixel of the smaller one 2 × 2.
+        func scene(scale: Int) throws -> MTLTexture {
+            try customTexture(width: width * scale, height: height * scale) { x, y in
+                let (x, y) = (x / scale, y / scale)
+                if x >= 86 && x < 158 && y >= 108 && y < 324 { return [255, 255, 255, 255] }
+                return x < 216 ? [0, 0, 0, 255] : [0, 128, 255, 255]
+            }
+        }
+        let small = try scene(scale: 1), large = try scene(scale: 2)
+        for radius in [0.01, 0.03, 0.1] as [Float] {
+            let a = try readAllPixels(run(small, [blur(radius)]))
+            let b = try readAllPixels(run(large, [blur(radius)]))
+            var worst = 0
+            for y in 0..<height {
+                for x in 0..<width {
+                    for c in 0..<4 {
+                        let quad = [(0, 0), (1, 0), (0, 1), (1, 1)].reduce(0) {
+                            $0 + Int(b[((2 * y + $1.1) * 2 * width + 2 * x + $1.0) * 4 + c])
+                        }
+                        worst = max(worst, abs((quad + 2) / 4 - Int(a[(y * width + x) * 4 + c])))
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(worst, 2, "radius \(radius)")
+        }
+    }
+
+    func testBlurMovesThinFeaturesSmoothlyThroughCoarseLevels() throws {
+        // Sigma 13.5 pixels runs at level 2, texels of 8 pixels. A 2 × 2 box
+        // would snap a 2-pixel band to the middle of its texel, then jump 8
+        // pixels. Eight-bit pyramid levels leave a fraction of a pixel.
+        var centers: [Double] = []
+        for offset in 0..<8 {
+            let input = try customTexture(width: 16, height: 270) { _, y in
+                y == 100 + offset || y == 101 + offset ? [255, 255, 255, 255] : [0, 0, 0, 255]
+            }
+            let pixels = try readAllPixels(run(input, [blur(0.05)]))
+            let column = (0..<270).map { Double(pixels[($0 * 16 + 8) * 4 + 1]) }
+            let total = column.reduce(0, +)
+            let center = zip(0..., column).reduce(0) { $0 + (Double($1.0) + 0.5) * $1.1 } / total
+            XCTAssertEqual(center, 101 + Double(offset), accuracy: 0.75, "offset \(offset)")
+            centers.append(center)
+        }
+        for (a, b) in zip(centers, centers.dropFirst()) { XCTAssertEqual(b - a, 1, accuracy: 0.6) }
+    }
+
+    func testBlurAndGlowSlidersNeverAllocate() throws {
+        let input = try texture(width: 640, height: 360, pixel: bgra)
+        _ = try run(input, [FXInstance(.blur), FXInstance(.glow)])
+        XCTAssertEqual(processor.textureCount, 4)
+        for radius in [0.0005, 0.003, 0.02, 0.05, 0.1, 0, 0.04] as [Float] {
+            _ = try run(input, [blur(radius), FXInstance(.glow, parameters: [
+                "radius": .slider(radius), "intensity": .slider(radius == 0 ? 0 : 1.5)
+            ])])
+        }
+        XCTAssertEqual(processor.textureCount, 4)
+    }
+
+    func testGlowLeavesDarkerImagesAloneAndSkipsAtZeroIntensity() throws {
+        // Every channel stays under the default threshold of 0.7.
+        let input = try customTexture(width: 160, height: 90) { x, y in [UInt8(x), UInt8(y), 170, 255] }
+        let original = try readAllPixels(input)
+        XCTAssertEqual(try readAllPixels(run(input, [FXInstance(.glow)])), original)
+        let encoders = processor.encoderCount
+        XCTAssertTrue(try run(input, [FXInstance(.glow, parameters: ["intensity": .slider(0)])]) === input)
+        XCTAssertEqual(processor.encoderCount, encoders)
+    }
+
+    func testGlowFromAOnePixelLineAtTheReferenceHeight() throws {
+        let input = try customTexture(width: 128, height: 1080) { _, y in
+            y == 540 ? [255, 255, 255, 255] : [0, 0, 0, 255]
+        }
+        let pixels = try readAllPixels(run(input, [FXInstance(.glow)]))
+        func value(_ y: Int) -> Int { Int(pixels[(y * 128 + 64) * 4 + 1]) }
+        XCTAssertEqual(value(540), 255)
+        for distance in [1, 4, 8] {
+            XCTAssertGreaterThanOrEqual(value(540 - distance), 8, "distance \(distance)")
+            XCTAssertEqual(value(540 - distance), value(540 + distance), accuracy: 2, "distance \(distance)")
+        }
+        XCTAssertEqual(value(100), 0)
+        XCTAssertTrue(stride(from: 3, to: pixels.count, by: 4).allSatisfy { pixels[$0] == 255 })
+    }
+
+    func testGlowSpreadsPremultipliedCoverageIntoTransparency() throws {
+        let input = try customTexture(width: 320, height: 180) { x, y in
+            x >= 140 && x < 180 && y >= 70 && y < 110 ? [255, 255, 255, 255] : [0, 0, 0, 0]
+        }
+        let pixels = try readAllPixels(run(input, [FXInstance(.glow, parameters: ["radius": .slider(0.05)])]))
+        let halo = (90 * 320 + 185) * 4
+        XCTAssertGreaterThan(pixels[halo + 3], 0)
+        XCTAssertLessThan(pixels[halo + 3], 255)
+        for p in stride(from: 0, to: pixels.count, by: 4) {
+            XCTAssertLessThanOrEqual(pixels[p ..< p + 3].max()!, pixels[p + 3])
+        }
+    }
+
+    func testEdgeDetectTurnsFlatImagesBlackAndDrawsStepsInTheLineColor() throws {
+        let flat = try texture(width: 64, height: 1080, pixel: [40, 160, 220, 255])
+        let black = Array(repeating: [0, 0, 0, 255] as [UInt8], count: 64 * 1080).flatMap { $0 }
+        XCTAssertEqual(try readAllPixels(run(flat, [FXInstance(.edgeDetect)])), black)
+
+        let orange = FXInstance(.edgeDetect, parameters: ["color": .color(SIMD4(1, 0.5, 0, 1))])
+        let lineColor: [UInt8] = [0, 128, 255, 255]
+        let vertical = try step(width: 64, height: 1080, edge: 32, [0, 0, 0, 255], [255, 255, 255, 255])
+        for x in [31, 32] { try assertPixel(run(vertical, [orange]), x: x, y: 540, expected: lineColor) }
+        for x in [29, 34] { try assertPixel(run(vertical, [orange]), x: x, y: 540, expected: [0, 0, 0, 255]) }
+        let horizontal = try step(width: 64, height: 1080, edge: 540, [255, 255, 255, 255], [0, 0, 0, 255],
+                                  vertical: false)
+        for y in [539, 540] { try assertPixel(run(horizontal, [orange]), x: 32, y: y, expected: lineColor) }
+        for y in [537, 542] { try assertPixel(run(horizontal, [orange]), x: 32, y: y, expected: [0, 0, 0, 255]) }
+        // Screen lays the lines over the image.
+        let screen = FXInstance(.edgeDetect, blendMode: .screen)
+        try assertPixel(run(vertical, [screen]), x: 31, y: 540, expected: [255, 255, 255, 255])
+        try assertPixel(run(vertical, [screen]), x: 20, y: 540, expected: [0, 0, 0, 255])
+        try assertPixel(run(vertical, [screen]), x: 40, y: 540, expected: [255, 255, 255, 255])
+    }
+
+    func testEdgeDetectLinesKeepTheirShareOfTheFrame() throws {
+        func profile(height: Int) throws -> [Int] {
+            let width = height * 64 / 1080
+            let input = try step(width: width, height: height, edge: width / 2, [0, 0, 0, 255], [255, 255, 255, 255])
+            let pixels = try readAllPixels(run(input, [FXInstance(.edgeDetect, parameters: ["strength": .slider(1)])]))
+            return (0..<width).map { Int(pixels[((height / 2) * width + $0) * 4 + 1]) }
+        }
+        let reference = try profile(height: 1080), double = try profile(height: 2160)
+        XCTAssertEqual(reference.filter { $0 > 127 }.count, 2)
+        XCTAssertEqual(double.filter { $0 > 127 }.count, 4)
+        for x in 0..<reference.count {
+            XCTAssertEqual(reference[x], (double[2 * x] + double[2 * x + 1] + 1) / 2, accuracy: 1, "x \(x)")
+        }
+    }
+
     private func texture(width: Int = 1, height: Int = 1, pixel: [UInt8]? = nil) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false

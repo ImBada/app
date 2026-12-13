@@ -157,3 +157,52 @@ compiled in at 4, 8 and 16:
 | 8 | 1.36–1.49 | 1.90–2.07 | 1.71–1.84 | 1.05–1.12 | half |
 | 4 | 1.32–1.59 | 1.16–1.34 | 1.11–1.29 | 0.93–1.10 | quarter (half at 8 × 1) |
 
+
+## Blur · Light
+
+Blur and Glow run on a half-size pyramid. Their first pass writes level 0, one
+reduction per level brings it to the level the radius needs, two Gaussian
+passes run there, and a final pass upsamples at full size. The level is the
+finest one whose texels, 2 << level frame pixels, are at least a third of the
+sigma, so the Gaussian passes always read ten texels each side. Radii are
+Gaussian sigmas as a percentage of the frame height.
+
+| Case | Level 1080p / 4K | Passes 1080p / 4K | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Invert alone (reference) | — | 1 / 1 | 0.170 / 4.123 | 1.158 / 10.532 |
+| Blur radius 0.05% | 0 / 0 | 4 / 4 | 0.441 / 8.986 | 2.029 / 11.624 |
+| Blur radius 0.2% | 0 / 0 | 4 / 4 | 0.630 / 8.663 | 2.911 / 12.559 |
+| Blur radius 0.5% | 0 / 1 | 4 / 5 | 0.597 / 8.829 | 2.149 / 11.609 |
+| Blur radius 1.0% (default) | 1 / 2 | 5 / 6 | 0.420 / 8.595 | 1.826 / 11.351 |
+| Blur radius 2.0% | 2 / 3 | 6 / 7 | 0.383 / 7.756 | 1.811 / 11.336 |
+| Blur radius 4.0% | 3 / 4 | 7 / 8 | 0.377 / 8.169 | 1.887 / 11.391 |
+| Blur radius 7.0% | 4 / 5 | 8 / 9 | 0.386 / 8.650 | 1.809 / 11.293 |
+| Blur radius 10% (maximum) | 5 / 6 | 9 / 10 | 0.386 / 7.949 | 1.777 / 11.348 |
+| Glow radius 0.2% (minimum) | 0 / 0 | 4 / 4 | 0.677 / 8.759 | 2.861 / 12.636 |
+| Glow radius 0.5% | 0 / 1 | 4 / 5 | 0.680 / 9.238 | 2.128 / 11.770 |
+| Glow radius 1.0% (default) | 1 / 2 | 5 / 6 | 0.478 / 8.297 | 1.889 / 11.484 |
+| Glow radius 2.0% | 2 / 3 | 6 / 7 | 0.435 / 8.356 | 1.965 / 11.511 |
+| Glow radius 5.0% | 4 / 5 | 8 / 9 | 0.436 / 6.965 | 1.966 / 11.445 |
+| Glow radius 10% (maximum) | 5 / 6 | 9 / 10 | 0.438 / 8.168 | 1.996 / 11.420 |
+| Edge Detect (default) | — | 1 / 1 | 0.311 / 6.854 | 1.508 / 11.046 |
+
+- Same harness, input and statistics as above (three interleaved runs, 600
+  pooled samples per cell, no outliers removed), from the Release Metal library
+  of the Blur · Light commit. One `FXProcessor` per case. Glow used threshold
+  0.7 and intensity 1.5, Edge Detect strength 3 with white lines. Normal blend
+  and 100% Mix throughout.
+- The desktop load average was 7–8 during the runs. Invert alone took
+  1.16 ms at 4K here, against 0.66–0.78 ms in the earlier tables, so compare
+  rows within this table.
+
+The most expensive settings are small radii at level 0, where the two Gaussian
+passes run on the whole half-size level (2048 × 1216 texels at 4K, margin
+included). From level 2 on, cost stays within about 0.1 ms (Blur 1.78–1.89 ms,
+Glow 1.89–2.00 ms at 4K), because the Gaussian passes become tiny. The first
+pass, which reads the whole frame, and the full-size final pass dominate. Each
+extra level adds one small reduction pass. At the maximum radius on a 4K
+source, Blur is 0.62 ms and Glow 0.84 ms above Invert alone. Below a sigma of
+about 1.26 pixels (0.05% at 4K), the Gaussian passes have nothing to add and
+stop after one tap, which is why that row is cheaper than 0.2%. Glow costs
+about the same as Blur plus its four-texel extract. Edge Detect is one pass
+with eight taps.

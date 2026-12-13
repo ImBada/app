@@ -19,7 +19,10 @@ struct FXParameter: Sendable {
             case .decimal: return String(format: "%.2f", value)
             case .degrees: return "\(Int(value.rounded()))°"
             case .integer: return "\(Int(value.rounded()))"
-            case .percent: return "\(Int((value * 100).rounded()))%"
+            case .percent:
+                // Small fractions such as radii keep one decimal.
+                let percent = value * 100
+                return percent < 10 ? String(format: "%.1f%%", percent) : "\(Int(percent.rounded()))%"
             }
         }
     }
@@ -208,8 +211,39 @@ struct FXDefinition: Sendable {
         ], fragment: "fxPixelate"
     )
 
+    /// Blur and Glow radii are Gaussian sigmas as fractions of the frame height.
+    /// Their passes read ten texels each side, enough for a sigma of 3 texels,
+    /// so the pyramid texel may be no smaller than a third of the sigma.
+    static func blurTexel(_ sigma: Float) -> Float { sigma / 3 }
+
+    static let blur = FXDefinition(
+        id: "blur", displayName: "Blur", category: .blurLight, parameters: [
+            FXParameter(id: "radius", kind: .slider(range: 0...0.1, default: 0.01), label: "Radius", format: .percent)
+        ], scratchFragments: ["fxBlurDown", "fxBlurX", "fxBlurY"], fragment: "fxBlur",
+        identityWhen: { u in u.parameters.0.x == 0 },
+        pyramidTexelWhen: { u in blurTexel(u.parameters.0.x) }
+    )
+
+    static let glow = FXDefinition(
+        id: "glow", displayName: "Glow", category: .blurLight, parameters: [
+            FXParameter(id: "threshold", kind: .slider(range: 0...1, default: 0.7), label: "Threshold"),
+            FXParameter(id: "intensity", kind: .slider(range: 0...5, default: 1.5), label: "Intensity"),
+            FXParameter(id: "radius", kind: .slider(range: 0.002...0.1, default: 0.01), label: "Radius", format: .percent)
+        ], scratchFragments: ["fxGlowExtract", "fxGlowX", "fxGlowY"], fragment: "fxGlow",
+        identityWhen: { u in u.parameters.1.x == 0 },
+        pyramidTexelWhen: { u in blurTexel(u.parameters.2.x) }
+    )
+
+    static let edgeDetect = FXDefinition(
+        id: "edge-detect", displayName: "Edge Detect", category: .blurLight, parameters: [
+            FXParameter(id: "strength", kind: .slider(range: 0...8, default: 3), label: "Strength"),
+            FXParameter(id: "color", kind: .color(default: SIMD4(1, 1, 1, 1)), label: "Line color")
+        ], fragment: "fxEdgeDetect"
+    )
+
     private static let colorEffects: [FXDefinition] = [.colorAdjust, .duotone, .invert, .posterize, .lumaKey]
     private static let geometryEffects: [FXDefinition] = [.transform, .mirror, .kaleidoscope, .tile, .waveWarp, .pixelate]
+    private static let blurLightEffects: [FXDefinition] = [.blur, .glow, .edgeDetect]
 
-    static let all = colorEffects + geometryEffects
+    static let all = colorEffects + geometryEffects + blurLightEffects
 }
