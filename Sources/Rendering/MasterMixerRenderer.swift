@@ -30,6 +30,8 @@ final class MasterMixerRenderer {
     #if VJDECK_TESTING
     var fxEncoderCount: Int { fxProcessor.encoderCount }
     private(set) var conversionCount = 0
+    /// Chain edits that took the render lock.
+    private(set) var fxPrepareCount = 0
     #endif
     private let bgraPipelineState: MTLRenderPipelineState
     private let yuvPipelineState: MTLRenderPipelineState
@@ -55,6 +57,8 @@ final class MasterMixerRenderer {
     private var transformedKeyA: StillImageCacheKey?
     private var transformedKeyB: StillImageCacheKey?
     private let renderLock = NSLock()
+    /// The last signature `prepareFX` handled. Main thread only.
+    private var preparedSignature: FXChain.HistorySignature?
     private var nextRenderSessionID: UInt64 = 0
     private var activeRenderSessionID: UInt64?
 
@@ -208,11 +212,19 @@ final class MasterMixerRenderer {
         return (commandBuffer, output)
     }
 
-    /// Called on the main thread for each Master chain edit. Waits for a frame
-    /// being encoded, like the deck lock in `DeckFXOutput.setChain`.
-    func prepareFX(for chain: FXChain) {
+    /// Called on the main thread for each Master chain edit. Only an edit that
+    /// changes the chain's `historySignature` waits for a frame being encoded,
+    /// like the deck lock in `DeckFXOutput.setChain`. The render thread
+    /// prepares every snapshot it draws, so a value edit needs nothing here.
+    /// A newly attached renderer passes `always`.
+    func prepareFX(for chain: FXChain, always: Bool = false) {
+        guard always || preparedSignature != chain.historySignature else { return }
+        preparedSignature = chain.historySignature
         renderLock.lock()
         defer { renderLock.unlock() }
+        #if VJDECK_TESTING
+        fxPrepareCount += 1
+        #endif
         fxProcessor.prepareHistory(for: chain)
     }
 

@@ -240,7 +240,7 @@ final class MasterOutputViewModel: ObservableObject {
     func attachFXRenderer(_ renderer: MasterMixerRenderer) {
         fxRenderers.removeAll { $0.value == nil || $0.value === renderer }
         fxRenderers.append(WeakRenderer(value: renderer))
-        renderer.prepareFX(for: fxChain)
+        renderer.prepareFX(for: fxChain, always: true)
     }
 
     func setDeckA(_ number: Int?) {

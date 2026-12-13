@@ -127,6 +127,16 @@ struct FXChain: Codable, Sendable {
     /// Like `mipmappedTextures`, for effects that blur on a pyramid.
     private(set) var usesPyramid = false
 
+    /// Everything `FXProcessor.prepareHistory` acts on: the steps that keep a
+    /// previous frame or start their own clock, in order, and how many effects
+    /// keep a frame. A value edit leaves it unchanged.
+    struct HistorySignature: Equatable, Sendable {
+        fileprivate(set) var historyIDs: [UUID] = []
+        fileprivate(set) var clockIDs: [UUID] = []
+        fileprivate(set) var historyCount = 0
+    }
+    private(set) var historySignature = HistorySignature()
+
     init(_ effects: [FXInstance] = []) {
         self.effects = effects
         structureVersion = Self.versions.wrappingAdd(1, ordering: .relaxed).newValue
@@ -142,6 +152,9 @@ struct FXChain: Codable, Sendable {
         mipmappedTextures = effects.contains { $0.definition.mipmappedInputWhen != nil }
         usesPyramid = effects.contains { $0.definition.pyramidTexelWhen != nil }
         historyCount = effects.count(where: { $0.definition.needsPreviousFrame })
+        historySignature.historyIDs.removeAll(keepingCapacity: true)
+        historySignature.clockIDs.removeAll(keepingCapacity: true)
+        historySignature.historyCount = historyCount
         for effect in effects where effect.enabled && effect.mix > 0 {
             let definition = effect.definition
             var uniforms = FXUniforms()
@@ -160,6 +173,8 @@ struct FXChain: Codable, Sendable {
             needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
             isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame
             producesAlpha = producesAlpha || definition.producesAlpha(for: uniforms)
+            if definition.needsPreviousFrame { historySignature.historyIDs.append(effect.id) }
+            if definition.timeFromAppearance { historySignature.clockIDs.append(effect.id) }
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
                               clockID: definition.timeFromAppearance ? effect.id : nil,

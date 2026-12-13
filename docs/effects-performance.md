@@ -152,6 +152,32 @@ At 4K, the frame after it took 0.74 ms more GPU time than the steady median.
 These measurements do not show why. Because the cold switch
 stays within budget, the processor does not prepare resources before a switch.
 
+## Chain edits and render locks
+
+A mapped knob can publish a chain up to 120 times a second. Each Master edit
+used to take both Master renderers' render locks on the main thread. Now a
+renderer takes its lock only when the edit changes the chain's
+`historySignature`: the Feedback and Strobe steps and the number of Feedback
+effects, which is all `prepareHistory` acts on. The render thread prepares
+every snapshot it draws, so value edits need nothing on the main thread.
+A deck edit still takes its deck's lock, because the snapshot swap needs it.
+
+| Sweep of 5000 CC, three runs | Main-thread publishing | Lock waits on the main thread |
+| --- | ---: | --- |
+| Master, before | 6.85 / 7.19 / 10.64 ms (11.5–17.9 µs per publish) | 1190 per sweep, 0.36–0.80 ms in total, longest 47–76 µs |
+| Master, after | 5.88 / 6.50 / 6.61 ms (9.9–11.1 µs per publish) | none |
+| Deck, unchanged (six runs) | 5.96–10.25 ms (10.0–17.2 µs per publish) | 594–595 per sweep, 0.03–0.30 ms in total, longest 20–124 µs, none over 1 ms |
+
+- Debug test build. An `FXMappingEngine` drove a Master or deck 1 chain of
+  Blur, Feedback and Strobe, with a CC mapped to Blur's radius. The 5000 CC
+  messages came 1 ms apart, as in the #122 flood test, so each sweep published
+  594–595 chains. Publishing time is the engine's, including `setFXChain`.
+- Meanwhile a render thread drew at 120 Hz. For Master, two
+  `MasterMixerRenderer`s, like the preview and fullscreen output, each drew a
+  black 1920 × 1080 composite through the chain. For the deck, it encoded a
+  1920 × 1080 BGRA frame through a `DeckFXOutput` that received every
+  published deck chain. A temporary timer around `lock()` measured the waits.
+
 ## Earlier per-effect measurements
 
 Each table below came from its own session and the older harness: a seeded

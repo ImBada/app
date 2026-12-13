@@ -335,6 +335,73 @@ final class DeckFXOutputTests: XCTestCase {
         }
     }
 
+    /// #128: a mapped knob sweeping a Master value publishes up to 120 chains a
+    /// second. Those take no renderer lock. Edits that change which effects
+    /// keep trails or clocks still do, so they restart while Master draws nothing.
+    @MainActor
+    func testMasterValueEditsTakeNoRendererLock() throws {
+        let viewModel = MasterOutputViewModel()
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        viewModel.attachFXRenderer(master)
+        XCTAssertEqual(master.fxPrepareCount, 1, "a new renderer always prepares")
+        var chain = FXChain([FXInstance(.blur), FXInstance(.feedback), FXInstance(.strobe)])
+        func publish(_ expected: Int, _ message: String, line: UInt = #line) {
+            viewModel.setFXChain(chain)
+            XCTAssertEqual(master.fxPrepareCount, expected, message, line: line)
+        }
+        publish(2, "new effects")
+        chain.effects[0].set(.parameter("radius"), to: 0.05)
+        publish(2, "a parameter")
+        chain.effects[1].mix = 0.5
+        chain.effects[2].blendMode = .add
+        publish(2, "Mix and blend")
+        chain.effects[0].enabled = false
+        publish(2, "bypassing an effect without trails or clock")
+        chain.effects[1].enabled = false
+        publish(3, "bypassing Feedback")
+        chain.effects[1].enabled = true
+        publish(4, "Feedback back on")
+        chain.effects[2].mix = 0
+        publish(5, "Strobe at Mix 0")
+        chain.effects[2].mix = 1
+        publish(6, "Strobe back")
+        chain.effects.swapAt(1, 2)
+        publish(6, "reordering keeps trails and clocks, as the processor tests check")
+        chain.effects.append(FXInstance(.feedback, enabled: false))
+        publish(7, "a bypassed Feedback still keeps storage")
+        viewModel.attachFXRenderer(master)
+        XCTAssertEqual(master.fxPrepareCount, 8, "attaching again prepares")
+
+        // Mix 0 and back restarts Strobe like bypass does, and a value edit in
+        // between frames does not.
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 16, height: 8)
+        func render(at time: Double) throws -> UInt8 {
+            let session = master.activate()
+            defer { master.deactivate(renderSessionID: session) }
+            let (cb, final) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: nil, frameB: nil, targetTimestamp: time,
+                crossfade: 0, fxChain: viewModel.renderSnapshot().fxChain,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            return try topBlue(final)
+        }
+        var strobe = FXInstance(.strobe)
+        viewModel.setFXChain(FXChain([strobe]))
+        XCTAssertEqual(try render(at: 12.07), 255, "first frame flashes")
+        XCTAssertEqual(try render(at: 12.07 + 1.0 / 16), 0)
+        strobe.blendMode = .screen
+        viewModel.setFXChain(FXChain([strobe]))
+        XCTAssertEqual(try render(at: 13.07 + 1.0 / 16), 0, "a value edit keeps the clock")
+        strobe.mix = 0
+        viewModel.setFXChain(FXChain([strobe]))
+        strobe.mix = 1
+        viewModel.setFXChain(FXChain([strobe]))
+        XCTAssertEqual(try render(at: 14.07 + 1.0 / 16), 255, "Mix 0 restarts the clock")
+    }
+
     func testMasterSkipsFXOnHiddenDecksAndBothWhenBlack() throws {
         output.setChain(FXChain([FXInstance(.invert)]))
         let hidden = frame(try pixels())
