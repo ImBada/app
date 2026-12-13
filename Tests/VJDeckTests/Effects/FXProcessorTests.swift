@@ -742,6 +742,17 @@ final class FXProcessorTests: XCTestCase {
         }
     }
 
+    func testBlurUnderOtherBlendModesIsContinuousAtZero() throws {
+        let input = try customTexture(width: 640, height: 360) { x, y in
+            (x / 5 + y / 5) % 2 == 0 ? [30, 60, 90, 255] : [120, 90, 60, 255]
+        }
+        for mode in [FXBlendMode.add, .multiply, .screen] {
+            let zero = try readAllPixels(run(input, [FXInstance(.blur, blendMode: mode, parameters: ["radius": .slider(0)])]))
+            let tiny = try readAllPixels(run(input, [FXInstance(.blur, blendMode: mode, parameters: ["radius": .slider(0.0001)])]))
+            XCTAssertLessThanOrEqual(largestDifference(zero, tiny), 1, "\(mode)")
+        }
+    }
+
     func testBlurKeepsFlatColorFlatAndOpaqueUpToTheFrameEdges() throws {
         let color: [UInt8] = [40, 160, 220, 255]
         let input = try texture(width: 200, height: 120, pixel: color)

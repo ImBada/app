@@ -122,7 +122,9 @@ struct FXChain: Codable, Sendable {
                     slots[index] = parameter.uniform(effect.parameters[parameter.id])
                 }
             }
-            if definition.identityWhen?(uniforms) == true { continue }
+            // Other blend modes combine the input with an unchanged wet copy,
+            // which is not the input itself.
+            if effect.blendMode == .normal && definition.identityWhen?(uniforms) == true { continue }
 
             needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
             isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame

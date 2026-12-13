@@ -191,4 +191,25 @@ final class FXChainTests: XCTestCase {
         XCTAssertTrue(FXChain([FXInstance(.invert), FXInstance(pyramid, enabled: false)]).usesPyramid)
         XCTAssertFalse(FXChain([FXInstance(.invert), FXInstance(.tile)]).usesPyramid)
     }
+
+    func testIdentitySettingsSkipOnlyUnderNormalBlend() {
+        let zero: [String: FXValue] = ["radius": .slider(0)]
+        XCTAssertTrue(FXChain([FXInstance(.blur, parameters: zero)]).steps.isEmpty)
+        for mode in [FXBlendMode.add, .multiply, .screen] {
+            XCTAssertEqual(FXChain([FXInstance(.blur, blendMode: mode, parameters: zero)]).steps.count, 1, "\(mode)")
+        }
+    }
+
+    func testPercentReadoutsRoundToWholePercentsAndRadiiKeepOneDecimal() {
+        XCTAssertEqual(FXParameter.ValueFormat.percent.text(0.053), "5%")
+        XCTAssertEqual(FXParameter.ValueFormat.percent.text(1), "100%")
+        let fine = FXParameter.ValueFormat.finePercent
+        XCTAssertEqual(fine.text(0), "0.0%")
+        XCTAssertEqual(fine.text(0.0001), "0.0%")
+        XCTAssertEqual(fine.text(0.002), "0.2%")
+        XCTAssertEqual(fine.text(0.0994), "9.9%")
+        // Just below the top rounds to the same text as the top.
+        XCTAssertEqual(fine.text(0.0996), "10.0%")
+        XCTAssertEqual(fine.text(0.1), "10.0%")
+    }
 }

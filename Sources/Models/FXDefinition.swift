@@ -13,16 +13,16 @@ struct FXParameter: Sendable {
 
     enum ValueFormat: Sendable {
         case decimal, degrees, integer, percent
+        /// One decimal, for fractions up to 10% such as radii.
+        case finePercent
 
         func text(_ value: Float) -> String {
             switch self {
             case .decimal: return String(format: "%.2f", value)
             case .degrees: return "\(Int(value.rounded()))°"
             case .integer: return "\(Int(value.rounded()))"
-            case .percent:
-                // Small fractions such as radii keep one decimal.
-                let percent = value * 100
-                return percent < 10 ? String(format: "%.1f%%", percent) : "\(Int(percent.rounded()))%"
+            case .percent: return "\(Int((value * 100).rounded()))%"
+            case .finePercent: return String(format: "%.1f%%", value * 100)
             }
         }
     }
@@ -100,7 +100,9 @@ struct FXDefinition: Sendable {
     /// work. Shaders pick an explicit level that is 0 whenever this returns false.
     var mipmappedInputWhen: (@Sendable (FXUniforms) -> Bool)? = nil
 
-    /// Settings that leave the image unchanged. The chain then skips the step.
+    /// Settings whose wet output is the input itself. With Normal blend the
+    /// chain then skips the step. Other blend modes still run it, because they
+    /// combine the input with that copy.
     var identityWhen: (@Sendable (FXUniforms) -> Bool)? = nil
 
     /// Runs the scratch passes on a mip pyramid, for blurs whose cost would
@@ -218,7 +220,7 @@ struct FXDefinition: Sendable {
 
     static let blur = FXDefinition(
         id: "blur", displayName: "Blur", category: .blurLight, parameters: [
-            FXParameter(id: "radius", kind: .slider(range: 0...0.1, default: 0.01), label: "Radius", format: .percent)
+            FXParameter(id: "radius", kind: .slider(range: 0...0.1, default: 0.01), label: "Radius", format: .finePercent)
         ], scratchFragments: ["fxBlurDown", "fxBlurX", "fxBlurY"], fragment: "fxBlur",
         identityWhen: { u in u.parameters.0.x == 0 },
         pyramidTexelWhen: { u in blurTexel(u.parameters.0.x) }
@@ -228,7 +230,7 @@ struct FXDefinition: Sendable {
         id: "glow", displayName: "Glow", category: .blurLight, parameters: [
             FXParameter(id: "threshold", kind: .slider(range: 0...1, default: 0.7), label: "Threshold"),
             FXParameter(id: "intensity", kind: .slider(range: 0...5, default: 1.5), label: "Intensity"),
-            FXParameter(id: "radius", kind: .slider(range: 0.002...0.1, default: 0.01), label: "Radius", format: .percent)
+            FXParameter(id: "radius", kind: .slider(range: 0.002...0.1, default: 0.01), label: "Radius", format: .finePercent)
         ], scratchFragments: ["fxGlowExtract", "fxGlowX", "fxGlowY"], fragment: "fxGlow",
         identityWhen: { u in u.parameters.1.x == 0 },
         pyramidTexelWhen: { u in blurTexel(u.parameters.2.x) }
