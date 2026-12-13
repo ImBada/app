@@ -17,16 +17,17 @@ private final class FXDragTitle: NSView {
     var drag: (NSEvent, Bool) -> Void = { _, _ in }
     private var dragging = false
 
-    init(effect: FXInstance, model: EffectsViewModel) {
-        title = DeckPassiveLabel(effect.definition.displayName, font: .systemFont(ofSize: 13, weight: .semibold),
-                                 color: .labelColor)
+    /// "Blur 2" for the second Blur, as mappings and fixed OSC addresses number it.
+    init(effect: FXInstance, number: Int, model: EffectsViewModel) {
+        let name = FXMappingTarget.effectTitle(effect.definition.displayName, number: number)
+        title = DeckPassiveLabel(name, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor)
         super.init(frame: .zero)
         title.lineBreakMode = .byTruncatingTail
         addSubview(title)
         toolTip = "Drag to reorder · Right-click to reset"
         let reset = NSMenu()
         let id = effect.id
-        reset.addItem(DeckClosureMenuItem(title: "Reset \(effect.definition.displayName)") { model.reset(id) })
+        reset.addItem(DeckClosureMenuItem(title: "Reset \(name)") { model.reset(id) })
         menu = reset
     }
 
@@ -63,9 +64,13 @@ final class FXRowView: NSView {
     let id: UUID
     private let model: EffectsViewModel
     private let title: FXDragTitle
+    var titleText: String { title.title.stringValue }
+    /// In input mapping mode: On/Off and Mix.
+    private(set) var markers: [FXMappingMarker] = []
+    private let target: (FXControl) -> FXMappingTarget
     let disclosure: ToolbarControlButton
     let enabled = RoundedControlButton(frame: .zero)
-    private var isOn = false
+    private(set) var isOn = false
     let mix: FXSlider
     private let mixLabel = NSTextField(labelWithString: "Mix")
     let blend = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -75,15 +80,20 @@ final class FXRowView: NSView {
     var height: CGFloat { parameters.isEmpty ? 46 : 64 + parameters.reduce(0) { $0 + $1.height } }
     override var isFlipped: Bool { true }
 
-    init(effect: FXInstance, model: EffectsViewModel) {
+    /// `number` counts this effect's kind from the top of the chain, from 1.
+    init(effect: FXInstance, number: Int, model: EffectsViewModel) {
         let id = effect.id
         self.id = id
         self.model = model
-        title = FXDragTitle(effect: effect, model: model)
+        let scope = model.selection
+        let kindID = effect.kindID
+        let target = { FXMappingTarget(scope: scope, kindID: kindID, number: number, control: $0) }
+        self.target = target
+        title = FXDragTitle(effect: effect, number: number, model: model)
         let expanded = model.expanded.contains(id)
         disclosure = ToolbarControlButton(symbol: expanded ? "chevron.down" : "chevron.right", pointSize: 10, weight: .bold)
         parameters = expanded ? effect.definition.parameters.map {
-            FXParameterView(parameter: $0, effect: effect, model: model)
+            FXParameterView(parameter: $0, effect: effect, model: model, target: target)
         } : []
         mix = FXSlider(range: 0...1, value: effect.mix, format: .percent) { value in
             model.update(id) { $0.mix = value }
@@ -128,6 +138,32 @@ final class FXRowView: NSView {
         needsDisplay = true
     }
 
+    /// Shows values set elsewhere, such as by a mapping, without sending them back.
+    func show(_ effect: FXInstance) {
+        if effect.enabled != isOn { setEnabled(effect.enabled) }
+        mix.show(effect.mix)
+        if let index = FXBlendMode.allCases.firstIndex(of: effect.blendMode), blend.indexOfSelectedItem != index {
+            blend.selectItem(at: index)
+        }
+        for parameter in parameters { parameter.show(effect) }
+    }
+
+    /// Covers On/Off, Mix and the mappable parameters in input mapping mode.
+    func showMapping() {
+        let midi = model.engine.midi
+        if midi.isMappingMode, markers.isEmpty {
+            markers = [FXMappingMarker(target: target(.on), midi: midi),
+                       FXMappingMarker(target: target(.mix), midi: midi, label: "MIX")]
+            markers.forEach(addSubview)
+            needsLayout = true
+        }
+        for marker in markers {
+            marker.isHidden = !midi.isMappingMode
+            if midi.isMappingMode { marker.refresh() }
+        }
+        for parameter in parameters { parameter.showMapping(midi) }
+    }
+
     @objc private func selectBlend() {
         let mode = FXBlendMode.allCases[blend.indexOfSelectedItem]
         model.update(id) { $0.blendMode = mode }
@@ -144,6 +180,11 @@ final class FXRowView: NSView {
         mix.frame = NSRect(x: toggleX + 81, y: 11, width: width - toggleX - 232, height: 24)
         blend.frame = NSRect(x: width - 139, y: 11, width: 102, height: 24)
         remove.frame = NSRect(x: width - 32, y: 10, width: 26, height: 26)
+        if markers.count == 2 {
+            markers[0].frame = enabled.frame
+            markers[1].frame = NSRect(x: mixLabel.frame.minX - 4, y: mix.frame.minY, width: mix.frame.maxX - mixLabel.frame.minX + 4,
+                                      height: mix.frame.height)
+        }
         var y: CGFloat = 54
         for parameter in parameters {
             parameter.frame = NSRect(x: 53, y: y, width: width - 82, height: parameter.height)

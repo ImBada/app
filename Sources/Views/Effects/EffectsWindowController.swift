@@ -25,12 +25,27 @@ final class EffectsWindowController: NSWindowController {
         subscription = PlaylistViewModel.shared.$activeDecks.sink { [weak self] decks in
             self?.model.updateDecks(decks)
         }
+        // Input mapping belongs to the window: closing it ends mapping mode.
+        closeSubscription = NotificationCenter.default
+            .publisher(for: NSWindow.willCloseNotification, object: window)
+            .sink { [weak engine] _ in
+                guard let midi = engine?.midi, midi.isMappingMode else { return }
+                midi.cancelMapping()
+            }
+        deminiaturizeSubscription = NotificationCenter.default
+            .publisher(for: NSWindow.didDeminiaturizeNotification, object: window)
+            .sink { [weak window] _ in (window?.contentView as? EffectsWindowView)?.showChainValuesIfPending() }
     }
+
+    private var closeSubscription: AnyCancellable?
+    private var deminiaturizeSubscription: AnyCancellable?
 
     required init?(coder: NSCoder) { fatalError() }
 
     func show(for deck: Int?) {
         model.select(deck.map(EffectsViewModel.Target.deck) ?? .master)
+        // Mapped values that arrived while the window was hidden.
+        (window?.contentView as? EffectsWindowView)?.showChainValues()
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
     }
@@ -50,13 +65,21 @@ final class EffectsWindowView: NSView {
     let model: EffectsViewModel
     private var tabs: [RoundedControlButton] = []
     let add = RoundedControlButton(frame: .zero)
-    private let mapping = DarkControlButton(symbol: "link")
+    /// Input mapping is a borderless toolbar button in every window.
+    let mapping = ToolbarControlButton(symbol: "link")
     private let presets = NSPopUpButton(frame: .zero, pullsDown: false)
     private let scroll = NSScrollView()
     private let list = FXList()
     private let empty = NSTextField(labelWithString: "No effects")
     private(set) var picker: NSPopover?
     private(set) var rows: [FXRowView] = []
+    private var subscriptions: Set<AnyCancellable> = []
+    private var needsMappingRefresh = false
+    /// Chains that mapped values changed since the window last showed them.
+    private var publishedScopes = Set<FXScope>()
+    private var isChainValuesScheduled = false
+    /// Whether each tab showed its "has effects" dot.
+    private var shownActive: [FXScope: Bool] = [:]
     override var isFlipped: Bool { true }
 
     init(model: EffectsViewModel) {
@@ -73,10 +96,16 @@ final class EffectsWindowView: NSView {
         presets.addItem(withTitle: "Presets")
         presets.controlSize = .small
         presets.isEnabled = false
-        mapping.isEnabled = false
-        mapping.bordersInside = true
-        mapping.cornerRadius = 2
-        mapping.toolTip = "Mapping"
+        let midi = model.engine.midi
+        mapping.activeColor = .systemOrange
+        mapping.toolTip = "Map MIDI, OSC and keys to effect controls"
+        mapping.onPress = { [weak midi] in midi?.toggleMappingMode() }
+        midi.effectMappingChanges
+            .sink { [weak self] in self?.setNeedsMappingRefresh() }
+            .store(in: &subscriptions)
+        model.engine.published
+            .sink { [weak self] scope in self?.setNeedsChainValues(scope) }
+            .store(in: &subscriptions)
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -109,21 +138,79 @@ final class EffectsWindowView: NSView {
         }
         refreshTabs()
         rows.forEach { $0.removeFromSuperview() }
+        var counts: [String: Int] = [:]
         rows = model.chain.effects.map { effect in
-            let row = FXRowView(effect: effect, model: model)
+            let number = counts[effect.kindID, default: 0] + 1
+            counts[effect.kindID] = number
+            let row = FXRowView(effect: effect, number: number, model: model)
             let id = effect.id
             row.drag = { [weak self] event, final in self?.drag(id, event: event, final: final) }
             list.addSubview(row)
+            row.showMapping()
             return row
         }
         empty.isHidden = !rows.isEmpty
         needsLayout = true
     }
 
+    // MARK: - Mapped values and mapping mode
+
+    private func setNeedsChainValues(_ scope: FXScope) {
+        publishedScopes.insert(scope)
+        guard !isChainValuesScheduled else { return }
+        isChainValuesScheduled = true
+        // On the next turn, after any window edit that flushed these values.
+        // A hidden window catches up when it shows again.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isChainValuesScheduled = false
+            if self.window?.isVisible == true { self.showChainValuesIfPending() }
+        }
+    }
+
+    func showChainValuesIfPending() {
+        if !publishedScopes.isEmpty { showChainValues() }
+    }
+
+    /// Brings the controls up to date with values set elsewhere. Setting a
+    /// control's value sends nothing, so this never edits the chain.
+    func showChainValues() {
+        let scopes = publishedScopes
+        publishedScopes.removeAll()
+        if scopes.isEmpty || scopes.contains(model.selection) {
+            let effects = model.chain.effects
+            if effects.count == rows.count, zip(effects, rows).allSatisfy({ $0.id == $1.id }) {
+                for (effect, row) in zip(effects, rows) { row.show(effect) }
+            } else {
+                reload()
+            }
+        }
+        if model.targets.contains(where: { shownActive[$0] != !model.chain(for: $0).steps.isEmpty }) {
+            refreshTabs()
+        }
+    }
+
+    /// `@Published` sends before the value is stored, so the redraw reads it on the next turn.
+    private func setNeedsMappingRefresh() {
+        guard !needsMappingRefresh else { return }
+        needsMappingRefresh = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.needsMappingRefresh else { return }
+            self.refreshMapping()
+        }
+    }
+
+    func refreshMapping() {
+        needsMappingRefresh = false
+        mapping.isActive = model.engine.midi.isMappingMode
+        rows.forEach { $0.showMapping() }
+    }
+
     private func refreshTabs() {
         for (target, button) in zip(model.targets, tabs) {
             let selected = target == model.selection
             let active = !model.chain(for: target).steps.isEmpty
+            shownActive[target] = active
             button.setText((active ? "●  " : "") + target.title, font: .systemFont(ofSize: 12, weight: .semibold),
                            color: selected || active ? .systemCyan : .secondaryLabelColor)
             button.fillColor = selected ? .systemCyan.withAlphaComponent(0.13) : .white.withAlphaComponent(0.045)
@@ -139,7 +226,7 @@ final class EffectsWindowView: NSView {
         }
         add.frame = NSRect(x: 12, y: 48, width: 111, height: 27)
         presets.frame = NSRect(x: width - 177, y: 50, width: 126, height: 23)
-        mapping.frame = NSRect(x: width - 41, y: 48, width: 29, height: 27)
+        mapping.frame = NSRect(origin: NSPoint(x: width - 12 - mapping.size.width, y: 48), size: mapping.size)
         scroll.frame = NSRect(x: 0, y: 83, width: width, height: bounds.height - 83)
         empty.frame = NSRect(x: 0, y: scroll.frame.midY - 10, width: width, height: 20)
         var y: CGFloat = 4

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 /// Continuous controls update their own readout. The window never rebuilds a
 /// row or moves the scroll position in response to a slider or pad drag.
@@ -44,6 +45,13 @@ final class FXSlider: NSView {
 
     private func updateText() {
         readout.stringValue = format.text(slider.floatValue)
+    }
+
+    /// Shows a value set elsewhere, such as by a mapping, without sending it back.
+    func show(_ value: Float) {
+        guard slider.floatValue != value else { return }
+        slider.floatValue = value
+        updateText()
     }
 
     @objc private func slide() {
@@ -109,15 +117,22 @@ final class FXPointPad: NSView {
 }
 
 final class FXParameterView: NSView {
+    let parameter: FXParameter
     private let label: NSTextField
     let control: NSView
     private let coordinates = NSTextField(labelWithString: "")
     private let change: (FXValue) -> Void
+    /// In input mapping mode: the control, or each axis of a point.
+    private(set) var markers: [FXMappingMarker] = []
+    private let target: (FXControl) -> FXMappingTarget
     var height: CGFloat { control is FXPointPad ? 116 : 34 }
 
-    init(parameter: FXParameter, effect: FXInstance, model: EffectsViewModel) {
+    init(parameter: FXParameter, effect: FXInstance, model: EffectsViewModel,
+         target: @escaping (FXControl) -> FXMappingTarget) {
         let id = effect.id
         let key = parameter.id
+        self.parameter = parameter
+        self.target = target
         let send: (FXValue) -> Void = { value in
             model.update(id) { $0.parameters[key] = value }
         }
@@ -147,13 +162,10 @@ final class FXParameterView: NSView {
             control = well
         case .point:
             let readout = coordinates
-            func show(_ point: SIMD2<Float>) {
-                readout.stringValue = String(format: "X  %.2f\nY  %.2f", point.x, point.y)
-            }
             let point = SIMD2(value.x, value.y)
-            show(point)
+            Self.show(point, in: readout)
             control = FXPointPad(point: point) {
-                show($0)
+                Self.show($0, in: readout)
                 send(.point($0))
             }
         }
@@ -174,6 +186,61 @@ final class FXParameterView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
+
+    private static func show(_ point: SIMD2<Float>, in readout: NSTextField) {
+        readout.stringValue = String(format: "X  %.2f\nY  %.2f", point.x, point.y)
+    }
+
+    /// Shows values set elsewhere, such as by a mapping, without sending them back.
+    func show(_ effect: FXInstance) {
+        let value = parameter.uniform(effect.parameters[parameter.id])
+        switch control {
+        case let slider as FXSlider:
+            slider.show(value.x)
+        case let pad as FXPointPad:
+            let point = SIMD2(value.x, value.y)
+            guard pad.point != point else { return }
+            pad.point = point
+            Self.show(point, in: coordinates)
+        case let popup as NSPopUpButton:
+            if popup.indexOfSelectedItem != Int(value.x) { popup.selectItem(at: Int(value.x)) }
+        case let well as NSColorWell:
+            let color = NSColor(srgbRed: CGFloat(value.x), green: CGFloat(value.y), blue: CGFloat(value.z), alpha: CGFloat(value.w))
+            if well.color != color { well.color = color }
+        case let button as NSButton:
+            let state: NSControl.StateValue = value.x == 0 ? .off : .on
+            if button.state != state { button.state = state }
+        default:
+            return
+        }
+    }
+
+    /// Covers the control with mapping markers in input mapping mode. Colors are not mappable.
+    func showMapping(_ midi: MIDIViewModel) {
+        guard midi.isMappingMode else {
+            markers.forEach { $0.isHidden = true }
+            return
+        }
+        if markers.isEmpty {
+            switch parameter.kind {
+            case .slider, .toggle, .dropdown:
+                markers = [FXMappingMarker(target: target(.parameter(parameter.id)), midi: midi)]
+            case .point:
+                markers = FXAxis.allCases.map {
+                    FXMappingMarker(target: target(.axis(parameter.id, $0)), midi: midi,
+                                    label: $0.rawValue.uppercased())
+                }
+            case .color:
+                return
+            }
+            markers.forEach(addSubview)
+            needsLayout = true
+        }
+        for marker in markers {
+            marker.isHidden = false
+            marker.refresh()
+        }
+    }
 
     // Route a secondary click on any control, including a popup or color well,
     // to this row's reset menu without replacing the control's own menu.
@@ -196,10 +263,17 @@ final class FXParameterView: NSView {
         case is FXPointPad:
             control.frame = NSRect(x: 116, y: 6, width: available - 80, height: height - 12)
             coordinates.frame = NSRect(x: bounds.width - 64, y: 9, width: 64, height: 36)
+            // X on the left half, Y on the right.
+            let pad = control.frame
+            let half = floor(pad.width / 2)
+            let halves = [NSRect(x: pad.minX, y: pad.minY, width: half - 1, height: pad.height),
+                          NSRect(x: pad.minX + half + 1, y: pad.minY, width: pad.width - half - 1, height: pad.height)]
+            for (marker, rect) in zip(markers, halves) { marker.frame = rect }
             return
         default: width = 50
         }
         control.frame = NSRect(x: 116, y: 5, width: width, height: 24)
+        markers.first?.frame = control.frame.insetBy(dx: -2, dy: 0)
     }
 
     @objc private func toggle(_ button: NSButton) { change(.toggle(button.state == .on)) }
@@ -209,5 +283,88 @@ final class FXParameterView: NSView {
     @objc private func tint(_ well: NSColorWell) {
         guard let c = well.color.usingColorSpace(.sRGB) else { return }
         change(.color(SIMD4(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent), Float(c.alphaComponent))))
+    }
+}
+
+/// In input mapping mode, covers one effect control: a click picks it for the
+/// next MIDI, OSC or key input. Colored like the deck's mappable buttons.
+final class FXMappingMarker: RoundedControlButton {
+    let mappingTarget: FXMappingTarget
+    private let midi: MIDIViewModel
+    private let label: String
+
+    init(target: FXMappingTarget, midi: MIDIViewModel, label: String = "") {
+        mappingTarget = target
+        self.midi = midi
+        self.label = label
+        super.init(frame: .zero)
+        bordersInside = true
+        cornerRadius = 2
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func pressed() {
+        midi.selectEffectForMapping(mappingTarget)
+        refresh()
+    }
+
+    override func hoverDidChange() { refresh() }
+
+    func refresh() {
+        let store = midi.store
+        let isPending = store.pendingEffect == mappingTarget
+        let mapping = store.displayString(for: mappingTarget)
+        if isPending {
+            fillColor = .systemOrange.withAlphaComponent(0.3)
+            borderColor = .systemOrange
+        } else if mapping != nil {
+            fillColor = .systemGreen.withAlphaComponent(isHovering ? 0.25 : 0.12)
+            borderColor = .systemGreen.withAlphaComponent(0.6)
+        } else {
+            fillColor = .systemOrange.withAlphaComponent(isHovering ? 0.15 : 0.08)
+            borderColor = .systemOrange.withAlphaComponent(0.4)
+        }
+        borderWidth = isPending ? 2 : 1
+        // Wide markers name their input; narrow ones leave it to the tooltip.
+        let detail = bounds.width >= 80 ? (isPending ? "Waiting for input…" : mapping ?? "") : ""
+        let text = [label, detail].filter { !$0.isEmpty }.joined(separator: "  ")
+        setText(text, font: .systemFont(ofSize: 10, weight: .bold), color: .white.withAlphaComponent(0.9))
+        let waiting: String
+        let inputs: String
+        switch mappingTarget.role {
+        case .range?:
+            waiting = "Move a MIDI knob or fader, or an OSC control, to assign..."
+            inputs = "MIDI/OSC"
+        case .choice?:
+            waiting = "Move a knob to choose by position, or press a button or key to step, to assign..."
+            inputs = "MIDI/OSC/Key"
+        case .onOff?, nil:
+            waiting = "Press a MIDI button, OSC control, or keyboard key to assign..."
+            inputs = "MIDI/OSC/Key"
+        }
+        let help = isPending
+            ? waiting
+            : "Click to assign \(inputs) → \(mappingTarget.title)" + (mapping.map { "\nAssigned: \($0)" } ?? "")
+        if toolTip != help { toolTip = help }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if widthChanged { refresh() }
+    }
+}
+
+extension MIDIViewModel {
+    /// Like `mappingChanges`, for effect mappings. Sends before the value is stored.
+    var effectMappingChanges: AnyPublisher<Void, Never> {
+        Publishers.Merge3(
+            store.$effectMappings.map { _ in () },
+            store.$isMappingMode.map { _ in () },
+            store.$pendingEffect.map { _ in () }
+        )
+        .eraseToAnyPublisher()
     }
 }
