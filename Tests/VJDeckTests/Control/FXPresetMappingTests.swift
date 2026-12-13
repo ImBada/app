@@ -199,6 +199,21 @@ final class FXPresetMappingTests: XCTestCase {
         XCTAssertEqual(Set(effects.mappings(for: target).map(\.kind)), [.midi, .keyboard, .osc])
     }
 
+    func testDeletingAPresetThatWaitsToBeLearnedLearnsNothing() {
+        engine.midi.toggleMappingMode()
+        engine.midi.selectPresetForMapping(FXPresetTarget(scope: .deck(1), id: wash.id))
+        XCTAssertEqual(engine.deletePreset(dark.id), 0)
+        XCTAssertNotNil(engine.midi.pendingPreset, "deleting another preset keeps the wait")
+
+        XCTAssertEqual(engine.deletePreset(wash.id), 0)
+        XCTAssertNil(engine.midi.pendingPreset)
+        XCTAssertFalse(MIDIMappingStore.isWaitingForMappingInput(onDeck: MIDIMappingStore.effectsDeck))
+        send(note(36, on: true), note(36, on: false))
+        engine.midi.toggleMappingMode()
+        XCTAssertTrue(effects.presetMappings.isEmpty, "the next button learns no deleted preset")
+        XCTAssertTrue(effects.effectMappings.isEmpty)
+    }
+
     func testOneInputDrivesAPresetOrAnEffectWhicheverWasLearnedLast() {
         let blur = FXMappingTarget(scope: .deck(1), kindID: "blur", number: 1, control: .on)
         XCTAssertTrue(effects.setMapping(MIDIMap(target: .effect(blur), channel: 0, noteOrCC: 40, isCC: false,

@@ -160,6 +160,8 @@ final class FXMappingEngine {
     func deletePreset(_ id: UUID) -> Int {
         presets?.delete(id)
         autosave?.forgetPreset(id)
+        // A button pressed next must not learn a preset that is gone.
+        if midi.store.pendingPreset?.id == id { midi.store.pendingPreset = nil }
         return MIDIMappingStore.effects.removePresetMappings(id)
     }
 
