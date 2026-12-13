@@ -163,6 +163,8 @@ final class PlayerViewModel: ObservableObject {
     nonisolated(unsafe) private var syphonInputClient: SyphonMetalClient?
     private let syphonInputLock = NSLock()
     private let deckFX: DeckFXOutput?
+    private(set) var fxChain = FXChain()
+    @Published private(set) var hasActiveFX = false
     // Published alongside the input under the existing lock. Bypassed decks
     // never acquire the producer lock or even create an FX command buffer.
     nonisolated(unsafe) private var activeFX: DeckFXOutput?
@@ -2336,6 +2338,9 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Rendering (runs on a display-link queue, off main thread)
 
     func setFXChain(_ chain: FXChain) {
+        fxChain = chain
+        let active = !chain.steps.isEmpty
+        if hasActiveFX != active { hasActiveFX = active }
         deckFX?.setChain(chain)
         syphonInputLock.lock()
         activeFX = chain.steps.isEmpty ? nil : deckFX

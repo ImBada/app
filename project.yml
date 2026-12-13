@@ -7,6 +7,9 @@ options:
   minimumXcodeGenVersion: "2.40"
 
 settings:
+  configs:
+    Debug:
+      MTL_PREPROCESSOR_DEFINITIONS: "$(inherited) VJDECK_FX_DEBUG=1"
   base:
     SWIFT_VERSION: "5.9"
     MACOSX_DEPLOYMENT_TARGET: "15.4"
@@ -313,6 +316,7 @@ targets:
       - path: Sources/Utilities
       - path: Sources/ViewModels
       - path: Sources/FastFind
+      - path: Sources/Views/Effects
       - path: Sources/Views/Components/ControlButtons.swift
       - path: Sources/Views/Deck/DeckControlsRowView.swift
       - path: Sources/Views/Deck/DeckHotCueRowView.swift

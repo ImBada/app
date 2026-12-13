@@ -531,7 +531,7 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(row.ejectButton.contentTintColor, .white.withAlphaComponent(ToolbarButtonLook.disabledIconAlpha))
         XCTAssertEqual(shape(row.closeButton).maxX, 300 - 3)
         XCTAssertEqual(shape(row.closeButton).size, NSSize(width: 14, height: 14))
-        XCTAssertEqual(shape(row.ejectButton).maxX, 300 - 3 - 14 - 6 - 3 * (28 + 2))
+        XCTAssertEqual(shape(row.ejectButton).maxX, 300 - 3 - 14 - 6 - 4 * (28 + 2))
 
         try await loadFixture(player)
         await nextTurn()
@@ -559,6 +559,12 @@ final class DeckControlViewTests: XCTestCase {
         row.actions.showWebBrowserWindow = { shownWindow += 1 }
         row.actions.showWebBrowser = { shownTab += 1 }
         let more = row.moreButton.menuForPopUp()
+        var effectsOpened = 0
+        row.actions.showEffects = { effectsOpened += 1 }
+        row.effectsButton.performClick(nil)
+        let effects = try XCTUnwrap(row.moreButton.menuForPopUp().items.first { $0.title == "Effects" })
+        _ = (effects.target as? NSObject)?.perform(effects.action)
+        XCTAssertEqual(effectsOpened, 2)
         let webBrowser = try XCTUnwrap(more.items.first { $0.title == "Web Browser" })
         _ = (webBrowser.target as? NSObject)?.perform(webBrowser.action)
         XCTAssertEqual(shownWindow, 1)

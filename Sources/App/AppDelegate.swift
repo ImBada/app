@@ -309,6 +309,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let openMenu = NSMenu(title: "Open")
         openMenu.addItem(menuItem("New Deck", action: #selector(openNewDeck), key: "n"))
         openMenu.addItem(menuItem("Playlist", action: #selector(openPlaylist), key: "p"))
+        openMenu.addItem(menuItem("Effects", action: #selector(openEffects), key: "e"))
         openMenu.addItem(menuItem("Master Output", action: #selector(openMasterOutput), key: "m"))
         openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
@@ -338,6 +339,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PlaylistWindowController.shared.showWindow()
     }
 
+    @objc private func openEffects() {
+        let deck = (NSApp.keyWindow?.contentView as? DeckWindowRootView)?.deck
+        EffectsWindowController.shared.show(for: deck?.player.syphonInstanceNumber)
+    }
+
     @objc private func openMasterOutput() {
         MasterOutputWindowController.shared.showWindow()
     }
@@ -355,4 +361,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.open(url)
         }
     }
+}
+
+@MainActor
+extension EffectsWindowController {
+    static let shared = EffectsWindowController(master: MasterOutputWindowController.shared.viewModel)
 }
