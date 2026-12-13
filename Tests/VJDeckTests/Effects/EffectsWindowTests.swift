@@ -26,7 +26,7 @@ final class EffectsWindowTests: XCTestCase {
         let second = PlayerViewModel()
         PlaylistViewModel.shared.activeDecks = [1: first, 2: second]
         let master = MasterOutputViewModel()
-        let controller = EffectsWindowController(master: master)
+        let controller = EffectsWindowController(engine: FXMappingEngine(master: master, liveInputsEnabled: false))
         let window = try XCTUnwrap(controller.window)
         defer {
             window.close()

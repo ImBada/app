@@ -37,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         OSCService.shared.bind(to: AppSettings.shared)
+        // Effect mappings work whether or not the Effects window is open.
+        _ = FXMappingEngine.shared
 
         NSWindow.allowsAutomaticWindowTabbing = false
         let mainMenu = makeMainMenu()
@@ -365,5 +367,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor
 extension EffectsWindowController {
-    static let shared = EffectsWindowController(master: MasterOutputWindowController.shared.viewModel)
+    static let shared = EffectsWindowController(engine: .shared)
+}
+
+@MainActor
+extension FXMappingEngine {
+    /// Follows the app's decks from launch, so effect mappings work before the
+    /// Effects window first opens.
+    static let shared: FXMappingEngine = {
+        let engine = FXMappingEngine(master: MasterOutputWindowController.shared.viewModel)
+        engine.deckSubscription = PlaylistViewModel.shared.$activeDecks.sink { [weak engine] decks in
+            engine?.updateDecks(decks)
+        }
+        return engine
+    }()
 }

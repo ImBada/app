@@ -75,8 +75,16 @@ struct FXChain: Codable, Sendable {
     static let formatVersion = 1
     private static let versions = Atomic<UInt64>(0)
     private(set) var version: UInt64 = 0
+    /// Changes when effects are added, removed or reordered, not when a value
+    /// changes. Mapping lookups by kind and number rebuild only then.
+    private(set) var structureVersion: UInt64 = 0
     var effects: [FXInstance] {
-        didSet { prepare() }
+        didSet {
+            if !oldValue.elementsEqual(effects, by: { $0.id == $1.id }) {
+                structureVersion = Self.versions.wrappingAdd(1, ordering: .relaxed).newValue
+            }
+            prepare()
+        }
     }
 
     struct Step: Sendable {
@@ -105,6 +113,7 @@ struct FXChain: Codable, Sendable {
 
     init(_ effects: [FXInstance] = []) {
         self.effects = effects
+        structureVersion = Self.versions.wrappingAdd(1, ordering: .relaxed).newValue
         prepare()
     }
 

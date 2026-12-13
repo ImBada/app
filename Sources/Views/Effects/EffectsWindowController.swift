@@ -6,8 +6,8 @@ final class EffectsWindowController: NSWindowController {
     let model: EffectsViewModel
     private var subscription: AnyCancellable?
 
-    init(master: MasterOutputViewModel) {
-        model = EffectsViewModel(master: master)
+    init(engine: FXMappingEngine) {
+        model = EffectsViewModel(engine: engine)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 620, height: 548),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],

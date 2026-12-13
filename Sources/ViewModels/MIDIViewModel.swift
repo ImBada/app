@@ -56,6 +56,11 @@ private struct ActiveOSCInput {
     var lastMessageAtNanoseconds: UInt64
 }
 
+private struct ActiveEffectOSCInput {
+    let map: MIDIMap
+    var lastMessageAtNanoseconds: UInt64
+}
+
 /// Manages input mapping mode and dispatches MIDI/OSC/keyboard actions for a specific deck.
 @MainActor
 final class MIDIViewModel: ObservableObject {
@@ -89,6 +94,10 @@ final class MIDIViewModel: ObservableObject {
 
     var isMappingMode: Bool { store.isMappingMode }
     var pendingAction: MIDIAction? { store.pendingAction }
+    var pendingEffect: FXMappingTarget? { store.pendingEffect }
+    private var pendingTarget: MappingTarget? {
+        store.pendingAction.map(MappingTarget.action) ?? store.pendingEffect.map(MappingTarget.effect)
+    }
 
     /// Action handlers — set by DeckController
     var onAction: ((MIDIAction) -> Void)?
@@ -100,6 +109,8 @@ final class MIDIViewModel: ObservableObject {
     var onRelativeCCValue: ((MIDIAction, Int, MIDIRelativeMode) -> Void)?
     /// Requests that the owner resend current state-backed LED values.
     var onFeedbackSyncRequested: (() -> Void)?
+    /// Effect mappings, on the Effects window's handler (`MIDIMappingStore.effectsDeck`).
+    var onEffect: ((FXMappingTarget, FXInputEvent) -> Void)?
     /// Whether the owner can act on input now. While false, mapped keys go on to the rest of the
     /// app instead of being consumed (e.g. the Web Browser's mappings while its window is closed).
     var isInputActive: () -> Bool = { true }
@@ -119,6 +130,10 @@ final class MIDIViewModel: ObservableObject {
     private var activeMIDIInputs: [MIDIControlKey: ActiveMIDIInput] = [:]
     /// Press-time OSC button actions, keyed by address.
     private var activeOSCInputs: [String: ActiveOSCInput] = [:]
+    /// Press-time effect buttons, so a release reaches the control that was pressed.
+    private var activeEffectMIDIInputs: [MIDIControlKey: MIDIMap] = [:]
+    private var activeEffectKeys: [UInt16: MIDIMap] = [:]
+    private var activeEffectOSCInputs: [String: ActiveEffectOSCInput] = [:]
     private var didReportOSCRejectionForSelection = false
     private var absoluteRelativeValues: [MIDIControlKey: UInt8] = [:]
     private var feedbackRoutes: [MIDIAction: MIDIControlKey] = [:]
@@ -205,6 +220,7 @@ final class MIDIViewModel: ObservableObject {
                 if let deck = MIDIViewModel.activeMappingDeck {
                     let abandonedStore = MIDIMappingStore.forDeck(deck)
                     abandonedStore.pendingAction = nil
+                    abandonedStore.pendingEffect = nil
                     abandonedStore.isMappingMode = false
                 }
                 MIDIViewModel.activeMappingDeck = nil
@@ -236,6 +252,7 @@ final class MIDIViewModel: ObservableObject {
 
         if MIDIViewModel.activeMappingHandlerID == handlerId {
             store.pendingAction = nil
+            store.pendingEffect = nil
             store.isMappingMode = false
             MIDIViewModel.activeMappingDeck = nil
             MIDIViewModel.activeMappingHandlerID = nil
@@ -247,6 +264,7 @@ final class MIDIViewModel: ObservableObject {
             && MIDIViewModel.activeMappingHandlerID != handlerId
         if !nextStoreOwnedByAnotherHandler {
             nextStore.pendingAction = nil
+            nextStore.pendingEffect = nil
             nextStore.isMappingMode = false
         }
         if MIDIViewModel.activeMappingDeck == nextStore.deck,
@@ -296,6 +314,7 @@ final class MIDIViewModel: ObservableObject {
             if !ownedByAnotherHandler {
                 store.isMappingMode = false
                 store.pendingAction = nil
+                store.pendingEffect = nil
             }
             if MIDIViewModel.activeMappingHandlerID == handlerId {
                 MIDIViewModel.activeMappingDeck = nil
@@ -310,14 +329,25 @@ final class MIDIViewModel: ObservableObject {
     }
 
     func selectActionForMapping(_ action: MIDIAction) {
-        guard store.isMappingMode else { return }
+        guard beginMappingSelection() else { return }
+        store.pendingAction = action
+    }
+
+    /// The Effects window's handler waits for input to an effect control.
+    func selectEffectForMapping(_ effect: FXMappingTarget) {
+        guard store.deck == MIDIMappingStore.effectsDeck, beginMappingSelection() else { return }
+        store.pendingEffect = effect
+    }
+
+    private func beginMappingSelection() -> Bool {
+        guard store.isMappingMode else { return false }
         releaseAllActiveInputs()
         MIDIMappingStore.prepareForMapping(onDeck: store.deck)
         MIDIViewModel.activeMappingDeck = store.deck
         MIDIViewModel.activeMappingHandlerID = handlerId
         mappingSelectionStartedAtNanoseconds = DispatchTime.now().uptimeNanoseconds
         didReportOSCRejectionForSelection = false
-        store.pendingAction = action
+        return true
     }
 
     func selectJogForMapping(_ action: MIDIAction, mode: MIDIRelativeMode) {
@@ -336,6 +366,7 @@ final class MIDIViewModel: ObservableObject {
             && MIDIViewModel.activeMappingHandlerID != handlerId
         if !ownedByAnotherHandler {
             store.pendingAction = nil
+            store.pendingEffect = nil
             store.isMappingMode = false
         }
         if MIDIViewModel.activeMappingHandlerID == handlerId {
@@ -412,7 +443,7 @@ final class MIDIViewModel: ObservableObject {
 
         if event.type == .keyDown {
             return store.isMappingMode
-                && store.pendingAction != nil
+                && pendingTarget != nil
                 && MIDIViewModel.activeMappingDeck == store.deck
                 && MIDIViewModel.activeMappingHandlerID == handlerId
         }
@@ -425,31 +456,37 @@ final class MIDIViewModel: ObservableObject {
         let input = KeyboardInput(event: event)
 
         if event.type == .keyDown,
-           store.isMappingMode, store.pendingAction != nil,
+           store.isMappingMode,
            MIDIViewModel.activeMappingDeck == store.deck,
            MIDIViewModel.activeMappingHandlerID == handlerId,
-           let action = store.pendingAction {
+           let target = pendingTarget {
             guard !event.isARepeat else { return .captured }
-            if action.requiresMIDICC {
+            if !target.acceptsButtons {
                 ignoredKeyboardKeyUps.insert(input.keyCode)
-                print("[Keyboard] Deck \(store.deck): \(action.rawValue) requires a MIDI CC control")
+                print("[Keyboard] Deck \(store.deck): \(target.title) requires a MIDI CC control")
                 return .captured
             }
-            let map = MIDIMap(action: action, keyboardInput: input)
+            let map = MIDIMap(target: target, keyboardInput: input)
             guard store.setMapping(map) else {
                 cancelMapping()
                 return .captured
             }
             mappingSelectionStartedAtNanoseconds = nil
             store.pendingAction = nil
+            store.pendingEffect = nil
             ignoredKeyboardKeyUps.insert(input.keyCode)
-            print("[Keyboard] Deck \(store.deck): Mapped \(action.rawValue) → \(map.displayString)")
+            print("[Keyboard] Deck \(store.deck): Mapped \(target.title) → \(map.displayString)")
             return .captured
         }
 
         if event.type == .keyUp {
             if ignoredKeyboardKeyUps.remove(input.keyCode) != nil {
                 return .captured
+            }
+
+            if let map = activeEffectKeys.removeValue(forKey: input.keyCode) {
+                sendEffect(map, .release(map.switchMode))
+                return .handled
             }
 
             if let action = activeKeyboardActions.removeValue(forKey: input.keyCode) {
@@ -460,9 +497,14 @@ final class MIDIViewModel: ObservableObject {
             return .ignored
         }
 
-        guard isInputActive(),
-              !shouldIgnoreKeyboardEvent(event),
-              let action = store.action(forKeyboardInput: input) else { return .ignored }
+        guard isInputActive(), !shouldIgnoreKeyboardEvent(event) else { return .ignored }
+        if let map = store.effectMapping(forKeyboardInput: input) {
+            guard !event.isARepeat, activeEffectKeys[input.keyCode] == nil else { return .handled }
+            activeEffectKeys[input.keyCode] = map
+            sendEffect(map, .press(map.switchMode))
+            return .handled
+        }
+        guard let action = store.action(forKeyboardInput: input) else { return .ignored }
 
         if event.isARepeat || activeKeyboardActions[input.keyCode] != nil {
             return .handled
@@ -556,7 +598,7 @@ final class MIDIViewModel: ObservableObject {
         // Resolve releases and repeated presses against the press-time mapping.
         // This must happen before mapping-mode capture because the mapping may
         // already have been replaced or removed while the control was held.
-        if let controlKey, activeMIDIInputs[controlKey] != nil {
+        if let controlKey, activeMIDIInputs[controlKey] != nil || activeEffectMIDIInputs[controlKey] != nil {
             if isNoteOff || isCCRelease {
                 releaseMIDIInput(for: controlKey)
             }
@@ -570,7 +612,7 @@ final class MIDIViewModel: ObservableObject {
            MIDIMappingStore.isWaitingForMappingInput(onDeck: activeDeck) {
             guard activeDeck == store.deck,
                   MIDIViewModel.activeMappingHandlerID == handlerId,
-                  let action = store.pendingAction,
+                  let target = pendingTarget,
                   let selectionStartedAt = mappingSelectionStartedAtNanoseconds,
                   msg.receivedAtNanoseconds >= selectionStartedAt else { return }
             guard let mappingDevice = mappingDevice(for: msg) else { return }
@@ -578,7 +620,7 @@ final class MIDIViewModel: ObservableObject {
             let isCC = statusType == 0xB0
             let isNoteOn = statusType == 0x90 && msg.data2 > 0
 
-            if action.isRelative {
+            if case .action(let action) = target, action.isRelative {
                 guard isCC, let controlKey else {
                     if isNoteOn {
                         print("[MIDI] Deck \(store.deck): \(action.rawValue) requires a MIDI CC control")
@@ -595,7 +637,7 @@ final class MIDIViewModel: ObservableObject {
             }
 
             let acceptsCCValue: Bool
-            if action.isContinuous {
+            if target.learnsCCAsFader {
                 acceptsCCValue = true
             } else {
                 acceptsCCValue = msg.data2 > 0
@@ -603,13 +645,13 @@ final class MIDIViewModel: ObservableObject {
             let isAcceptedCC = isCC && acceptsCCValue
             guard isAcceptedCC || isNoteOn else { return }
 
-            if action.requiresMIDICC && !isCC {
-                print("[MIDI] Deck \(store.deck): \(action.rawValue) requires a MIDI CC control")
+            if !target.acceptsButtons && !isCC {
+                print("[MIDI] Deck \(store.deck): \(target.title) requires a MIDI CC control")
                 return
             }
 
             let map = MIDIMap(
-                action: action,
+                target: target,
                 channel: channel,
                 noteOrCC: msg.data1,
                 isCC: isCC,
@@ -618,6 +660,11 @@ final class MIDIViewModel: ObservableObject {
                 group: msg.group
             )
             storeLearnedMapping(map, message: msg, controlKey: controlKey)
+            return
+        }
+
+        if let map = store.effectMapping(forMessage: msg) {
+            dispatchEffect(map, message: msg, controlKey: controlKey)
             return
         }
 
@@ -720,6 +767,24 @@ final class MIDIViewModel: ObservableObject {
             MIDIViewModel.oscLearningGestureSuppressions.removeValue(forKey: address)
         }
 
+        if var input = activeEffectOSCInputs[address] {
+            if gesture == .release {
+                releaseOSCInput(for: address)
+                return
+            }
+            // As for actions below: a Toggle sender that never releases taps
+            // again once it has been quiet. Hold waits for its release.
+            let startsNewTap = input.map.switchMode == .toggle
+                && receivedAt > input.lastMessageAtNanoseconds
+                && receivedAt - input.lastMessageAtNanoseconds > MIDIViewModel.oscGestureIdleNanoseconds
+            guard startsNewTap else {
+                input.lastMessageAtNanoseconds = max(receivedAt, input.lastMessageAtNanoseconds)
+                activeEffectOSCInputs[address] = input
+                return
+            }
+            activeEffectOSCInputs.removeValue(forKey: address)
+        }
+
         // Resolve releases and repeated presses against the press-time mapping,
         // which may have been replaced or removed while the control was held.
         if var input = activeOSCInputs[address] {
@@ -747,17 +812,17 @@ final class MIDIViewModel: ObservableObject {
             // such as accelerometers and heartbeats.
             guard activeDeck == store.deck,
                   MIDIViewModel.activeMappingHandlerID == handlerId,
-                  let action = store.pendingAction,
+                  let target = pendingTarget,
                   let selectionStartedAt = mappingSelectionStartedAtNanoseconds,
                   message.streamStartedAtNanoseconds >= selectionStartedAt else { return }
-            guard action.acceptsOSC else {
+            guard target.acceptsOSC else {
                 if !didReportOSCRejectionForSelection {
                     didReportOSCRejectionForSelection = true
-                    print("[OSC] Deck \(store.deck): \(action.rawValue) requires a MIDI CC control")
+                    print("[OSC] Deck \(store.deck): \(target.title) requires a MIDI CC control")
                 }
                 return
             }
-            if action.isContinuous {
+            if target.oscRequiresValue {
                 guard message.value != nil else { return }
             } else if gesture == .release {
                 return
@@ -766,7 +831,12 @@ final class MIDIViewModel: ObservableObject {
                 print("[OSC] Deck \(store.deck): \(address) cannot be assigned")
                 return
             }
-            storeLearnedOSCMapping(MIDIMap(action: action, oscAddress: address), message: message)
+            storeLearnedOSCMapping(MIDIMap(target: target, oscAddress: address), message: message)
+            return
+        }
+
+        if let map = store.effectMapping(forOSCAddress: address) {
+            dispatchEffect(map, message: message)
             return
         }
 
@@ -836,10 +906,14 @@ final class MIDIViewModel: ObservableObject {
         relativeMappingCandidates.removeAll()
         pendingRelativeMode = nil
         store.pendingAction = nil
+        store.pendingEffect = nil
         print("[OSC] Deck \(store.deck): Mapped \(map.target.title) → \(map.displayString)")
     }
 
     private func releaseOSCInput(for address: String) {
+        if let input = activeEffectOSCInputs.removeValue(forKey: address) {
+            sendEffect(input.map, .release(input.map.switchMode))
+        }
         guard let input = activeOSCInputs.removeValue(forKey: address) else { return }
         dispatchReleaseIfNeeded(for: input.action)
     }
@@ -847,8 +921,73 @@ final class MIDIViewModel: ObservableObject {
     private func releaseOSCInputs() {
         let actions = activeOSCInputs.values.map(\.action)
         activeOSCInputs.removeAll()
+        let effects = activeEffectOSCInputs.values.map(\.map)
+        activeEffectOSCInputs.removeAll()
+        releaseEffects(effects)
         clearOSCLearningSuppressionsIfOwned()
         dispatchReleasedActions(actions)
+    }
+
+    // MARK: - Effects
+
+    private func sendEffect(_ map: MIDIMap, _ event: FXInputEvent) {
+        guard let effect = map.effect else { return }
+        onEffect?(effect, event)
+    }
+
+    private func releaseEffects(_ maps: [MIDIMap]) {
+        for map in maps { sendEffect(map, .release(map.switchMode)) }
+    }
+
+    /// Knobs and faders send values. Notes, and CCs on On/Off and checkboxes,
+    /// are buttons whose release goes to the control that was pressed.
+    private func dispatchEffect(_ map: MIDIMap, message msg: MIDIMessageWithSource, controlKey: MIDIControlKey?) {
+        if map.isCC && map.target.learnsCCAsFader {
+            guard map.relativeMode != nil else {
+                sendEffect(map, .value(Float(msg.data2) / 127))
+                return
+            }
+            guard let controlKey else { return }
+            let previousValue = absoluteRelativeValues[controlKey]
+            if map.relativeMode == .absolute {
+                absoluteRelativeValues[controlKey] = msg.data2
+            } else {
+                absoluteRelativeValues.removeValue(forKey: controlKey)
+            }
+            guard let delta = map.relativeDelta(for: msg.data2, previousValue: previousValue), delta != 0 else { return }
+            sendEffect(map, .steps(delta))
+            return
+        }
+        // A zero-valued CC without a matching press-time entry is not a press.
+        guard msg.data2 > 0, let controlKey else { return }
+        activeEffectMIDIInputs[controlKey] = map
+        sendEffect(map, .press(map.switchMode))
+    }
+
+    private func dispatchEffect(_ map: MIDIMap, message: OSCInputMessage) {
+        switch map.effect?.role {
+        case .range:
+            guard let value = message.normalizedValue else { return }
+            sendEffect(map, .value(value))
+        case .choice:
+            sendEffect(map, message.normalizedValue.map(FXInputEvent.value) ?? .tap)
+        case .onOff:
+            switch message.buttonGesture {
+            case .release:
+                // Nothing was pressed through this address.
+                return
+            case .press:
+                activeEffectOSCInputs[message.address] = ActiveEffectOSCInput(
+                    map: map, lastMessageAtNanoseconds: message.receivedAtNanoseconds
+                )
+                sendEffect(map, .press(map.switchMode))
+            case .trigger:
+                // A message without a value has no release, so Hold cannot apply.
+                sendEffect(map, .tap)
+            }
+        case nil:
+            return
+        }
     }
 
     private func clearOSCLearningSuppressionsIfOwned() {
@@ -926,6 +1065,7 @@ final class MIDIViewModel: ObservableObject {
         relativeMappingCandidates.removeAll()
         pendingRelativeMode = nil
         store.pendingAction = nil
+        store.pendingEffect = nil
 
         if let action = map.action, let controlKey {
             feedbackRoutes[action] = controlKey
@@ -1049,6 +1189,9 @@ final class MIDIViewModel: ObservableObject {
     }
 
     private func releaseMIDIInput(for key: MIDIControlKey) {
+        if let map = activeEffectMIDIInputs.removeValue(forKey: key) {
+            sendEffect(map, .release(map.switchMode))
+        }
         guard let input = activeMIDIInputs.removeValue(forKey: key) else { return }
         sendReleaseFeedback(for: input)
         dispatchReleaseIfNeeded(for: input.action)
@@ -1112,9 +1255,15 @@ final class MIDIViewModel: ObservableObject {
         let actions = midiInputs.map(\.action)
             + Array(activeKeyboardActions.values)
             + activeOSCInputs.values.map(\.action)
+        let effects = Array(activeEffectMIDIInputs.values) + Array(activeEffectKeys.values)
+            + activeEffectOSCInputs.values.map(\.map)
         activeMIDIInputs.removeAll()
         activeKeyboardActions.removeAll()
         activeOSCInputs.removeAll()
+        activeEffectMIDIInputs.removeAll()
+        activeEffectKeys.removeAll()
+        activeEffectOSCInputs.removeAll()
+        releaseEffects(effects)
         clearOSCLearningSuppressionsIfOwned()
         isLocalHotCueShiftHeld = false
         updateHotCueShiftState()
@@ -1184,6 +1333,8 @@ final class MIDIViewModel: ObservableObject {
 
     private func releaseActiveMIDIInputs(from sourceIDs: Set<Int32>) {
         guard !sourceIDs.isEmpty else { return }
+        let effectKeys = activeEffectMIDIInputs.keys.filter { sourceIDs.contains($0.sourceID) }
+        releaseEffects(effectKeys.compactMap { activeEffectMIDIInputs.removeValue(forKey: $0) })
         let keys = activeMIDIInputs.keys.filter { sourceIDs.contains($0.sourceID) }
         let inputs = keys.compactMap { activeMIDIInputs.removeValue(forKey: $0) }
         for input in inputs {

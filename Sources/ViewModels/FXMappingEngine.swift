@@ -1,0 +1,211 @@
+import Combine
+import Foundation
+
+/// The live chains of every deck and Master, for the Effects window and for
+/// effect mappings. A knob sends hundreds of messages a second; each one only
+/// changes a value in a working copy of its chain. The copy is published,
+/// with one `FXChain.prepare()`, at most once a frame, so the render thread
+/// receives values and never looks anything up.
+@MainActor
+final class FXMappingEngine {
+    /// The shortest interval between two publishes of mapped values, one frame at 120 Hz.
+    static let publishInterval: UInt64 = 8_333_333
+
+    /// The Effects window's mapping surface: learns, and decodes inputs for `apply`.
+    let midi: MIDIViewModel
+    private let master: MasterOutputViewModel
+    private(set) var decks: [Int: PlayerViewModel] = [:]
+    /// Sent after mapped values reach a chain, so the Effects window can show them.
+    let published = PassthroughSubject<FXScope, Never>()
+
+    private struct Effect: Hashable {
+        let kindID: String
+        let number: Int
+    }
+    /// (kind, number) → index, for one chain structure.
+    private struct Lookup {
+        var structureVersion: UInt64 = 0
+        var indices: [Effect: Int] = [:]
+    }
+    private var lookups: [FXScope: Lookup] = [:]
+    private struct Working {
+        let structureVersion: UInt64
+        var effects: [FXInstance]
+    }
+    /// Values changed since the last publish.
+    private var working: [FXScope: Working] = [:]
+    private struct Hold {
+        let wasOn: Float
+        var count: Int
+    }
+    /// Hold buttons that are down, with the state to restore on release.
+    private var holds: [FXMappingTarget: Hold] = [:]
+    private var publishScheduled = false
+    /// The app's engine follows the open decks (AppDelegate).
+    var deckSubscription: AnyCancellable?
+    private var lastPublishAt: UInt64 = 0
+    #if VJDECK_TESTING
+    private(set) var publishCount = 0
+    private(set) var publishNanoseconds: UInt64 = 0
+    #endif
+
+    init(master: MasterOutputViewModel, liveInputsEnabled: Bool = true) {
+        self.master = master
+        midi = MIDIViewModel(deck: MIDIMappingStore.effectsDeck, liveInputsEnabled: liveInputsEnabled)
+        midi.onEffect = { [weak self] target, event in self?.apply(event, to: target) }
+    }
+
+    func updateDecks(_ players: [Int: PlayerViewModel]) {
+        flush()
+        decks = players
+    }
+
+    func chain(for scope: FXScope) -> FXChain? {
+        switch scope {
+        case .deck(let number): return decks[number]?.fxChain
+        case .master: return master.fxChain
+        }
+    }
+
+    /// Publishes a chain built from the latest one. Call `flush()` first, as
+    /// the Effects window does, so pending mapped values are part of it.
+    func set(_ chain: FXChain, for scope: FXScope) {
+        switch scope {
+        case .deck(let number): decks[number]?.setFXChain(chain)
+        case .master: master.setFXChain(chain)
+        }
+    }
+
+    // MARK: - Mapped input
+
+    func apply(_ event: FXInputEvent, to target: FXMappingTarget) {
+        guard let role = target.role else { return }
+        switch (role, event) {
+        case (.range(let range, let whole), .value(let value)):
+            let scaled = range.lowerBound + value * (range.upperBound - range.lowerBound)
+            update(target) { _ in whole ? scaled.rounded() : scaled }
+        case (.range(let range, let whole), .steps(let steps)):
+            // One encoder tick moves a 127th of the range, or one whole number.
+            let step = whole ? 1 : (range.upperBound - range.lowerBound) / 127
+            update(target) { current in
+                min(max((whole ? current.rounded() : current) + Float(steps) * step, range.lowerBound), range.upperBound)
+            }
+        case (.onOff, .value(let value)):
+            update(target) { _ in value > 0 ? 1 : 0 }
+        case (.onOff, .press(.toggle)), (.onOff, .tap):
+            update(target) { current in current > 0 ? 0 : 1 }
+        case (.onOff, .press(.hold)):
+            update(target) { current in
+                if var hold = self.holds[target] {
+                    hold.count += 1
+                    self.holds[target] = hold
+                } else {
+                    self.holds[target] = Hold(wasOn: current, count: 1)
+                }
+                return 1
+            }
+        case (.onOff, .release(.hold)):
+            guard var hold = holds[target] else { return }
+            hold.count -= 1
+            guard hold.count == 0 else {
+                holds[target] = hold
+                return
+            }
+            holds[target] = nil
+            update(target) { _ in hold.wasOn }
+        case (.choice(let options), .value(let value)):
+            // Each option gets an equal share of the fader's travel.
+            update(target) { _ in Float(min(options.count - 1, Int(value * Float(options.count)))) }
+        case (.choice(let options), .press), (.choice(let options), .tap):
+            update(target) { current in Float((Int(current) + 1) % options.count) }
+        default:
+            return
+        }
+    }
+
+    /// Reads the control in the newest values, and changes it if `next`
+    /// returns a different number. A chain without the effect is left alone.
+    private func update(_ target: FXMappingTarget, _ next: (Float) -> Float) {
+        let scope = target.scope
+        let pending = working[scope] != nil
+        let live = pending ? nil : chain(for: scope)
+        guard let structureVersion = pending ? working[scope]?.structureVersion : live?.structureVersion,
+              let index = index(of: target, structureVersion: structureVersion, chain: live),
+              let current = pending
+                ? working[scope]?.effects[index].value(of: target.control)
+                : live?.effects[index].value(of: target.control) else { return }
+        let value = next(current)
+        guard value != current else { return }
+        if let live {
+            working[scope] = Working(structureVersion: structureVersion, effects: live.effects)
+        }
+        // In place: the working copy is the only reference to its array.
+        working[scope]?.effects[index].set(target.control, to: value)
+        schedulePublish()
+    }
+
+    private func index(of target: FXMappingTarget, structureVersion: UInt64, chain: FXChain?) -> Int? {
+        let key = Effect(kindID: target.kindID, number: target.number)
+        if let lookup = lookups[target.scope], lookup.structureVersion == structureVersion {
+            return lookup.indices[key]
+        }
+        guard let effects = chain?.effects ?? working[target.scope]?.effects else { return nil }
+        var lookup = Lookup(structureVersion: structureVersion)
+        var counts: [String: Int] = [:]
+        for (index, effect) in effects.enumerated() {
+            let number = counts[effect.kindID, default: 0] + 1
+            counts[effect.kindID] = number
+            lookup.indices[Effect(kindID: effect.kindID, number: number)] = index
+        }
+        lookups[target.scope] = lookup
+        return lookup.indices[key]
+    }
+
+    // MARK: - Publishing
+
+    private func schedulePublish() {
+        guard !publishScheduled else { return }
+        publishScheduled = true
+        // Messages already queued on the main thread join this publish.
+        let due = lastPublishAt &+ Self.publishInterval
+        let now = DispatchTime.now().uptimeNanoseconds
+        if now >= due {
+            DispatchQueue.main.async { [weak self] in self?.publishIfScheduled() }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: due)) { [weak self] in
+                self?.publishIfScheduled()
+            }
+        }
+    }
+
+    private func publishIfScheduled() {
+        guard publishScheduled else { return }
+        flush()
+    }
+
+    /// Publishes mapped values now. Anything else that edits a chain calls
+    /// this first, so later edits apply on top of earlier ones.
+    func flush() {
+        publishScheduled = false
+        guard !working.isEmpty else { return }
+        #if VJDECK_TESTING
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        #endif
+        let changes = working
+        working.removeAll(keepingCapacity: true)
+        lastPublishAt = DispatchTime.now().uptimeNanoseconds
+        for (scope, change) in changes {
+            // Nothing else changes a chain's structure without publishing first.
+            guard var chain = chain(for: scope), chain.structureVersion == change.structureVersion else { continue }
+            chain.effects = change.effects
+            set(chain, for: scope)
+            #if VJDECK_TESTING
+            publishCount += 1
+            #endif
+        }
+        #if VJDECK_TESTING
+        publishNanoseconds += clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+        #endif
+        for scope in changes.keys { published.send(scope) }
+    }
+}

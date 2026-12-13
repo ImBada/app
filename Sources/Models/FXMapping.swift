@@ -219,3 +219,72 @@ extension FXMappingTarget: Codable {
         try container.encode(control.path, forKey: .control)
     }
 }
+
+/// One input to an effect control, decoded from MIDI, OSC or a key.
+enum FXInputEvent: Equatable, Sendable {
+    /// A fader position, 0–1.
+    case value(Float)
+    /// Encoder ticks from a relative CC.
+    case steps(Int)
+    /// A button went down or up. On/Off and checkboxes follow the mapping's mode;
+    /// dropdowns step on a press.
+    case press(FXSwitchMode)
+    case release(FXSwitchMode)
+    /// An OSC message without a value: toggles, or steps a dropdown.
+    case tap
+}
+
+extension FXInstance {
+    /// A control as one number: 0 or 1 for On/Off and checkboxes, the option
+    /// index for a dropdown. Nil for colors and controls the effect lacks.
+    func value(of control: FXControl) -> Float? {
+        switch control {
+        case .on:
+            return enabled ? 1 : 0
+        case .mix:
+            return mix
+        case .parameter(let id):
+            guard let parameter = definition.parameters.first(where: { $0.id == id }) else { return nil }
+            switch parameter.kind {
+            case .slider, .toggle, .dropdown: return parameter.uniform(parameters[id]).x
+            case .color, .point: return nil
+            }
+        case .axis(let id, let axis):
+            guard let parameter = definition.parameters.first(where: { $0.id == id }),
+                  case .point = parameter.kind else { return nil }
+            let point = parameter.uniform(parameters[id])
+            return axis == .x ? point.x : point.y
+        }
+    }
+
+    /// Sets a control from the number `value(of:)` reads, clamped to its range.
+    mutating func set(_ control: FXControl, to value: Float) {
+        switch control {
+        case .on:
+            enabled = value > 0
+        case .mix:
+            mix = value
+        case .parameter(let id):
+            guard let parameter = definition.parameters.first(where: { $0.id == id }) else { return }
+            switch parameter.kind {
+            case .slider(let range, _):
+                parameters[id] = .slider(min(max(value, range.lowerBound), range.upperBound))
+            case .toggle:
+                parameters[id] = .toggle(value > 0)
+            case .dropdown(let options, _):
+                let index = Int(value)
+                guard options.indices.contains(index) else { return }
+                parameters[id] = .dropdown(options[index])
+            case .color, .point:
+                return
+            }
+        case .axis(let id, let axis):
+            guard let parameter = definition.parameters.first(where: { $0.id == id }),
+                  case .point = parameter.kind else { return }
+            let current = parameter.uniform(parameters[id])
+            var point = SIMD2(current.x, current.y)
+            point[axis == .x ? 0 : 1] = min(max(value, 0), 1)
+            parameters[id] = .point(point)
+        }
+    }
+}

@@ -4,32 +4,26 @@ import Foundation
 /// tab selection belong to the window, so closing it cannot stop an effect.
 @MainActor
 final class EffectsViewModel {
-    enum Target: Equatable {
-        case deck(Int)
-        case master
+    typealias Target = FXScope
 
-        var title: String {
-            switch self {
-            case .deck(let number): return "Deck \(number)"
-            case .master: return "Master"
-            }
-        }
-    }
-
-    private let master: MasterOutputViewModel
-    private var decks: [Int: PlayerViewModel] = [:]
+    let engine: FXMappingEngine
     private(set) var targets: [Target] = [.master]
     private(set) var selection: Target = .master
     private(set) var expanded = Set<UUID>()
     var reload: () -> Void = {}
     var updateMarkers: () -> Void = {}
 
-    init(master: MasterOutputViewModel) {
-        self.master = master
+    init(engine: FXMappingEngine) {
+        self.engine = engine
+    }
+
+    /// A window of its own, without live MIDI, OSC or keyboard input.
+    convenience init(master: MasterOutputViewModel) {
+        self.init(engine: FXMappingEngine(master: master, liveInputsEnabled: false))
     }
 
     func updateDecks(_ players: [Int: PlayerViewModel]) {
-        decks = players
+        engine.updateDecks(players)
         targets = players.keys.sorted().map(Target.deck) + [.master]
         if !targets.contains(selection) { selection = targets[0] }
         reload()
@@ -42,22 +36,18 @@ final class EffectsViewModel {
     }
 
     func chain(for target: Target) -> FXChain {
-        switch target {
-        case .deck(let number): return decks[number]!.fxChain
-        case .master: return master.fxChain
-        }
+        engine.chain(for: target) ?? FXChain()
     }
 
     var chain: FXChain { chain(for: selection) }
 
     private func edit(rebuild: Bool = false, _ change: (inout [FXInstance]) -> Void) {
+        // Mapped values not yet published come first.
+        engine.flush()
         var next = chain
         let wasEmpty = next.steps.isEmpty
         change(&next.effects)
-        switch selection {
-        case .deck(let number): decks[number]?.setFXChain(next)
-        case .master: master.setFXChain(next)
-        }
+        engine.set(next, for: selection)
         // Continuous edits keep the tracking control and scroll position intact.
         if rebuild { reload() }
         else if wasEmpty != next.steps.isEmpty { updateMarkers() }
