@@ -54,6 +54,12 @@ fragment float4 videoQuadFragment(VertexOut in [[stage_in]],
     return videoTexture.sample(textureSampler, in.texCoord);
 }
 
+fragment float4 videoQuadOpaqueFragment(VertexOut in [[stage_in]],
+                                        texture2d<float> videoTexture [[texture(0)]]) {
+    constexpr sampler textureSampler(mag_filter::linear, min_filter::linear);
+    return float4(videoTexture.sample(textureSampler, in.texCoord).rgb, 1.0);
+}
+
 struct AtlasTileUniforms {
     // xy: top-left UV origin, zw: UV width and height for this tile
     float4 uvRect;

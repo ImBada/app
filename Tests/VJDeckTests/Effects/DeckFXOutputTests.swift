@@ -132,6 +132,25 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(try topBlue(encode(frame(pb)).texture), 223) // upright BGRA
     }
 
+    func testDeckSourcesEnterFXOpaqueForStraightAlphaBGRAAndSyphon() throws {
+        output.setChain(FXChain([FXInstance(.colorAdjust)]))
+        let transparent: [UInt8] = [32, 96, 192, 0]
+        let translucent: [UInt8] = [48, 128, 224, 64]
+        let pb = try bgraPixels(width: 8, height: 4, top: transparent, bottom: translucent)
+
+        let bgra = try encode(frame(pb))
+        try assertPixel(bgra.texture, x: 0, y: 0, equals: [32, 96, 192, 255])
+        try assertPixel(bgra.texture, x: 0, y: 3, equals: [48, 128, 224, 255])
+
+        let syphonSource = try XCTUnwrap(renderer.texture(from: pb))
+        let syphonFrame = Frame(pixelBuffer: nil, renderState: .identity, sourceID: nil,
+                                syphonTexture: syphonSource, syphonFrameID: 1, fxOutput: output)
+        let syphon = try encode(syphonFrame)
+        // Syphon flips vertically before entering FX, so bottom row becomes top.
+        try assertPixel(syphon.texture, x: 0, y: 0, equals: [48, 128, 224, 255])
+        try assertPixel(syphon.texture, x: 0, y: 3, equals: [32, 96, 192, 255])
+    }
+
     func testNV12AndP010ConvertAtSourceSizeBeforeInvert() throws {
         output.setChain(FXChain([FXInstance(.invert)]))
         for format in [kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,

@@ -52,8 +52,13 @@ final class MetalRenderer {
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
     private let bgraPipelineState: MTLRenderPipelineState
+    private let opaqueBGRAPipelineState: MTLRenderPipelineState
     private let yuvPipelineState: MTLRenderPipelineState
     private let atlasTilePipelineState: MTLRenderPipelineState
+    private static let opaqueSwizzle = MTLTextureSwizzleChannels(red: .red, green: .green, blue: .blue, alpha: .one)
+    private static let pixelFormatViewAttributes = [
+        kCVMetalTextureUsage: MTLTextureUsage([.shaderRead, .pixelFormatView]).rawValue
+    ] as CFDictionary
     private var textureCache: CVMetalTextureCache?
     /// Offscreen BGRA texture for YUV→RGB conversion (reused, resized as needed)
     private var offscreenTexture: MTLTexture?
@@ -84,6 +89,7 @@ final class MetalRenderer {
               let vertexFunction = library.makeFunction(name: "videoQuadVertex"),
               let atlasTileVertex = library.makeFunction(name: "atlasTileVertex"),
               let bgraFragment = library.makeFunction(name: "videoQuadFragment"),
+              let opaqueBGRAFragment = library.makeFunction(name: "videoQuadOpaqueFragment"),
               let yuvFragment = library.makeFunction(name: "yuvToRGBFragment") else {
             return nil
         }
@@ -93,6 +99,11 @@ final class MetalRenderer {
         bgraDesc.vertexFunction = vertexFunction
         bgraDesc.fragmentFunction = bgraFragment
         bgraDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+
+        let opaqueBGRADesc = MTLRenderPipelineDescriptor()
+        opaqueBGRADesc.vertexFunction = vertexFunction
+        opaqueBGRADesc.fragmentFunction = opaqueBGRAFragment
+        opaqueBGRADesc.colorAttachments[0].pixelFormat = .bgra8Unorm
 
         // YUV pipeline (VideoToolbox NV12 output)
         let yuvDesc = MTLRenderPipelineDescriptor()
@@ -108,6 +119,7 @@ final class MetalRenderer {
 
         do {
             self.bgraPipelineState = try device.makeRenderPipelineState(descriptor: bgraDesc)
+            self.opaqueBGRAPipelineState = try device.makeRenderPipelineState(descriptor: opaqueBGRADesc)
             self.yuvPipelineState = try device.makeRenderPipelineState(descriptor: yuvDesc)
             self.atlasTilePipelineState = try device.makeRenderPipelineState(descriptor: atlasDesc)
         } catch {
@@ -168,6 +180,28 @@ final class MetalRenderer {
 
         guard status == kCVReturnSuccess, let cvTex = cvTexture else { return nil }
         return CVMetalTextureGetTexture(cvTex)
+    }
+
+    /// Swizzled BGRA texture view with alpha forced to 1, so deck sources enter
+    /// the premultiplied FX chain opaque with no extra GPU pass.
+    func opaqueTexture(from pixelBuffer: CVPixelBuffer) -> MTLTexture? {
+        guard let cache = textureCache else { return nil }
+
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+
+        var cvTexture: CVMetalTexture?
+        let status = CVMetalTextureCacheCreateTextureFromImage(
+            nil, cache, pixelBuffer, Self.pixelFormatViewAttributes,
+            .bgra8Unorm, width, height, 0, &cvTexture
+        )
+
+        guard status == kCVReturnSuccess, let cvTex = cvTexture,
+              let texture = CVMetalTextureGetTexture(cvTex) else { return nil }
+        return texture.makeTextureView(
+            pixelFormat: .bgra8Unorm, textureType: .type2D, levels: 0..<1, slices: 0..<1,
+            swizzle: Self.opaqueSwizzle
+        )
     }
 
     /// Create Y + UV textures from an 8-bit NV12 or 10-bit p010 pixel buffer
@@ -247,7 +281,8 @@ final class MetalRenderer {
         viewSize: CGSize,
         flipped: Bool = false,
         transform: MediaRenderTransform = .identity,
-        contentMode: MediaContentMode = .fit
+        contentMode: MediaContentMode = .fit,
+        opaque: Bool = false
     ) {
         let scale = Self.presentationScale(
             textureSize: SIMD2<Float>(Float(texture.width), Float(texture.height)),
@@ -260,7 +295,7 @@ final class MetalRenderer {
             flipped: flipped,
             transform: transform
         )
-        encoder.setRenderPipelineState(bgraPipelineState)
+        encoder.setRenderPipelineState(opaque ? opaqueBGRAPipelineState : bgraPipelineState)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
         encoder.setFragmentTexture(texture, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)

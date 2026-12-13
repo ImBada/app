@@ -107,7 +107,7 @@ final class DeckFXOutput: @unchecked Sendable {
                       let bgra = convert(planes.y, uv: planes.uv, into: buffer) else { return nil }
                 input = bgra
             } else {
-                guard let bgra = renderer.texture(from: pixels) else { return nil }
+                guard let bgra = renderer.opaqueTexture(from: pixels) else { return nil }
                 input = bgra
             }
         } else {
@@ -145,7 +145,7 @@ final class DeckFXOutput: @unchecked Sendable {
         if let uv {
             renderer.encodeYUVRender(encoder: encoder, yTexture: source, uvTexture: uv, viewSize: size)
         } else {
-            renderer.encodeRender(encoder: encoder, texture: source, viewSize: size, flipped: true)
+            renderer.encodeRender(encoder: encoder, texture: source, viewSize: size, flipped: true, opaque: true)
         }
         encoder.endEncoding()
         return conversion
