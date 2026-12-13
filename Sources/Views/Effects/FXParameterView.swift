@@ -338,7 +338,8 @@ final class FXMappingMarker: RoundedControlButton {
             waiting = "Move a MIDI knob or fader, or an OSC control, to assign..."
             inputs = "MIDI/OSC"
         case .choice?:
-            waiting = "Move a knob to choose by position, or press a button or key to step, to assign..."
+            waiting = "Move a knob, or press a button or key, to assign... A knob picks by position; "
+                + "for a CC or OSC button, choose Step in Settings › Mapping › FX."
             inputs = "MIDI/OSC/Key"
         case .onOff?, nil:
             waiting = "Press a MIDI button, OSC control, or keyboard key to assign..."

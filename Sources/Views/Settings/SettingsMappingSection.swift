@@ -163,6 +163,7 @@ private struct FXMappingAssignmentsSection: View {
             Text(
                 "An assignment follows the effect's kind and number in its chain, such as Blur 2. "
                     + "Toggle flips On/Off on each press; Hold keeps it on while held and then restores it. "
+                    + "A dropdown on a CC or OSC control picks by Position; choose Step for a pad or push button. "
                     + "Fixed OSC addresses such as /deck1/fx/blur/radius work without learning."
             )
         }
@@ -201,6 +202,16 @@ private struct FXMappingRow: View {
                         .controlSize(.small)
                         .frame(width: 84)
                         .help("Toggle flips On/Off on each press. Hold keeps it on while held, then restores it.")
+                    }
+
+                    if case .choice = target.role, map.isOSC || (map.isMIDI && map.isCC) {
+                        Picker("Mode", selection: choiceModeBinding(map)) {
+                            ForEach(FXChoiceMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 84)
+                        .help("Position picks the option at a knob's position. Step moves to the next option on each press of a pad or button.")
                     }
 
                     if map.isMIDI, map.isCC, map.target.allowsRelativeMode {
@@ -255,6 +266,17 @@ private struct FXMappingRow: View {
             set: { mode in
                 var next = map
                 next.switchMode = mode
+                store.setMapping(next)
+            }
+        )
+    }
+
+    private func choiceModeBinding(_ map: MIDIMap) -> Binding<FXChoiceMode> {
+        Binding(
+            get: { map.choiceMode },
+            set: { mode in
+                var next = map
+                next.choiceMode = mode
                 store.setMapping(next)
             }
         )

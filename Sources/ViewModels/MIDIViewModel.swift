@@ -774,9 +774,9 @@ final class MIDIViewModel: ObservableObject {
                 releaseOSCInput(for: address)
                 return
             }
-            // As for actions below: a Toggle sender that never releases taps
-            // again once it has been quiet. Hold waits for its release.
-            let startsNewTap = input.map.switchMode == .toggle
+            // As for actions below: a Toggle or Step sender that never releases
+            // taps again once it has been quiet. Hold waits for its release.
+            let startsNewTap = (input.map.switchMode == .toggle || input.map.stepsThroughChoices)
                 && receivedAt > input.lastMessageAtNanoseconds
                 && receivedAt - input.lastMessageAtNanoseconds > MIDIViewModel.oscGestureIdleNanoseconds
             guard startsNewTap else {
@@ -947,7 +947,7 @@ final class MIDIViewModel: ObservableObject {
     /// Knobs and faders send values. Notes, and CCs on On/Off and checkboxes,
     /// are buttons whose release goes to the control that was pressed.
     private func dispatchEffect(_ map: MIDIMap, message msg: MIDIMessageWithSource, controlKey: MIDIControlKey?) {
-        if map.isCC && map.target.learnsCCAsFader {
+        if map.isCC && map.target.learnsCCAsFader && !map.stepsThroughChoices {
             guard map.relativeMode != nil else {
                 sendEffect(map, .value(Float(msg.data2) / 127))
                 return
@@ -974,9 +974,10 @@ final class MIDIViewModel: ObservableObject {
         case .range:
             guard let value = message.normalizedValue else { return }
             sendEffect(map, .value(value))
-        case .choice:
+        case .choice where !map.stepsThroughChoices:
             sendEffect(map, message.normalizedValue.map(FXInputEvent.value) ?? .tap)
-        case .onOff:
+        case .onOff, .choice:
+            // On/Off, and dropdowns in Step mode, take values as button gestures.
             switch message.buttonGesture {
             case .release:
                 // Nothing was pressed through this address.

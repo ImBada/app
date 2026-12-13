@@ -142,6 +142,37 @@ final class FXMappingModelTests: XCTestCase {
         XCTAssertFalse(MIDIMappingStore.hasLearnedOSCAddress("/deck1/fx/blur/mix"))
     }
 
+    /// Step is written only when chosen; records without it, from before the
+    /// mode, read as Position. Action mappings never carry it.
+    func testDropdownModeIsStoredOnlyForStep() throws {
+        let effects = MIDIMappingStore.effects
+        let mode = FXMappingTarget(scope: .deck(1), kindID: "mirror", number: 1, control: .parameter("mode"))
+        let direction = FXMappingTarget(scope: .deck(1), kindID: "wave-warp", number: 1, control: .parameter("direction"))
+        var step = cc(.effect(mode), 32)
+        step.choiceMode = .step
+        XCTAssertTrue(effects.setMapping(step))
+        XCTAssertTrue(effects.setMapping(cc(.effect(direction), 33)))
+        XCTAssertTrue(effects.setMapping(MIDIMap(target: .effect(direction), oscAddress: "/1/fader4")))
+
+        let stored = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: XCTUnwrap(defaults.data(forKey: MIDIMappingStore.effectStorageKey))) as? [[String: Any]])
+        XCTAssertEqual(stored.count, 3)
+        XCTAssertEqual(stored.compactMap { $0["choiceMode"] as? String }, ["step"])
+        XCTAssertEqual((stored.first { $0["choiceMode"] != nil }?["effect"] as? NSDictionary)?["control"] as? String, "mode")
+
+        effects.reloadForTesting()
+        XCTAssertEqual(effects.mappings(for: mode).first?.choiceMode, .step)
+        XCTAssertEqual(effects.mappings(for: direction).map(\.choiceMode), [.position, .position])
+
+        let earlier = #"{"effect":{"scope":"deck1","kind":"mirror","number":1,"control":"mode"},"channel":0,"deviceID":0,"deviceName":"All","inputKind":"midi","isCC":true,"noteOrCC":32,"relativeDirection":1}"#
+        XCTAssertEqual(try JSONDecoder().decode(MIDIMap.self, from: Data(earlier.utf8)).choiceMode, .position)
+
+        var action = MIDIMap(action: .volume, channel: 0, noteOrCC: 7, isCC: true, deviceID: 0, deviceName: "All")
+        action.choiceMode = .step
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(action)) as? [String: Any])
+        XCTAssertNil(encoded["choiceMode"])
+    }
+
     func testEffectRecordsThisBuildCannotReadSurviveEdits() throws {
         let valid = #"{"effect":{"scope":"deck1","kind":"blur","number":1,"control":"radius"},"inputKind":"midi","channel":0,"noteOrCC":1,"isCC":true,"deviceID":0,"deviceName":"All","relativeDirection":1}"#
         let preset = #"{"preset":{"scope":"deck1","name":"Wash"},"inputKind":"midi","channel":0,"noteOrCC":2,"isCC":false,"deviceID":0,"deviceName":"All","relativeDirection":1}"#

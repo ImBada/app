@@ -310,6 +310,54 @@ final class FXMappingBehaviorTests: XCTestCase {
         XCTAssertEqual(modes, [.dropdown("Top → Bottom"), .dropdown("Quad"), .dropdown("Left → Right")])
     }
 
+    /// #122 review: a pad that sends CC 127 on press and 0 on release steps a
+    /// dropdown once per press in Step mode. Position stays the default.
+    func testStepModeLetsCCPadsStepDropdowns() throws {
+        let ids = setChain([FXInstance(.mirror)])
+        let mode = target("mirror", .parameter("mode"))
+        map(mode, cc: 32)
+        XCTAssertEqual(effects.mappings(for: mode).first?.choiceMode, .position)
+        var step = try XCTUnwrap(effects.mappings(for: mode).first)
+        step.choiceMode = .step
+        XCTAssertTrue(effects.setMapping(step))
+
+        var values: [Float?] = []
+        for _ in 0..<3 {
+            send(cc(32, 127), cc(32, 127), cc(32, 90))
+            values.append(value(ids[0], .parameter("mode")))
+            send(cc(32, 0))
+            values.append(value(ids[0], .parameter("mode")))
+        }
+        XCTAssertEqual(values, [1, 1, 2, 2, 0, 0], "one step per press; values while held and the release do nothing")
+    }
+
+    /// #122 review: an OSC push button (1, then 0) steps a dropdown in Step mode.
+    func testStepModeLetsOSCPushButtonsStepDropdowns() {
+        let ids = setChain([FXInstance(.mirror), FXInstance(.waveWarp)])
+        let mode = target("mirror", .parameter("mode"))
+        var push = MIDIMap(target: .effect(mode), oscAddress: "/1/push3")
+        push.choiceMode = .step
+        XCTAssertTrue(effects.setMapping(push))
+        XCTAssertTrue(effects.setMapping(MIDIMap(target: .effect(target("wave-warp", .parameter("direction"))), oscAddress: "/1/fader4")))
+
+        var values: [Float?] = []
+        for _ in 0..<3 {
+            engine.midi.processOSCForTesting(osc("/1/push3", .float32(1)))
+            engine.midi.processOSCForTesting(osc("/1/push3", .float32(1)))
+            values.append(value(ids[0], .parameter("mode")))
+            engine.midi.processOSCForTesting(osc("/1/push3", .float32(0)))
+            values.append(value(ids[0], .parameter("mode")))
+        }
+        XCTAssertEqual(values, [1, 1, 2, 2, 0, 0], "one step per press; a repeated press and the release do nothing")
+        engine.midi.processOSCForTesting(osc("/1/push3"))
+        XCTAssertEqual(value(ids[0], .parameter("mode")), 1, "a message without a value still steps")
+
+        engine.midi.processOSCForTesting(osc("/1/fader4", .float32(1)))
+        XCTAssertEqual(value(ids[1], .parameter("direction")), 1, "Position picks by value")
+        engine.midi.processOSCForTesting(osc("/1/fader4", .float32(0)))
+        XCTAssertEqual(value(ids[1], .parameter("direction")), 0)
+    }
+
     func testPointAxesMapSeparatelyAndWholeNumbersRound() {
         let ids = setChain([FXInstance(.transform), FXInstance(.posterize)])
         map(target("transform", .axis("position", .x)), cc: 40)

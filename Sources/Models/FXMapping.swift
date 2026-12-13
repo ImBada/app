@@ -85,8 +85,26 @@ enum FXControlRole: Equatable, Sendable {
     case range(ClosedRange<Float>, whole: Bool)
     /// On/Off and checkboxes. Buttons toggle or hold (`FXSwitchMode`).
     case onOff
-    /// Dropdowns. Faders split their travel among the options; buttons step to the next one.
+    /// Dropdowns. Notes and keys step to the next option; CC and OSC values
+    /// pick by position, or step in `FXChoiceMode.step`.
     case choice([String])
+}
+
+/// How CC and OSC values drive a dropdown. Notes and keys always step.
+enum FXChoiceMode: String, Codable, CaseIterable, Sendable {
+    /// The value picks the option at that position: a knob or a fader
+    /// shares its travel among the options.
+    case position
+    /// A value above 0 is a press that steps to the next option, and 0 its
+    /// release: a pad that sends CC 127/0, or an OSC push button.
+    case step
+
+    var title: String {
+        switch self {
+        case .position: return "Position"
+        case .step: return "Step"
+        }
+    }
 }
 
 /// How a button drives On/Off or a checkbox.

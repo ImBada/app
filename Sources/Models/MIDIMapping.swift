@@ -454,11 +454,13 @@ struct MIDIMap: Codable, Identifiable {
     var relativeDirection: Int8
     /// For effect On/Off and checkboxes. Action mappings never store it.
     var switchMode: FXSwitchMode = .toggle
+    /// For effect dropdowns mapped to a CC or OSC address. Action mappings never store it.
+    var choiceMode: FXChoiceMode = .position
 
     private enum CodingKeys: String, CodingKey {
         case action, effect, inputKind, channel, group, noteOrCC, isCC
         case deviceID, deviceName, keyboardInput, oscAddress, relativeMode, relativeDirection
-        case switchMode
+        case switchMode, choiceMode
     }
 
     var isOSC: Bool {
@@ -609,6 +611,7 @@ struct MIDIMap: Codable, Identifiable {
         relativeMode = try container.decodeIfPresent(MIDIRelativeMode.self, forKey: .relativeMode)
         relativeDirection = try container.decodeIfPresent(Int8.self, forKey: .relativeDirection) ?? 1
         switchMode = try container.decodeIfPresent(FXSwitchMode.self, forKey: .switchMode) ?? .toggle
+        choiceMode = try container.decodeIfPresent(FXChoiceMode.self, forKey: .choiceMode) ?? .position
     }
 
     /// Action mappings keep the format that builds before effect mappings read.
@@ -632,6 +635,15 @@ struct MIDIMap: Codable, Identifiable {
         if effect != nil, switchMode != .toggle {
             try container.encode(switchMode, forKey: .switchMode)
         }
+        if effect != nil, choiceMode != .position {
+            try container.encode(choiceMode, forKey: .choiceMode)
+        }
+    }
+
+    /// A dropdown mapping in Step mode: CC and OSC values are button presses.
+    var stepsThroughChoices: Bool {
+        guard choiceMode == .step, case .choice? = effect?.role else { return false }
+        return true
     }
 
     var displayString: String {
