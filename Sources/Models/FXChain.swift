@@ -87,6 +87,7 @@ struct FXChain: Codable, Sendable {
     private(set) var steps: [Step] = []
     private(set) var needsPreviousFrame = false
     private(set) var isAnimated = false
+    private(set) var producesAlpha = false
 
     init(_ effects: [FXInstance] = []) {
         self.effects = effects
@@ -98,10 +99,12 @@ struct FXChain: Codable, Sendable {
         steps.removeAll(keepingCapacity: true)
         needsPreviousFrame = false
         isAnimated = false
+        producesAlpha = false
         for effect in effects where effect.enabled && effect.mix > 0 {
             let definition = effect.definition
             needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
             isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame
+            producesAlpha = producesAlpha || definition.producesAlpha
 
             var uniforms = FXUniforms()
             uniforms.mix = effect.mix

@@ -30,31 +30,32 @@ fragment float4 fxColorAdjust(FXVertex in [[stage_in]],
     float4 dry = input.sample(fxSampler, in.uv);
     // Brightness offset → contrast about mid-gray → Rec.709 saturation →
     // clamp to the display range → inverse gamma → hue rotation.
-    float3 rgb = dry.rgb + u.parameters[0].x;
+    float3 rgb = fxStraight(dry) + u.parameters[0].x;
     rgb = (rgb - 0.5) * u.parameters[1].x + 0.5;
     rgb = saturate(mix(float3(fxLuma(rgb)), rgb, u.parameters[2].x));
     if (u.parameters[3].x != 1.0) rgb = pow(rgb, float3(1.0 / u.parameters[3].x));
     if (u.parameters[4].x != 0.0) rgb = fxRotateHue(rgb, u.parameters[4].x);
-    return fxBlend(dry, float4(rgb, dry.a), u);
+    return fxBlend(dry, fxPremultiply(rgb, dry.a), u);
 }
 
 fragment float4 fxDuotone(FXVertex in [[stage_in]],
                           texture2d<float> input [[texture(0)]],
                           constant FXUniforms &u [[buffer(0)]]) {
     float4 dry = input.sample(fxSampler, in.uv);
-    float3 rgb = mix(u.parameters[0].rgb, u.parameters[1].rgb, fxLuma(dry.rgb));
-    return fxBlend(dry, float4(rgb, dry.a), u);
+    float3 rgb = mix(u.parameters[0].rgb, u.parameters[1].rgb, fxLuma(fxStraight(dry)));
+    return fxBlend(dry, fxPremultiply(rgb, dry.a), u);
 }
 
 fragment float4 fxInvert(FXVertex in [[stage_in]],
                          texture2d<float> input [[texture(0)]],
                          constant FXUniforms &u [[buffer(0)]]) {
     float4 dry = input.sample(fxSampler, in.uv);
-    float3 rgb = 1.0 - dry.rgb;
+    float3 straight = fxStraight(dry);
+    float3 rgb = 1.0 - straight;
     if (u.parameters[0].x == 1.0) {
-        float y = fxLuma(dry.rgb);
+        float y = fxLuma(straight);
         float target = 1.0 - y;
-        float3 chroma = dry.rgb - y;
+        float3 chroma = straight - y;
         // Scale along the same hue to keep the same fraction of the available
         // chroma at the inverted luma. The common y * (1-y) cancels out.
         float low = -min3(chroma.r, chroma.g, chroma.b);
@@ -62,7 +63,7 @@ fragment float4 fxInvert(FXVertex in [[stage_in]],
         float scale = max(low * target, high * y) / max(max(low * y, high * target), 1e-7f);
         rgb = target + scale * chroma;
     }
-    return fxBlend(dry, float4(rgb, dry.a), u);
+    return fxBlend(dry, fxPremultiply(rgb, dry.a), u);
 }
 
 fragment float4 fxPosterize(FXVertex in [[stage_in]],
@@ -70,23 +71,21 @@ fragment float4 fxPosterize(FXVertex in [[stage_in]],
                             constant FXUniforms &u [[buffer(0)]]) {
     float4 dry = input.sample(fxSampler, in.uv);
     float intervals = floor(u.parameters[0].x + 0.5) - 1.0;
-    float3 rgb = round(dry.rgb * intervals) / intervals;
-    return fxBlend(dry, float4(rgb, dry.a), u);
+    float3 rgb = round(fxStraight(dry) * intervals) / intervals;
+    return fxBlend(dry, fxPremultiply(rgb, dry.a), u);
 }
 
 fragment float4 fxLumaKey(FXVertex in [[stage_in]],
                           texture2d<float> input [[texture(0)]],
                           constant FXUniforms &u [[buffer(0)]]) {
     float4 dry = input.sample(fxSampler, in.uv);
-    float y = fxLuma(dry.rgb);
+    float y = fxLuma(fxStraight(dry));
     float threshold = u.parameters[0].x;
     float halfWidth = 0.5 * u.parameters[1].x;
     float mask = halfWidth == 0.0 ? step(threshold, y)
         : smoothstep(threshold - halfWidth, threshold + halfWidth, y);
-    float alpha = dry.a * (u.parameters[2].x > 0 ? 1.0 - mask : mask);
-    // Transparent black keeps previews and additive Master blends correct
-    // without changing how they handle existing Syphon inputs. Retain alpha for receivers.
-    return fxBlend(dry, float4(dry.rgb * alpha, alpha), u);
+    float keep = u.parameters[2].x > 0 ? 1.0 - mask : mask;
+    return fxBlend(dry, dry * keep, u);
 }
 
 #if VJDECK_FX_DEBUG
@@ -100,6 +99,6 @@ fragment float4 fxDebugSpot(FXVertex in [[stage_in]],
     float mask = 1 - smoothstep(u.parameters[0].x, u.parameters[0].x + 0.01, radius);
     if (u.parameters[1].x > 0) mask = 1 - mask;
     float4 tint = u.parameters[3];
-    return fxBlend(dry, float4(mix(dry.rgb, tint.rgb, mask * tint.a), dry.a), u);
+    return fxBlend(dry, float4(mix(dry.rgb, tint.rgb * dry.a, mask * tint.a), dry.a), u);
 }
 #endif

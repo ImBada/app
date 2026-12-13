@@ -5,7 +5,7 @@ final class FXProcessorTests: XCTestCase {
     private var device: MTLDevice!
     private var queue: MTLCommandQueue!
     private var processor: FXProcessor!
-    private let bgra: [UInt8] = [32, 96, 192, 133]
+    private let bgra: [UInt8] = [32, 96, 192, 255]
 
     override func setUpWithError() throws {
         guard let gpu = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
@@ -42,8 +42,8 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertTrue(dry === input)
         XCTAssertEqual(processor.encoderCount, 0)
         XCTAssertEqual(processor.textureCount, 0)
-        try check(input, [FXInstance(.invert, mix: 0.5)], expected: [128, 128, 128, 133])
-        try check(input, [FXInstance(.invert)], expected: [223, 159, 63, 133])
+        try check(input, [FXInstance(.invert, mix: 0.5)], expected: [128, 128, 128, 255])
+        try check(input, [FXInstance(.invert)], expected: [223, 159, 63, 255])
         XCTAssertEqual(processor.encoderCount, 2)
     }
 
@@ -51,14 +51,14 @@ final class FXProcessorTests: XCTestCase {
         let input = try texture()
         try check(input, [FXInstance(.colorAdjust)], expected: bgra)
         try check(input, [FXInstance(.colorAdjust, parameters: ["saturation": .slider(0)])],
-                  expected: [112, 112, 112, 133])
+                  expected: [112, 112, 112, 255])
         let settings: [String: FXValue] = [
             "brightness": .slider(0.1), "contrast": .slider(1.2), "saturation": .slider(0.5),
             "gamma": .slider(2), "hue": .slider(120)
         ]
         // Before the 120° hue rotation, adjusted BGR is (153, 182, 219).
-        try check(input, [FXInstance(.colorAdjust, parameters: settings)], expected: [182, 219, 153, 133])
-        try check(input, [FXInstance(.colorAdjust, mix: 0.5, parameters: settings)], expected: [107, 157, 172, 133])
+        try check(input, [FXInstance(.colorAdjust, parameters: settings)], expected: [182, 219, 153, 255])
+        try check(input, [FXInstance(.colorAdjust, mix: 0.5, parameters: settings)], expected: [107, 157, 172, 255])
         try check(texture(pixel: [0, 0, 255, 255]),
                   [FXInstance(.colorAdjust, parameters: ["hue": .slider(-60)])], expected: [255, 0, 255, 255])
         XCTAssertEqual(processor.encoderCount, 5)
@@ -68,7 +68,7 @@ final class FXProcessorTests: XCTestCase {
         let effect = FXInstance(.duotone)
         try check(texture(pixel: [0, 0, 0, 255]), [effect], expected: [82, 23, 15, 255])
         try check(texture(pixel: [255, 255, 255, 255]), [effect], expected: [56, 168, 255, 255])
-        try check(texture(), [effect], expected: [70, 87, 120, 133])
+        try check(texture(), [effect], expected: [70, 87, 120, 255])
         let gray: [String: FXValue] = ["shadows": .color(SIMD4(0, 0, 0, 1)), "highlights": .color(.one)]
         try check(texture(pixel: [0, 0, 255, 255]), [FXInstance(.duotone, mix: 0.5, parameters: gray)],
                   expected: [27, 27, 155, 255])
@@ -81,9 +81,9 @@ final class FXProcessorTests: XCTestCase {
         "enabled":true,"mix":1,"blendMode":0,"parameters":{}}]}
         """
         let decoded = try JSONDecoder().decode(FXChain.self, from: Data(legacy.utf8))
-        try check(texture(), decoded.effects, expected: [223, 159, 63, 133])
+        try check(texture(), decoded.effects, expected: [223, 159, 63, 255])
         let luma = FXInstance(.invert, parameters: ["channel": .dropdown("Luma only")])
-        try check(texture(), [luma], expected: [64, 128, 223, 133])
+        try check(texture(), [luma], expected: [64, 128, 223, 255])
         try check(texture(pixel: [64, 64, 64, 255]), [luma], expected: [191, 191, 191, 255])
         try check(texture(pixel: [0, 0, 255, 255]), [luma], expected: [186, 186, 255, 255])
         try check(texture(pixel: [255, 255, 255, 255]), [luma], expected: [0, 0, 0, 255])
@@ -92,12 +92,12 @@ final class FXProcessorTests: XCTestCase {
 
     func testPosterizeUsesWholeLevelsIncludingEndpoints() throws {
         let input = try texture()
-        try check(input, [FXInstance(.posterize)], expected: [51, 102, 204, 133])
+        try check(input, [FXInstance(.posterize)], expected: [51, 102, 204, 255])
         let two: [String: FXValue] = ["levels": .slider(2.4)]
-        try check(input, [FXInstance(.posterize, parameters: two)], expected: [0, 0, 255, 133])
-        try check(input, [FXInstance(.posterize, mix: 0.5, parameters: two)], expected: [16, 48, 224, 133])
+        try check(input, [FXInstance(.posterize, parameters: two)], expected: [0, 0, 255, 255])
+        try check(input, [FXInstance(.posterize, mix: 0.5, parameters: two)], expected: [16, 48, 224, 255])
         try check(input, [FXInstance(.posterize, parameters: ["levels": .slider(16)])],
-                  expected: [34, 102, 187, 133])
+                  expected: [34, 102, 187, 255])
         XCTAssertEqual(processor.encoderCount, 4)
     }
 
@@ -113,20 +113,60 @@ final class FXProcessorTests: XCTestCase {
         try check(dark, [FXInstance(.lumaKey, mix: 0.5)], expected: [8, 16, 24, 128])
         let soft = FXInstance(.lumaKey, parameters: ["threshold": .slider(128 / 255), "softness": .slider(0.4)])
         try check(texture(pixel: [128, 128, 128, 255]), [soft], expected: [64, 64, 64, 128])
-        try check(texture(pixel: [128, 128, 128, 128]), [soft], expected: [32, 32, 32, 64])
+        try check(texture(pixel: [64, 64, 64, 128]), [soft], expected: [32, 32, 32, 64])
         XCTAssertEqual(processor.encoderCount, 7)
+    }
+
+    func testKeyedBlackStaysTransparentThroughColorEffects() throws {
+        let dark = try texture(pixel: [16, 32, 48, 255])
+        let effects = [
+            FXInstance(.duotone), FXInstance(.invert),
+            FXInstance(.invert, parameters: ["channel": .dropdown("Luma only")]),
+            FXInstance(.colorAdjust, parameters: ["brightness": .slider(0.5)]),
+            FXInstance(.posterize)
+        ]
+        for effect in effects {
+            try check(dark, [FXInstance(.lumaKey), effect], expected: [0, 0, 0, 0])
+        }
+        XCTAssertEqual(processor.encoderCount, effects.count * 2)
+    }
+
+    func testStackedKeysMeasureStraightLumaAndScaleCoverageOncePerKey() throws {
+        let edge = try texture(pixel: [128, 128, 128, 255])
+        var upper = FXInstance(.lumaKey, parameters: [
+            "threshold": .slider(128 / 255), "softness": .slider(0.4), "invert": .toggle(true)
+        ])
+        let lower = FXInstance(.lumaKey, parameters: ["threshold": .slider(128 / 255), "softness": .slider(0.4)])
+        // Each key keeps half of the original middle gray. Rounding the first
+        // result to 8 bits changes the straight luma by less than one code.
+        try check(edge, [lower, upper], expected: [32, 32, 32, 64])
+        upper.parameters["threshold"] = .slider(0.75)
+        try check(edge, [lower, upper], expected: [64, 64, 64, 128])
+    }
+
+    func testKeyerBlendsUseWetCoverageAndPreservePremultipliedEdges() throws {
+        let dark = try texture(pixel: [16, 32, 48, 255])
+        let edge = try texture(pixel: [128, 128, 128, 255])
+        for (mode, gray) in [(FXBlendMode.add, UInt8(128)), (.multiply, 32), (.screen, 96)] {
+            let key = FXInstance(.lumaKey, blendMode: mode, parameters: ["threshold": .slider(128 / 255)])
+            try check(dark, [key], expected: [0, 0, 0, 0])
+            try check(edge, [key], expected: [gray, gray, gray, 128])
+        }
+        let translucent = try texture(pixel: [16, 48, 96, 128])
+        try check(translucent, [FXInstance(.invert)], expected: [112, 80, 32, 128])
+        try check(translucent, [FXInstance(.invert, blendMode: .add)], expected: [128, 128, 128, 128])
     }
 
     func testBlendModesAndEffectOrder() throws {
         let input = try texture()
         let add = FXInstance(.invert, blendMode: .add)
-        try check(input, [add], expected: [255, 255, 255, 133])
-        try check(input, [FXInstance(.invert, blendMode: .multiply)], expected: [28, 60, 47, 133])
-        try check(input, [FXInstance(.invert, mix: 0.5, blendMode: .multiply)], expected: [30, 78, 120, 133])
-        try check(input, [FXInstance(.invert, blendMode: .screen)], expected: [227, 195, 208, 133])
+        try check(input, [add], expected: [255, 255, 255, 255])
+        try check(input, [FXInstance(.invert, blendMode: .multiply)], expected: [28, 60, 47, 255])
+        try check(input, [FXInstance(.invert, mix: 0.5, blendMode: .multiply)], expected: [30, 78, 120, 255])
+        try check(input, [FXInstance(.invert, blendMode: .screen)], expected: [227, 195, 208, 255])
         try check(input, [add, FXInstance(.invert, enabled: false), FXInstance(.invert)],
-                  expected: [0, 0, 0, 133])
-        try check(input, [FXInstance(.invert), add], expected: [255, 255, 255, 133])
+                  expected: [0, 0, 0, 255])
+        try check(input, [FXInstance(.invert), add], expected: [255, 255, 255, 255])
         XCTAssertEqual(processor.encoderCount, 8)
     }
 
@@ -135,10 +175,10 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertTrue(try FXPipelines.shared(device: device) === library)
         let input = try texture()
         let invert = FXInstance(.invert)
-        let first = try check(input, [invert], expected: [223, 159, 63, 133])
+        let first = try check(input, [invert], expected: [223, 159, 63, 255])
         let second = try check(input, [invert, invert], expected: bgra)
         XCTAssertFalse(first === second)
-        let third = try check(input, [invert, invert, invert], expected: [223, 159, 63, 133])
+        let third = try check(input, [invert, invert, invert], expected: [223, 159, 63, 255])
         XCTAssertTrue(first === third)
         XCTAssertEqual(processor.textureCount, 2)
         let resized = try check(texture(width: 7), [invert, invert], expected: bgra)
@@ -157,7 +197,7 @@ final class FXProcessorTests: XCTestCase {
         let effect = FXInstance(definition, mix: 0.5, parameters: ["center": .point(SIMD2(0, 0.25))])
         let input = try texture(width: 8, height: 4)
         for _ in 0..<2 {
-            let result = try check(input, [effect], expected: [40, 112, 105, 133])
+            let result = try check(input, [effect], expected: [40, 112, 105, 255])
             XCTAssertEqual(result.width, 8)
             XCTAssertEqual(result.height, 4)
         }
@@ -177,8 +217,8 @@ final class FXProcessorTests: XCTestCase {
         let input = try texture()
         let other: [UInt8] = [80, 90, 100, 255]
         let changed = try texture(pixel: other)
-        try check(input, [feedback, invert], expected: [223, 159, 63, 133])
-        try check(changed, [feedback, invert], expected: [223, 159, 63, 133])
+        try check(input, [feedback, invert], expected: [223, 159, 63, 255])
+        try check(changed, [feedback, invert], expected: [223, 159, 63, 255])
         try check(changed, [feedback], expected: bgra)
         XCTAssertEqual(processor.encoderCount, 5)
         XCTAssertEqual(processor.textureCount, 3)
@@ -196,9 +236,9 @@ final class FXProcessorTests: XCTestCase {
         let input = try texture()
         let changed = try texture(pixel: [80, 90, 100, 255])
         // Seed A with the dry pixel and B with its inverse.
-        try check(input, [a, FXInstance(.invert), b], expected: [223, 159, 63, 133])
+        try check(input, [a, FXInstance(.invert), b], expected: [223, 159, 63, 255])
         try check(changed, [b, a], expected: bgra)
-        try check(changed, [a, b], expected: [223, 159, 63, 133])
+        try check(changed, [a, b], expected: [223, 159, 63, 255])
         try check(changed, [b, a], expected: bgra)
         XCTAssertEqual(processor.textureCount, 4)
         XCTAssertEqual(processor.encoderCount, 9)
@@ -211,15 +251,15 @@ final class FXProcessorTests: XCTestCase {
         let other: [UInt8] = [80, 90, 100, 255]
         let changed = try texture(pixel: other)
         try check(input, [feedback], expected: bgra)
-        try check(input, [invert], expected: [223, 159, 63, 133])
+        try check(input, [invert], expected: [223, 159, 63, 255])
         try check(changed, [feedback], expected: other)
         feedback.enabled = false
-        try check(input, [feedback, invert], expected: [223, 159, 63, 133])
+        try check(input, [feedback, invert], expected: [223, 159, 63, 255])
         feedback.enabled = true
         try check(input, [feedback], expected: bgra)
         feedback.mix = 0
         XCTAssertFalse(FXChain([feedback]).isAnimated)
-        try check(input, [feedback, invert], expected: [223, 159, 63, 133])
+        try check(input, [feedback, invert], expected: [223, 159, 63, 255])
         feedback.mix = 1
         try check(changed, [feedback], expected: other)
         XCTAssertEqual(processor.encoderCount, 7)

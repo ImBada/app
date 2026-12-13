@@ -260,7 +260,193 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(master.conversionCount, 0)
     }
 
+    func testMasterKeyedDeckShowsOtherDeckAcrossEndpointsCrossfadeAdditionAndBars() throws {
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+
+        let dark: [UInt8] = [16, 16, 16, 255]
+        let bright: [UInt8] = [180, 200, 150, 255]
+        let colorB: [UInt8] = [40, 80, 100, 255]
+
+        output.setChain(FXChain([FXInstance(.lumaKey)]))
+        let keyedA = frame(try bgraPixels(width: 8, height: 4, top: dark, bottom: bright))
+        let opaqueB = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: colorB, bottom: colorB),
+                            renderState: .identity, sourceID: nil)
+
+        func render(_ a: Frame?, _ b: Frame?, crossfade: Float, blendMode: Int32 = 1,
+                    opacity: Float = 1) throws -> MTLTexture {
+            let (cb, composite) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: a, frameB: b, targetTimestamp: 1,
+                crossfade: crossfade, blendMode: blendMode, opacity: opacity,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            cb.waitUntilCompleted()
+            XCTAssertEqual(cb.status, .completed)
+            return composite
+        }
+
+        // Crossfade 0 (fast path): keyed top of A reveals B; bright bottom stays A.
+        let atZero = try render(keyedA, opaqueB, crossfade: 0)
+        try assertPixel(atZero, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(atZero, x: 4, y: 3, equals: [180, 200, 150, 255])
+
+        // Crossfade 0.5 in Crossfade mode: keyed top shows full B, not half B.
+        let crossfadeMid = try render(keyedA, opaqueB, crossfade: 0.5, blendMode: 1)
+        try assertPixel(crossfadeMid, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(crossfadeMid, x: 4, y: 3, equals: [110, 140, 125, 255])
+
+        // Addition mode across endpoints and midpoint: keyed top stays full B without double-counting.
+        let addMid = try render(keyedA, opaqueB, crossfade: 0.5, blendMode: 2)
+        try assertPixel(addMid, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(addMid, x: 4, y: 3, equals: [220, 255, 250, 255])
+
+        let addQuarter = try render(keyedA, opaqueB, crossfade: 0.25, blendMode: 2)
+        try assertPixel(addQuarter, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(addQuarter, x: 4, y: 3, equals: [200, 228, 200, 255])
+
+        let addThreeQuarter = try render(keyedA, opaqueB, crossfade: 0.75, blendMode: 2)
+        try assertPixel(addThreeQuarter, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(addThreeQuarter, x: 4, y: 3, equals: [130, 168, 175, 255])
+
+        let addHalfOpacity = try render(keyedA, opaqueB, crossfade: 0, blendMode: 2, opacity: 0.5)
+        try assertPixel(addHalfOpacity, x: 4, y: 0, equals: [20, 40, 50, 255])
+        try assertPixel(addHalfOpacity, x: 4, y: 3, equals: [90, 100, 75, 255])
+
+        // Crossfade 1 with keyed B: keyed top of B reveals opaque A.
+        let atOneKeyedB = try render(opaqueB, keyedA, crossfade: 1)
+        try assertPixel(atOneKeyedB, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(atOneKeyedB, x: 4, y: 3, equals: [180, 200, 150, 255])
+
+        // Both decks keyed (A keys dark top; B keys bright bottom): each fills the other's hole.
+        let otherFX = try DeckFXOutput(renderer: renderer)
+        otherFX.setChain(FXChain([FXInstance(.lumaKey, parameters: ["invert": .toggle(true)])]))
+        let darkB: [UInt8] = [40, 80, 100, 255] // luma ~0.31 -> kept by inverted key
+        let brightB: [UInt8] = [230, 230, 230, 255] // keyed out by inverted key
+        let keyedB = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: darkB, bottom: brightB),
+                           renderState: .identity, sourceID: nil, fxOutput: otherFX)
+        for (fade, mode) in [(Float(0), Int32(1)), (0.5, 1), (0.5, 2), (1, 1)] {
+            let result = try render(keyedA, keyedB, crossfade: fade, blendMode: mode)
+            try assertPixel(result, x: 4, y: 0, equals: [40, 80, 100, 255])
+            try assertPixel(result, x: 4, y: 3, equals: [180, 200, 150, 255])
+        }
+
+        // Letterbox/pillarbox bars of a keyed deck reveal the other deck on every path.
+        let squareKeyedA = frame(try bgraPixels(width: 4, height: 4, top: bright, bottom: bright))
+        for (fade, mode) in [(Float(0), Int32(1)), (0.5, 1), (0.5, 2)] {
+            let result = try render(squareKeyedA, opaqueB, crossfade: fade, blendMode: mode)
+            try assertPixel(result, x: 0, y: 2, equals: [40, 80, 100, 255])
+        }
+    }
+
+    func testMasterOpaqueDecksKeepOutputBarsAndEndpointCulling() throws {
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+
+        let fxA = try DeckFXOutput(renderer: renderer)
+        let fxB = try DeckFXOutput(renderer: renderer)
+        fxA.setChain(FXChain([FXInstance(.invert)]))
+        fxB.setChain(FXChain([FXInstance(.invert)]))
+
+        // 4x4 square A in an 8x4 Master viewport produces pillarbox bars on columns 0..<2 and 6..<8.
+        let rawA: [UInt8] = [200, 155, 105, 255] // inverted -> [55, 100, 150, 255]
+        let rawB: [UInt8] = [155, 215, 235, 255] // inverted -> [100, 40, 20, 255]
+        let a = Frame(pixelBuffer: try bgraPixels(width: 4, height: 4, top: rawA, bottom: rawA),
+                      renderState: .identity, sourceID: nil, fxOutput: fxA)
+        let b = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: rawB, bottom: rawB),
+                      renderState: .identity, sourceID: nil, fxOutput: fxB)
+        let plainB = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: rawB, bottom: rawB),
+                           renderState: .identity, sourceID: nil)
+
+        func render(_ left: Frame?, _ right: Frame?, crossfade: Float, blendMode: Int32 = 1) throws -> MTLTexture {
+            let (cb, composite) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: left, frameB: right, targetTimestamp: 1,
+                crossfade: crossfade, blendMode: blendMode,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            cb.waitUntilCompleted()
+            XCTAssertEqual(cb.status, .completed)
+            return composite
+        }
+
+        // At crossfade 0 with opaque A, B is culled and A's pillarbox bar stays opaque black.
+        let atZero = try render(a, b, crossfade: 0)
+        try assertPixel(atZero, x: 4, y: 2, equals: [55, 100, 150, 255])
+        try assertPixel(atZero, x: 0, y: 2, equals: [0, 0, 0, 255])
+        let zeroWithPlainB = try render(a, plainB, crossfade: 0)
+        try assertPixel(zeroWithPlainB, x: 4, y: 2, equals: [55, 100, 150, 255])
+        XCTAssertEqual(master.conversionCount, 0)
+
+        // B's FX was never encoded at crossfade 0; encoding it now yields revision 1.
+        let cbB = try command()
+        let firstB = DeckFXOutput.encode(b, at: 1, into: cbB).0
+        cbB.commit()
+        cbB.waitUntilCompleted()
+        XCTAssertEqual(firstB?.revision, 1)
+
+        // Crossfade 0.5 Crossfade & Addition with two opaque decks match existing opaque math.
+        let midCrossfade = try render(a, b, crossfade: 0.5, blendMode: 1)
+        try assertPixel(midCrossfade, x: 4, y: 2, equals: [78, 70, 85, 255])
+        try assertPixel(midCrossfade, x: 0, y: 2, equals: [50, 20, 10, 255])
+
+        let midAddition = try render(a, b, crossfade: 0.5, blendMode: 2)
+        try assertPixel(midAddition, x: 4, y: 2, equals: [155, 140, 170, 255])
+        try assertPixel(midAddition, x: 0, y: 2, equals: [100, 40, 20, 255])
+
+        // At crossfade 1 with opaque B, A is culled (plain A is not converted).
+        let plainA = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: rawA, bottom: rawA),
+                           renderState: .identity, sourceID: nil)
+        let atOne = try render(plainA, b, crossfade: 1)
+        try assertPixel(atOne, x: 4, y: 2, equals: [100, 40, 20, 255])
+        XCTAssertEqual(master.conversionCount, 0)
+    }
+
     // MARK: - GPU fixtures
+
+    private func bgraPixels(width: Int, height: Int, top: [UInt8], bottom: [UInt8]) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]]
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &pb)
+        let buffer = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        for y in 0..<height {
+            let row = (base + y * CVPixelBufferGetBytesPerRow(buffer)).assumingMemoryBound(to: UInt8.self)
+            let pixel = y < height / 2 ? top : bottom
+            for x in 0..<width {
+                for c in 0..<4 { row[x * 4 + c] = pixel[c] }
+            }
+        }
+        return buffer
+    }
+
+    private func assertPixel(_ texture: MTLTexture, x: Int, y: Int, equals expected: [UInt8],
+                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let cb = try command()
+        let bytes = try XCTUnwrap(renderer.device.makeBuffer(length: 256, options: .storageModeShared))
+        let blit = try XCTUnwrap(cb.makeBlitCommandEncoder())
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: x, y: y, z: 0),
+                  sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: bytes, destinationOffset: 0,
+                  destinationBytesPerRow: 256, destinationBytesPerImage: 256)
+        blit.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        XCTAssertEqual(cb.status, .completed, file: file, line: line)
+        let actual = bytes.contents().assumingMemoryBound(to: UInt8.self)
+        for c in 0..<4 {
+            XCTAssertEqual(Int(actual[c]), Int(expected[c]), accuracy: 1, file: file, line: line)
+        }
+    }
 
     private func pixels(top: UInt8 = 32, format: OSType = kCVPixelFormatType_32BGRA) throws -> CVPixelBuffer {
         var pb: CVPixelBuffer?

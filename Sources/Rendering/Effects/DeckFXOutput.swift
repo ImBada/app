@@ -1,6 +1,7 @@
 import CoreVideo
 import Foundation
 import Metal
+import Synchronization
 
 /// One producer per deck, shared by its display link and both Master views.
 /// The lock protects the value snapshot, Metal resources and last encoded frame.
@@ -10,7 +11,13 @@ final class DeckFXOutput: @unchecked Sendable {
     struct Result {
         let texture: MTLTexture
         let revision: UInt64
+        let producesAlpha: Bool
     }
+
+    // Master can cull the hidden input before taking any producer locks.
+    // The encoded result carries the actual flag for the snapshot rendered.
+    private let keyed = Atomic<Bool>(false)
+    var producesAlpha: Bool { keyed.load(ordering: .relaxed) }
 
     private let renderer: MetalRenderer
     private let processor: FXProcessor
@@ -40,6 +47,7 @@ final class DeckFXOutput: @unchecked Sendable {
         defer { lock.unlock() }
         guard chain.version != snapshot.version else { return }
         chain = snapshot
+        keyed.store(snapshot.producesAlpha, ordering: .relaxed)
         result = nil
         pixels = nil
         processor.prepareHistory(for: snapshot)
@@ -108,7 +116,7 @@ final class DeckFXOutput: @unchecked Sendable {
 
         let texture = processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer)
         revision &+= 1
-        result = Result(texture: texture, revision: revision)
+        result = Result(texture: texture, revision: revision, producesAlpha: chain.producesAlpha)
         pixels = frame.pixelBuffer
         syphonFrameID = syphon
         stillID = still

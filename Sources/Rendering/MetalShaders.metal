@@ -107,6 +107,25 @@ float luminance(float3 color) {
     return dot(color, float3(0.2126, 0.7152, 0.0722));
 }
 
+// Addition needs the raw premultiplied sum at the midpoint. Interpolate
+// from the foreground-over-background endpoint so a hole never dims the
+// background or adds it twice. Ignore alpha on inputs without a keyer.
+fragment float4 masterKeyedAddition(VertexOut in [[stage_in]],
+                                    texture2d<float> textureA [[texture(0)]],
+                                    texture2d<float> textureB [[texture(1)]],
+                                    constant float &crossfade [[buffer(1)]],
+                                    constant int &keyedSides [[buffer(2)]],
+                                    constant float &opacity [[buffer(3)]]) {
+    constexpr sampler s(filter::linear);
+    float4 a = textureA.sample(s, in.texCoord);
+    float4 b = textureB.sample(s, in.texCoord);
+    if (!(keyedSides & 1)) a.a = 1.0;
+    if (!(keyedSides & 2)) b.a = 1.0;
+    float4 endpoint = crossfade < 0.5 ? a + b * (1.0 - a.a) : b + a * (1.0 - b.a);
+    float4 result = mix(saturate(a + b), endpoint, abs(2.0 * crossfade - 1.0));
+    return float4(result.rgb * opacity, result.a);
+}
+
 // MARK: - Master Output blend modes
 // mode: 0=Cut, 1=Crossfade, 2=Addition, 3=Wipe, 4=Glitch, 5=Prism, 6=Shatter, 7=Bloom,
 //       8=Echo Trail, 9=Film Burn, 10=Datamosh, 12=Luma Melt, 13=Venetian,

@@ -84,6 +84,7 @@ struct FXDefinition: Sendable {
     let fragment: String
     var needsPreviousFrame = false
     var animated = false
+    var producesAlpha = false
 
     static let colorAdjust = FXDefinition(
         id: "color-adjust", displayName: "Color Adjust", parameters: [
@@ -119,7 +120,7 @@ struct FXDefinition: Sendable {
             FXParameter(id: "threshold", kind: .slider(range: 0...1, default: 0.5), label: "Threshold"),
             FXParameter(id: "softness", kind: .slider(range: 0...1, default: 0.1), label: "Softness"),
             FXParameter(id: "invert", kind: .toggle(default: false), label: "Invert")
-        ], fragment: "fxLumaKey"
+        ], fragment: "fxLumaKey", producesAlpha: true
     )
 
     private static let colorEffects: [FXDefinition] = [.colorAdjust, .duotone, .invert, .posterize, .lumaKey]

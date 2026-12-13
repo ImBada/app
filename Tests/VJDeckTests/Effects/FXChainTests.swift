@@ -96,4 +96,18 @@ final class FXChainTests: XCTestCase {
         XCTAssertGreaterThan(chain.version, updated)
         XCTAssertEqual(chain.steps[0].uniforms.parameters.0.x, 0.2)
     }
+
+    func testProducesAlphaTracksEnabledNonZeroMixKeyers() {
+        var chain = FXChain()
+        XCTAssertFalse(chain.producesAlpha)
+        chain.effects = [FXInstance(.invert), FXInstance(.duotone)]
+        XCTAssertFalse(chain.producesAlpha)
+        chain.effects.append(FXInstance(.lumaKey, enabled: false))
+        XCTAssertFalse(chain.producesAlpha)
+        chain.effects[2].enabled = true
+        chain.effects[2].mix = 0
+        XCTAssertFalse(chain.producesAlpha)
+        chain.effects[2].mix = 0.5
+        XCTAssertTrue(chain.producesAlpha)
+    }
 }
