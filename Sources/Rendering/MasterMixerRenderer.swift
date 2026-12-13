@@ -5,7 +5,7 @@ import CoreVideo
 import simd
 
 /// Metal renderer for the Master Output mixer — blends two deck textures via crossfade shader.
-/// Maintains its own command queue and texture cache to avoid conflicts with per-deck renderers.
+/// Uses the deck queue for ordered FX reads and its own cache for unprocessed inputs.
 final class MasterMixerRenderer {
     private struct StillImageCacheKey: Equatable {
         let sourceID: MediaRenderSourceID
@@ -47,8 +47,8 @@ final class MasterMixerRenderer {
     private var compositeTexture: MTLTexture?
 
     init?() {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let commandQueue = device.makeCommandQueue() else { return nil }
+        guard let commandQueue = MetalRenderer.deckCommandQueue else { return nil }
+        let device = commandQueue.device
         self.device = device
         self.commandQueue = commandQueue
 
@@ -102,18 +102,9 @@ final class MasterMixerRenderer {
     /// Render blended A/B output to drawable. Returns (commandBuffer, compositeTexture) for Syphon.
     func renderBlended(
         renderSessionID: UInt64,
-        pixelBufferA: CVPixelBuffer?,
-        pixelBufferB: CVPixelBuffer?,
-        syphonTextureA: MTLTexture? = nil,
-        syphonTextureB: MTLTexture? = nil,
-        transformA: MediaRenderTransform = .identity,
-        transformB: MediaRenderTransform = .identity,
-        sourceIDA: MediaRenderSourceID? = nil,
-        sourceIDB: MediaRenderSourceID? = nil,
-        isStillImageA: Bool = false,
-        isStillImageB: Bool = false,
-        contentModeA: MediaContentMode = .fit,
-        contentModeB: MediaContentMode = .fit,
+        frameA: PlayerViewModel.MediaFrameSnapshot?,
+        frameB: PlayerViewModel.MediaFrameSnapshot?,
+        targetTimestamp: CFTimeInterval,
         crossfade: Float,
         transitionDirection: Float = 1.0,
         transitionOrigin: Float = 0.5,
@@ -129,10 +120,6 @@ final class MasterMixerRenderer {
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
 
-        // Use Syphon input texture directly, or convert pixel buffer to BGRA
-        let sourceA = syphonTextureA ?? bgraTexture(from: pixelBufferA, offscreen: &offscreenA, commandBuffer: commandBuffer) ?? blackTexture
-        let sourceB = syphonTextureB ?? bgraTexture(from: pixelBufferB, offscreen: &offscreenB, commandBuffer: commandBuffer) ?? blackTexture
-
         let outW = Int(viewSize.width)
         let outH = Int(viewSize.height)
         guard outW > 0, outH > 0 else { return nil }
@@ -140,11 +127,25 @@ final class MasterMixerRenderer {
 
         guard let composite = ensureTexture(&compositeTexture, width: outW, height: outH) else { return nil }
 
-        if !isStillImageA {
+        let (fxA, fxB) = DeckFXOutput.encode(frameA, frameB, at: targetTimestamp, into: commandBuffer)
+        // A queue reservation cannot be abandoned on a later allocation failure.
+        var handedOff = false
+        defer { if !handedOff && (fxA != nil || fxB != nil) { commandBuffer.commit() } }
+
+        let sourceA = fxA?.texture ?? frameA?.syphonTexture
+            ?? bgraTexture(from: frameA?.pixelBuffer, offscreen: &offscreenA, commandBuffer: commandBuffer) ?? blackTexture
+        let sourceB = fxB?.texture ?? frameB?.syphonTexture
+            ?? bgraTexture(from: frameB?.pixelBuffer, offscreen: &offscreenB, commandBuffer: commandBuffer) ?? blackTexture
+        let flippedA = fxA == nil && frameA?.syphonTexture != nil
+        let flippedB = fxB == nil && frameB?.syphonTexture != nil
+        let stateA = frameA?.renderState ?? .identity
+        let stateB = frameB?.renderState ?? .identity
+
+        if !stateA.isStillImage {
             transformedA = nil
             transformedKeyA = nil
         }
-        if !isStillImageB {
+        if !stateB.isStillImage {
             transformedB = nil
             transformedKeyB = nil
         }
@@ -157,11 +158,11 @@ final class MasterMixerRenderer {
                 target: &transformedA,
                 cacheKey: &transformedKeyA,
                 commandBuffer: commandBuffer,
-                flipped: syphonTextureA != nil,
-                transform: transformA,
-                sourceID: sourceIDA,
-                isStillImage: isStillImageA,
-                contentMode: contentModeA
+                flipped: flippedA,
+                transform: stateA.transform,
+                sourceID: frameA?.sourceID(for: fxA),
+                isStillImage: stateA.isStillImage,
+                contentMode: stateA.contentMode
             ) else { return nil }
             render(
                 texture: preparedA.texture,
@@ -170,7 +171,7 @@ final class MasterMixerRenderer {
                 commandBuffer: commandBuffer,
                 flipped: preparedA.flipped,
                 transform: preparedA.transform,
-                contentMode: contentModeA
+                contentMode: stateA.contentMode
             )
         } else if opacity >= 1.0 && crossfade >= 1.0 {
             guard let preparedB = prepareTexture(
@@ -178,11 +179,11 @@ final class MasterMixerRenderer {
                 target: &transformedB,
                 cacheKey: &transformedKeyB,
                 commandBuffer: commandBuffer,
-                flipped: syphonTextureB != nil,
-                transform: transformB,
-                sourceID: sourceIDB,
-                isStillImage: isStillImageB,
-                contentMode: contentModeB
+                flipped: flippedB,
+                transform: stateB.transform,
+                sourceID: frameB?.sourceID(for: fxB),
+                isStillImage: stateB.isStillImage,
+                contentMode: stateB.contentMode
             ) else { return nil }
             render(
                 texture: preparedB.texture,
@@ -191,7 +192,7 @@ final class MasterMixerRenderer {
                 commandBuffer: commandBuffer,
                 flipped: preparedB.flipped,
                 transform: preparedB.transform,
-                contentMode: contentModeB
+                contentMode: stateB.contentMode
             )
         } else {
             guard let preparedA = prepareTexture(
@@ -199,21 +200,21 @@ final class MasterMixerRenderer {
                 target: &transformedA,
                 cacheKey: &transformedKeyA,
                 commandBuffer: commandBuffer,
-                flipped: syphonTextureA != nil,
-                transform: transformA,
-                sourceID: sourceIDA,
-                isStillImage: isStillImageA,
-                contentMode: contentModeA
+                flipped: flippedA,
+                transform: stateA.transform,
+                sourceID: frameA?.sourceID(for: fxA),
+                isStillImage: stateA.isStillImage,
+                contentMode: stateA.contentMode
             ), let preparedB = prepareTexture(
                 sourceB,
                 target: &transformedB,
                 cacheKey: &transformedKeyB,
                 commandBuffer: commandBuffer,
-                flipped: syphonTextureB != nil,
-                transform: transformB,
-                sourceID: sourceIDB,
-                isStillImage: isStillImageB,
-                contentMode: contentModeB
+                flipped: flippedB,
+                transform: stateB.transform,
+                sourceID: frameB?.sourceID(for: fxB),
+                isStillImage: stateB.isStillImage,
+                contentMode: stateB.contentMode
             ), let presentedA = renderForOutput(
                 texture: preparedA.texture,
                 target: &outputA,
@@ -221,7 +222,7 @@ final class MasterMixerRenderer {
                 commandBuffer: commandBuffer,
                 flipped: preparedA.flipped,
                 transform: preparedA.transform,
-                contentMode: contentModeA
+                contentMode: stateA.contentMode
             ), let presentedB = renderForOutput(
                 texture: preparedB.texture,
                 target: &outputB,
@@ -229,7 +230,7 @@ final class MasterMixerRenderer {
                 commandBuffer: commandBuffer,
                 flipped: preparedB.flipped,
                 transform: preparedB.transform,
-                contentMode: contentModeB
+                contentMode: stateB.contentMode
             ) else { return nil }
             blend(textureA: presentedA, textureB: presentedB, to: composite, commandBuffer: commandBuffer,
                   crossfade: crossfade, transitionDirection: transitionDirection,
@@ -238,6 +239,7 @@ final class MasterMixerRenderer {
 
         render(texture: composite, toDrawable: drawable, commandBuffer: commandBuffer)
         commandBuffer.present(drawable)
+        handedOff = true
         return (commandBuffer, composite)
     }
 

@@ -112,8 +112,8 @@ struct VideoPreviewView: NSViewRepresentable {
 
             let driver = AppDisplayLinkDriver(
                 label: "com.bada.VJDeck.video-preview-display-link"
-            ) { [weak self] in
-                self?.render()
+            ) { [weak self] targetTimestamp in
+                self?.render(at: targetTimestamp)
             }
             displayLink = driver
             view.displayScreenDidChange = { [weak self, weak driver] screen in
@@ -158,7 +158,7 @@ struct VideoPreviewView: NSViewRepresentable {
             return value
         }
 
-        private func render() {
+        private func render(at targetTimestamp: CFTimeInterval) {
             autoreleasepool {
                 guard !isInvalidated(), let layer = metalLayer else { return }
 
@@ -178,7 +178,7 @@ struct VideoPreviewView: NSViewRepresentable {
                     return
                 }
 
-                playerViewModel.renderToLayer(layer)
+                playerViewModel.renderToLayer(layer, targetTimestamp: targetTimestamp)
                 presentedEmptyFrame = !hasContent
             }
         }

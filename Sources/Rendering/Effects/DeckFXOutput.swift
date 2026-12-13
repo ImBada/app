@@ -1,0 +1,145 @@
+import CoreVideo
+import Foundation
+import Metal
+
+/// One producer per deck, shared by its display link and both Master views.
+/// The lock protects the value snapshot, Metal resources and last encoded frame.
+final class DeckFXOutput: @unchecked Sendable {
+    typealias Frame = PlayerViewModel.MediaFrameSnapshot
+
+    struct Result {
+        let texture: MTLTexture
+        let revision: UInt64
+    }
+
+    private let renderer: MetalRenderer
+    private let processor: FXProcessor
+    private let lock = NSLock()
+    private var chain = FXChain()
+    private var conversion: MTLTexture?
+    private let conversionPass = MTLRenderPassDescriptor()
+
+    // Keep the pixel buffer alive so a pool cannot recycle its identity.
+    private var pixels: CVPixelBuffer?
+    private var syphonFrameID: UInt64?
+    private var stillID: MediaRenderSourceID?
+    private var transform = MediaRenderTransform.identity
+    private var lastTime: TimeInterval = 0
+    private var result: Result?
+    private var revision: UInt64 = 0
+
+    init(renderer: MetalRenderer) throws {
+        self.renderer = renderer
+        processor = try FXProcessor(device: renderer.device)
+        conversionPass.colorAttachments[0].loadAction = .dontCare
+        conversionPass.colorAttachments[0].storeAction = .store
+    }
+
+    func setChain(_ snapshot: FXChain) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard chain.version != snapshot.version else { return }
+        chain = snapshot
+        result = nil
+        pixels = nil
+        processor.prepareHistory(for: snapshot)
+    }
+
+    /// Reserve the shared queue position *before* publishing any cache hit or
+    /// miss. Even a reader committed first will run after its producer, and
+    /// before later reuse of the processor's ping-pong or history textures.
+    /// Callers must commit the buffer even if subsequent presentation fails.
+    static func encode(_ a: Frame?, _ b: Frame? = nil, at time: TimeInterval,
+                       into buffer: MTLCommandBuffer) -> (Result?, Result?) {
+        var first = a?.fxOutput
+        var second = b?.fxOutput
+        guard first != nil || second != nil else { return (nil, nil) }
+        // Master reserves both decks together. Lock in the same order for A/B
+        // and B/A, and only once if the same deck is routed to both sides.
+        if first === second { second = nil }
+        if let left = first, let right = second, ObjectIdentifier(left) > ObjectIdentifier(right) {
+            swap(&first, &second)
+        }
+        first?.lock.lock()
+        second?.lock.lock()
+        defer {
+            second?.lock.unlock()
+            first?.lock.unlock()
+        }
+        let left = a.flatMap { $0.fxOutput?.encodeLocked($0, at: time, into: buffer) }
+        let right = a?.fxOutput === b?.fxOutput ? left
+            : b.flatMap { $0.fxOutput?.encodeLocked($0, at: time, into: buffer) }
+        if left != nil || right != nil { buffer.enqueue() }
+        return (left, right)
+    }
+
+    private func encodeLocked(_ frame: Frame, at time: TimeInterval, into buffer: MTLCommandBuffer) -> Result? {
+        guard !chain.steps.isEmpty, frame.pixelBuffer != nil || frame.syphonTexture != nil else { return nil }
+        let state = frame.renderState
+        let still = state.isStillImage ? frame.sourceID : nil
+        let syphon = frame.syphonTexture == nil ? nil : frame.syphonFrameID
+        let sameTick = abs(time - lastTime) < 1.0 / 120
+        let sameInput = syphon == syphonFrameID && still == stillID
+            && (syphon != nil || still != nil || pixels === frame.pixelBuffer)
+        var current = state.transform
+        // Two display links can sample the same turn at slightly different
+        // times. Only coalesce the angle, never an explicit zoom or mirror edit.
+        if frame.isRotating && sameTick { current.rotationRadians = transform.rotationRadians }
+        if let result, sameInput, !chain.isAnimated || sameTick, current == transform {
+            return result
+        }
+
+        let input: MTLTexture
+        if let texture = frame.syphonTexture {
+            guard let upright = convert(texture, uv: nil, into: buffer) else { return nil }
+            input = upright
+        } else if let pixels = frame.pixelBuffer {
+            if MetalRenderer.isNV12(pixels) {
+                guard let planes = renderer.texturesNV12(from: pixels),
+                      let bgra = convert(planes.y, uv: planes.uv, into: buffer) else { return nil }
+                input = bgra
+            } else {
+                guard let bgra = renderer.texture(from: pixels) else { return nil }
+                input = bgra
+            }
+        } else {
+            return nil
+        }
+
+        let texture = processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer)
+        revision &+= 1
+        result = Result(texture: texture, revision: revision)
+        pixels = frame.pixelBuffer
+        syphonFrameID = syphon
+        stillID = still
+        transform = state.transform
+        lastTime = time
+        return result
+    }
+
+    /// Only YUV and upside-down Syphon frames need a normalization pass.
+    private func convert(_ source: MTLTexture, uv: MTLTexture?, into buffer: MTLCommandBuffer) -> MTLTexture? {
+        let width = source.width
+        let height = source.height
+        if conversion?.width != width || conversion?.height != height {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+            )
+            descriptor.storageMode = .private
+            descriptor.usage = [.shaderRead, .renderTarget]
+            conversion = renderer.device.makeTexture(descriptor: descriptor)
+            conversionPass.colorAttachments[0].texture = conversion
+        }
+        guard let conversion, let encoder = buffer.makeRenderCommandEncoder(descriptor: conversionPass) else {
+            return nil
+        }
+        let size = CGSize(width: width, height: height)
+        if let uv {
+            renderer.encodeYUVRender(encoder: encoder, yTexture: source, uvTexture: uv, viewSize: size)
+        } else {
+            renderer.encodeRender(encoder: encoder, texture: source, viewSize: size, flipped: true)
+        }
+        encoder.endEncoding()
+        return conversion
+    }
+}

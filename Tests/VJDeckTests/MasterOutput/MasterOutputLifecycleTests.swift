@@ -36,8 +36,9 @@ final class MasterOutputLifecycleTests: XCTestCase {
         }
         let rendered = try XCTUnwrap(renderer.renderBlended(
             renderSessionID: session,
-            pixelBufferA: nil, pixelBufferB: nil,
-            syphonTextureA: a, syphonTextureB: b,
+            frameA: .init(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: a),
+            frameB: .init(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: b),
+            targetTimestamp: 0,
             crossfade: crossfade, blendMode: 1, opacity: opacity,
             toDrawable: drawable, viewSize: CGSize(width: 2, height: 2)
         ))
@@ -68,8 +69,9 @@ final class MasterOutputLifecycleTests: XCTestCase {
         if let drawable = layer.nextDrawable() {
             XCTAssertNil(renderer.renderBlended(
                 renderSessionID: second,
-                pixelBufferA: nil, pixelBufferB: nil,
-                syphonTextureA: red, syphonTextureB: blue,
+                frameA: .init(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: red),
+                frameB: .init(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: blue),
+                targetTimestamp: 0,
                 crossfade: 0, toDrawable: drawable, viewSize: CGSize(width: 2, height: 2)
             ))
         }

@@ -85,8 +85,8 @@ struct MasterPreviewView: NSViewRepresentable {
 
             let driver = AppDisplayLinkDriver(
                 label: "com.bada.VJDeck.master-preview-display-link"
-            ) { [weak self] in
-                self?.render()
+            ) { [weak self] targetTimestamp in
+                self?.render(at: targetTimestamp)
             }
             displayLink = driver
             if publishesSyphon,
@@ -151,7 +151,7 @@ struct MasterPreviewView: NSViewRepresentable {
             return sessionID
         }
 
-        private func render() {
+        private func render(at targetTimestamp: CFTimeInterval) {
             autoreleasepool {
                 guard let renderSessionID = activeRendererSession(),
                       let layer = metalLayer else { return }
@@ -165,27 +165,11 @@ struct MasterPreviewView: NSViewRepresentable {
 
                 let snapshot = viewModel.renderSnapshot()
                 let transformTime = CACurrentMediaTime()
-                let mediaFrameA = snapshot.playerA?.copyMediaFrameSnapshot(at: transformTime)
-                let mediaFrameB = snapshot.playerB?.copyMediaFrameSnapshot(at: transformTime)
-                let syphonTexA = snapshot.playerA?.copySyphonInputTexture()
-                let syphonTexB = snapshot.playerB?.copySyphonInputTexture()
-                let renderStateA = syphonTexA == nil ? mediaFrameA?.renderState ?? .identity : .identity
-                let renderStateB = syphonTexB == nil ? mediaFrameB?.renderState ?? .identity : .identity
-
+                let frameA = snapshot.playerA?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
+                let frameB = snapshot.playerB?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
                 if let (commandBuffer, texture) = renderer.renderBlended(
                     renderSessionID: renderSessionID,
-                    pixelBufferA: mediaFrameA?.pixelBuffer,
-                    pixelBufferB: mediaFrameB?.pixelBuffer,
-                    syphonTextureA: syphonTexA,
-                    syphonTextureB: syphonTexB,
-                    transformA: renderStateA.transform,
-                    transformB: renderStateB.transform,
-                    sourceIDA: mediaFrameA?.sourceID,
-                    sourceIDB: mediaFrameB?.sourceID,
-                    isStillImageA: renderStateA.isStillImage,
-                    isStillImageB: renderStateB.isStillImage,
-                    contentModeA: renderStateA.contentMode,
-                    contentModeB: renderStateB.contentMode,
+                    frameA: frameA, frameB: frameB, targetTimestamp: targetTimestamp,
                     crossfade: snapshot.crossfade,
                     transitionDirection: snapshot.transitionDirection,
                     transitionOrigin: snapshot.transitionOrigin,

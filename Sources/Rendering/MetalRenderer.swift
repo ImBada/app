@@ -62,11 +62,13 @@ final class MetalRenderer {
     private var stillImageCacheKey: StillImageCacheKey?
     private let stillImageLock = NSLock()
 
-    init?() {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let commandQueue = device.makeCommandQueue() else {
-            return nil
-        }
+    // Web browser previews keep independent queues. Decks and Master share
+    // one queue for ordered access to the same tracked FX textures.
+    static let deckCommandQueue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
+
+    init?(commandQueue: MTLCommandQueue? = MTLCreateSystemDefaultDevice()?.makeCommandQueue()) {
+        guard let commandQueue else { return nil }
+        let device = commandQueue.device
         self.device = device
         self.commandQueue = commandQueue
 
@@ -239,7 +241,7 @@ final class MetalRenderer {
         return SIMD2<Float>(textureAspect / viewAspect, 1.0)
     }
 
-    private func encodeRender(
+    func encodeRender(
         encoder: MTLRenderCommandEncoder,
         texture: MTLTexture,
         viewSize: CGSize,
@@ -264,7 +266,7 @@ final class MetalRenderer {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
     }
 
-    private func encodeYUVRender(encoder: MTLRenderCommandEncoder, yTexture: MTLTexture, uvTexture: MTLTexture, viewSize: CGSize) {
+    func encodeYUVRender(encoder: MTLRenderCommandEncoder, yTexture: MTLTexture, uvTexture: MTLTexture, viewSize: CGSize) {
         let scale = Self.presentationScale(
             textureSize: SIMD2<Float>(Float(yTexture.width), Float(yTexture.height)),
             viewSize: SIMD2<Float>(Float(viewSize.width), Float(viewSize.height)),
@@ -419,10 +421,11 @@ final class MetalRenderer {
         toDrawable drawable: CAMetalDrawable,
         viewSize: CGSize,
         flipped: Bool = false,
-        transform: MediaRenderTransform = .identity
+        transform: MediaRenderTransform = .identity,
+        into buffer: MTLCommandBuffer? = nil
     ) -> MTLCommandBuffer? {
         let rpd = Self.renderPassDescriptor(for: drawable)
-        guard let commandBuffer = commandQueue.makeCommandBuffer(),
+        guard let commandBuffer = buffer ?? commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return nil }
         encodeRender(
             encoder: encoder,
@@ -445,12 +448,13 @@ final class MetalRenderer {
         viewSize: CGSize,
         transform: MediaRenderTransform,
         sourceID: MediaRenderSourceID,
-        contentMode: MediaContentMode = .fit
+        contentMode: MediaContentMode = .fit,
+        into buffer: MTLCommandBuffer? = nil
     ) -> (MTLCommandBuffer, MTLTexture)? {
         stillImageLock.lock()
         defer { stillImageLock.unlock() }
 
-        guard let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
+        guard let commandBuffer = buffer ?? commandQueue.makeCommandBuffer() else { return nil }
 
         let canvasSize = contentMode == .fill
             ? Self.fillCanvasSize(

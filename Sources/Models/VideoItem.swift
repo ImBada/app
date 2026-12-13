@@ -52,6 +52,7 @@ struct MediaRenderSourceID: Hashable, Sendable {
     let owner: ObjectIdentifier
     let loadID: Int
     let revision: Int
+    var fxRevision: UInt64 = 0
 }
 
 enum MediaFileSupport {

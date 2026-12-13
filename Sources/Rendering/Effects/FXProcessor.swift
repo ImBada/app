@@ -49,10 +49,9 @@ final class FXProcessor {
         pass.colorAttachments[0].storeAction = .store
     }
 
-    /// targetTimestamp is CADisplayLink.targetTimestamp in seconds. On resource
-    /// failure return the original input. A gap in Feedback starts fresh.
-    func process(input: MTLTexture, chain: FXChain, targetTimestamp: TimeInterval,
-                 commandBuffer: MTLCommandBuffer) -> MTLTexture {
+    /// Also called on deck edits so bypass resets Feedback even when the
+    /// renderer skips this processor entirely.
+    func prepareHistory(for chain: FXChain) {
         if historyVersion != chain.version {
             // Discard trails on removal or bypass, but reuse the storage if
             // the fader comes back up. Reordering keeps the instance IDs.
@@ -61,6 +60,13 @@ final class FXProcessor {
             }
             historyVersion = chain.version
         }
+    }
+
+    /// targetTimestamp is CADisplayLink.targetTimestamp in seconds. On resource
+    /// failure return the original input. A gap in Feedback starts fresh.
+    func process(input: MTLTexture, chain: FXChain, targetTimestamp: TimeInterval,
+                 commandBuffer: MTLCommandBuffer) -> MTLTexture {
+        prepareHistory(for: chain)
         guard !chain.steps.isEmpty else { return input }
 
         let width = input.width
