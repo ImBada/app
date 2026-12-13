@@ -12,6 +12,8 @@ final class EffectsViewModel {
     private(set) var expanded = Set<UUID>()
     var reload: () -> Void = {}
     var updateMarkers: () -> Void = {}
+    /// After an edit that keeps the rows, so the preset title can show "(edited)".
+    var chainDidChange: () -> Void = {}
 
     init(engine: FXMappingEngine) {
         self.engine = engine
@@ -50,7 +52,46 @@ final class EffectsViewModel {
         engine.set(next, for: selection)
         // Continuous edits keep the tracking control and scroll position intact.
         if rebuild { reload() }
-        else if wasEmpty != next.steps.isEmpty { updateMarkers() }
+        else {
+            if wasEmpty != next.steps.isEmpty { updateMarkers() }
+            chainDidChange()
+        }
+    }
+
+    // MARK: - Presets
+
+    var currentPreset: FXPreset? { engine.currentPreset(for: selection) }
+
+    /// The current preset's name, "Wash (edited)" once the chain differs, or "Presets".
+    var presetTitle: String {
+        guard let preset = currentPreset else { return "Presets" }
+        return engine.isEdited(selection) ? "\(preset.name) (edited)" : preset.name
+    }
+
+    func loadPreset(_ id: UUID) {
+        guard engine.loadPreset(id, into: selection) else { return }
+        // New effect IDs: the rows are rebuilt, collapsed.
+        expanded.removeAll()
+        reload()
+    }
+
+    func savePreset(named name: String) throws {
+        try engine.savePreset(named: name, from: selection)
+    }
+
+    func overwriteCurrentPreset() {
+        engine.overwriteCurrentPreset(from: selection)
+    }
+
+    func renameCurrentPreset(to name: String) throws {
+        guard let preset = currentPreset else { return }
+        try engine.renamePreset(preset.id, to: name)
+    }
+
+    @discardableResult
+    func deleteCurrentPreset() -> Int {
+        guard let preset = currentPreset else { return 0 }
+        return engine.deletePreset(preset.id)
     }
 
     @discardableResult

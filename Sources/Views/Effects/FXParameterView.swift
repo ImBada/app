@@ -361,10 +361,12 @@ final class FXMappingMarker: RoundedControlButton {
 extension MIDIViewModel {
     /// Like `mappingChanges`, for effect mappings. Sends before the value is stored.
     var effectMappingChanges: AnyPublisher<Void, Never> {
-        Publishers.Merge3(
-            store.$effectMappings.map { _ in () },
-            store.$isMappingMode.map { _ in () },
-            store.$pendingEffect.map { _ in () }
+        Publishers.MergeMany(
+            store.$effectMappings.map { _ in () }.eraseToAnyPublisher(),
+            store.$presetMappings.map { _ in () }.eraseToAnyPublisher(),
+            store.$isMappingMode.map { _ in () }.eraseToAnyPublisher(),
+            store.$pendingEffect.map { _ in () }.eraseToAnyPublisher(),
+            store.$pendingPreset.map { _ in () }.eraseToAnyPublisher()
         )
         .eraseToAnyPublisher()
     }

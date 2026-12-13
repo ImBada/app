@@ -61,13 +61,14 @@ private final class FXList: NSView {
     }
 }
 
-final class EffectsWindowView: NSView {
+final class EffectsWindowView: NSView, NSMenuDelegate {
     let model: EffectsViewModel
     private var tabs: [RoundedControlButton] = []
     let add = RoundedControlButton(frame: .zero)
     /// Input mapping is a borderless toolbar button in every window.
     let mapping = ToolbarControlButton(symbol: "link")
-    private let presets = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// The selected tab's preset, and the preset commands.
+    let presets = NSPopUpButton(frame: .zero, pullsDown: true)
     private let scroll = NSScrollView()
     private let list = FXList()
     private let empty = NSTextField(labelWithString: "No effects")
@@ -93,9 +94,11 @@ final class EffectsWindowView: NSView {
         add.fillColor = .systemCyan.withAlphaComponent(0.10)
         add.borderColor = .systemCyan.withAlphaComponent(0.35)
         add.onPress = { [weak self] in self?.showPicker() }
-        presets.addItem(withTitle: "Presets")
         presets.controlSize = .small
-        presets.isEnabled = false
+        presets.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        presets.menu?.delegate = self
+        presets.menu?.autoenablesItems = false
+        presets.isEnabled = model.engine.presets != nil
         let midi = model.engine.midi
         mapping.activeColor = .systemOrange
         mapping.toolTip = "Map MIDI, OSC and keys to effect controls"
@@ -117,6 +120,7 @@ final class EffectsWindowView: NSView {
         [add, presets, mapping, scroll, empty].forEach { addSubview($0) }
         model.reload = { [weak self] in self?.reload() }
         model.updateMarkers = { [weak self] in self?.refreshTabs() }
+        model.chainDidChange = { [weak self] in self?.refreshPresetTitle() }
         reload()
     }
 
@@ -150,6 +154,7 @@ final class EffectsWindowView: NSView {
             return row
         }
         empty.isHidden = !rows.isEmpty
+        refreshPresetTitle()
         needsLayout = true
     }
 
@@ -181,6 +186,7 @@ final class EffectsWindowView: NSView {
             let effects = model.chain.effects
             if effects.count == rows.count, zip(effects, rows).allSatisfy({ $0.id == $1.id }) {
                 for (effect, row) in zip(effects, rows) { row.show(effect) }
+                refreshPresetTitle()
             } else {
                 reload()
             }
@@ -204,6 +210,142 @@ final class EffectsWindowView: NSView {
         needsMappingRefresh = false
         mapping.isActive = model.engine.midi.isMappingMode
         rows.forEach { $0.showMapping() }
+        refreshPresetTitle()
+    }
+
+    // MARK: - Presets
+
+    /// What waits for input in mapping mode: loading this tab's preset.
+    private var pendingPreset: FXPreset? {
+        let midi = model.engine.midi
+        guard midi.isMappingMode, let pending = midi.pendingPreset, pending.scope == model.selection else { return nil }
+        return model.engine.presets?.preset(id: pending.id)
+    }
+
+    /// A pull-down shows its first item as its title.
+    func refreshPresetTitle() {
+        let title: String
+        let help: String
+        if let pending = pendingPreset {
+            title = "Waiting: \(pending.name)"
+            help = "Press a MIDI button, OSC control, or keyboard key to load “\(pending.name)” on \(model.selection.title)..."
+        } else {
+            title = model.presetTitle
+            help = model.engine.midi.isMappingMode
+                ? "Choose a preset to assign an input that loads it on \(model.selection.title)"
+                : "Load, save and manage effect chain presets"
+        }
+        if presets.numberOfItems == 0 { presets.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: "")) }
+        if presets.itemTitle(at: 0) != title { presets.item(at: 0)?.title = title }
+        if presets.toolTip != help { presets.toolTip = help }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        refreshPresetTitle()
+        while menu.numberOfItems > 1 { menu.removeItem(at: 1) }
+        guard let library = model.engine.presets else { return }
+        let midi = model.engine.midi
+        let current = model.currentPreset
+        for preset in library.presets {
+            let item = NSMenuItem(title: preset.name, action: #selector(choosePreset(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = preset.id
+            item.state = preset.id == current?.id ? .on : .off
+            if midi.isMappingMode {
+                let maps = midi.store.mappings(for: FXPresetTarget(scope: model.selection, id: preset.id))
+                if !maps.isEmpty { item.subtitle = maps.map(\.displayString).joined(separator: " / ") }
+            }
+            menu.addItem(item)
+        }
+        for newer in library.newerPresets {
+            let item = NSMenuItem(title: "\(newer.name) (newer version)", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            item.toolTip = "Saved by a later version of VJDeck. It is kept unchanged."
+            menu.addItem(item)
+        }
+        if menu.numberOfItems > 1 { menu.addItem(.separator()) }
+        let name = current.map { "“\($0.name)”" }
+        menu.addItem(presetCommand("Save as New Preset…", #selector(saveNewPreset(_:)), enabled: true))
+        menu.addItem(presetCommand(name.map { "Overwrite \($0)" } ?? "Overwrite Preset",
+                                   #selector(overwritePreset(_:)), enabled: current != nil))
+        menu.addItem(presetCommand(name.map { "Rename \($0)…" } ?? "Rename Preset…",
+                                   #selector(renamePreset(_:)), enabled: current != nil))
+        menu.addItem(presetCommand(name.map { "Delete \($0)…" } ?? "Delete Preset…",
+                                   #selector(deletePreset(_:)), enabled: current != nil))
+    }
+
+    private func presetCommand(_ title: String, _ action: Selector, enabled: Bool) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.isEnabled = enabled
+        return item
+    }
+
+    /// Loads the preset, or in mapping mode waits for the input that will load it.
+    @objc func choosePreset(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? UUID else { return }
+        let midi = model.engine.midi
+        if midi.isMappingMode {
+            midi.selectPresetForMapping(FXPresetTarget(scope: model.selection, id: id))
+            refreshPresetTitle()
+        } else {
+            model.loadPreset(id)
+        }
+    }
+
+    @objc private func saveNewPreset(_ sender: Any?) {
+        guard let window, let library = model.engine.presets else { return }
+        let sheet = FXPresetNameSheet(title: "Save \(model.selection.title)’s Effects as a New Preset", confirm: "Save",
+                                      name: "", problem: { library.problem(with: $0) })
+        sheet.begin(in: window) { [weak self] name in
+            guard let self else { return }
+            do { try self.model.savePreset(named: name) } catch { NSSound.beep() }
+            self.refreshPresetTitle()
+        }
+    }
+
+    @objc private func overwritePreset(_ sender: Any?) {
+        guard let window, let preset = model.currentPreset else { return }
+        let scope = model.selection
+        let alert = NSAlert()
+        alert.messageText = "Overwrite “\(preset.name)”?"
+        alert.informativeText = "The preset will hold \(scope.title)’s current effects."
+        alert.addButton(withTitle: "Overwrite")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn, self.model.selection == scope else { return }
+            self.model.overwriteCurrentPreset()
+            self.refreshPresetTitle()
+        }
+    }
+
+    @objc private func renamePreset(_ sender: Any?) {
+        guard let window, let library = model.engine.presets, let preset = model.currentPreset else { return }
+        let sheet = FXPresetNameSheet(title: "Rename “\(preset.name)”", confirm: "Rename", name: preset.name,
+                                      problem: { library.problem(with: $0, renaming: preset.id) })
+        sheet.begin(in: window) { [weak self] name in
+            guard let self else { return }
+            do { try self.model.engine.renamePreset(preset.id, to: name) } catch { NSSound.beep() }
+            self.refreshPresetTitle()
+            self.refreshMapping()
+        }
+    }
+
+    @objc private func deletePreset(_ sender: Any?) {
+        guard let window, let preset = model.currentPreset else { return }
+        let inputs = MIDIMappingStore.effects.presetMappingCount(preset.id)
+        let alert = NSAlert()
+        alert.messageText = "Delete “\(preset.name)”?"
+        alert.informativeText = inputs == 0
+            ? "This cannot be undone."
+            : "\(inputs == 1 ? "1 input that loads it" : "\(inputs) inputs that load it") will be removed too. This cannot be undone."
+        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn else { return }
+            self.model.engine.deletePreset(preset.id)
+            self.refreshPresetTitle()
+        }
     }
 
     private func refreshTabs() {
