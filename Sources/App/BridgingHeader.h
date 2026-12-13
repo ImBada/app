@@ -8,6 +8,8 @@
 
 #import <Syphon/Syphon.h>
 
+#import "FXShaderTypes.h"
+
 // Signalsmith Stretch bridge
 #import "SignalsmithStretchBridge.h"
 #import "AVAudioEngineExceptionGuard.h"

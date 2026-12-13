@@ -1,0 +1,74 @@
+import XCTest
+
+final class FXChainTests: XCTestCase {
+    func testEditsAdvanceVersionAndDoNotMutatePublishedSnapshot() {
+        var chain = FXChain([FXInstance(.invert)])
+        let snapshot = chain
+        chain.effects[0].mix = -1
+        XCTAssertEqual(chain.version, 1)
+        XCTAssertEqual(chain.steps[0].uniforms.mix, 0)
+        XCTAssertEqual(snapshot.steps[0].uniforms.mix, 1)
+        chain.effects[0].enabled = false
+        XCTAssertEqual(chain.version, 2)
+        XCTAssertTrue(chain.steps.isEmpty)
+        chain.effects.append(FXInstance(.invert, mix: 2))
+        XCTAssertEqual(chain.version, 3)
+        XCTAssertEqual(chain.steps[0].uniforms.mix, 1)
+        chain.effects.swapAt(0, 1)
+        XCTAssertEqual(chain.version, 4)
+        XCTAssertEqual(chain.effects.last?.id, snapshot.effects.first?.id)
+        XCTAssertEqual(snapshot.version, 0)
+    }
+
+    func testCodableKeepsOrderAndIdentityAndSkipsUnknownEntries() throws {
+        let chain = FXChain([FXInstance(.invert, enabled: false),
+                             FXInstance(.invert, mix: 0.25, blendMode: .screen)])
+        let encoded = try JSONEncoder().encode(chain)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(object["formatVersion"] as? Int, 1)
+        var effects = try XCTUnwrap(object["effects"] as? [[String: Any]])
+        XCTAssertEqual(effects[0]["kindID"] as? String, "invert")
+        effects[1]["parameters"] = ["unknown": ["futureValue": 42], "extra": ["toggle": ["_0": true]]]
+        effects.insert(["kindID": "future", "parameters": "unrecognized format"], at: 1)
+        object["effects"] = effects
+        let decoded = try JSONDecoder().decode(FXChain.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(decoded.effects.map(\.id), chain.effects.map(\.id))
+        XCTAssertEqual(decoded.effects.map(\.enabled), [false, true])
+        XCTAssertEqual(decoded.effects[1].mix, 0.25)
+        XCTAssertEqual(decoded.effects[1].blendMode, .screen)
+        XCTAssertTrue(decoded.effects[1].parameters.isEmpty)
+        XCTAssertEqual(decoded.steps.count, 1)
+    }
+
+    func testParameterDefaultsOverridesAndCoding() throws {
+        let definition = FXDefinition(id: "test", parameters: [
+            FXParameter(id: "radius", kind: .slider(range: 0...0.5, default: 0.1)),
+            FXParameter(id: "reverse", kind: .toggle(default: false)),
+            FXParameter(id: "axis", kind: .dropdown(options: ["x", "y"], default: "x")),
+            FXParameter(id: "color", kind: .color(default: .zero)),
+            FXParameter(id: "center", kind: .point(default: SIMD2(0.5, 0.5)))
+        ], fragment: "unused")
+        var chain = FXChain([FXInstance(definition)])
+        let defaults = chain.steps[0].uniforms.parameters
+        XCTAssertEqual(defaults.0.x, 0.1)
+        XCTAssertEqual(defaults.4, SIMD4(0.5, 0.5, 0, 0))
+        let values: [String: FXValue] = [
+            "radius": .slider(0.75), "reverse": .toggle(true), "axis": .dropdown("y"),
+            "color": .color(SIMD4(1, 0.25, 0.5, 1)), "center": .point(SIMD2(0.25, 0.75))
+        ]
+        chain.effects[0].parameters = try JSONDecoder().decode(
+            [String: FXValue].self, from: JSONEncoder().encode(values)
+        )
+        XCTAssertEqual(chain.version, 1)
+        XCTAssertEqual(chain.effects[0].parameters, values)
+        let slots = chain.steps[0].uniforms.parameters
+        XCTAssertEqual(slots.0.x, 0.5)
+        XCTAssertEqual(slots.1.x, 1)
+        XCTAssertEqual(slots.2.x, 1)
+        XCTAssertEqual(slots.3, SIMD4(1, 0.25, 0.5, 1))
+        XCTAssertEqual(slots.4, SIMD4(0.25, 0.75, 0, 0))
+        chain.effects[0].parameters["radius"] = .slider(0.2)
+        XCTAssertEqual(chain.version, 2)
+        XCTAssertEqual(chain.steps[0].uniforms.parameters.0.x, 0.2)
+    }
+}

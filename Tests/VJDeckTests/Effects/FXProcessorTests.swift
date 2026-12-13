@@ -1,0 +1,138 @@
+import Metal
+import XCTest
+
+final class FXProcessorTests: XCTestCase {
+    private var device: MTLDevice!
+    private var queue: MTLCommandQueue!
+    private var processor: FXProcessor!
+    private let bgra: [UInt8] = [32, 96, 192, 133]
+
+    override func setUpWithError() throws {
+        guard let gpu = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
+        device = gpu
+        queue = try XCTUnwrap(gpu.makeCommandQueue())
+        processor = try FXProcessor(device: gpu)
+    }
+
+    func testEmptyAndDisabledChainsReturnInputWithoutEncoding() throws {
+        let input = try texture()
+        let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+        for chain in [FXChain(), FXChain([FXInstance(.invert, enabled: false)])] {
+            let output = processor.process(input: input, chain: chain, targetTimestamp: 0, commandBuffer: buffer)
+            XCTAssertTrue(output === input)
+        }
+        XCTAssertEqual(processor.encoderCount, 0)
+        XCTAssertEqual(processor.textureCount, 0)
+        XCTAssertEqual(buffer.status, .notEnqueued)
+    }
+
+    func testInvertAndMixPreserveAlphaInOnePass() throws {
+        let input = try texture()
+        try check(input, [FXInstance(.invert, enabled: false)], expected: bgra)
+        try check(input, [FXInstance(.invert, mix: 0)], expected: bgra)
+        try check(input, [FXInstance(.invert, mix: 0.5)], expected: [128, 128, 128, 133])
+        try check(input, [FXInstance(.invert)], expected: [223, 159, 63, 133])
+        XCTAssertEqual(processor.encoderCount, 3)
+    }
+
+    func testBlendModesAndEffectOrder() throws {
+        let input = try texture()
+        let add = FXInstance(.invert, blendMode: .add)
+        try check(input, [add], expected: [255, 255, 255, 133])
+        try check(input, [FXInstance(.invert, blendMode: .multiply)], expected: [28, 60, 47, 133])
+        try check(input, [FXInstance(.invert, mix: 0.5, blendMode: .multiply)], expected: [30, 78, 120, 133])
+        try check(input, [FXInstance(.invert, blendMode: .screen)], expected: [227, 195, 208, 133])
+        try check(input, [add, FXInstance(.invert, enabled: false), FXInstance(.invert)],
+                  expected: [0, 0, 0, 133])
+        try check(input, [FXInstance(.invert), add], expected: [255, 255, 255, 133])
+        XCTAssertEqual(processor.encoderCount, 8)
+    }
+
+    func testSharedPipelinesAndPingPongReuseUntilResize() throws {
+        let library = try FXPipelines.shared(device: device)
+        XCTAssertTrue(try FXPipelines.shared(device: device) === library)
+        let input = try texture()
+        let invert = FXInstance(.invert)
+        let first = try check(input, [invert], expected: [223, 159, 63, 133])
+        let second = try check(input, [invert, invert], expected: bgra)
+        XCTAssertFalse(first === second)
+        let third = try check(input, [invert, invert, invert], expected: [223, 159, 63, 133])
+        XCTAssertTrue(first === third)
+        XCTAssertEqual(processor.textureCount, 2)
+        let resized = try check(texture(width: 7), [invert, invert], expected: bgra)
+        XCTAssertFalse(resized === second)
+        XCTAssertEqual(resized.width, 7)
+        XCTAssertEqual(processor.textureCount, 4)
+    }
+
+    func testReducedScratchPassesAndFinalMixAgainstOriginal() throws {
+        let definition = FXDefinition(id: "test-composite", parameters: [
+            FXParameter(id: "amount", kind: .slider(range: 0...1, default: 0.25)),
+            FXParameter(id: "center", kind: .point(default: .zero))
+        ], scratchFragments: Array(repeating: "fxTestScratch", count: 3),
+           fragment: "fxTestComposite", animated: true)
+        processor = FXProcessor(pipelines: try FXPipelines(device: device, definitions: [definition]))
+        let effect = FXInstance(definition, mix: 0.5, parameters: ["center": .point(SIMD2(0, 0.25))])
+        let input = try texture(width: 8, height: 4)
+        for _ in 0..<2 {
+            let result = try check(input, [effect], expected: [40, 112, 105, 133])
+            XCTAssertEqual(result.width, 8)
+            XCTAssertEqual(result.height, 4)
+        }
+        XCTAssertEqual(processor.encoderCount, 8)
+        XCTAssertEqual(processor.textureCount, 4)
+    }
+
+    func testFeedbackReadsPreviousChainOutputAndResetsOnBypassAndResize() throws {
+        let definition = FXDefinition(id: "test-history", fragment: "fxTestPrevious", needsPreviousFrame: true)
+        processor = FXProcessor(pipelines: try FXPipelines(device: device, definitions: [definition, .invert]))
+        let feedback = FXInstance(definition)
+        let input = try texture()
+        let other: [UInt8] = [80, 90, 100, 255]
+        let changed = try texture(pixel: other)
+        try check(input, [feedback, FXInstance(.invert)], expected: [223, 159, 63, 133])
+        try check(changed, [feedback], expected: [223, 159, 63, 133])
+        try check(changed, [feedback, FXInstance(.invert)], expected: bgra)
+        XCTAssertEqual(processor.encoderCount, 5)
+        XCTAssertEqual(processor.textureCount, 3)
+        try check(input, [], expected: bgra)
+        try check(changed, [feedback], expected: other)
+        XCTAssertEqual(processor.textureCount, 3)
+        try check(texture(width: 3), [feedback], expected: bgra)
+        XCTAssertEqual(processor.textureCount, 6)
+    }
+
+    private func texture(width: Int = 1, height: Int = 1, pixel: [UInt8]? = nil) throws -> MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+        )
+        descriptor.storageMode = .shared
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let bytes = Array(repeating: pixel ?? bgra, count: width * height).flatMap { $0 }
+        texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                        withBytes: bytes, bytesPerRow: width * 4)
+        return texture
+    }
+
+    @discardableResult
+    private func check(_ input: MTLTexture, _ effects: [FXInstance], expected: [UInt8],
+                       file: StaticString = #filePath, line: UInt = #line) throws -> MTLTexture {
+        let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+        let result = processor.process(input: input, chain: FXChain(effects), targetTimestamp: 12,
+                                       commandBuffer: buffer)
+        let readback = try XCTUnwrap(device.makeBuffer(length: 256, options: .storageModeShared))
+        let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
+        blit.copy(from: result, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: readback,
+                  destinationOffset: 0, destinationBytesPerRow: 256, destinationBytesPerImage: 256)
+        blit.endEncoding()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertEqual(buffer.status, .completed, file: file, line: line)
+        let bytes = readback.contents().assumingMemoryBound(to: UInt8.self)
+        for channel in 0..<4 {
+            XCTAssertEqual(Int(bytes[channel]), Int(expected[channel]), accuracy: 1, file: file, line: line)
+        }
+        return result
+    }
+}
