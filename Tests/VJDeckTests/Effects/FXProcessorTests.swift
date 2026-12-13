@@ -266,6 +266,232 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(processor.textureCount, 3)
     }
 
+    func testTransformIdentityScalePositionAspectRotationAndMix() throws {
+        let tl: [UInt8] = [20, 40, 220, 255]
+        let tr: [UInt8] = [40, 220, 20, 255]
+        let bl: [UInt8] = [220, 60, 40, 255]
+        let br: [UInt8] = [200, 200, 40, 255]
+        let input = try quadTexture(width: 16, height: 8, tl: tl, tr: tr, bl: bl, br: br)
+
+        let identity = try run(input, [FXInstance(.transform)])
+        try assertPixel(identity, x: 2, y: 1, expected: tl)
+        try assertPixel(identity, x: 13, y: 1, expected: tr)
+        try assertPixel(identity, x: 2, y: 6, expected: bl)
+        try assertPixel(identity, x: 13, y: 6, expected: br)
+
+        let shrunk = try run(input, [FXInstance(.transform, parameters: ["scale": .slider(0.5)])])
+        try assertPixel(shrunk, x: 0, y: 0, expected: [0, 0, 0, 0])
+        try assertPixel(shrunk, x: 5, y: 2, expected: tl)
+
+        let shrunkHalf = try run(input, [FXInstance(.transform, mix: 0.5, parameters: ["scale": .slider(0.5)])])
+        try assertPixel(shrunkHalf, x: 0, y: 0, expected: [10, 20, 110, 128])
+
+        let shifted = try run(input, [FXInstance(.transform, parameters: ["position": .point(SIMD2(0.75, 0.5))])])
+        try assertPixel(shifted, x: 1, y: 1, expected: [0, 0, 0, 0])
+        try assertPixel(shifted, x: 10, y: 1, expected: tl)
+
+        // A 2× zoom panned to the bottom-left corner still covers every pixel.
+        let zoomed = try run(input, [FXInstance(.transform, parameters: [
+            "scale": .slider(2), "position": .point(SIMD2(1, 0))
+        ])])
+        try assertPixel(zoomed, x: 0, y: 1, expected: bl)
+        try assertPixel(zoomed, x: 14, y: 7, expected: bl)
+
+        // +90° clockwise on 2:1 aspect moves TL into TR and leaves wide sides transparent.
+        let rotated = try run(input, [FXInstance(.transform, parameters: ["rotation": .slider(90)])])
+        try assertPixel(rotated, x: 9, y: 2, expected: tl)
+        try assertPixel(rotated, x: 15, y: 4, expected: [0, 0, 0, 0])
+    }
+
+    func testMirrorModesAndMix() throws {
+        let tl: [UInt8] = [20, 40, 220, 255]
+        let tr: [UInt8] = [40, 220, 20, 255]
+        let bl: [UInt8] = [220, 60, 40, 255]
+        let br: [UInt8] = [200, 200, 40, 255]
+        let input = try quadTexture(width: 8, height: 8, tl: tl, tr: tr, bl: bl, br: br)
+
+        let lr = try run(input, [FXInstance(.mirror)])
+        try assertPixel(lr, x: 1, y: 1, expected: tl)
+        try assertPixel(lr, x: 6, y: 1, expected: tl)
+        try assertPixel(lr, x: 1, y: 6, expected: bl)
+        try assertPixel(lr, x: 6, y: 6, expected: bl)
+
+        let tb = try run(input, [FXInstance(.mirror, parameters: ["mode": .dropdown("Top → Bottom")])])
+        try assertPixel(tb, x: 1, y: 1, expected: tl)
+        try assertPixel(tb, x: 6, y: 1, expected: tr)
+        try assertPixel(tb, x: 1, y: 6, expected: tl)
+        try assertPixel(tb, x: 6, y: 6, expected: tr)
+
+        let quad = try run(input, [FXInstance(.mirror, parameters: ["mode": .dropdown("Quad")])])
+        for (x, y) in [(1, 1), (6, 1), (1, 6), (6, 6)] {
+            try assertPixel(quad, x: x, y: y, expected: tl)
+        }
+
+        let half = try run(input, [FXInstance(.mirror, mix: 0.5)])
+        try assertPixel(half, x: 6, y: 1, expected: [30, 130, 120, 255])
+    }
+
+    func testKaleidoscopeWedgesAngleMixAndMirrorRepeatEdges() throws {
+        let tl: [UInt8] = [20, 40, 220, 255]
+        let tr: [UInt8] = [40, 220, 20, 255]
+        let bl: [UInt8] = [220, 60, 40, 255]
+        let br: [UInt8] = [200, 200, 40, 255]
+        let square = try quadTexture(width: 16, height: 16, tl: tl, tr: tr, bl: bl, br: br)
+
+        let defaultKaleido = try run(square, [FXInstance(.kaleidoscope)])
+        try assertPixel(defaultKaleido, x: 2, y: 2, expected: br)
+
+        let rotated = try run(square, [FXInstance(.kaleidoscope, parameters: [
+            "segments": .slider(4), "angle": .slider(-90)
+        ])])
+        try assertPixel(rotated, x: 2, y: 2, expected: tr)
+
+        let half = try run(square, [FXInstance(.kaleidoscope, mix: 0.5)])
+        try assertPixel(half, x: 2, y: 2, expected: [110, 120, 130, 255])
+
+        // Wide 2:1 frame rotated into vertical axis pushes sampleUV.y > 1; mirror-repeat keeps it opaque.
+        let wide = try quadTexture(width: 16, height: 8, tl: tl, tr: tr, bl: bl, br: br)
+        let edge = try run(wide, [FXInstance(.kaleidoscope, parameters: [
+            "segments": .slider(4), "angle": .slider(90)
+        ])])
+        try assertPixel(edge, x: 14, y: 4, expected: bl)
+    }
+
+    func testTileIdentityRepeatMirrorAndMix() throws {
+        let tl: [UInt8] = [20, 40, 220, 255]
+        let tr: [UInt8] = [40, 220, 20, 255]
+        let bl: [UInt8] = [220, 60, 40, 255]
+        let br: [UInt8] = [200, 200, 40, 255]
+        let input = try quadTexture(width: 8, height: 8, tl: tl, tr: tr, bl: bl, br: br)
+
+        for mirror in [false, true] {
+            let identity = try run(input, [FXInstance(.tile, parameters: [
+                "columns": .slider(1), "rows": .slider(1), "mirror": .toggle(mirror)
+            ])])
+            try assertPixel(identity, x: 1, y: 1, expected: tl)
+            try assertPixel(identity, x: 6, y: 6, expected: br)
+        }
+
+        let repeated = try run(input, [FXInstance(.tile)])
+        try assertPixel(repeated, x: 0, y: 0, expected: tl)
+        try assertPixel(repeated, x: 2, y: 0, expected: tr)
+        try assertPixel(repeated, x: 4, y: 0, expected: tl)
+        try assertPixel(repeated, x: 6, y: 0, expected: tr)
+
+        let mirrored = try run(input, [FXInstance(.tile, parameters: ["mirror": .toggle(true)])])
+        try assertPixel(mirrored, x: 4, y: 0, expected: tr)
+        try assertPixel(mirrored, x: 7, y: 0, expected: tl)
+
+        let half = try run(input, [FXInstance(.tile, mix: 0.5)])
+        try assertPixel(half, x: 4, y: 0, expected: [30, 130, 120, 255])
+    }
+
+    func testWaveWarpIdentityDirectionTimeMirrorEdgesAndMix() throws {
+        let tl: [UInt8] = [20, 40, 220, 255]
+        let tr: [UInt8] = [40, 220, 20, 255]
+        let bl: [UInt8] = [220, 60, 40, 255]
+        let br: [UInt8] = [200, 200, 40, 255]
+        let input = try quadTexture(width: 16, height: 16, tl: tl, tr: tr, bl: bl, br: br)
+
+        let identity = try run(input, [FXInstance(.waveWarp, parameters: ["amount": .slider(0)])], time: 0)
+        try assertPixel(identity, x: 5, y: 3, expected: tl)
+        try assertPixel(identity, x: 10, y: 11, expected: br)
+
+        let horizontal = try run(input, [FXInstance(.waveWarp, parameters: [
+            "amount": .slider(0.25), "frequency": .slider(1), "speed": .slider(0), "direction": .dropdown("Horizontal")
+        ])], time: 0)
+        try assertPixel(horizontal, x: 5, y: 3, expected: tr)
+        // Out-of-bounds right and left edges mirror-repeat instead of going transparent.
+        try assertPixel(horizontal, x: 14, y: 3, expected: tr)
+        try assertPixel(horizontal, x: 1, y: 11, expected: bl)
+
+        // Half a cycle later (time = 0.5 at speed = 1), displacement reverses sign.
+        let animated = try run(input, [FXInstance(.waveWarp, parameters: [
+            "amount": .slider(0.25), "frequency": .slider(1), "speed": .slider(1), "direction": .dropdown("Horizontal")
+        ])], time: 0.5)
+        try assertPixel(animated, x: 10, y: 3, expected: tl)
+
+        let vertical = try run(input, [FXInstance(.waveWarp, parameters: [
+            "amount": .slider(0.25), "frequency": .slider(1), "speed": .slider(0), "direction": .dropdown("Vertical")
+        ])], time: 0)
+        try assertPixel(vertical, x: 3, y: 5, expected: bl)
+
+        let half = try run(input, [FXInstance(.waveWarp, mix: 0.5, parameters: [
+            "amount": .slider(0.25), "frequency": .slider(1), "speed": .slider(0)
+        ])], time: 0)
+        try assertPixel(half, x: 5, y: 3, expected: [30, 130, 120, 255])
+    }
+
+    func testPixelateIdentitySquareBlocksAndMix() throws {
+        let base: [UInt8] = [20, 40, 220, 255]
+        let topBlock: [UInt8] = [40, 220, 20, 255]
+        let bottomBlock: [UInt8] = [220, 60, 40, 255]
+        let input = try customTexture(width: 16, height: 8) { x, y in
+            if (1...2).contains(x) && (1...2).contains(y) { return topBlock }
+            if (1...2).contains(x) && (5...6).contains(y) { return bottomBlock }
+            return base
+        }
+
+        let identity = try run(input, [FXInstance(.pixelate, parameters: ["size": .slider(0)])])
+        try assertPixel(identity, x: 0, y: 0, expected: base)
+        try assertPixel(identity, x: 1, y: 1, expected: topBlock)
+
+        // On 16×8 (aspect 2), size 0.25 yields 4×4 square blocks.
+        let pixelated = try run(input, [FXInstance(.pixelate, parameters: ["size": .slider(0.25)])])
+        try assertPixel(pixelated, x: 0, y: 0, expected: topBlock)
+        try assertPixel(pixelated, x: 3, y: 3, expected: topBlock)
+        try assertPixel(pixelated, x: 0, y: 4, expected: bottomBlock)
+        try assertPixel(pixelated, x: 3, y: 7, expected: bottomBlock)
+
+        let half = try run(input, [FXInstance(.pixelate, mix: 0.5, parameters: ["size": .slider(0.25)])])
+        try assertPixel(half, x: 0, y: 0, expected: [30, 130, 120, 255])
+    }
+
+    func testGeometryEffectsMatchAcrossResolutions() throws {
+        func gradient(width: Int, height: Int) throws -> MTLTexture {
+            try customTexture(width: width, height: height) { x, y in
+                let u = (Float(x) + 0.5) / Float(width)
+                let v = (Float(y) + 0.5) / Float(height)
+                return [
+                    UInt8((u * 255).rounded()),
+                    UInt8((v * 255).rounded()),
+                    UInt8(((u * 0.5 + v * 0.5) * 255).rounded()),
+                    255
+                ]
+            }
+        }
+        let low = try gradient(width: 64, height: 36)
+        let high = try gradient(width: 128, height: 72)
+        let effects: [FXInstance] = [
+            FXInstance(.transform, parameters: [
+                "position": .point(SIMD2(0.6, 0.45)), "scale": .slider(0.75), "rotation": .slider(35)
+            ]),
+            FXInstance(.mirror, parameters: ["mode": .dropdown("Quad")]),
+            FXInstance(.kaleidoscope, parameters: [
+                "segments": .slider(5), "angle": .slider(25), "center": .point(SIMD2(0.45, 0.55))
+            ]),
+            FXInstance(.tile, parameters: ["columns": .slider(3), "rows": .slider(2), "mirror": .toggle(true)]),
+            FXInstance(.waveWarp, parameters: [
+                "amount": .slider(0.08), "frequency": .slider(3), "speed": .slider(1), "direction": .dropdown("Horizontal")
+            ]),
+            FXInstance(.pixelate, parameters: ["size": .slider(0.1)])
+        ]
+        // Sample interior points away from hard block/tile seams.
+        let probes: [(Int, Int)] = [(2, 2), (18, 8), (34, 14), (50, 26), (10, 31)]
+        for effect in effects {
+            let lowOut = try readAllPixels(run(low, [effect], time: 1.25))
+            let highOut = try readAllPixels(run(high, [effect], time: 1.25))
+            for (lx, ly) in probes {
+                let lowIdx = (ly * 64 + lx) * 4
+                let highIdx = ((ly * 2) * 128 + (lx * 2)) * 4
+                for c in 0..<4 {
+                    XCTAssertEqual(Int(lowOut[lowIdx + c]), Int(highOut[highIdx + c]), accuracy: 4,
+                                   "Mismatch for \(effect.kindID) at (\(lx),\(ly)) channel \(c)")
+                }
+            }
+        }
+    }
+
     private func texture(width: Int = 1, height: Int = 1, pixel: [UInt8]? = nil) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
@@ -298,5 +524,83 @@ final class FXProcessorTests: XCTestCase {
             XCTAssertEqual(Int(bytes[channel]), Int(expected[channel]), accuracy: 1, file: file, line: line)
         }
         return result
+    }
+
+    private func customTexture(width: Int, height: Int, pixel: (Int, Int) -> [UInt8]) throws -> MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+        )
+        descriptor.storageMode = .shared
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let p = pixel(x, y)
+                let offset = (y * width + x) * 4
+                for c in 0..<4 { bytes[offset + c] = p[c] }
+            }
+        }
+        texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                        withBytes: bytes, bytesPerRow: width * 4)
+        return texture
+    }
+
+    private func quadTexture(width: Int, height: Int, tl: [UInt8], tr: [UInt8],
+                             bl: [UInt8], br: [UInt8]) throws -> MTLTexture {
+        try customTexture(width: width, height: height) { x, y in
+            if y < height / 2 { return x < width / 2 ? tl : tr }
+            return x < width / 2 ? bl : br
+        }
+    }
+
+    private func run(_ input: MTLTexture, _ effects: [FXInstance], time: TimeInterval = 12) throws -> MTLTexture {
+        let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+        let result = processor.process(input: input, chain: FXChain(effects),
+                                       targetTimestamp: FXProcessor.timeEpoch + time, commandBuffer: buffer)
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertEqual(buffer.status, .completed)
+        return result
+    }
+
+    private func readAllPixels(_ texture: MTLTexture) throws -> [UInt8] {
+        let rowBytes = max(256, ((texture.width * 4 + 255) / 256) * 256)
+        let readback = try XCTUnwrap(device.makeBuffer(length: rowBytes * texture.height, options: .storageModeShared))
+        let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+        let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1),
+                  to: readback, destinationOffset: 0,
+                  destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes * texture.height)
+        blit.endEncoding()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertEqual(buffer.status, .completed)
+        let base = readback.contents().assumingMemoryBound(to: UInt8.self)
+        var out = [UInt8](repeating: 0, count: texture.width * texture.height * 4)
+        for y in 0..<texture.height {
+            for x in 0..<(texture.width * 4) {
+                out[y * texture.width * 4 + x] = base[y * rowBytes + x]
+            }
+        }
+        return out
+    }
+
+    private func assertPixel(_ texture: MTLTexture, x: Int, y: Int, expected: [UInt8],
+                             accuracy: Int = 1, file: StaticString = #filePath, line: UInt = #line) throws {
+        let readback = try XCTUnwrap(device.makeBuffer(length: 256, options: .storageModeShared))
+        let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+        let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: x, y: y, z: 0),
+                  sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: readback,
+                  destinationOffset: 0, destinationBytesPerRow: 256, destinationBytesPerImage: 256)
+        blit.endEncoding()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertEqual(buffer.status, .completed, file: file, line: line)
+        let bytes = readback.contents().assumingMemoryBound(to: UInt8.self)
+        for channel in 0..<4 {
+            XCTAssertEqual(Int(bytes[channel]), Int(expected[channel]), accuracy: accuracy, file: file, line: line)
+        }
     }
 }

@@ -429,6 +429,44 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(master.conversionCount, 0)
     }
 
+    func testMasterTransformIdentityKeepsCullingAndShrunkTransformShowsPiP() throws {
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+
+        let colorA: [UInt8] = [180, 200, 150, 255]
+        let colorB: [UInt8] = [40, 80, 100, 255]
+        output.setChain(FXChain([FXInstance(.transform)]))
+        let a = frame(try bgraPixels(width: 8, height: 4, top: colorA, bottom: colorA))
+        let b = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: colorB, bottom: colorB),
+                      renderState: .identity, sourceID: nil)
+
+        // Identity Transform does not produce alpha, so B is culled at crossfade 0.
+        let (cbIdentity, identityOut) = try XCTUnwrap(master.renderBlended(
+            renderSessionID: session, frameA: a, frameB: b, targetTimestamp: 1,
+            crossfade: 0, blendMode: 1, toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+        ))
+        cbIdentity.commit()
+        cbIdentity.waitUntilCompleted()
+        try assertPixel(identityOut, x: 0, y: 0, equals: colorA)
+        XCTAssertEqual(master.conversionCount, 0)
+
+        // Shrunk Transform produces alpha, revealing B around the edges at crossfade 0.
+        output.setChain(FXChain([FXInstance(.transform, parameters: ["scale": .slider(0.5)])]))
+        let (cbShrunk, shrunkOut) = try XCTUnwrap(master.renderBlended(
+            renderSessionID: session, frameA: a, frameB: b, targetTimestamp: 1,
+            crossfade: 0, blendMode: 1, toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+        ))
+        cbShrunk.commit()
+        cbShrunk.waitUntilCompleted()
+        try assertPixel(shrunkOut, x: 0, y: 0, equals: colorB)
+        try assertPixel(shrunkOut, x: 4, y: 2, equals: colorA)
+        XCTAssertEqual(master.conversionCount, 1)
+    }
+
     // MARK: - GPU fixtures
 
     private func bgraPixels(width: Int, height: Int, top: [UInt8], bottom: [UInt8]) throws -> CVPixelBuffer {

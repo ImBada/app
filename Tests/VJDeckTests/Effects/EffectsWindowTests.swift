@@ -1,10 +1,9 @@
 import AppKit
 import XCTest
 
-#if DEBUG
 @MainActor
 final class EffectsWindowTests: XCTestCase {
-    func testColorEffectValueFormatsAndWholeLevelEdits() throws {
+    func testEffectValueFormatsAndWholeNumberEdits() throws {
         let model = EffectsViewModel(master: MasterOutputViewModel())
         let view = EffectsWindowView(model: model)
         model.add(.posterize)
@@ -15,6 +14,10 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(FXDefinition.posterize.parameters[0].format.text(9), "9")
         let hue = try XCTUnwrap(FXDefinition.colorAdjust.parameters.first { $0.id == "hue" })
         XCTAssertEqual(hue.format.text(-45), "-45°")
+        let rotation = try XCTUnwrap(FXDefinition.transform.parameters.first { $0.id == "rotation" })
+        XCTAssertEqual(rotation.format.text(90), "90°")
+        let segments = try XCTUnwrap(FXDefinition.kaleidoscope.parameters.first { $0.id == "segments" })
+        XCTAssertEqual(segments.format.text(8), "8")
     }
 
     func testControlsEditTheDeckAndClosingKeepsItsChain() throws {
@@ -52,66 +55,72 @@ final class EffectsWindowTests: XCTestCase {
         channel.sendAction(channel.action, to: channel.target)
         XCTAssertEqual(model.chain.effects[0].parameters["channel"], .dropdown("Luma only"))
         model.toggleDisclosure(firstID)
-        let secondID = model.add(.invert)
-        model.toggleDisclosure(secondID)
-        let testID = model.add(.controlTest)
+
+        let duotoneID = model.add(.duotone)
+        let tileID = model.add(.tile)
+        let transformID = model.add(.transform)
+
         let row = view.rows[0]
         row.mix.slider.floatValue = 0.75
         row.mix.slider.sendAction(row.mix.slider.action, to: row.mix.slider.target)
         XCTAssertEqual(first.fxChain.effects[0].mix, 0.75)
         XCTAssertTrue(view.rows[0] === row)
+
+        // Color well via Duotone
+        let well = try XCTUnwrap(view.rows[1].parameters[0].control as? NSColorWell)
+        well.color = NSColor(srgbRed: 0.9, green: 0.35, blue: 0.15, alpha: 1)
+        well.sendAction(well.action, to: well.target)
+        XCTAssertEqual(first.fxChain.effects[1].parameters["shadows"], .color(SIMD4(0.9, 0.35, 0.15, 1)))
         view.rows[1].enabled.performClick(nil)
         XCTAssertFalse(first.fxChain.effects[1].enabled)
         let blend = view.rows[1].blend
         blend.selectItem(withTitle: "Screen")
         blend.sendAction(blend.action, to: blend.target)
         XCTAssertEqual(first.fxChain.effects[1].blendMode, .screen)
-        view.rows[2].disclosure.performClick(nil)
-        XCTAssertTrue(view.rows[2].parameters.isEmpty)
-        view.rows[2].disclosure.performClick(nil)
-        let controls = view.rows[2].parameters.map(\.control)
-        XCTAssertEqual(controls.count, 5)
-        let slider = try XCTUnwrap(controls[0] as? FXSlider).slider
-        slider.floatValue = 0.42
-        slider.sendAction(slider.action, to: slider.target)
-        let toggle = try XCTUnwrap(controls[1] as? NSButton)
-        toggle.performClick(nil)
-        let popup = try XCTUnwrap(controls[2] as? NSPopUpButton)
-        popup.selectItem(at: 2)
-        popup.sendAction(popup.action, to: popup.target)
-        let well = try XCTUnwrap(controls[3] as? NSColorWell)
-        well.color = NSColor(srgbRed: 0.9, green: 0.35, blue: 0.15, alpha: 1)
-        well.sendAction(well.action, to: well.target)
-        let pad = try XCTUnwrap(controls[4] as? FXPointPad)
+        model.toggleDisclosure(duotoneID)
+
+        // Toggle + integer slider via Tile
+        let cols = try XCTUnwrap(view.rows[2].parameters[0].control as? FXSlider).slider
+        cols.floatValue = 3.6
+        cols.sendAction(cols.action, to: cols.target)
+        let mirrorToggle = try XCTUnwrap(view.rows[2].parameters[2].control as? NSButton)
+        mirrorToggle.performClick(nil)
+        XCTAssertEqual(first.fxChain.effects[2].parameters["columns"], .slider(4))
+        XCTAssertEqual(first.fxChain.effects[2].parameters["mirror"], .toggle(true))
+        model.toggleDisclosure(tileID)
+
+        // Disclosure + XY pad + slider via Transform
+        view.rows[3].disclosure.performClick(nil)
+        XCTAssertTrue(view.rows[3].parameters.isEmpty)
+        view.rows[3].disclosure.performClick(nil)
+        let controls = view.rows[3].parameters.map(\.control)
+        XCTAssertEqual(controls.count, 3)
+        let pad = try XCTUnwrap(controls[0] as? FXPointPad)
+        let scaleSlider = try XCTUnwrap(controls[1] as? FXSlider).slider
+        scaleSlider.floatValue = 1.5
+        scaleSlider.sendAction(scaleSlider.action, to: scaleSlider.target)
+        let rotSlider = try XCTUnwrap(controls[2] as? FXSlider).slider
+        rotSlider.floatValue = 45
+        rotSlider.sendAction(rotSlider.action, to: rotSlider.target)
         window.displayIfNeeded()
         view.layoutSubtreeIfNeeded()
         let location = pad.convert(NSPoint(x: pad.bounds.width * 0.65, y: pad.bounds.height * 0.4), to: nil)
         let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [],
             timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         pad.mouseDown(with: click)
-        let values = first.fxChain.effects[2].parameters
-        XCTAssertEqual(values["radius"], .slider(0.42))
-        XCTAssertEqual(values["reverse"], .toggle(true))
-        XCTAssertEqual(values["shape"], .dropdown("Diamond"))
-        XCTAssertEqual(values["tint"], .color(SIMD4(0.9, 0.35, 0.15, 1)))
-        XCTAssertEqual(values["center"], .point(SIMD2(0.65, 0.4)))
+        let values = first.fxChain.effects[3].parameters
+        XCTAssertEqual(values["position"], .point(SIMD2(0.65, 0.4)))
+        XCTAssertEqual(values["scale"], .slider(1.5))
+        XCTAssertEqual(values["rotation"], .slider(45))
         XCTAssertTrue(master.fxChain.effects.isEmpty)
         XCTAssertTrue(second.fxChain.effects.isEmpty)
 
-        window.displayIfNeeded()
-        let frame = try XCTUnwrap(view.superview)
-        let rep = try XCTUnwrap(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
-        frame.cacheDisplay(in: frame.bounds, to: rep)
-        let image = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-        let attachment = XCTAttachment(data: image, uniformTypeIdentifier: "public.png")
-        attachment.name = "Effects window"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-
-        let reset = try XCTUnwrap(view.rows[2].parameters[0].menu?.items.first)
+        // Contextual reset of one parameter preserves sibling parameters.
+        let reset = try XCTUnwrap(view.rows[3].parameters[1].menu?.items.first)
         _ = (reset.target as? NSObject)?.perform(reset.action)
-        XCTAssertNil(first.fxChain.effects[2].parameters["radius"])
-        XCTAssertEqual(first.fxChain.effects[2].parameters["shape"], .dropdown("Diamond"))
+        XCTAssertNil(first.fxChain.effects[3].parameters["scale"])
+        XCTAssertEqual(first.fxChain.effects[3].parameters["rotation"], .slider(45))
+
         view.layoutSubtreeIfNeeded()
         let grip = try XCTUnwrap(view.rows[0].hitTest(NSPoint(x: view.rows[0].frame.minX + 39,
                                                             y: view.rows[0].frame.midY)))
@@ -125,13 +134,12 @@ final class EffectsWindowTests: XCTestCase {
         grip.mouseUp(with: try event(.leftMouseUp, row: 1))
         window.close()
         XCTAssertEqual(first.fxChain.effects[1].id, firstID)
-        XCTAssertEqual(first.fxChain.steps.count, 2)
+        XCTAssertEqual(first.fxChain.steps.count, 3)
         controller.show(for: 2)
         XCTAssertTrue(controller.window === window)
         XCTAssertEqual(model.selection, .deck(2))
         XCTAssertTrue(view.rows.isEmpty)
         controller.show(for: 1)
-        XCTAssertEqual(view.rows.last?.id, testID)
+        XCTAssertEqual(view.rows.last?.id, transformID)
     }
 }
-#endif

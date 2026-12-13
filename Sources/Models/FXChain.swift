@@ -104,7 +104,6 @@ struct FXChain: Codable, Sendable {
             let definition = effect.definition
             needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
             isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame
-            producesAlpha = producesAlpha || definition.producesAlpha
 
             var uniforms = FXUniforms()
             uniforms.mix = effect.mix
@@ -115,6 +114,7 @@ struct FXChain: Codable, Sendable {
                     slots[index] = parameter.uniform(effect.parameters[parameter.id])
                 }
             }
+            producesAlpha = producesAlpha || definition.producesAlpha(for: uniforms)
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
                               uniforms: uniforms))

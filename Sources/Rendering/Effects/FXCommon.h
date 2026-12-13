@@ -8,6 +8,7 @@ struct FXVertex {
 };
 
 constexpr sampler fxSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+constexpr sampler fxMirrorSampler(coord::normalized, address::mirrored_repeat, filter::linear);
 
 // Every FX texture, including scratch and history, carries premultiplied RGBA.
 // Do color math on straight RGB, then premultiply before blending or storing.

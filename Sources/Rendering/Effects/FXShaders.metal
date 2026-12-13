@@ -88,17 +88,91 @@ fragment float4 fxLumaKey(FXVertex in [[stage_in]],
     return fxBlend(dry, dry * keep, u);
 }
 
-#if VJDECK_FX_DEBUG
-fragment float4 fxDebugSpot(FXVertex in [[stage_in]],
+fragment float4 fxTransform(FXVertex in [[stage_in]],
                             texture2d<float> input [[texture(0)]],
                             constant FXUniforms &u [[buffer(0)]]) {
     float4 dry = input.sample(fxSampler, in.uv);
-    float2 d = abs(in.uv - u.parameters[4].xy) * float2(u.aspect, 1);
-    int shape = int(u.parameters[2].x);
-    float radius = shape == 1 ? max(d.x, d.y) : shape == 2 ? d.x + d.y : length(d);
-    float mask = 1 - smoothstep(u.parameters[0].x, u.parameters[0].x + 0.01, radius);
-    if (u.parameters[1].x > 0) mask = 1 - mask;
-    float4 tint = u.parameters[3];
-    return fxBlend(dry, float4(mix(dry.rgb, tint.rgb * dry.a, mask * tint.a), dry.a), u);
+    float2 pos = u.parameters[0].xy;
+    float scale = max(u.parameters[1].x, 1e-4f);
+    float rad = -u.parameters[2].x * (3.14159265f / 180.0f);
+    float c = cos(rad);
+    float s = sin(rad);
+    float2 d = in.uv - pos;
+    float2 p = float2(d.x * u.aspect, d.y) / scale;
+    p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
+    float2 sampleUV = float2(p.x / u.aspect, p.y) + 0.5f;
+    float4 wet = float4(0.0f);
+    if (sampleUV.x >= 0.0f && sampleUV.x <= 1.0f && sampleUV.y >= 0.0f && sampleUV.y <= 1.0f) {
+        wet = input.sample(fxSampler, sampleUV);
+    }
+    return fxBlend(dry, wet, u);
 }
-#endif
+
+fragment float4 fxMirror(FXVertex in [[stage_in]],
+                         texture2d<float> input [[texture(0)]],
+                         constant FXUniforms &u [[buffer(0)]]) {
+    float4 dry = input.sample(fxSampler, in.uv);
+    int mode = int(u.parameters[0].x + 0.5f);
+    float2 sampleUV = in.uv;
+    if (mode == 0 || mode == 2) sampleUV.x = min(sampleUV.x, 1.0f - sampleUV.x);
+    if (mode == 1 || mode == 2) sampleUV.y = min(sampleUV.y, 1.0f - sampleUV.y);
+    return fxBlend(dry, input.sample(fxSampler, sampleUV), u);
+}
+
+fragment float4 fxKaleidoscope(FXVertex in [[stage_in]],
+                               texture2d<float> input [[texture(0)]],
+                               constant FXUniforms &u [[buffer(0)]]) {
+    float4 dry = input.sample(fxSampler, in.uv);
+    float segments = max(2.0f, floor(u.parameters[0].x + 0.5f));
+    float rot = u.parameters[1].x * (3.14159265f / 180.0f);
+    float2 center = u.parameters[2].xy;
+    float2 d = in.uv - center;
+    float2 p = float2(d.x * u.aspect, d.y);
+    float r = length(p);
+    float sector = 6.2831853f / segments;
+    float a = r > 0.0f ? atan2(p.y, p.x) - rot : 0.0f;
+    float phase = fract(a / sector);
+    float folded = (0.5f - abs(phase - 0.5f)) * sector + rot;
+    float2 q = float2(cos(folded), sin(folded)) * r;
+    float2 sampleUV = center + float2(q.x / u.aspect, q.y);
+    return fxBlend(dry, input.sample(fxMirrorSampler, sampleUV), u);
+}
+
+fragment float4 fxTile(FXVertex in [[stage_in]],
+                       texture2d<float> input [[texture(0)]],
+                       constant FXUniforms &u [[buffer(0)]]) {
+    float4 dry = input.sample(fxSampler, in.uv);
+    float2 count = max(float2(1.0f), floor(float2(u.parameters[0].x, u.parameters[1].x) + 0.5f));
+    float2 scaled = in.uv * count;
+    float4 wet = u.parameters[2].x > 0.0f
+        ? input.sample(fxMirrorSampler, scaled)
+        : input.sample(fxSampler, fract(scaled));
+    return fxBlend(dry, wet, u);
+}
+
+fragment float4 fxWaveWarp(FXVertex in [[stage_in]],
+                           texture2d<float> input [[texture(0)]],
+                           constant FXUniforms &u [[buffer(0)]]) {
+    float4 dry = input.sample(fxSampler, in.uv);
+    float amount = u.parameters[0].x;
+    float freq = u.parameters[1].x;
+    float speed = u.parameters[2].x;
+    float2 sampleUV = in.uv;
+    if (u.parameters[3].x < 0.5f) {
+        sampleUV.x += sin((in.uv.y * freq + u.time * speed) * 6.2831853f) * amount;
+    } else {
+        sampleUV.y += sin((in.uv.x * freq + u.time * speed) * 6.2831853f) * amount;
+    }
+    return fxBlend(dry, input.sample(fxMirrorSampler, sampleUV), u);
+}
+
+fragment float4 fxPixelate(FXVertex in [[stage_in]],
+                           texture2d<float> input [[texture(0)]],
+                           constant FXUniforms &u [[buffer(0)]]) {
+    float4 dry = input.sample(fxSampler, in.uv);
+    float size = u.parameters[0].x;
+    if (size <= 0.0f) return fxBlend(dry, dry, u);
+    float2 stepSize = float2(size, size * u.aspect);
+    float2 sampleUV = (floor(in.uv / stepSize) + 0.5f) * stepSize;
+    return fxBlend(dry, input.sample(fxMirrorSampler, sampleUV), u);
+}

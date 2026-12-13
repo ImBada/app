@@ -85,6 +85,13 @@ struct FXDefinition: Sendable {
     var needsPreviousFrame = false
     var animated = false
     var producesAlpha = false
+    /// Replaces `producesAlpha` when set. `FXChain.prepare()` calls it off the render
+    /// thread with the resolved (defaulted, clamped) shader uniforms.
+    var producesAlphaWhen: (@Sendable (FXUniforms) -> Bool)? = nil
+
+    func producesAlpha(for uniforms: FXUniforms) -> Bool {
+        producesAlphaWhen?(uniforms) ?? producesAlpha
+    }
 
     static let colorAdjust = FXDefinition(
         id: "color-adjust", displayName: "Color Adjust", parameters: [
@@ -123,23 +130,61 @@ struct FXDefinition: Sendable {
         ], fragment: "fxLumaKey", producesAlpha: true
     )
 
-    private static let colorEffects: [FXDefinition] = [.colorAdjust, .duotone, .invert, .posterize, .lumaKey]
-
-    #if DEBUG
-    // A live fixture for exercising all five parameter controls before the
-    // production effects arrive. Its shader is also compiled only in Debug.
-    static let controlTest = FXDefinition(
-        id: "debug-spot", displayName: "Color Spot (Debug)", category: .geometry,
-        parameters: [
-            FXParameter(id: "radius", kind: .slider(range: 0...1, default: 0.35)),
-            FXParameter(id: "reverse", kind: .toggle(default: false)),
-            FXParameter(id: "shape", kind: .dropdown(options: ["Circle", "Square", "Diamond"], default: "Circle")),
-            FXParameter(id: "tint", kind: .color(default: SIMD4(0.16, 0.76, 0.95, 1))),
-            FXParameter(id: "center", kind: .point(default: SIMD2(0.5, 0.5)))
-        ], fragment: "fxDebugSpot"
+    static let transform = FXDefinition(
+        id: "transform", displayName: "Transform", category: .geometry, parameters: [
+            FXParameter(id: "position", kind: .point(default: SIMD2(0.5, 0.5)), label: "Position"),
+            FXParameter(id: "scale", kind: .slider(range: 0.1...4, default: 1), label: "Scale"),
+            FXParameter(id: "rotation", kind: .slider(range: -180...180, default: 0), label: "Rotation", format: .degrees)
+        ], fragment: "fxTransform", producesAlphaWhen: { u in
+            // Alpha appears only where the moved frame stops covering the output.
+            // Without rotation that test is per axis and independent of aspect, so a
+            // centered or panned zoom-in stays opaque. Any rotation counts as alpha.
+            let position = u.parameters.0, half = u.parameters.1.x / 2
+            return u.parameters.2.x != 0
+                || position.x < 1 - half || position.x > half
+                || position.y < 1 - half || position.y > half
+        }
     )
-    static let all = colorEffects + [.controlTest]
-    #else
-    static let all = colorEffects
-    #endif
+
+    static let mirror = FXDefinition(
+        id: "mirror", displayName: "Mirror", category: .geometry, parameters: [
+            FXParameter(id: "mode", kind: .dropdown(options: ["Left → Right", "Top → Bottom", "Quad"], default: "Left → Right"), label: "Mode")
+        ], fragment: "fxMirror"
+    )
+
+    static let kaleidoscope = FXDefinition(
+        id: "kaleidoscope", displayName: "Kaleidoscope", category: .geometry, parameters: [
+            FXParameter(id: "segments", kind: .slider(range: 2...16, default: 6), label: "Segments", format: .integer),
+            FXParameter(id: "angle", kind: .slider(range: -180...180, default: 0), label: "Angle", format: .degrees),
+            FXParameter(id: "center", kind: .point(default: SIMD2(0.5, 0.5)), label: "Center")
+        ], fragment: "fxKaleidoscope"
+    )
+
+    static let tile = FXDefinition(
+        id: "tile", displayName: "Tile", category: .geometry, parameters: [
+            FXParameter(id: "columns", kind: .slider(range: 1...16, default: 2), label: "Columns", format: .integer),
+            FXParameter(id: "rows", kind: .slider(range: 1...16, default: 2), label: "Rows", format: .integer),
+            FXParameter(id: "mirror", kind: .toggle(default: false), label: "Mirror")
+        ], fragment: "fxTile"
+    )
+
+    static let waveWarp = FXDefinition(
+        id: "wave-warp", displayName: "Wave Warp", category: .geometry, parameters: [
+            FXParameter(id: "amount", kind: .slider(range: 0...0.25, default: 0.03), label: "Amount"),
+            FXParameter(id: "frequency", kind: .slider(range: 0.5...20, default: 4), label: "Frequency"),
+            FXParameter(id: "speed", kind: .slider(range: -5...5, default: 1), label: "Speed"),
+            FXParameter(id: "direction", kind: .dropdown(options: ["Horizontal", "Vertical"], default: "Horizontal"), label: "Direction")
+        ], fragment: "fxWaveWarp", animated: true
+    )
+
+    static let pixelate = FXDefinition(
+        id: "pixelate", displayName: "Pixelate", category: .geometry, parameters: [
+            FXParameter(id: "size", kind: .slider(range: 0...0.25, default: 0.02), label: "Block size")
+        ], fragment: "fxPixelate"
+    )
+
+    private static let colorEffects: [FXDefinition] = [.colorAdjust, .duotone, .invert, .posterize, .lumaKey]
+    private static let geometryEffects: [FXDefinition] = [.transform, .mirror, .kaleidoscope, .tile, .waveWarp, .pixelate]
+
+    static let all = colorEffects + geometryEffects
 }

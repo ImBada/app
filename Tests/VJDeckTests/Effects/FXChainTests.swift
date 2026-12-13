@@ -110,4 +110,44 @@ final class FXChainTests: XCTestCase {
         chain.effects[2].mix = 0.5
         XCTAssertTrue(chain.producesAlpha)
     }
+
+    func testProducesAlphaForTransformDependsOnIdentityAndNonTransformGeometryIsOpaque() {
+        var chain = FXChain([FXInstance(.transform)])
+        XCTAssertFalse(chain.producesAlpha)
+        chain.effects[0].parameters = [
+            "position": .point(SIMD2(0.5, 0.5)), "scale": .slider(1), "rotation": .slider(0)
+        ]
+        XCTAssertFalse(chain.producesAlpha)
+
+        chain.effects[0].parameters["position"] = .point(SIMD2(0.6, 0.5))
+        XCTAssertTrue(chain.producesAlpha)
+        chain.effects[0].enabled = false
+        XCTAssertFalse(chain.producesAlpha)
+        chain.effects[0].enabled = true
+        chain.effects[0].mix = 0
+        XCTAssertFalse(chain.producesAlpha)
+        chain.effects[0].mix = 1
+
+        chain.effects[0].parameters = ["scale": .slider(0.5)]
+        XCTAssertTrue(chain.producesAlpha)
+        chain.effects[0].parameters = ["rotation": .slider(15)]
+        XCTAssertTrue(chain.producesAlpha)
+
+        // A zoom-in that still covers the frame stays opaque, centered or panned.
+        chain.effects[0].parameters = ["scale": .slider(2)]
+        XCTAssertFalse(chain.producesAlpha)
+        chain.effects[0].parameters = ["scale": .slider(2), "position": .point(SIMD2(1, 0))]
+        XCTAssertFalse(chain.producesAlpha)
+        chain.effects[0].parameters = ["scale": .slider(1.5), "position": .point(SIMD2(0.8, 0.5))]
+        XCTAssertTrue(chain.producesAlpha)
+        chain.effects[0].parameters = ["scale": .slider(2), "rotation": .slider(1)]
+        XCTAssertTrue(chain.producesAlpha)
+
+        let opaqueGeometry = FXChain([
+            FXInstance(.mirror), FXInstance(.kaleidoscope), FXInstance(.tile),
+            FXInstance(.waveWarp), FXInstance(.pixelate)
+        ])
+        XCTAssertFalse(opaqueGeometry.producesAlpha)
+        XCTAssertTrue(opaqueGeometry.isAnimated)
+    }
 }

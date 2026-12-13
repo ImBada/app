@@ -36,3 +36,46 @@ At 4K, every case had a median below 0.8 ms and a p95 above 9 ms. The GPU was
 shared with the desktop. These elapsed times include any scheduling interruptions
 during execution, and the measurements do not isolate the cause of the spikes.
 Measure a whole chain separately when estimating the live frame budget.
+
+## Geometry
+
+| Effect | Passes | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) | Machine | Date |
+| --- | ---: | ---: | ---: | --- | --- |
+| Transform | 1 | 0.120 / 0.168 | 0.570 / 1.406 | MacBook Air M5 | 2026-12-13 |
+| Mirror | 1 | 0.111 / 0.180 | 0.594 / 1.405 | MacBook Air M5 | 2026-12-13 |
+| Kaleidoscope | 1 | 0.125 / 0.243 | 0.568 / 1.316 | MacBook Air M5 | 2026-12-13 |
+| Tile | 1 | 0.611 / 0.821 | 2.447 / 4.537 | MacBook Air M5 | 2026-12-13 |
+| Wave Warp | 1 | 0.108 / 0.177 | 0.509 / 1.358 | MacBook Air M5 | 2026-12-13 |
+| Pixelate | 1 | 0.099 / 0.162 | 0.350 / 0.973 | MacBook Air M5 | 2026-12-13 |
+
+### Method
+
+- Same machine, harness, input texture, warm-up, run count and statistics as
+  the Color table above (three interleaved runs, 600 pooled samples per cell,
+  no outliers removed), using the Release Metal library built from the #125
+  commit.
+- Settings: Transform position (0.55, 0.5), scale 0.75, rotation 30°;
+  Mirror Quad; Kaleidoscope defaults (6 segments); Tile 3 × 3 with Mirror on;
+  Wave Warp amount 0.05 with other defaults; Pixelate default (0.02).
+  Normal blend and 100% Mix throughout.
+
+Tile is the outlier. At n × n, neighbouring output pixels read source texels n
+apart in each axis, so texture-cache reuse falls roughly with n². The cost comes
+from memory access, not shader math, and a GPU-private (tiled) input helps only
+slightly. Medians from a separate 200-frame check (shared input unless noted):
+
+| Tile n × n | 1920 × 1080 (ms) | 3840 × 2160 (ms) | 3840 × 2160, private input (ms) |
+| --- | ---: | ---: | ---: |
+| 1 × 1 | — | 0.540 | 0.442 |
+| 3 × 3 | — | 2.940 | 2.315 |
+| 4 × 4 | 1.232 | 4.269 | — |
+| 8 × 8 | 3.713 | 17.913 | 15.687 |
+| 16 × 16 | 10.328 | 74.073 | 60.432 |
+
+High tile counts at 4K exceed a 60 Hz frame on their own. Fixing this needs a
+downscaled copy of the input (or a mip chain) before the tile pass, which the
+single-pass Tile does not have yet. Pixelate is the cheapest Geometry effect
+because neighbouring pixels in a block read the same texel. The 4K p95 values
+in the main table are much lower than in the Color run, with the same method,
+which again points to scheduling noise on a shared GPU rather than per-effect
+cost.
