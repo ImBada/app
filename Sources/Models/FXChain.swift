@@ -36,25 +36,41 @@ struct FXInstance: Identifiable, Codable, Sendable {
         init(from decoder: Decoder) throws { value = try? FXValue(from: decoder) }
     }
 
+    /// Reads what it can. Only the kind is required: a missing or unreadable
+    /// ID, On/Off, Mix or blend mode takes its default (a blend mode from a
+    /// later build is Normal), and so does each parameter that is missing,
+    /// unknown or of another type (`FXParameter.uniform`).
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(String.self, forKey: .kindID)
-        guard let definition = FXDefinition.all.first(where: { $0.id == kind }) else {
+        guard let definition = FXDefinition.byID[kind] else {
             throw UnknownKind()
         }
-        let overrides = try container.decodeIfPresent([String: Override].self, forKey: .parameters) ?? [:]
+        let overrides = (try? container.decodeIfPresent([String: Override].self, forKey: .parameters)) ?? [:]
         var parameters: [String: FXValue] = [:]
         for parameter in definition.parameters {
             parameters[parameter.id] = overrides[parameter.id]?.value
         }
         self.init(
             definition,
-            id: try container.decode(UUID.self, forKey: .id),
-            enabled: try container.decode(Bool.self, forKey: .enabled),
-            mix: try container.decode(Float.self, forKey: .mix),
-            blendMode: try container.decode(FXBlendMode.self, forKey: .blendMode),
+            id: (try? container.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID(),
+            enabled: (try? container.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true,
+            mix: (try? container.decodeIfPresent(Float.self, forKey: .mix)) ?? 1,
+            blendMode: (try? container.decodeIfPresent(FXBlendMode.self, forKey: .blendMode)) ?? .normal,
             parameters: parameters
         )
+    }
+
+    /// The same effect with a new instance ID, as a loaded preset needs.
+    func withNewID() -> FXInstance {
+        FXInstance(definition, enabled: enabled, mix: mix, blendMode: blendMode, parameters: parameters)
+    }
+
+    /// Same kind, On/Off, Mix, blend and effective parameter values; the ID
+    /// does not count, and an override equal to the default matches its absence.
+    func hasSameContent(as other: FXInstance) -> Bool {
+        kindID == other.kindID && enabled == other.enabled && mix == other.mix && blendMode == other.blendMode
+            && definition.parameters.allSatisfy { $0.uniform(parameters[$0.id]) == $0.uniform(other.parameters[$0.id]) }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -166,13 +182,22 @@ struct FXChain: Codable, Sendable {
         var effects: [FXInstance] = []
         while !records.isAtEnd {
             let record = try records.superDecoder()
-            do {
-                effects.append(try FXInstance(from: record))
-            } catch is FXInstance.UnknownKind {
-                continue
-            }
+            // An effect this build cannot read, of an unknown kind or otherwise,
+            // is left out; the rest of the chain still loads.
+            if let effect = try? FXInstance(from: record) { effects.append(effect) }
         }
         self.init(effects)
+    }
+
+    /// The same effects with new instance IDs, so one preset loaded on two
+    /// chains never shares an ID.
+    func withNewInstanceIDs() -> FXChain {
+        FXChain(effects.map { $0.withNewID() })
+    }
+
+    /// Same effects in the same order, by `FXInstance.hasSameContent`.
+    func hasSameContent(as other: FXChain) -> Bool {
+        effects.count == other.effects.count && zip(effects, other.effects).allSatisfy { $0.hasSameContent(as: $1) }
     }
 
     func encode(to encoder: Encoder) throws {

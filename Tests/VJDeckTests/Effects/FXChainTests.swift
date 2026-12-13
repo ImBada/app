@@ -63,6 +63,58 @@ final class FXChainTests: XCTestCase {
         XCTAssertEqual(decoded.steps.count, 1)
     }
 
+    /// Presets and autosaved chains may come from other builds: each effect
+    /// takes defaults for what it cannot read, and only an effect without a
+    /// known kind is left out.
+    func testDecodingTakesDefaultsForWhatItCannotRead() throws {
+        let json = """
+            {"formatVersion": 1, "effects": [
+              {"kindID": "glow", "blendMode": 99, "parameters": {"intensity": {"slider": {"_0": 2}}}},
+              {"kindID": "rgb-shift", "id": "not a UUID", "enabled": "yes", "mix": "half", "blendMode": "screen",
+               "parameters": {"distance": {"toggle": {"_0": true}}, "angle": "big"}},
+              {"kindID": "invert"},
+              {"enabled": false},
+              42,
+              {"kindID": "blur", "parameters": 7}
+            ]}
+            """
+        let chain = try JSONDecoder().decode(FXChain.self, from: Data(json.utf8))
+        XCTAssertEqual(chain.effects.map(\.kindID), ["glow", "rgb-shift", "invert", "blur"])
+        XCTAssertEqual(chain.effects[0].blendMode, .normal, "a blend mode from a later build reads as Normal")
+        XCTAssertEqual(chain.effects[0].value(of: .parameter("intensity")), 2)
+        for effect in chain.effects {
+            if effect.kindID != "glow" { XCTAssertEqual(effect.blendMode, .normal) }
+            XCTAssertTrue(effect.enabled)
+            XCTAssertEqual(effect.mix, 1)
+        }
+        XCTAssertEqual(chain.effects[1].value(of: .parameter("distance")), 0.01, "a value of another type uses the default")
+        XCTAssertEqual(chain.effects[1].value(of: .parameter("angle")), 0)
+        XCTAssertTrue(chain.effects[3].parameters.isEmpty)
+        XCTAssertEqual(Set(chain.effects.map(\.id)).count, 4, "a missing or unreadable ID gets a new one")
+    }
+
+    func testPresetCopiesGetNewIDsAndCompareByContent() {
+        let chain = FXChain([FXInstance(.blur, parameters: ["radius": .slider(0.05)]),
+                             FXInstance(.glow, enabled: false, mix: 0.5, blendMode: .add)])
+        let copy = chain.withNewInstanceIDs()
+        XCTAssertTrue(Set(copy.effects.map(\.id)).isDisjoint(with: chain.effects.map(\.id)))
+        XCTAssertTrue(copy.hasSameContent(as: chain))
+
+        var defaulted = chain
+        defaulted.effects[1].parameters["threshold"] = .slider(0.7)
+        XCTAssertTrue(defaulted.hasSameContent(as: chain), "an override equal to the default matches its absence")
+        for change in [{ (c: inout FXChain) in c.effects[0].enabled = false },
+                       { (c: inout FXChain) in c.effects[1].mix = 0.4 },
+                       { (c: inout FXChain) in c.effects[1].blendMode = .screen },
+                       { (c: inout FXChain) in c.effects[0].parameters["radius"] = .slider(0.06) },
+                       { (c: inout FXChain) in c.effects.swapAt(0, 1) },
+                       { (c: inout FXChain) in c.effects.removeLast() }] {
+            var changed = copy
+            change(&changed)
+            XCTAssertFalse(changed.hasSameContent(as: chain))
+        }
+    }
+
     func testParameterDefaultsOverridesAndCoding() throws {
         let definition = FXDefinition(id: "test", parameters: [
             FXParameter(id: "radius", kind: .slider(range: 0...0.5, default: 0.1)),
