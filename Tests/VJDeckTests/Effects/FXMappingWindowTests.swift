@@ -203,6 +203,14 @@ final class FXMappingWindowTests: XCTestCase {
         XCTAssertEqual(engine.midi.pendingEffect, target("blur", .mix, number: 2))
         model.select(.master)
         XCTAssertNil(engine.midi.pendingEffect)
+        // So does closing the deck, which moves the window to another tab.
+        model.select(.deck(1))
+        await nextTurn()
+        view.rows[1].markers[1].performClick(nil)
+        XCTAssertEqual(engine.midi.pendingEffect, target("blur", .mix, number: 2))
+        PlaylistViewModel.shared.activeDecks = [:]
+        XCTAssertEqual(model.selection, .master)
+        XCTAssertNil(engine.midi.pendingEffect)
         view.mapping.performClick(nil)
     }
 

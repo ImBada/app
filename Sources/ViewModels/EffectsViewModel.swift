@@ -27,7 +27,11 @@ final class EffectsViewModel {
     func updateDecks(_ players: [Int: PlayerViewModel]) {
         engine.updateDecks(players)
         targets = players.keys.sorted().map(Target.deck) + [.master]
-        if !targets.contains(selection) { selection = targets[0] }
+        if !targets.contains(selection) {
+            // As in `select(_:)`: the next tab could not show a pick from the closed one.
+            engine.midi.store.clearPendingTargets()
+            selection = targets[0]
+        }
         reload()
     }
 
