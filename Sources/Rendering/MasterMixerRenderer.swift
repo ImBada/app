@@ -191,9 +191,12 @@ final class MasterMixerRenderer {
             } else if opacity >= 1 && crossfade >= 1 {
                 render(b, over: b.keyed ? a : nil, to: composite, size: outSize, commandBuffer: commandBuffer)
             } else {
+                // At a fader endpoint, some transitions still draw part of the
+                // other layer or a highlight. Show what opacity 1 shows, dimmed.
+                let mode = crossfade <= 0 || crossfade >= 1 ? MasterBlendMode.cut.rawValue : blendMode
                 // The transition shaders see A over B and/or B over A. Addition
                 // needs the raw layers instead, including their transparent bars.
-                let addition = blendMode == MasterBlendMode.addition.rawValue && (a.keyed || b.keyed)
+                let addition = mode == MasterBlendMode.addition.rawValue && (a.keyed || b.keyed)
                 guard let presentedA = renderForOutput(
                     a, over: a.keyed && !addition ? b : nil, target: &outputA,
                     size: outSize, commandBuffer: commandBuffer
@@ -203,7 +206,7 @@ final class MasterMixerRenderer {
                 ) else { return nil }
                 blend(textureA: presentedA, textureB: presentedB, to: composite, commandBuffer: commandBuffer,
                       crossfade: crossfade, transitionDirection: transitionDirection,
-                      transitionOrigin: transitionOrigin, blendMode: blendMode, opacity: opacity,
+                      transitionOrigin: transitionOrigin, blendMode: mode, opacity: opacity,
                       additionKeys: addition ? (a.keyed ? 1 : 0) | (b.keyed ? 2 : 0) : 0)
             }
         }
