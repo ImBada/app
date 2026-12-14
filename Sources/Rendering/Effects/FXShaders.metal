@@ -168,10 +168,16 @@ fragment float4 fxKaleidoscope(FXVertex in [[stage_in]],
 fragment float4 fxTile(FXVertex in [[stage_in]],
                        texture2d<float> input [[texture(0)]],
                        constant FXUniforms &u [[buffer(0)]]) {
-    float4 dry = input.sample(fxSampler, in.uv);
     float2 count = max(float2(1.0f), floor(float2(u.parameters[0].x, u.parameters[1].x) + 0.5f));
     // 1 × 1 is the identity, and the engine skipped mips for it.
-    if (count.x * count.y <= 1.0f) return fxBlend(dry, dry, u);
+    if (count.x * count.y <= 1.0f) {
+        float4 dry = input.sample(fxSampler, in.uv);
+        return fxBlend(dry, dry, u);
+    }
+    // At Normal and full Mix, fxBlend returns wet exactly even with a dry of 0,
+    // so the full-size dry read beside the mip reads is skipped. The branch is
+    // on uniforms, so every pixel takes the same side.
+    float4 dry = u.blendMode != 0 || u.mix < 1.0f ? input.sample(fxSampler, in.uv) : 0.0f;
     float2 scaled = in.uv * count;
     // Each output pixel spans count.x by count.y input texels. Constant
     // gradients of the unwrapped coordinate avoid the jumps fract() would put

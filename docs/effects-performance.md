@@ -10,7 +10,9 @@ Measured with `scripts/fx-bench.sh` (defaults) on 2026-12-14: one session,
 every effect at its default settings, frames committed at 60 Hz without
 waiting for the GPU, as the app's display links do. Each cell is the median
 / 95th percentile of 540 frames. Invert is the usual reference for a
-single-pass, one-tap effect.
+single-pass, one-tap effect. Tile was measured before it skipped its dry read
+(see [Skipping the dry read](#skipping-the-dry-read)), which took about 0.1 ms
+off its 4K median.
 
 | Effect | Category | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) |
 | --- | --- | ---: | ---: |
@@ -205,6 +207,43 @@ of the frame either way.
   3840 × 2160 composite, as Master's blend rewrites its level 0, then ran Tile
   at 16 columns and 16 rows on it. Per session: 3 runs × 180 frames per
   composite after 30 warm-up frames, alternating which composite ran first.
+
+## Skipping the dry read
+
+Every final pass samples its input at the pixel's own position (the dry color)
+for the blend, even at Normal and 100% Mix, where the blend returns the wet
+color exactly. Nine effects compute wet without that sample: Transform, Mirror,
+Kaleidoscope, Tile, Wave Warp, Pixelate, Blur above its fade-in radius, Glitch
+and VHS. The others use the dry color or its alpha in wet. A uniform branch
+that skipped the sample at Normal and 100% was measured on all nine:
+
+| 3840 × 2160 median at 60 Hz (ms) | Dry read (2 sessions) | Skipped (2 sessions) | Change |
+| --- | ---: | ---: | ---: |
+| Transform | 0.899–0.901 | 0.925–0.928 | +0.027 |
+| Mirror | 0.705 | 0.722–0.726 | +0.019 |
+| Kaleidoscope | 1.285–1.286 | 1.345–1.346 | +0.060 |
+| Tile | 2.070–2.111 | 1.985–1.994 | −0.101 |
+| Wave Warp | 1.014–1.021 | 1.061–1.062 | +0.044 |
+| Pixelate | 0.864–0.868 | 0.852–0.857 | −0.011 |
+| Blur | 2.337–2.342 | 2.418–2.419 | +0.079 |
+| Glitch | 2.027–2.028 | 2.084–2.086 | +0.058 |
+| VHS | 3.518–3.539 | 3.597–3.611 | +0.075 |
+
+Only Tile, whose wet reads lower mip levels, beat the 0.05 ms bar, so only Tile
+skips the read. Seven of the others ran slower at 60 Hz; why was not
+investigated. Their shaders are unchanged.
+
+- 2026-12-14 02:34–02:47, the reference table's tool and settings at 4K and
+  60 Hz, in the order skipped, dry, dry, skipped, each with its own Release
+  Metal library. Load average 2.2–4.6, thermal state fair. The ten unchanged
+  effects moved −0.006 to +0.012 ms between the two libraries.
+- Tile alone, both libraries in one process, alternating 60-frame blocks:
+  waiting for each buffer, the defaults went 0.500 → 0.481 ms and 16 × 16
+  0.521 → 0.501 ms, faster in all 20 blocks each. A paced run of the same check
+  at 11:05 had a virtual machine and other apps busy, with p95 near 15 ms, and
+  is not used.
+- Pixels: Tile at Normal and 100% wrote the same bytes with both libraries for
+  the eight 4K `testsrc2` frames at 2 × 2, 16 × 16, 3 × 1 and mirrored 5 × 3.
 
 ## Earlier per-effect measurements
 

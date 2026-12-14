@@ -645,6 +645,35 @@ final class FXProcessorTests: XCTestCase {
         }
     }
 
+    /// #128: Tile skips its dry read at Normal and full Mix. That must match a
+    /// Mix just under 1, which still reads it, and other Mixes and blend modes
+    /// must still combine the input. Codes in steps of 4 keep the filtered
+    /// values off half codes, where the two Mixes could round apart.
+    func testTileWithoutItsDryReadMatchesTheDryPath() throws {
+        let input = try customTexture(width: 36, height: 20) { x, y in
+            [UInt8(x * 16 % 256), UInt8(y * 12), UInt8((x + 3 * y) * 8 % 256), 255]
+        }
+        let dry = try readAllPixels(input)
+        for mirror in [false, true] {
+            func tile(mix: Float = 1, blendMode: FXBlendMode = .normal) -> FXInstance {
+                FXInstance(.tile, mix: mix, blendMode: blendMode, parameters: [
+                    "columns": .slider(3), "rows": .slider(2), "mirror": .toggle(mirror)
+                ])
+            }
+            let wet = try readAllPixels(run(input, [tile()]))
+            XCTAssertNotEqual(wet, dry)
+            XCTAssertEqual(wet, try readAllPixels(run(input, [tile(mix: Float(1).nextDown)])), "mirror \(mirror)")
+            let half = try readAllPixels(run(input, [tile(mix: 0.5)]))
+            let added = try readAllPixels(run(input, [tile(blendMode: .add)]))
+            for index in dry.indices where index % 4 != 3 {
+                XCTAssertEqual(Int(half[index]), (Int(dry[index]) + Int(wet[index]) + 1) / 2, accuracy: 1,
+                               "mirror \(mirror) byte \(index)")
+                XCTAssertEqual(Int(added[index]), min(Int(dry[index]) + Int(wet[index]), 255), accuracy: 1,
+                               "mirror \(mirror) byte \(index)")
+            }
+        }
+    }
+
     func testNonSquareTilesKeepTheShortAxisSharpAndFilterTheLongOne() throws {
         let rows = try customTexture(width: 48, height: 32) { _, y in
             y.isMultiple(of: 2) ? [0, 0, 0, 255] : [255, 255, 255, 255]
