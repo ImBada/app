@@ -42,6 +42,45 @@ final class EffectsWindowTests: XCTestCase {
         }
     }
 
+    /// No title bar: the tabs sit beside the traffic lights, centered on them, and take
+    /// clicks there. The bar's free space right of them still moves the window.
+    func testTabsSitInTheTitleBarBesideTheTrafficLights() throws {
+        let previous = PlaylistViewModel.shared.activeDecks
+        let decks = (1...4).map { _ in PlayerViewModel() }
+        PlaylistViewModel.shared.activeDecks = Dictionary(uniqueKeysWithValues: zip(1...4, decks))
+        let controller = EffectsWindowController(engine: FXMappingEngine(master: MasterOutputViewModel(),
+                                                                         liveInputsEnabled: false))
+        let window = try XCTUnwrap(controller.window)
+        defer {
+            window.close()
+            PlaylistViewModel.shared.activeDecks = previous
+            decks.forEach { $0.cleanup() }
+        }
+        let view = try XCTUnwrap(window.contentView as? EffectsWindowView)
+        let frameView = try XCTUnwrap(view.superview)
+        func descendants(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(descendants) }
+        let tabs = descendants(view).compactMap { $0 as? FXTabButton }
+        XCTAssertEqual(tabs.map(\.scope.title), ["Deck 1", "Deck 2", "Deck 3", "Deck 4", "Master"])
+        let zoom = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        func inWindow(_ view: NSView) -> NSRect {
+            frameView.layoutSubtreeIfNeeded()
+            return view.convert(view.bounds, to: nil)
+        }
+        window.setContentSize(EffectsWindowController.minimumContentSize)
+        XCTAssertGreaterThan(inWindow(tabs[0]).minX, inWindow(zoom).maxX + 8)
+        XCTAssertLessThanOrEqual(inWindow(tabs[4]).maxX, window.frame.width - FXLook.padding)
+
+        window.setContentSize(NSSize(width: 440, height: 580))
+        let first = inWindow(tabs[0])
+        let last = inWindow(tabs[4])
+        XCTAssertEqual(first.midY, inWindow(zoom).midY, accuracy: 1.5)
+        XCTAssertGreaterThan(first.minY, window.contentLayoutRect.maxY, "the tabs are in the title bar")
+        let hit = try XCTUnwrap(frameView.hitTest(NSPoint(x: first.midX, y: first.midY)))
+        XCTAssertTrue(hit === tabs[0] || hit.isDescendant(of: tabs[0]), "\(hit)")
+        let free = try XCTUnwrap(frameView.hitTest(NSPoint(x: (last.maxX + window.frame.width) / 2, y: last.midY)))
+        XCTAssertTrue(free.mouseDownCanMoveWindow, "\(free)")
+    }
+
     func testControlsEditTheDeckAndClosingKeepsItsChain() throws {
         let previous = PlaylistViewModel.shared.activeDecks
         let first = PlayerViewModel()

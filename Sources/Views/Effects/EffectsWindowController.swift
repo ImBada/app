@@ -11,12 +11,19 @@ final class EffectsWindowController: NSWindowController {
     init(engine: FXMappingEngine) {
         model = EffectsViewModel(engine: engine)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 560),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 580),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
         super.init(window: window)
+        // The tabs sit beside the traffic lights, as the Playlist's toolbar does. The title stays
+        // set, hidden, for the Window menu.
         window.title = "Effects"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        // The green button zooms: full screen would hide the traffic lights the tabs leave room for.
+        window.collectionBehavior.insert(.fullScreenNone)
         window.appearance = NSAppearance(named: .darkAqua)
         window.tabbingMode = .disallowed
         window.isReleasedWhenClosed = false
@@ -420,26 +427,38 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         }
     }
 
-    /// The tabs, then the preset pull-down with Add and input mapping, then the list.
-    static let headerHeight: CGFloat = 68
+    /// Leading space the traffic lights take, as in the Playlist window.
+    static let trafficLightInset: CGFloat = 78
+    /// The tabs' width when the window has room: the same for each, so a dot coming or going moves nothing.
+    static let tabWidth: CGFloat = 72
+
+    /// The title bar the content runs under: the tabs center on the traffic lights in it.
+    private var titlebarHeight: CGFloat {
+        guard let window, window.styleMask.contains(.fullSizeContentView) else { return 32 }
+        return max(24, window.frame.height - window.contentLayoutRect.height)
+    }
 
     override func layout() {
         super.layout()
         let width = bounds.width
         let padding = FXLook.padding
-        tabGroup.frame = NSRect(x: padding, y: padding, width: width - padding * 2, height: 24)
+        // The tabs, then the preset pull-down with Add and input mapping, then the list. The
+        // title bar's free space right of the tabs moves the window.
         let gap: CGFloat = 2
-        let tabWidth = (tabGroup.bounds.width - 4 - gap * CGFloat(max(0, tabs.count - 1))) / CGFloat(max(1, tabs.count))
+        let count = CGFloat(max(1, tabs.count))
+        let room = width - Self.trafficLightInset - padding - 4 - gap * (count - 1)
+        let tabWidth = floor(min(Self.tabWidth, room / count))
+        tabGroup.frame = NSRect(x: Self.trafficLightInset, y: round((titlebarHeight - 24) / 2),
+                                width: 4 + tabWidth * count + gap * (count - 1), height: 24)
         for (i, tab) in tabs.enumerated() {
-            let x = 2 + CGFloat(i) * (tabWidth + gap)
-            tab.frame = NSRect(x: round(x), y: 2, width: round(x + tabWidth) - round(x), height: 20)
+            tab.frame = NSRect(x: 2 + CGFloat(i) * (tabWidth + gap), y: 2, width: tabWidth, height: 20)
         }
         let toolsY = tabGroup.frame.maxY + 6
         mapping.frame = NSRect(origin: NSPoint(x: width - padding - mapping.size.width + 2,
                                                y: toolsY + (24 - mapping.size.height) / 2), size: mapping.size)
         add.frame = NSRect(x: mapping.frame.minX - 4 - 58, y: toolsY, width: 58, height: 24)
         presets.frame = NSRect(x: padding, y: toolsY, width: min(220, add.frame.minX - 12 - padding), height: 24)
-        let top = Self.headerHeight
+        let top = toolsY + 24 + 6
         separator.frame = NSRect(x: 0, y: top - 1, width: width, height: 1)
         scroll.frame = NSRect(x: 0, y: top, width: width, height: bounds.height - top)
         empty.frame = NSRect(x: 0, y: scroll.frame.midY - 10, width: width, height: 20)
