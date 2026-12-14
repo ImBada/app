@@ -9,15 +9,25 @@ struct FXInstance: Identifiable, Codable, Sendable {
     let id: UUID
     let definition: FXDefinition
     var kindID: String { definition.id }
-    var enabled: Bool
-    var mix: Float {
-        didSet { mix = min(max(mix, 0), 1) }
+    var enabled: Bool {
+        didSet { dropUnread(.enabled) }
     }
-    var blendMode: FXBlendMode
+    var mix: Float {
+        didSet {
+            mix = min(max(mix, 0), 1)
+            dropUnread(.mix)
+        }
+    }
+    var blendMode: FXBlendMode {
+        didSet { dropUnread(.blendMode) }
+    }
     /// Overrides keyed by stable parameter ID. Omitted entries use definition defaults.
-    var parameters: [String: FXValue]
+    var parameters: [String: FXValue] {
+        didSet { dropUnread(.parameters) }
+    }
     /// What this build could not read in the effect's record, such as a
-    /// parameter or blend mode from a later build, kept as read.
+    /// parameter or blend mode from a later build, kept as read until this
+    /// build sets that value.
     private var unread = Unread()
 
     private struct Unread: Equatable, Sendable {
@@ -50,16 +60,6 @@ struct FXInstance: Identifiable, Codable, Sendable {
     }
     fileprivate struct UnknownKind: Error {}
 
-    // A future value type should invalidate only that override.
-    private struct Override: Decodable {
-        let value: FXValue?
-        let record: JSONValue?
-        init(from decoder: Decoder) throws {
-            value = try? FXValue(from: decoder)
-            record = try? JSONValue(from: decoder)
-        }
-    }
-
     /// Reads what it can. Only the kind is required: a missing or unreadable
     /// ID, On/Off, Mix or blend mode takes its default (a blend mode from a
     /// later build is Normal), and so does each parameter that is missing,
@@ -84,12 +84,19 @@ struct FXInstance: Identifiable, Codable, Sendable {
             }
         }
         var parameters: [String: FXValue] = [:]
-        for (id, override) in read([String: Override].self, .parameters) ?? [:] {
-            if definition.parameters.contains(where: { $0.id == id }), let value = override.value {
-                parameters[id] = value
-            } else if let record = override.record {
-                unread.parameters[id] = record
+        if let overrides = try? container.nestedContainer(keyedBy: RecordKey.self, forKey: .parameters) {
+            // A future value type should invalidate only that override.
+            for key in overrides.allKeys {
+                let id = key.stringValue
+                if definition.parameters.contains(where: { $0.id == id }),
+                   let value = try? overrides.decode(FXValue.self, forKey: key) {
+                    parameters[id] = value
+                } else {
+                    unread.parameters[id] = try? overrides.decode(JSONValue.self, forKey: key)
+                }
             }
+        } else if (try? container.decodeNil(forKey: .parameters)) == false {
+            unread.fields[RecordKey.parameters.stringValue] = try? container.decode(JSONValue.self, forKey: .parameters)
         }
         self.init(
             definition,
@@ -102,20 +109,15 @@ struct FXInstance: Identifiable, Codable, Sendable {
         self.unread = unread
     }
 
-    /// The unread values saving writes back: each one while its field or
-    /// parameter still has the default this build took in its place.
+    private mutating func dropUnread(_ key: RecordKey) {
+        if !unread.fields.isEmpty { unread.fields[key.stringValue] = nil }
+    }
+
+    /// The unread values saving writes back. A parameter's goes once this
+    /// build gives it an override.
     private var keptUnread: Unread {
-        guard unread != Unread() else { return unread }
-        var kept = Unread()
-        kept.fields = unread.fields.filter { key, _ in
-            switch RecordKey(key) {
-            case .enabled: enabled
-            case .mix: mix == 1
-            case .blendMode: blendMode == .normal
-            case .parameters: parameters.isEmpty
-            default: true
-            }
-        }
+        guard !unread.parameters.isEmpty else { return unread }
+        var kept = unread
         kept.parameters = unread.parameters.filter { parameters[$0.key] == nil }
         return kept
     }

@@ -193,6 +193,20 @@ final class FXChainTests: XCTestCase {
         XCTAssertEqual(parameters["angle"], .object(["slider": .object(["_0": .number(45.5)])]))
         XCTAssertEqual(parameters["spread"], .object(["slider": .object(["_0": .number(0.3)])]))
 
+        // Back to the value this build showed is still a value it set.
+        edited.effects[0].blendMode = .normal
+        XCTAssertEqual(try saved(edited)["blendMode"], .integer(0))
+        var whole = try JSONDecoder().decode(FXChain.self, from: Data("""
+            {"formatVersion": 1, "effects": [{"kindID": "blur", "parameters": {"curves": [1, 2]}}]}
+            """.utf8))
+        XCTAssertEqual(try saved(whole)["parameters"], .object(["curves": .array([.integer(1), .integer(2)])]))
+        whole = try JSONDecoder().decode(FXChain.self, from: Data("""
+            {"formatVersion": 1, "effects": [{"kindID": "blur", "parameters": [1, 2]}]}
+            """.utf8))
+        XCTAssertEqual(try saved(whole)["parameters"], .array([.integer(1), .integer(2)]))
+        whole.effects[0].resetParameter("radius")
+        XCTAssertEqual(try saved(whole)["parameters"], .object([:]))
+
         var reset = chain
         reset.effects[0].resetParameter("angle")
         guard case .object(let resetParameters)? = try saved(reset)["parameters"] else { return XCTFail() }
