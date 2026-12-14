@@ -438,12 +438,29 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         return max(24, window.frame.height - window.contentLayoutRect.height)
     }
 
+    /// Whether a click lands in the header, the two rows above the list.
+    func isInHeader(_ point: NSPoint) -> Bool { point.y < scroll.frame.minY }
+
+    /// The header's free space, in both rows, moves the window as a title bar does, and a
+    /// double-click there runs the system's title-bar action. Controls take their own clicks;
+    /// the tab group's edge passes its clicks up to here.
+    override func mouseDown(with event: NSEvent) {
+        guard let window, isInHeader(convert(event.locationInWindow, from: nil)) else {
+            return super.mouseDown(with: event)
+        }
+        guard event.clickCount == 2 else { return window.performDrag(with: event) }
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": window.performMiniaturize(nil)
+        case "None": break
+        default: window.performZoom(nil)
+        }
+    }
+
     override func layout() {
         super.layout()
         let width = bounds.width
         let padding = FXLook.padding
-        // The tabs, then the preset pull-down with Add and input mapping, then the list. The
-        // title bar's free space right of the tabs moves the window.
+        // The tabs, then the preset pull-down with Add and input mapping, then the list.
         let gap: CGFloat = 2
         let count = CGFloat(max(1, tabs.count))
         let room = width - Self.trafficLightInset - padding - 4 - gap * (count - 1)

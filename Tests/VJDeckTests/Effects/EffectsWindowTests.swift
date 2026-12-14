@@ -79,6 +79,17 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertTrue(hit === tabs[0] || hit.isDescendant(of: tabs[0]), "\(hit)")
         let free = try XCTUnwrap(frameView.hitTest(NSPoint(x: (last.maxX + window.frame.width) / 2, y: last.midY)))
         XCTAssertTrue(free.mouseDownCanMoveWindow, "\(free)")
+
+        // The second row's free space, between the preset pull-down and Add, and the gap
+        // between the rows reach the view, which moves the window from the header only.
+        let presets = inWindow(view.presets)
+        let add = inWindow(view.add)
+        for point in [NSPoint(x: (presets.maxX + add.minX) / 2, y: presets.midY),
+                      NSPoint(x: presets.midX, y: (first.minY + presets.maxY) / 2)] {
+            XCTAssertTrue(frameView.hitTest(point) === view, "\(String(describing: frameView.hitTest(point)))")
+            XCTAssertTrue(view.isInHeader(view.convert(point, from: nil)))
+        }
+        XCTAssertFalse(view.isInHeader(view.convert(NSPoint(x: presets.midX, y: presets.minY - 10), from: nil)))
     }
 
     func testControlsEditTheDeckAndClosingKeepsItsChain() throws {
