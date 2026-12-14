@@ -63,6 +63,7 @@ struct MasterPreviewView: NSViewRepresentable {
         private var frameInterval: Double = 1.0 / 60.0
         private var throttle = DisplayLinkFrameThrottle()
         private let timingLock = NSLock()
+        private let stats: FrameStats?
 
         init(
             viewModel: MasterOutputViewModel,
@@ -74,6 +75,8 @@ struct MasterPreviewView: NSViewRepresentable {
             self.renderer = renderer
             self.syphonService = syphonService
             self.publishesSyphon = publishesSyphon
+            // Only the window preview publishes Syphon; fullscreen output does not.
+            stats = FrameStats.make(publishesSyphon ? "Master preview" : "Master output")
         }
 
         @MainActor
@@ -85,8 +88,8 @@ struct MasterPreviewView: NSViewRepresentable {
 
             let driver = AppDisplayLinkDriver(
                 label: "com.bada.VJDeck.master-preview-display-link"
-            ) { [weak self] targetTimestamp in
-                self?.render(at: targetTimestamp)
+            ) { [weak self] targetTimestamp, refreshPeriod in
+                self?.render(at: targetTimestamp, refreshPeriod: refreshPeriod)
             }
             displayLink = driver
             if publishesSyphon,
@@ -151,7 +154,7 @@ struct MasterPreviewView: NSViewRepresentable {
             return sessionID
         }
 
-        private func render(at targetTimestamp: CFTimeInterval) {
+        private func render(at targetTimestamp: CFTimeInterval, refreshPeriod: CFTimeInterval) {
             autoreleasepool {
                 guard let renderSessionID = activeRendererSession(),
                       let layer = metalLayer else { return }
@@ -162,6 +165,8 @@ struct MasterPreviewView: NSViewRepresentable {
                 let size = layer.drawableSize
                 guard size.width > 0, size.height > 0 else { return }
                 guard let drawable = layer.nextDrawable() else { return }
+                stats?.begin(period: max(currentFrameInterval(), refreshPeriod))
+                stats?.present(drawable)
 
                 let snapshot = viewModel.renderSnapshot()
                 let transformTime = CACurrentMediaTime()
@@ -182,9 +187,16 @@ struct MasterPreviewView: NSViewRepresentable {
                     if publishesSyphon {
                         syphonService.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
                     }
+                    stats?.commit(commandBuffer)
                     commandBuffer.commit()
                 }
             }
+        }
+
+        private func currentFrameInterval() -> Double {
+            timingLock.lock()
+            defer { timingLock.unlock() }
+            return frameInterval
         }
 
         private func shouldRender(at now: CFAbsoluteTime) -> Bool {

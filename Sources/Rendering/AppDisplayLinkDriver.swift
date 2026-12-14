@@ -12,8 +12,9 @@ import QuartzCore
 /// building a window, a long layout pass).
 final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
     /// Receives the time the frame being drawn will appear on screen
-    /// (`CADisplayLink.targetTimestamp`, in `CACurrentMediaTime` seconds).
-    private let callback: (CFTimeInterval) -> Void
+    /// (`CADisplayLink.targetTimestamp`, in `CACurrentMediaTime` seconds) and
+    /// the display's refresh period.
+    private let callback: (CFTimeInterval, CFTimeInterval) -> Void
     private let renderQueue: DispatchQueue
     private let renderQueueKey = DispatchSpecificKey<UInt8>()
     private let stateLock = NSLock()
@@ -21,6 +22,7 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
     private var boundScreen: NSScreen?
     private var renderScheduled = false
     private var targetTimestamp: CFTimeInterval = 0
+    private var refreshPeriod: CFTimeInterval = 0
     private var invalidated = false
 
     convenience init(label: String, callback: @escaping () -> Void) {
@@ -28,8 +30,13 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
     }
 
     /// For drawing that moves with time: the callback gets the time its frame will be shown.
-    init(label: String, frameCallback: @escaping (CFTimeInterval) -> Void) {
-        self.callback = frameCallback
+    convenience init(label: String, frameCallback: @escaping (CFTimeInterval) -> Void) {
+        self.init(label: label, timedCallback: { target, _ in frameCallback(target) })
+    }
+
+    /// Also passes the display's refresh period, for `FrameStats`.
+    init(label: String, timedCallback: @escaping (CFTimeInterval, CFTimeInterval) -> Void) {
+        self.callback = timedCallback
         self.renderQueue = DispatchQueue(label: label, qos: .userInteractive)
         self.renderQueue.setSpecific(key: renderQueueKey, value: 1)
     }
@@ -119,6 +126,7 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
         // A render still waiting on the queue draws for this frame, not the
         // one that scheduled it.
         targetTimestamp = link.targetTimestamp
+        refreshPeriod = link.targetTimestamp - link.timestamp
         guard !renderScheduled else {
             stateLock.unlock()
             return
@@ -135,10 +143,11 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
         stateLock.lock()
         let shouldRender = !invalidated
         let target = targetTimestamp
+        let period = refreshPeriod
         stateLock.unlock()
 
         if shouldRender {
-            callback(target)
+            callback(target, period)
         }
 
         stateLock.lock()

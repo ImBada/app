@@ -245,6 +245,95 @@ investigated. Their shaders are unchanged.
 - Pixels: Tile at Normal and 100% wrote the same bytes with both libraries for
   the eight 4K `testsrc2` frames at 2 × 2, 16 × 16, 3 × 1 and mirrored 5 × 3.
 
+## Live app: frame pacing with effects
+
+Launch the app with `VJDECK_FRAME_STATS=1` in its environment (for a Finder
+launch, `launchctl setenv VJDECK_FRAME_STATS 1` first and `launchctl unsetenv`
+after) and each deck preview, the Master preview and the Master output log a
+line every 10 s: frames rendered, the interval they aim at, present intervals
+at p50/p95/p99 from `MTLDrawable.presentedTime`, drops (intervals over 1.5
+periods), drawables never shown, CPU time from holding the drawable to commit,
+the command buffer's GPU span, and for decks the new frames the decoder
+delivered. Read them with
+`log stream --predicate 'subsystem == "VJDeck" AND category == "FrameStats"'`.
+Without the variable no stats object exists. The GPU span runs from the
+buffer's first command to its last, so it includes waits for drawables and
+time shared with other renderers; it bounds GPU work from above.
+
+A window covered by other windows is not presented, and its drawables count as
+never shown. Keep every measured window in front.
+
+### Two decks and Master at 60 Hz
+
+| Renderer | Run | Frames/s | Present p50 / worst p95 / worst p99 (ms) | Drops | CPU p50 / worst p95 (ms) | GPU span p50 (ms) | Decoded frames/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Deck 1 preview, 1080p H.264 | Effects off | 59.95 | 16.67 / 16.67 / 16.67 | 28 | 0.34 / 0.73 | 0.12 | 59.83 |
+| | Effects on | 59.89 | 16.67 / 16.67 / 33.33 | 38 | 0.87 / 1.54 | 9.36 | 59.77 |
+| Deck 2 preview, 4K HEVC | Effects off | 59.96 | 16.67 / 16.67 / 16.67 | 27 | 0.38 / 0.80 | 0.17 | 59.81 |
+| | Effects on | 59.88 | 16.67 / 16.67 / 33.33 | 37 | 0.97 / 1.68 | 8.79 | 59.76 |
+| Master preview, 1920 × 1080 | Effects off | 59.92 | 16.67 / 16.67 / 16.67 | 28 | 1.00 / 1.42 | 11.00 | |
+| | Effects on | 59.90 | 16.67 / 16.67 / 33.33 | 28 | 1.16 / 1.80 | 7.32 | |
+| Master output, 1920 × 1080 on the 30 Hz display | Effects off | 30.07 | 33.33 / 33.33 / 33.33 | 0 | 0.55 / 1.05 | 32.40 | |
+| | Effects on | 30.07 | 33.33 / 33.33 / 33.34 | 1 | 0.94 / 1.40 | 9.26 | |
+
+Each run is 3.5 minutes, about 12 600 frames per 60 Hz renderer. Drops in the
+first and last minute, deck 1 / deck 2 / Master preview / Master output:
+effects off 6 / 7 / 8 / 0 and 10 / 12 / 12 / 0, effects on 2 / 2 / 2 / 0 and
+6 / 6 / 6 / 0. Thermal state stayed fair throughout, and CPU and GPU medians
+matched between the first and last minute.
+
+**60 fps holds.** Every 60 Hz renderer rendered and presented at 59.9 fps,
+with p50 and p95 present intervals of one refresh, effects on or off. Drops
+stayed at 0.2–0.3% of frames, single refreshes that came in the same
+10-second windows for all three main-display renderers (deck 1 had up to 4 per
+window with effects off and three windows of 7–9 with them on), so they are
+not any one renderer's work. Decoding was not the limit: both decks delivered
+59.8 new frames a second, 4K HEVC included. Effects raised CPU encode by under
+1 ms. The 30 Hz Master output dropped 1 frame in 7 minutes.
+
+GPU load, from `ioreg`'s `Device Utilization %` sampled every 2 s after the
+run, same app session: with the same chains on, 84.5% in the first minute but
+38.5% five minutes later, when the Master preview's GPU span had shrunk too
+(7.4 → 3.1 ms). The GPU had moved to a faster clock. The spans during the run
+match the slower state, so the run itself most likely
+had the GPU about 85% busy at a clock the system chose, and still met every
+refresh but those drops. In the minute of 84.5% the renderers dropped 20–24
+frames each; spawning `ioreg` every 2 s may have caused part of that, and the
+faster minute dropped none. Effects off gave 29%. At the faster clock, deck 1
+and Master alone gave 30%, deck 2 alone 32.5%, and all but Master's Tile 33%,
+in 40-second samples.
+
+### Decisions
+
+- **No merged color pass.** With effects on, the GPU was 38.5% busy at its
+  faster clock, so over 30% of the frame was free; the system ran it slower
+  and about 85% busy instead, and that still held 60 fps. No chain here has two
+  color effects in a row, so merging would not have removed a pass. Revisit
+  when drops with effects clearly exceed those without and utilization stays
+  above about 70% at the faster clock, when chains with two or more adjacent
+  color effects at 4K become common, or for a 4K Master output at 60 Hz, which
+  this setup could not show.
+- **`max_anisotropy` stays 16.** Tile is not the bottleneck: Master's Tile
+  added about 5 points of utilization against 38.5% in all, and its 1080p
+  median in the reference table is 0.6 ms against 3.6 ms for 4K VHS.
+
+### Setup
+
+- 2026-12-14 12:32:34–12:39:50, Release build, the user away from the machine
+  throughout, other apps open but no virtual machine. Load average 4.6 → 3.8
+  with effects off and 3.8 → 5.7 with them on.
+- Displays: two HP Z32k G3 at 5120 × 2880 (2560 × 1440 points); the main at
+  60 Hz held both deck windows and the Master Output window, and the Master
+  output ran fullscreen on the other at 30 Hz. Master resolution 1080, frame
+  rate 60, crossfader at 0.5 in Crossfade mode with deck 1 on A and deck 2 on B.
+- Clips: two minutes of ffmpeg `testsrc2` at 60 fps, 1920 × 1080 H.264 at
+  20 Mb/s on deck 1 and 3840 × 2160 HEVC at 40 Mb/s on deck 2, looping, loaded
+  with `vjdeck://load`.
+- Chains at defaults: deck 1 Color Adjust, Blur, RGB Shift, Feedback; deck 2
+  Kaleidoscope, Glow, VHS; Master Duotone, Tile 2 × 2. They started bypassed,
+  and the fixed OSC addresses (`/deck1/fx/blur/on 1` and so on) turned them on
+  between the runs, so both runs share one app session.
+
 ## Earlier per-effect measurements
 
 Each table below came from its own session and the older harness: a seeded
