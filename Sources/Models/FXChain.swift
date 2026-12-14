@@ -114,6 +114,18 @@ struct FXChain: Codable, Sendable {
         let pyramidTexel: Float?
         var uniforms: FXUniforms
     }
+    /// An effect of a kind this build lacks, such as one a later build added,
+    /// kept as read so that saving the chain writes it back. The window and
+    /// the renderer never see it.
+    struct UnknownEffect: Equatable, Sendable {
+        /// How many readable effects preceded it. It is written back after
+        /// that many, or last if the chain has fewer now.
+        let position: Int
+        let record: JSONValue
+    }
+    /// In file order. Edits to `effects` leave them alone.
+    private(set) var unknownEffects: [UnknownEffect] = []
+
     private(set) var steps: [Step] = []
     private(set) var needsPreviousFrame = false
     private(set) var isAnimated = false
@@ -196,29 +208,93 @@ struct FXChain: Codable, Sendable {
         }
         var records = try container.nestedUnkeyedContainer(forKey: .effects)
         var effects: [FXInstance] = []
+        var unknown: [UnknownEffect] = []
         while !records.isAtEnd {
             let record = try records.superDecoder()
-            // An effect this build cannot read, of an unknown kind or otherwise,
-            // is left out; the rest of the chain still loads.
-            if let effect = try? FXInstance(from: record) { effects.append(effect) }
+            // An effect of an unknown kind is kept for saving. Any other
+            // record this build cannot read is left out. The rest still loads.
+            do {
+                effects.append(try FXInstance(from: record))
+            } catch is FXInstance.UnknownKind {
+                if let json = try? JSONValue(from: record) {
+                    unknown.append(UnknownEffect(position: effects.count, record: json))
+                }
+            } catch {}
         }
         self.init(effects)
+        unknownEffects = unknown
     }
 
     /// The same effects with new instance IDs, so one preset loaded on two
-    /// chains never shares an ID.
+    /// chains never shares an ID. Unknown effects come along unchanged.
     func withNewInstanceIDs() -> FXChain {
-        FXChain(effects.map { $0.withNewID() })
+        var copy = FXChain(effects.map { $0.withNewID() })
+        copy.unknownEffects = unknownEffects
+        return copy
     }
 
-    /// Same effects in the same order, by `FXInstance.hasSameContent`.
+    /// Same effects in the same order, by `FXInstance.hasSameContent`, and
+    /// the same unknown effects in the same places.
     func hasSameContent(as other: FXChain) -> Bool {
         effects.count == other.effects.count && zip(effects, other.effects).allSatisfy { $0.hasSameContent(as: $1) }
+            && unknownEffects == other.unknownEffects
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(Self.formatVersion, forKey: .formatVersion)
-        try container.encode(effects, forKey: .effects)
+        var records = container.nestedUnkeyedContainer(forKey: .effects)
+        var unknown = unknownEffects[...]
+        for (index, effect) in effects.enumerated() {
+            while let next = unknown.first, next.position <= index {
+                try records.encode(next.record)
+                unknown = unknown.dropFirst()
+            }
+            try records.encode(effect)
+        }
+        for rest in unknown { try records.encode(rest.record) }
+    }
+}
+
+/// A JSON value kept as read, for data this build cannot interpret.
+enum JSONValue: Codable, Equatable, Sendable {
+    case null
+    case bool(Bool)
+    case integer(Int64)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Int64.self) {
+            self = .integer(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([JSONValue].self) {
+            self = .array(value)
+        } else {
+            self = .object(try container.decode([String: JSONValue].self))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let value): try container.encode(value)
+        case .integer(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .string(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
+        }
     }
 }

@@ -214,6 +214,7 @@ final class FXPresetLibrary: ObservableObject {
 /// Decks 1–4 and Master keep their chains between launches, in
 /// `effect-chains.json`, with each scope's current preset. A chain belongs to its
 /// deck number: closing a deck keeps it, and reopening that number brings it back.
+/// Effects of kinds this build lacks stay in their chains (`FXChain.unknownEffects`).
 @MainActor
 final class FXChainAutosave {
     nonisolated static let formatVersion = 1

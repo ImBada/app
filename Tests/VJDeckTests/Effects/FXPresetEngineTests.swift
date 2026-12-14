@@ -262,6 +262,49 @@ final class FXPresetEngineTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(relaunched.chains[.deck(1)]).hasSameContent(as: try washChain()))
     }
 
+    /// Going back to an earlier build and editing the chain there keeps the
+    /// effects only the later build has.
+    func testEditingAChainFromALaterBuildKeepsItsUnknownEffects() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("""
+            {"formatVersion": 1, "chains": {"deck1": {"formatVersion": 1, "effects": [
+              {"kindID": "blur", "parameters": {"radius": {"slider": {"_0": 0.05}}}},
+              {"kindID": "sparkle-from-the-future", "parameters": {"glint": 3}},
+              {"kindID": "invert"}
+            ]}}, "presets": {}}
+            """.utf8).write(to: autosaveURL)
+        let relaunched = FXChainAutosave(url: autosaveURL, delay: 60)
+        let newEngine = FXMappingEngine(master: master, liveInputsEnabled: false, presets: library, autosave: relaunched)
+        let model = EffectsViewModel(engine: newEngine)
+        let player = makePlayer()
+        model.updateDecks([1: player])
+        model.select(.deck(1))
+        XCTAssertEqual(model.chain.effects.map(\.kindID), ["blur", "invert"])
+
+        let blur = model.chain.effects[0].id
+        model.update(blur) { $0.set(.parameter("radius"), to: 0.1) }
+        model.remove(model.chain.effects[1].id)
+        model.add(.glow)
+        let saved = try library.save(named: "Later", chain: model.chain)
+        relaunched.flush()
+
+        let file = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: autosaveURL)) as? [String: Any])
+        let deck = try XCTUnwrap((file["chains"] as? [String: Any])?["deck1"] as? [String: Any])
+        let effects = try XCTUnwrap(deck["effects"] as? [[String: Any]])
+        XCTAssertEqual(effects.compactMap { $0["kindID"] as? String }, ["blur", "sparkle-from-the-future", "glow"])
+        XCTAssertEqual((effects[1]["parameters"] as? [String: Any])?["glint"] as? Int, 3)
+        XCTAssertEqual(FXChainAutosave(url: autosaveURL).chains[.deck(1)]?.effects[0].value(of: .parameter("radius")), 0.1)
+
+        // A preset saved from it, and that preset loaded elsewhere, keep it too.
+        let reread = FXPresetLibrary(directory: library.directory)
+        XCTAssertEqual(reread.preset(id: saved.id)?.chain.unknownEffects.count, 1)
+        let other = makePlayer()
+        newEngine.updateDecks([1: player, 2: other])
+        newEngine.loadPreset(saved.id, into: .deck(2))
+        XCTAssertEqual(other.fxChain.unknownEffects, model.chain.unknownEffects)
+        XCTAssertFalse(newEngine.isEdited(.deck(2)))
+    }
+
     func testCurrentPresetsSurviveARelaunch() throws {
         let wash = try library.save(named: "Wash", chain: try washChain())
         engine.loadPreset(wash.id, into: .deck(2))

@@ -43,7 +43,7 @@ final class FXChainTests: XCTestCase {
         XCTAssertGreaterThan(b.version, a.version)
     }
 
-    func testCodableKeepsOrderAndIdentityAndSkipsUnknownEntries() throws {
+    func testCodableKeepsOrderAndIdentityAndSetsUnknownKindsAside() throws {
         let chain = FXChain([FXInstance(.invert, enabled: false),
                              FXInstance(.invert, mix: 0.25, blendMode: .screen)])
         let encoded = try JSONEncoder().encode(chain)
@@ -61,11 +61,57 @@ final class FXChainTests: XCTestCase {
         XCTAssertEqual(decoded.effects[1].blendMode, .screen)
         XCTAssertTrue(decoded.effects[1].parameters.isEmpty)
         XCTAssertEqual(decoded.steps.count, 1)
+        XCTAssertEqual(decoded.unknownEffects.map(\.position), [1])
+    }
+
+    /// A chain from a later build keeps the effects this build lacks, so
+    /// saving it again never drops them.
+    func testUnknownEffectsAreWrittenBackInPlace() throws {
+        let sparkle = #"{"kindID":"sparkle","parameters":{"glint":3,"list":[1,{"k":false}],"name":"a","none":null,"on":true,"soft":0.5}}"#
+        let json = """
+            {"formatVersion": 1, "effects": [
+              \(sparkle),
+              {"kindID": "invert"},
+              {"kindID": "shimmer"},
+              {"kindID": "blur"},
+              {"enabled": true},
+              42,
+              {"kindID": "ripple"}
+            ]}
+            """
+        let chain = try JSONDecoder().decode(FXChain.self, from: Data(json.utf8))
+        XCTAssertEqual(chain.effects.map(\.kindID), ["invert", "blur"])
+        XCTAssertEqual(chain.unknownEffects.map(\.position), [0, 1, 2])
+        XCTAssertTrue(chain.steps.allSatisfy { $0.kindID == "invert" || $0.kindID == "blur" })
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        func kinds(_ chain: FXChain) throws -> [String] {
+            let object = try JSONSerialization.jsonObject(with: encoder.encode(chain)) as? [String: Any]
+            return try XCTUnwrap(object?["effects"] as? [[String: Any]]).compactMap { $0["kindID"] as? String }
+        }
+        XCTAssertEqual(try kinds(chain), ["sparkle", "invert", "shimmer", "blur", "ripple"],
+                       "records no build can read are left out")
+        let text = try XCTUnwrap(String(data: encoder.encode(chain), encoding: .utf8))
+        XCTAssertTrue(text.contains(sparkle), "the record comes back as read: \(text)")
+
+        // Edits keep each one after as many readable effects as before.
+        var edited = chain
+        edited.effects.remove(at: 0)
+        edited.effects.append(FXInstance(.glow))
+        XCTAssertEqual(try kinds(edited), ["sparkle", "blur", "shimmer", "glow", "ripple"])
+        edited.effects.removeAll()
+        XCTAssertEqual(try kinds(edited), ["sparkle", "shimmer", "ripple"])
+
+        let copy = chain.withNewInstanceIDs()
+        XCTAssertEqual(copy.unknownEffects, chain.unknownEffects)
+        XCTAssertTrue(copy.hasSameContent(as: chain))
+        XCTAssertFalse(FXChain(chain.effects).hasSameContent(as: chain))
     }
 
     /// Presets and autosaved chains may come from other builds: each effect
-    /// takes defaults for what it cannot read, and only an effect without a
-    /// known kind is left out.
+    /// takes defaults for what it cannot read. An effect of an unknown kind is
+    /// set aside, and a record without a kind is left out.
     func testDecodingTakesDefaultsForWhatItCannotRead() throws {
         let json = """
             {"formatVersion": 1, "effects": [
