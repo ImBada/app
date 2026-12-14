@@ -1,0 +1,70 @@
+import Metal
+import XCTest
+
+/// The contract between each effect's definition and its shaders (FXLibrary.swift).
+final class FXLibraryTests: XCTestCase {
+    /// Each fragment that reads parameters takes its effect's struct at buffer 1: one field
+    /// per parameter, in definition order, named by its ID, in its own 16-byte slot, of
+    /// the type its kind fills. An effect with parameters reads them in some fragment.
+    func testShadersReadEachParameterByItsIDInItsSlot() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let library = try device.makeDefaultLibrary(bundle: Bundle(for: FXPipelines.self))
+        let vertex = try XCTUnwrap(library.makeFunction(name: "fxVertex"))
+        for definition in FXDefinition.all {
+            var reads = false
+            for name in definition.scratchFragments + [definition.fragment] {
+                let descriptor = MTLRenderPipelineDescriptor()
+                descriptor.vertexFunction = vertex
+                descriptor.fragmentFunction = try XCTUnwrap(library.makeFunction(name: name), name)
+                descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+                var reflection: MTLAutoreleasedRenderPipelineReflection?
+                _ = try device.makeRenderPipelineState(descriptor: descriptor, options: [.bindingInfo, .bufferTypeInfo],
+                                                       reflection: &reflection)
+                let bindings = reflection?.fragmentBindings.compactMap { $0 as? MTLBufferBinding } ?? []
+                guard let binding = bindings.first(where: { $0.index == 1 }) else { continue }
+                reads = true
+                let fields = binding.bufferStructType?.members ?? []
+                XCTAssertEqual(fields.map(\.name), definition.parameters.map(\.id), "\(definition.id): \(name)")
+                for (index, (field, parameter)) in zip(fields, definition.parameters).enumerated() {
+                    XCTAssertEqual(field.offset, index * MemoryLayout<SIMD4<Float>>.stride,
+                                   "\(definition.id): \(name).\(field.name) needs FX_SLOT")
+                    XCTAssertEqual(field.dataType, Self.dataType(parameter.kind), "\(definition.id): \(name).\(field.name)")
+                }
+            }
+            XCTAssertEqual(reads, !definition.parameters.isEmpty, "\(definition.id) reads its parameters")
+        }
+    }
+
+    /// The conditions name only parameters their definition has (an unknown ID stops the
+    /// test at its assertion), at the defaults and at each slider's ends.
+    func testConditionsReadParametersTheDefinitionHas() {
+        for definition in FXDefinition.all {
+            var settings: [[String: FXValue]] = [[:]]
+            for parameter in definition.parameters {
+                guard case let .slider(range, _) = parameter.kind else { continue }
+                settings += [[parameter.id: .slider(range.lowerBound)], [parameter.id: .slider(range.upperBound)]]
+            }
+            for values in settings {
+                for blend in [FXBlendMode.normal, .add] {
+                    _ = FXChain([FXInstance(definition, blendMode: blend, parameters: values)])
+                }
+            }
+        }
+    }
+
+    func testIDsAreUniqueAndEveryEffectIsListed() {
+        XCTAssertEqual(Set(FXDefinition.all.map(\.id)).count, FXDefinition.all.count)
+        XCTAssertEqual(FXDefinition.byID.count, FXDefinition.all.count)
+        for category in FXDefinition.Category.allCases {
+            XCTAssertTrue(FXDefinition.all.contains { $0.category == category }, category.rawValue)
+        }
+    }
+
+    private static func dataType(_ kind: FXParameter.Kind) -> MTLDataType {
+        switch kind {
+        case .slider, .toggle, .dropdown: return .float
+        case .point: return .float2
+        case .color: return .float4
+        }
+    }
+}

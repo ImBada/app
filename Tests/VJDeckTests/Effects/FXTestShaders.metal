@@ -10,14 +10,20 @@ fragment float4 fxTestScratch(FXVertex in [[stage_in]],
     return value;
 }
 
+struct FXTestCompositeParameters {
+    FX_SLOT float amount;
+    FX_SLOT float2 center;
+};
+
 fragment float4 fxTestComposite(FXVertex in [[stage_in]],
                                 texture2d<float> scratch [[texture(0)]],
                                 texture2d<float> original [[texture(1)]],
-                                constant FXUniforms &u [[buffer(0)]]) {
+                                constant FXUniforms &u [[buffer(0)]],
+                                constant FXTestCompositeParameters &params [[buffer(1)]]) {
     float4 dry = original.sample(fxSampler, in.uv);
     float4 wet = scratch.sample(fxSampler, in.uv);
     wet.b += float(scratch.get_width()) / 255.0;
-    wet.g = u.parameters[0].x + u.parameters[1].y;
+    wet.g = params.amount + params.center.y;
     wet.r = (u.time + u.aspect + u.resolution.y) / 255.0;
     return fxBlend(dry, wet, u);
 }

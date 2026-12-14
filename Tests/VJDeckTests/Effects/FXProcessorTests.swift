@@ -788,7 +788,7 @@ final class FXProcessorTests: XCTestCase {
         let definition = FXDefinition(id: "test-pyramid", parameters: [
             FXParameter(id: "texel", kind: .slider(range: 0...1, default: 0))
         ], scratchFragments: ["fxTestPyramidDown", "fxTestPyramidLevel"],
-           fragment: "fxTestPyramidFinal", pyramidTexelWhen: { u in u.parameters.0.x })
+           fragment: "fxTestPyramidFinal", pyramidTexelWhen: { $0.float("texel") })
         processor = FXProcessor(pipelines: try FXPipelines(device: device, definitions: [definition, .invert]))
         // Level 0 holds 100×60 inside the margin, 256×192 in all. Stripes are 20 pixels wide.
         func stripes(width: Int, height: Int) throws -> MTLTexture {

@@ -166,20 +166,21 @@ struct FXChain: Codable, Sendable {
                     slots[index] = parameter.uniform(effect.parameters[parameter.id])
                 }
             }
+            let values = FXParameterValues(parameters: definition.parameters, uniforms: uniforms)
             // Other blend modes combine the input with an unchanged wet copy,
             // which is not the input itself.
-            if effect.blendMode == .normal && definition.identityWhen?(uniforms) == true { continue }
+            if effect.blendMode == .normal && definition.identityWhen?(values) == true { continue }
 
             needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
             isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame
-            producesAlpha = producesAlpha || definition.producesAlpha(for: uniforms)
+            producesAlpha = producesAlpha || definition.producesAlpha(for: values)
             if definition.needsPreviousFrame { historySignature.historyIDs.append(effect.id) }
             if definition.timeFromAppearance { historySignature.clockIDs.append(effect.id) }
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
                               clockID: definition.timeFromAppearance ? effect.id : nil,
-                              mipmappedInput: definition.mipmappedInputWhen?(uniforms) ?? false,
-                              pyramidTexel: definition.pyramidTexelWhen?(uniforms),
+                              mipmappedInput: definition.mipmappedInputWhen?(values) ?? false,
+                              pyramidTexel: definition.pyramidTexelWhen?(values),
                               uniforms: uniforms))
         }
     }

@@ -41,6 +41,13 @@ inline float2 fxPyramidUV(texture2d<float> pyramid, float2 uv, constant FXUnifor
          / float2(pyramid.get_width(), pyramid.get_height());
 }
 
+// Parameters: each effect declares a struct with one FX_SLOT field per parameter,
+// in definition order, named by its ID: float for sliders, toggles (0 or 1) and
+// dropdowns (the option's index), float2 for points, float4 for colors. Its
+// fragments read it as `constant FX<Name>Parameters &params [[buffer(1)]]`, and
+// FXLibraryTests checks the names, order and types against the definition.
+#define FX_SLOT alignas(16)
+
 // Every FX texture, including scratch and history, carries premultiplied RGBA.
 // Do color math on straight RGB, then premultiply before blending or storing.
 // A mask that changes coverage scales all four channels together.
@@ -50,6 +57,11 @@ inline float3 fxStraight(float4 color) {
 
 inline float4 fxPremultiply(float3 rgb, float alpha) {
     return float4(rgb * alpha, alpha);
+}
+
+// Rec. 709 luma of straight RGB.
+inline float fxLuma(float3 rgb) {
+    return dot(rgb, float3(0.2126, 0.7152, 0.0722));
 }
 
 // Texture 0 is the preceding pass (the effect input for single-pass effects).

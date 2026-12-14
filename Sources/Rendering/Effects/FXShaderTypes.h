@@ -26,5 +26,9 @@ typedef struct {
     // Seconds since a Feedback step last wrote its history, clamped to
     // 0...0.1. 0 on its first frame and for steps without history.
     float historyAge;
+#ifndef __METAL_VERSION__
+    // One slot per parameter, in definition order. Shaders do not see them here:
+    // each effect reads them by name from its own struct at buffer 1 (FXCommon.h).
     FXFloat4 parameters[FX_PARAMETER_COUNT];
+#endif
 } FXUniforms;

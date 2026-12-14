@@ -227,14 +227,14 @@ final class FXChainTests: XCTestCase {
     func testIdentitySettingsSkipTheStepAndPyramidsFollowMembership() {
         let amount = FXParameter(id: "amount", kind: .slider(range: 0...1, default: 0))
         let identity = FXDefinition(id: "test-identity", parameters: [amount], fragment: "fxInvert",
-                                    producesAlpha: true, identityWhen: { u in u.parameters.0.x == 0 })
+                                    producesAlpha: true, identityWhen: { $0.float("amount") == 0 })
         let skipped = FXChain([FXInstance(identity)])
         XCTAssertTrue(skipped.steps.isEmpty)
         XCTAssertFalse(skipped.producesAlpha)
         XCTAssertEqual(FXChain([FXInstance(identity, parameters: ["amount": .slider(0.5)])]).steps.count, 1)
 
         let pyramid = FXDefinition(id: "test-pyramid", parameters: [amount], scratchFragments: ["fxInvert"],
-                                   fragment: "fxInvert", pyramidTexelWhen: { u in u.parameters.0.x / 2 })
+                                   fragment: "fxInvert", pyramidTexelWhen: { $0.float("amount") / 2 })
         let chain = FXChain([FXInstance(.invert), FXInstance(pyramid, parameters: ["amount": .slider(0.5)])])
         XCTAssertNil(chain.steps[0].pyramidTexel)
         XCTAssertEqual(chain.steps[1].pyramidTexel, 0.25)

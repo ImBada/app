@@ -242,6 +242,10 @@ final class FXProcessor {
         if let original { encoder.setFragmentTexture(original, index: 1) }
         if let previous { encoder.setFragmentTexture(previous, index: 2) }
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FXUniforms>.stride, index: 0)
+        // Each effect reads its parameter slots by name from its own struct (FXCommon.h).
+        withUnsafeBytes(of: &uniforms.parameters) { slots in
+            encoder.setFragmentBytes(slots.baseAddress!, length: slots.count, index: 1)
+        }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         return true

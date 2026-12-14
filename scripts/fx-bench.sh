@@ -61,10 +61,14 @@ cat > "$app/Contents/Info.plist" <<'EOF'
 </dict></plist>
 EOF
 echo "Compiling the bench..." >&2
+effects=()
+while IFS= read -r file; do effects+=("$file"); done \
+  < <(find "$repo_root/Sources/Rendering/Effects/Library" -name '*.swift' | sort)
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macos15.4 \
   -import-objc-header "$repo_root/scripts/fx-bench/Bridging.h" \
   "$repo_root/Sources/Models/FXChain.swift" \
   "$repo_root/Sources/Models/FXDefinition.swift" \
+  "${effects[@]}" \
   "$repo_root/Sources/Rendering/Effects/FXPipelines.swift" \
   "$repo_root/Sources/Rendering/Effects/FXProcessor.swift" \
   "$repo_root/scripts/fx-bench/main.swift" \
