@@ -284,7 +284,8 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     func refreshPresetTitle() {
         let title: String
         let help: String
-        if let pending = pendingPreset {
+        let pending = pendingPreset
+        if let pending {
             title = "Waiting: \(pending.name)"
             help = "Press a MIDI button, OSC control, or keyboard key to load “\(pending.name)” on \(model.selection.title)..."
         } else {
@@ -298,7 +299,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
             presets.item(at: 0)?.title = title
             presets.needsDisplay = true
         }
-        presets.effectsCell?.titleColor = pendingPreset != nil ? .systemOrange : .white.withAlphaComponent(0.88)
+        presets.effectsCell?.titleColor = pending != nil ? .systemOrange : .white.withAlphaComponent(0.88)
         if presets.toolTip != help { presets.toolTip = help }
     }
 

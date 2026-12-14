@@ -400,9 +400,9 @@ final class FXParameterView: NSView {
                           NSRect(x: pad.minX + half + 1, y: pad.minY, width: pad.width - half - 1, height: pad.height)]
             for (marker, rect) in zip(markers, halves) { marker.frame = rect }
         default:
-            // A checkbox; its marker is wide enough to name its input.
+            // A checkbox; its marker covers it all and is wide enough to name its input.
             control.frame = NSRect(x: x - 2, y: 3, width: 18, height: 18)
-            markers.first?.frame = NSRect(x: x, y: 3, width: 120, height: FXLook.controlHeight)
+            markers.first?.frame = NSRect(x: control.frame.minX, y: 3, width: 122, height: FXLook.controlHeight)
         }
     }
 
@@ -460,7 +460,8 @@ final class FXMappingMarker: RoundedControlButton {
     func refresh() {
         let store = midi.store
         let isPending = store.pendingEffect == mappingTarget
-        let mapping = store.displayString(for: mappingTarget)
+        let maps = store.mappings(for: mappingTarget)
+        let mapping = maps.isEmpty ? nil : maps.map(\.displayString).joined(separator: " / ")
         if isPending {
             fillColor = Self.fill(Self.orange, 0.3)
             borderColor = .systemOrange
@@ -472,8 +473,10 @@ final class FXMappingMarker: RoundedControlButton {
             borderColor = .systemOrange.withAlphaComponent(0.4)
         }
         borderWidth = isPending ? 2 : 1
-        // Wide markers name their input; narrow ones leave it to the tooltip.
-        let detail = bounds.width >= 80 ? (isPending ? "Waiting for input…" : mapping ?? "") : ""
+        // Wide markers name their input, without the MIDI device that would push the CC
+        // number out; narrow ones leave it all to the tooltip.
+        let assigned = maps.map { $0.isOSC ? "OSC \($0.inputDisplayString)" : $0.inputDisplayString }
+        let detail = bounds.width >= 80 ? (isPending ? "Waiting for input…" : assigned.joined(separator: " / ")) : ""
         if detail != self.detail {
             self.detail = detail
             needsDisplay = true
@@ -522,7 +525,8 @@ final class FXMappingMarker: RoundedControlButton {
         guard !detail.isEmpty else { return }
         let style = NSMutableParagraphStyle()
         style.alignment = .right
-        style.lineBreakMode = .byTruncatingHead
+        // Both ends: "CC 21 (Ch1)" starts the text, an OSC address's last part ends it.
+        style.lineBreakMode = .byTruncatingMiddle
         let font = NSFont.systemFont(ofSize: 9, weight: .semibold)
         let height = ceil(font.ascender - font.descender)
         (detail as NSString).draw(

@@ -17,6 +17,10 @@ private final class FXDragTitle: NSView {
     let title: DeckPassiveLabel
     var drag: (NSEvent, Bool) -> Void = { _, _ in }
     private var dragging = false
+    /// The disclosure button, which sits on top between the grip and the name.
+    var buttonFrame = NSRect.zero {
+        didSet { if buttonFrame != oldValue { window?.invalidateCursorRects(for: self) } }
+    }
 
     /// "Blur 2" for the second Blur, as mappings and fixed OSC addresses number it.
     init(effect: FXInstance, number: Int, model: EffectsViewModel) {
@@ -52,7 +56,12 @@ private final class FXDragTitle: NSView {
         }
     }
 
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func resetCursorRects() {
+        let height = bounds.height
+        addCursorRect(NSRect(x: 0, y: 0, width: buttonFrame.minX, height: height), cursor: .openHand)
+        addCursorRect(NSRect(x: buttonFrame.maxX, y: 0, width: max(0, bounds.width - buttonFrame.maxX), height: height),
+                      cursor: .openHand)
+    }
     override func mouseDown(with event: NSEvent) { dragging = false }
     override func mouseDragged(with event: NSEvent) {
         dragging = true
@@ -210,6 +219,7 @@ final class FXRowView: NSView {
         enabled.frame = NSRect(x: mix.frame.minX - 8 - 30, y: y, width: 30, height: controlHeight)
         disclosure.frame = NSRect(x: 15, y: 4, width: 16, height: 20)
         title.frame = NSRect(x: 0, y: 0, width: max(FXLook.indent, enabled.frame.minX - 6), height: FXLook.rowHeight)
+        title.buttonFrame = disclosure.frame
         if markers.count == 2 {
             markers[0].frame = enabled.frame
             markers[1].frame = mix.frame

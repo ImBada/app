@@ -150,6 +150,7 @@ final class FXMappingWindowTests: XCTestCase {
         model.add(.blur)
         model.add(.transform)
         model.add(.duotone)
+        model.add(.tile)
         map(target("blur", .mix), cc: 21)
         XCTAssertTrue(view.rows.allSatisfy { $0.markers.isEmpty }, "no markers outside mapping mode")
 
@@ -167,6 +168,11 @@ final class FXMappingWindowTests: XCTestCase {
         XCTAssertEqual(view.rows[2].parameters[0].markers.map(\.mappingTarget),
                        [target("transform", .axis("position", .x)), target("transform", .axis("position", .y))])
         XCTAssertTrue(view.rows[3].parameters.allSatisfy { $0.markers.isEmpty }, "colors are not mappable")
+        // A marker covers all of its control, so a click there only picks it: Tile's sliders and checkbox.
+        for parameter in view.rows[4].parameters {
+            let marker = try XCTUnwrap(parameter.markers.first)
+            XCTAssertTrue(marker.frame.contains(parameter.control.frame), parameter.parameter.id)
+        }
 
         // Mapped controls are green, the rest orange.
         XCTAssertEqual(view.rows[0].markers[1].borderColor, .systemGreen.withAlphaComponent(0.6))
