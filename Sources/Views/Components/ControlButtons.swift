@@ -233,10 +233,10 @@ enum ToolbarButtonLook {
 }
 
 /// A borderless icon button, as in the Web Browser's toolbar: nothing behind the icon at rest,
-/// a rounded highlight under the pointer and while pressed or its menu is open, and the active
-/// color while on. For buttons that can't be mapped to MIDI, OSC or keys; mappable ones keep
-/// their bordered look.
-class ToolbarControlButton: RoundedControlButton, NSMenuDelegate {
+/// a rounded highlight under the pointer and while pressed or its menu or popover is open, and
+/// the active color while on. For buttons that can't be mapped to MIDI, OSC or keys; mappable
+/// ones keep their bordered look.
+class ToolbarControlButton: RoundedControlButton, NSMenuDelegate, NSPopoverDelegate {
     /// The deck's size; the Playlist window uses smaller ones.
     static let size = NSSize(width: ToolbarButtonLook.width, height: 26)
     let size: NSSize
@@ -251,8 +251,8 @@ class ToolbarControlButton: RoundedControlButton, NSMenuDelegate {
     var restingTint: NSColor? {
         didSet { if restingTint != oldValue { refresh() } }
     }
-    /// Keeps the pressed highlight while the button's menu is open.
-    private var isMenuOpen = false {
+    /// Keeps the pressed highlight while the button's menu or popover is open.
+    private var isOpen = false {
         didSet { needsDisplay = true }
     }
 
@@ -295,7 +295,7 @@ class ToolbarControlButton: RoundedControlButton, NSMenuDelegate {
     }
 
     override func drawShape() {
-        guard isEnabled, isHighlighted || isMenuOpen else { return super.drawShape() }
+        guard isEnabled, isHighlighted || isOpen else { return super.drawShape() }
         NSColor.white.withAlphaComponent(ToolbarButtonLook.pressedFillAlpha).setFill()
         NSBezierPath(roundedRect: shapeRect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
     }
@@ -303,16 +303,27 @@ class ToolbarControlButton: RoundedControlButton, NSMenuDelegate {
     /// Pops up `menu` with its top-left corner at `point`, lit until it closes. The menu may
     /// return only after its item's action, e.g. a modal open panel, so closing ends the light.
     func popUp(_ menu: NSMenu, at point: NSPoint) {
-        isMenuOpen = true
+        isOpen = true
         displayIfNeeded()
         menu.delegate = self
         menu.popUp(positioning: nil, at: point, in: self)
         menuDidClose(menu)
     }
 
-    func menuDidClose(_ menu: NSMenu) {
-        guard isMenuOpen else { return }
-        isMenuOpen = false
+    func menuDidClose(_ menu: NSMenu) { close() }
+
+    /// Shows `popover` from the button, lit until it closes.
+    func show(_ popover: NSPopover, preferredEdge: NSRectEdge) {
+        isOpen = true
+        popover.delegate = self
+        popover.show(relativeTo: bounds, of: self, preferredEdge: preferredEdge)
+    }
+
+    func popoverDidClose(_ notification: Notification) { close() }
+
+    private func close() {
+        guard isOpen else { return }
+        isOpen = false
         updateHoverFromPointer()
     }
 }

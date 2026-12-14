@@ -1,0 +1,13 @@
+{
+  "images" : [
+    {
+      "filename" : "rgb-shift.png",
+      "idiom" : "universal",
+      "scale" : "2x"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

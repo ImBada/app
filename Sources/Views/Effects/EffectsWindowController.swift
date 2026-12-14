@@ -122,8 +122,8 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     let model: EffectsViewModel
     private let tabGroup = FXTabGroup()
     private var tabs: [FXTabButton] = []
-    let add = RoundedControlButton(frame: .zero)
-    /// Input mapping is a borderless toolbar button in every window.
+    /// Add and input mapping can't be mapped, so they are borderless toolbar buttons.
+    let add = ToolbarControlButton(symbol: "plus")
     let mapping = ToolbarControlButton(symbol: "link")
     /// The selected tab's preset, and the preset commands.
     let presets = NSPopUpButton.effects(pullsDown: true, font: .systemFont(ofSize: 11, weight: .medium))
@@ -147,17 +147,6 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         super.init(frame: NSRect(x: 0, y: 0, width: 440, height: 560))
         wantsLayer = true
         layer?.backgroundColor = FXLook.background.cgColor
-        add.bordersInside = true
-        add.cornerRadius = 5
-        let addTitle = NSMutableAttributedString(string: "+", attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.systemCyan,
-        ])
-        addTitle.append(NSAttributedString(string: " Add", attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.systemCyan,
-        ]))
-        add.attributedTitle = addTitle
-        add.fillColor = .systemCyan.withAlphaComponent(0.10)
-        add.borderColor = .systemCyan.withAlphaComponent(0.35)
         add.toolTip = "Add an effect"
         add.onPress = { [weak self] in self?.showPicker() }
         presets.effectsCell?.radius = 6
@@ -506,7 +495,8 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         let toolsY = tabGroup.frame.maxY + 6
         mapping.frame = NSRect(origin: NSPoint(x: width - padding - mapping.size.width + 2,
                                                y: toolsY + (24 - mapping.size.height) / 2), size: mapping.size)
-        add.frame = NSRect(x: mapping.frame.minX - 4 - 58, y: toolsY, width: 58, height: 24)
+        add.frame = NSRect(origin: NSPoint(x: mapping.frame.minX - ToolbarButtonLook.spacing - add.size.width,
+                                           y: mapping.frame.minY), size: add.size)
         presets.frame = NSRect(x: padding, y: toolsY, width: min(220, add.frame.minX - 12 - padding), height: 24)
         let top = toolsY + 24 + 6
         separator.frame = NSRect(x: 0, y: top - 1, width: width, height: 1)
@@ -535,99 +525,16 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     private func showPicker() {
         let panel = NSPopover()
         panel.behavior = .transient
-        panel.contentViewController = FXPicker { [weak self] definition in
+        panel.animates = false
+        let content = FXPicker(chain: model.chain, choose: { [weak self] definition in
             guard let self else { return }
             self.picker?.close()
             self.model.add(definition)
             self.layoutSubtreeIfNeeded()
             if let row = self.rows.last { row.scrollToVisible(row.bounds) }
-        }
+        }, dismiss: { [weak self] in self?.picker?.close() })
+        panel.contentViewController = content
         picker = panel
-        panel.show(relativeTo: add.bounds, of: add, preferredEdge: .maxY)
-    }
-}
-
-/// A searchable add menu. Keep focus in the search field as the list changes.
-private final class FXPicker: NSViewController, NSSearchFieldDelegate {
-    private let search = NSSearchField()
-    private let scroll = NSScrollView()
-    private let list = FXList()
-    private let choose: (FXDefinition) -> Void
-    private var firstMatch: FXDefinition?
-
-    init(choose: @escaping (FXDefinition) -> Void) {
-        self.choose = choose
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func loadView() {
-        view = NSView(frame: NSRect(x: 0, y: 0, width: 232, height: 300))
-        search.placeholderString = "Search effects"
-        search.controlSize = .small
-        search.font = .systemFont(ofSize: 11)
-        search.delegate = self
-        search.frame = NSRect(x: 8, y: 270, width: 216, height: 22)
-        view.addSubview(search)
-        scroll.frame = NSRect(x: 0, y: 6, width: 232, height: 258)
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.documentView = list
-        view.addSubview(scroll)
-        filter()
-    }
-
-    override func viewDidAppear() {
-        super.viewDidAppear()
-        view.window?.makeFirstResponder(search)
-    }
-
-    func controlTextDidChange(_ obj: Notification) { filter() }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard commandSelector == #selector(NSResponder.insertNewline(_:)), let firstMatch else { return false }
-        choose(firstMatch)
-        return true
-    }
-
-    private func filter() {
-        firstMatch = nil
-        list.subviews.forEach { $0.removeFromSuperview() }
-        let query = search.stringValue.trimmingCharacters(in: .whitespaces)
-        var y: CGFloat = 0
-        func header(_ title: String) {
-            let label = NSTextField(labelWithString: "")
-            label.attributedStringValue = NSAttributedString(string: title.uppercased(), attributes: [
-                .font: NSFont.systemFont(ofSize: 9, weight: .semibold),
-                .foregroundColor: NSColor.white.withAlphaComponent(0.4),
-                .kern: 1,
-            ])
-            label.frame = NSRect(x: 12, y: y + 8, width: 208, height: 14)
-            list.addSubview(label)
-            y += 24
-        }
-        for category in FXDefinition.Category.allCases {
-            let matches = FXDefinition.all.filter {
-                $0.category == category && (query.isEmpty || $0.displayName.localizedCaseInsensitiveContains(query))
-            }
-            guard !matches.isEmpty else { continue }
-            header(category.rawValue)
-            for definition in matches {
-                if firstMatch == nil { firstMatch = definition }
-                let button = ToolbarControlButton(symbol: "plus")
-                button.setText("  " + definition.displayName, font: .systemFont(ofSize: 12))
-                button.alignment = .left
-                button.cornerRadius = 4
-                button.frame = NSRect(x: 6, y: y, width: 212, height: 22)
-                button.onPress = { [weak self] in self?.choose(definition) }
-                list.addSubview(button)
-                y += 22
-            }
-        }
-        if firstMatch == nil { header("No matching effects") }
-        list.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(y, scroll.contentSize.height)))
-        list.scroll(.zero)
+        add.show(panel, preferredEdge: .maxY)
     }
 }

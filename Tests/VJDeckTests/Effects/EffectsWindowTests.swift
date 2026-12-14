@@ -152,14 +152,14 @@ final class EffectsWindowTests: XCTestCase {
         let model = controller.model
         XCTAssertEqual(model.selection, .deck(1))
         view.add.performClick(nil)
-        let picker = try XCTUnwrap(view.picker?.contentViewController)
-        let search = try XCTUnwrap(picker.view.subviews.compactMap { $0 as? NSSearchField }.first)
+        XCTAssertEqual(view.picker?.isShown, true)
+        let picker = try XCTUnwrap(view.picker?.contentViewController as? FXPicker)
+        let search = picker.searchField
         search.stringValue = "inv"
         search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
-        let scroll = try XCTUnwrap(picker.view.subviews.compactMap { $0 as? NSScrollView }.first)
-        let matches = try XCTUnwrap(scroll.documentView).subviews.compactMap { $0 as? ToolbarControlButton }
-        XCTAssertEqual(matches.count, 1)
-        try XCTUnwrap(matches.first).performClick(nil)
+        XCTAssertEqual(picker.visible.map(\.id), ["invert"])
+        XCTAssertTrue(picker.control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertEqual(view.picker?.isShown, false, "adding closes the picker")
         let firstID = try XCTUnwrap(model.chain.effects.first?.id)
         XCTAssertEqual(model.chain.effects.first?.kindID, "invert")
         let channel = try XCTUnwrap(view.rows[0].parameters.first?.control as? NSPopUpButton)
