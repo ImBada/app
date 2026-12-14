@@ -90,6 +90,34 @@ final class EffectsWindowTests: XCTestCase {
             XCTAssertTrue(view.isInHeader(view.convert(point, from: nil)))
         }
         XCTAssertFalse(view.isInHeader(view.convert(NSPoint(x: presets.midX, y: presets.minY - 10), from: nil)))
+
+        // Like the title bar, the header takes the first click on an inactive window, so
+        // coming from another app it moves the window at once. The list does not.
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let gap = NSPoint(x: (presets.maxX + add.minX) / 2, y: presets.midY)
+        let listPoint = NSPoint(x: presets.midX, y: presets.minY - 10)
+        XCTAssertTrue(view.acceptsFirstMouse(for: try mouse(.leftMouseDown, at: gap)))
+        XCTAssertFalse(view.acceptsFirstMouse(for: try mouse(.leftMouseDown, at: listPoint)))
+
+        // A drag from the gap moves the window with the mouse until the button comes up.
+        // Each event's location is in the window as it stood when the event came.
+        let start = window.frame.origin
+        view.mouseDown(with: try mouse(.leftMouseDown, at: gap))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: NSPoint(x: gap.x + 30, y: gap.y - 20)))
+        XCTAssertEqual(window.frame.origin, NSPoint(x: start.x + 30, y: start.y - 20))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: NSPoint(x: gap.x + 5, y: gap.y)))
+        XCTAssertEqual(window.frame.origin, NSPoint(x: start.x + 35, y: start.y - 20))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: gap))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: NSPoint(x: gap.x + 40, y: gap.y)))
+        XCTAssertEqual(window.frame.origin, NSPoint(x: start.x + 35, y: start.y - 20))
+        // The list does not move it, even after a header press whose release never came.
+        view.mouseDown(with: try mouse(.leftMouseDown, at: gap))
+        view.mouseDown(with: try mouse(.leftMouseDown, at: listPoint))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: NSPoint(x: listPoint.x + 40, y: listPoint.y)))
+        XCTAssertEqual(window.frame.origin, NSPoint(x: start.x + 35, y: start.y - 20))
     }
 
     func testControlsEditTheDeckAndClosingKeepsItsChain() throws {

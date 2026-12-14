@@ -441,19 +441,52 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     /// Whether a click lands in the header, the two rows above the list.
     func isInHeader(_ point: NSPoint) -> Bool { point.y < scroll.frame.minY }
 
+    /// The title bar takes the first click on an inactive window, so the rest of the header
+    /// does too: coming from another app, a drag there moves the window at once instead of
+    /// only bringing it forward.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        return isInHeader(convert(event.locationInWindow, from: nil))
+    }
+
+    /// Where a drag in the header started: the mouse and the window's origin, in screen points.
+    private var headerDrag: (mouse: NSPoint, origin: NSPoint)?
+
     /// The header's free space, in both rows, moves the window as a title bar does, and a
     /// double-click there runs the system's title-bar action. Controls take their own clicks;
-    /// the tab group's edge passes its clicks up to here.
+    /// the tab group's edge passes its clicks up to here. The view moves the window itself:
+    /// below the title bar, `performDrag(with:)` ends without moving it ("Window move
+    /// completed without beginning").
     override func mouseDown(with event: NSEvent) {
+        headerDrag = nil
         guard let window, isInHeader(convert(event.locationInWindow, from: nil)) else {
             return super.mouseDown(with: event)
         }
-        guard event.clickCount == 2 else { return window.performDrag(with: event) }
+        guard event.clickCount == 2 else {
+            headerDrag = (window.convertPoint(toScreen: event.locationInWindow), window.frame.origin)
+            return
+        }
         switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
         case "Minimize": window.performMiniaturize(nil)
         case "None": break
         default: window.performZoom(nil)
         }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window, let drag = headerDrag else { return super.mouseDragged(with: event) }
+        let mouse = window.convertPoint(toScreen: event.locationInWindow)
+        let origin = NSPoint(x: drag.origin.x + mouse.x - drag.mouse.x, y: drag.origin.y + mouse.y - drag.mouse.y)
+        // Keeps the top below the menu bar of the screen under the mouse, as a title-bar drag
+        // does; the window's own screen would stop it at a display arranged above.
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? window.screen
+        window.setFrameOrigin(window.constrainFrameRect(NSRect(origin: origin, size: window.frame.size),
+                                                        to: screen).origin)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard headerDrag != nil else { return super.mouseUp(with: event) }
+        headerDrag = nil
     }
 
     override func layout() {
