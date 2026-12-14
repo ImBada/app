@@ -183,6 +183,25 @@ final class FXChainTests: XCTestCase {
         renewed["id"] = original["id"]
         XCTAssertEqual(renewed, original, "a loaded preset keeps it too")
 
+        // Setting the value this build shows changes nothing.
+        var same = chain
+        same.effects[0].blendMode = .normal
+        same.effects[0].mix = 0.5
+        same.effects[0].enabled = true
+        XCTAssertEqual(try saved(same), original)
+        XCTAssertTrue(same.hasSameContent(as: chain))
+        var flags = try JSONDecoder().decode(FXChain.self, from: Data("""
+            {"formatVersion": 1, "effects": [{"kindID": "invert", "enabled": "solo", "mix": "auto"}]}
+            """.utf8))
+        flags.effects[0].enabled = true
+        flags.effects[0].mix = 1
+        XCTAssertEqual(try saved(flags)["enabled"], .string("solo"))
+        XCTAssertEqual(try saved(flags)["mix"], .string("auto"))
+        flags.effects[0].enabled = false
+        flags.effects[0].mix = 0.5
+        XCTAssertEqual(try saved(flags)["enabled"], .bool(false))
+        XCTAssertEqual(try saved(flags)["mix"], .number(0.5))
+
         var edited = chain
         edited.effects[0].blendMode = .add
         edited.effects[0].set(.parameter("angle"), to: 45.5)

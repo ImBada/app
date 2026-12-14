@@ -9,17 +9,19 @@ struct FXInstance: Identifiable, Codable, Sendable {
     let id: UUID
     let definition: FXDefinition
     var kindID: String { definition.id }
+    // The window may set a value it already shows, which keeps what a
+    // later build wrote.
     var enabled: Bool {
-        didSet { dropUnread(.enabled) }
+        didSet { if enabled != oldValue { dropUnread(.enabled) } }
     }
     var mix: Float {
         didSet {
             mix = min(max(mix, 0), 1)
-            dropUnread(.mix)
+            if mix != oldValue { dropUnread(.mix) }
         }
     }
     var blendMode: FXBlendMode {
-        didSet { dropUnread(.blendMode) }
+        didSet { if blendMode != oldValue { dropUnread(.blendMode) } }
     }
     /// Overrides keyed by stable parameter ID. Omitted entries use definition defaults.
     var parameters: [String: FXValue] {
@@ -27,7 +29,7 @@ struct FXInstance: Identifiable, Codable, Sendable {
     }
     /// What this build could not read in the effect's record, such as a
     /// parameter or blend mode from a later build, kept as read until this
-    /// build sets that value.
+    /// build changes that value.
     private var unread = Unread()
 
     private struct Unread: Equatable, Sendable {
