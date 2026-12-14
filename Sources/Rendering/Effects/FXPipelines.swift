@@ -1,7 +1,9 @@
 import Foundation
 import Metal
 
-/// Construct during renderer setup. Only initialization touches the cache lock.
+/// Compiles every effect pipeline once per device on a background queue. The
+/// first compile after an app update takes about 0.2 s, which would otherwise
+/// stall the main thread while it creates the first deck.
 final class FXPipelines {
     struct Program {
         let scratch: [MTLRenderPipelineState]
@@ -9,18 +11,70 @@ final class FXPipelines {
         let final: MTLRenderPipelineState
     }
 
-    private static let lock = NSLock()
-    private static var cache: [ObjectIdentifier: FXPipelines] = [:]
+    /// Hands the pipelines from the compiling thread to the render threads.
+    final class Loader: @unchecked Sendable {
+        let device: MTLDevice
+        private let condition = NSCondition()
+        private var result: Result<FXPipelines, Error>?
 
-    static func shared(device: MTLDevice) throws -> FXPipelines {
+        init(device: MTLDevice) {
+            self.device = device
+        }
+
+        init(_ pipelines: FXPipelines) {
+            device = pipelines.device
+            result = .success(pipelines)
+        }
+
+        /// Never waits. Nil until the compile finishes, and for good if it failed.
+        var pipelines: FXPipelines? {
+            condition.lock()
+            defer { condition.unlock() }
+            return try? result?.get()
+        }
+
+        func finish(_ result: Result<FXPipelines, Error>) {
+            condition.lock()
+            self.result = result
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        #if VJDECK_TESTING
+        func wait() throws -> FXPipelines {
+            condition.lock()
+            defer { condition.unlock() }
+            while result == nil { condition.wait() }
+            return try result!.get()
+        }
+        #endif
+    }
+
+    private static let lock = NSLock()
+    private static var loaders: [ObjectIdentifier: Loader] = [:]
+
+    /// Starts the device's compile on first use and returns at once.
+    static func loader(device: MTLDevice) -> Loader {
         lock.lock()
         defer { lock.unlock() }
         let key = ObjectIdentifier(device)
-        if let cached = cache[key] { return cached }
-        let pipelines = try FXPipelines(device: device, definitions: FXDefinition.all)
-        cache[key] = pipelines
-        return pipelines
+        if let cached = loaders[key] { return cached }
+        let loader = Loader(device: device)
+        loaders[key] = loader
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try FXPipelines(device: device, definitions: FXDefinition.all) }
+            if case .failure(let error) = result { print("[FX] Pipeline setup failed: \(error)") }
+            loader.finish(result)
+        }
+        return loader
     }
+
+    #if VJDECK_TESTING
+    /// Waits for the device's compile.
+    static func shared(device: MTLDevice) throws -> FXPipelines {
+        try loader(device: device).wait()
+    }
+    #endif
 
     let device: MTLDevice
     let programs: [String: Program]

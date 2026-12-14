@@ -195,7 +195,7 @@ let cases = FXDefinition.all.map { definition -> (FXDefinition, FXChain) in
     return (definition, chain)
 }
 let inputs = options.sizes.map(loadInputs)
-let pipelines = try FXPipelines.shared(device: device)
+let pipelines = try FXPipelines(device: device, definitions: FXDefinition.all)
 let started = Date()
 let startLoad = loadAverage()
 let startThermal = thermal()

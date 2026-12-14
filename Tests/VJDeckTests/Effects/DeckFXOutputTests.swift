@@ -11,7 +11,8 @@ final class DeckFXOutputTests: XCTestCase {
     override func setUpWithError() throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
         renderer = try XCTUnwrap(MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue))
-        output = try DeckFXOutput(renderer: renderer)
+        _ = try FXPipelines.shared(device: renderer.device)
+        output = DeckFXOutput(renderer: renderer)
     }
 
     private func frame(_ pixels: CVPixelBuffer) -> Frame {
@@ -40,6 +41,19 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(cb.status, .notEnqueued)
     }
 
+    func testFramesPassThroughUncachedUntilPipelinesFinishCompiling() throws {
+        let loader = FXPipelines.Loader(device: renderer.device)
+        output = DeckFXOutput(renderer: renderer, pipelines: loader)
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let input = frame(try pixels())
+        let cb = try command()
+        XCTAssertNil(DeckFXOutput.encode(input, at: 1, into: cb).0)
+        XCTAssertEqual(cb.status, .notEnqueued)
+        loader.finish(.success(try FXPipelines.shared(device: renderer.device)))
+        // The same pixel buffer is processed once the pipelines are ready.
+        XCTAssertEqual(try topBlue(encode(input, at: 1).texture), 223)
+    }
+
     func testTwoConsumersReuseUntilNewPixelBufferOrVersion() throws {
         let input = frame(try pixels())
         var chain = FXChain([FXInstance(.invert)])
@@ -66,7 +80,7 @@ final class DeckFXOutputTests: XCTestCase {
     }
 
     func testMasterReservesTwoActiveDecksAndHandlesDuplicateRouting() throws {
-        let other = try DeckFXOutput(renderer: renderer)
+        let other = DeckFXOutput(renderer: renderer)
         let chain = FXChain([FXInstance(.invert)])
         output.setChain(chain)
         other.setChain(chain)
@@ -461,7 +475,7 @@ final class DeckFXOutputTests: XCTestCase {
         blit.copy(from: composite, to: plain)
         blit.endEncoding()
         let tile = FXChain([FXInstance(.tile, parameters: ["columns": .slider(5), "rows": .slider(3)])])
-        let processor = try FXProcessor(device: renderer.device)
+        let processor = FXProcessor(device: renderer.device)
         let reference = processor.process(input: plain, chain: tile, targetTimestamp: 1, commandBuffer: copy)
         copy.commit()
         copy.waitUntilCompleted()
@@ -570,7 +584,7 @@ final class DeckFXOutputTests: XCTestCase {
         try assertPixel(atOneKeyedB, x: 4, y: 3, equals: [180, 200, 150, 255])
 
         // Both decks keyed (A keys dark top; B keys bright bottom): each fills the other's hole.
-        let otherFX = try DeckFXOutput(renderer: renderer)
+        let otherFX = DeckFXOutput(renderer: renderer)
         otherFX.setChain(FXChain([FXInstance(.lumaKey, parameters: ["invert": .toggle(true)])]))
         let darkB: [UInt8] = [40, 80, 100, 255] // luma ~0.31 -> kept by inverted key
         let brightB: [UInt8] = [230, 230, 230, 255] // keyed out by inverted key
@@ -598,8 +612,8 @@ final class DeckFXOutputTests: XCTestCase {
         layer.device = renderer.device
         layer.drawableSize = CGSize(width: 8, height: 4)
 
-        let fxA = try DeckFXOutput(renderer: renderer)
-        let fxB = try DeckFXOutput(renderer: renderer)
+        let fxA = DeckFXOutput(renderer: renderer)
+        let fxB = DeckFXOutput(renderer: renderer)
         fxA.setChain(FXChain([FXInstance(.invert)]))
         fxB.setChain(FXChain([FXInstance(.invert)]))
 

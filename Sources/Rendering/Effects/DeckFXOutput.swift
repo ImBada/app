@@ -35,9 +35,11 @@ final class DeckFXOutput: @unchecked Sendable {
     private var result: Result?
     private var revision: UInt64 = 0
 
-    init(renderer: MetalRenderer) throws {
+    /// The pipelines compile in the background. Until they are ready, frames
+    /// pass through without effects, and no result is kept.
+    init(renderer: MetalRenderer, pipelines: FXPipelines.Loader? = nil) {
         self.renderer = renderer
-        processor = try FXProcessor(device: renderer.device)
+        processor = FXProcessor(loader: pipelines ?? FXPipelines.loader(device: renderer.device))
         conversionPass.colorAttachments[0].loadAction = .dontCare
         conversionPass.colorAttachments[0].storeAction = .store
     }
@@ -87,7 +89,8 @@ final class DeckFXOutput: @unchecked Sendable {
     }
 
     private func encodeLocked(_ frame: Frame, at time: TimeInterval, into buffer: MTLCommandBuffer) -> Result? {
-        guard !chain.steps.isEmpty, frame.pixelBuffer != nil || frame.syphonTexture != nil else { return nil }
+        guard !chain.steps.isEmpty, processor.isReady,
+              frame.pixelBuffer != nil || frame.syphonTexture != nil else { return nil }
         let state = frame.renderState
         let still = state.isStillImage ? frame.sourceID : nil
         let syphon = frame.syphonTexture == nil ? nil : frame.syphonFrameID

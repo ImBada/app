@@ -28,7 +28,8 @@ final class FXProcessor {
         }
     }
 
-    private let pipelines: FXPipelines
+    private let loader: FXPipelines.Loader
+    private var pipelines: FXPipelines?
     private let pass = MTLRenderPassDescriptor()
     private var full: Pair?
     /// Whether every full-size texture (pair, history, spare) has mip levels.
@@ -61,14 +62,28 @@ final class FXProcessor {
     private(set) var copyCount = 0
     #endif
 
-    convenience init(device: MTLDevice) throws {
-        self.init(pipelines: try FXPipelines.shared(device: device))
+    /// Joins the device's background compile, starting it if needed.
+    convenience init(device: MTLDevice) {
+        self.init(loader: FXPipelines.loader(device: device))
     }
 
-    init(pipelines: FXPipelines) {
-        self.pipelines = pipelines
+    convenience init(pipelines: FXPipelines) {
+        self.init(loader: FXPipelines.Loader(pipelines))
+    }
+
+    init(loader: FXPipelines.Loader) {
+        self.loader = loader
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
+    }
+
+    /// False until the pipelines finish compiling, and for good if that
+    /// failed. Until then `process` returns its input unchanged.
+    var isReady: Bool { readyPipelines() != nil }
+
+    private func readyPipelines() -> FXPipelines? {
+        if pipelines == nil { pipelines = loader.pipelines }
+        return pipelines
     }
 
     /// Also called on deck edits so bypass resets Feedback and appearance
@@ -96,7 +111,7 @@ final class FXProcessor {
     func process(input: MTLTexture, chain: FXChain, targetTimestamp: TimeInterval,
                  commandBuffer: MTLCommandBuffer) -> MTLTexture {
         prepareHistory(for: chain)
-        guard !chain.steps.isEmpty else { return input }
+        guard !chain.steps.isEmpty, let pipelines = readyPipelines() else { return input }
 
         let width = input.width
         let height = input.height
@@ -281,6 +296,6 @@ final class FXProcessor {
         if let levels { descriptor.mipmapLevelCount = levels }
         descriptor.usage = [.renderTarget, .shaderRead]
         descriptor.storageMode = .private
-        return pipelines.device.makeTexture(descriptor: descriptor)
+        return loader.device.makeTexture(descriptor: descriptor)
     }
 }

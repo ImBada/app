@@ -11,7 +11,8 @@ final class FXProcessorTests: XCTestCase {
         guard let gpu = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
         device = gpu
         queue = try XCTUnwrap(gpu.makeCommandQueue())
-        processor = try FXProcessor(device: gpu)
+        _ = try FXPipelines.shared(device: gpu)
+        processor = FXProcessor(device: gpu)
     }
 
     func testShaderTimePreservesFrameIntervalsAtLargeUptime() {
@@ -185,6 +186,25 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertFalse(resized === second)
         XCTAssertEqual(resized.width, 7)
         XCTAssertEqual(processor.textureCount, 4)
+    }
+
+    func testInputPassesThroughUntilPipelinesFinishCompiling() throws {
+        let loader = FXPipelines.Loader(device: device)
+        processor = FXProcessor(loader: loader)
+        let input = try texture()
+        let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+        XCTAssertFalse(processor.isReady)
+        XCTAssertTrue(processor.process(input: input, chain: FXChain([FXInstance(.invert)]),
+                                        targetTimestamp: 1, commandBuffer: buffer) === input)
+        XCTAssertEqual(processor.encoderCount, 0)
+        XCTAssertEqual(processor.textureCount, 0)
+        loader.finish(.success(try FXPipelines.shared(device: device)))
+        XCTAssertTrue(processor.isReady)
+        try check(input, [FXInstance(.invert)], expected: [223, 159, 63, 255])
+
+        let failed = FXPipelines.Loader(device: device)
+        failed.finish(.failure(FXPipelines.SetupError.missingFunction("fxMissing")))
+        XCTAssertFalse(FXProcessor(loader: failed).isReady)
     }
 
     func testReducedScratchPassesAndFinalMixAgainstOriginal() throws {
@@ -1130,7 +1150,7 @@ final class FXProcessorTests: XCTestCase {
         let glitch = [FXInstance(.glitch, parameters: ["amount": .slider(1)])]
         // 8 Hz: 12.01 s and 12.1 s share period 96, 12.13 s is period 97.
         let first = try readAllPixels(run(input, glitch, time: 12.01))
-        let other = try FXProcessor(device: device)
+        let other = FXProcessor(device: device)
         let buffer = try XCTUnwrap(queue.makeCommandBuffer())
         let shared = other.process(input: input, chain: FXChain(glitch),
                                    targetTimestamp: FXProcessor.timeEpoch + 12.01, commandBuffer: buffer)
@@ -1230,10 +1250,10 @@ final class FXProcessorTests: XCTestCase {
             let effect = FXInstance(.feedback, parameters: ["zoom": .slider(zoom)])
             let trail = try feedbackFrames(effect, first: dot, rest: black, count: 20)
             XCTAssertGreaterThan(trail.max()!, 0, "zoom \(zoom)")
-            processor = try FXProcessor(device: device)
+            processor = FXProcessor(device: device)
             let faded = try feedbackFrames(effect, first: dot, rest: black, count: 150)
             XCTAssertTrue(faded.enumerated().allSatisfy { $0.offset % 4 == 3 || $0.element == 0 }, "zoom \(zoom)")
-            processor = try FXProcessor(device: device)
+            processor = FXProcessor(device: device)
         }
     }
 
@@ -1245,7 +1265,7 @@ final class FXProcessorTests: XCTestCase {
         let still = FXInstance(.feedback, parameters: ["amount": .slider(1), "zoom": .slider(0)])
         XCTAssertEqual(try feedbackFrames(still, first: noise, rest: noise, count: 30), try readAllPixels(noise))
         // A lone pixel keeps its place and stays sharp.
-        processor = try FXProcessor(device: device)
+        processor = FXProcessor(device: device)
         let black = try texture(width: 40, height: 30, pixel: [0, 0, 0, 255])
         let dot = try customTexture(width: 40, height: 30) { x, y in
             x == 9 && y == 21 ? [255, 255, 255, 255] : [0, 0, 0, 255]
@@ -1266,9 +1286,9 @@ final class FXProcessorTests: XCTestCase {
         // One second after a single frame of the square, at 60 and 120 Hz.
         func trails(_ settings: [String: FXValue]) throws -> (at60: [Double], at120: [Double]) {
             let effect = FXInstance(.feedback, parameters: settings)
-            processor = try FXProcessor(device: device)
+            processor = FXProcessor(device: device)
             let at60 = try feedbackFrames(effect, first: square, rest: black, count: 61)
-            processor = try FXProcessor(device: device)
+            processor = FXProcessor(device: device)
             let at120 = try feedbackFrames(effect, first: square, rest: black, interval: 1.0 / 120, count: 121)
             return (green(at60), green(at120))
         }

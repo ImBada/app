@@ -258,12 +258,7 @@ final class PlayerViewModel: ObservableObject {
         self.webVideoDownloadService = webVideoDownloadService
         let renderer = MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue)
         self.renderer = renderer
-        do {
-            self.deckFX = try renderer.map { try DeckFXOutput(renderer: $0) }
-        } catch {
-            print("[Deck FX] Setup failed: \(error)")
-            self.deckFX = nil
-        }
+        self.deckFX = renderer.map { DeckFXOutput(renderer: $0) }
         if let device = renderer?.device {
             let service = SyphonOutputService(device: device)
             self.syphonService = service

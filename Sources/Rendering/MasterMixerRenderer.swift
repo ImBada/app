@@ -103,7 +103,7 @@ final class MasterMixerRenderer {
         blendDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
 
         do {
-            self.fxProcessor = try FXProcessor(device: device)
+            self.fxProcessor = FXProcessor(device: device)
             self.bgraPipelineState = try device.makeRenderPipelineState(descriptor: bgraDesc)
             self.yuvPipelineState = try device.makeRenderPipelineState(descriptor: yuvDesc)
             self.blendPipelineState = try device.makeRenderPipelineState(descriptor: blendDesc)
