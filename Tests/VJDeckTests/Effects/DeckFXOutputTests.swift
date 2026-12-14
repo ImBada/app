@@ -219,28 +219,63 @@ final class DeckFXOutputTests: XCTestCase {
         }
     }
 
-    func testStillCacheTracksSourceTransformRotationAndDownstreamCanvasRevision() throws {
+    func testStillFXIgnoresTheTransformAndTracksSourceRevision() throws {
         let id = MediaRenderSourceID(owner: ObjectIdentifier(self), loadID: 1, revision: 1)
         let pb = try pixels()
         var state = MediaRenderState(transform: .identity, isStillImage: true, contentMode: .fill)
-        func still(rotating: Bool = false) -> Frame {
-            Frame(pixelBuffer: pb, renderState: state, sourceID: id, isRotating: rotating, fxOutput: output)
+        func still() -> Frame {
+            Frame(pixelBuffer: pb, renderState: state, sourceID: id, fxOutput: output)
         }
         output.setChain(FXChain([FXInstance(.invert)]))
         let first = try encode(still())
         XCTAssertEqual(try encode(still(), at: 10).revision, first.revision)
-        state.transform.zoomScale = 1.5
-        let zoomed = try encode(still(), at: 10)
-        XCTAssertNotEqual(still().sourceID(for: first), still().sourceID(for: zoomed))
-        state.transform.rotationRadians = 0.1
-        let rotating = try encode(still(rotating: true), at: 11)
-        state.transform.rotationRadians = 0.101
-        XCTAssertEqual(try encode(still(rotating: true), at: 11.001).revision, rotating.revision)
-        state.transform.rotationRadians = 0.12
-        XCTAssertEqual(try encode(still(rotating: true), at: 11.017).revision, rotating.revision + 1)
+        state.transform = MediaRenderTransform(rotationRadians: 0.1, zoomScale: 1.5, isMirroredHorizontally: true)
+        XCTAssertEqual(try encode(still(), at: 11).revision, first.revision)
         let nextID = MediaRenderSourceID(owner: id.owner, loadID: 1, revision: 2)
         let next = Frame(pixelBuffer: pb, renderState: state, sourceID: nextID, fxOutput: output)
-        XCTAssertEqual(try encode(next, at: 11.017).revision, rotating.revision + 2)
+        XCTAssertEqual(try encode(next, at: 11).revision, first.revision + 1)
+    }
+
+    func testStillCanvasesFollowTheTransformWhileReusingFX() throws {
+        let id = MediaRenderSourceID(owner: ObjectIdentifier(self), loadID: 1, revision: 1)
+        let pb = try pixels()
+        var transform = MediaRenderTransform.identity
+        func still() -> Frame {
+            Frame(pixelBuffer: pb, renderState: MediaRenderState(transform: transform, isStillImage: true,
+                                                                 contentMode: .fit),
+                  sourceID: id, fxOutput: output)
+        }
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+        // Draws like the deck preview, then Master, and returns the FX revision.
+        func draw(top expected: UInt8, line: UInt = #line) throws -> UInt64 {
+            let frame = still()
+            let cb = try command()
+            let result = try XCTUnwrap(DeckFXOutput.encode(frame, at: 1, into: cb).0)
+            let (_, canvas) = try XCTUnwrap(renderer.renderStillImageAndGetTexture(
+                texture: result.texture, toDrawable: try XCTUnwrap(layer.nextDrawable()),
+                viewSize: layer.drawableSize, transform: transform,
+                sourceID: try XCTUnwrap(frame.sourceID(for: result)), contentMode: .fit, into: cb
+            ))
+            cb.commit()
+            try assertPixel(canvas, x: 4, y: 1, equals: [expected, 255, 255, 255], line: line)
+            let (masterCB, composite) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: frame, frameB: nil, targetTimestamp: 1, crossfade: 0,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            masterCB.commit()
+            try assertPixel(composite, x: 4, y: 1, equals: [expected, 255, 255, 255], line: line)
+            return result.revision
+        }
+        let first = try draw(top: 223)
+        // A half turn puts the inverted bottom rows (63) on top.
+        transform.rotationRadians = .pi
+        XCTAssertEqual(try draw(top: 63), first)
     }
 
     @MainActor

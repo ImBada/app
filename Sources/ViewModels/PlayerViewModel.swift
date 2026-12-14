@@ -28,7 +28,6 @@ final class PlayerViewModel: ObservableObject {
         let pixelBuffer: CVPixelBuffer?
         let renderState: MediaRenderState
         let sourceID: MediaRenderSourceID?
-        var isRotating = false
         var syphonTexture: MTLTexture?
         var syphonFrameID: UInt64 = 0
         var fxOutput: DeckFXOutput?
@@ -528,8 +527,7 @@ final class PlayerViewModel: ObservableObject {
                     loadID: $0,
                     revision: renderState.stillImageRevision
                 )
-            },
-            isRotating: renderState.stillImageIsRotating
+            }
         )
     }
 

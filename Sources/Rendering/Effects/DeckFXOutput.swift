@@ -30,7 +30,6 @@ final class DeckFXOutput: @unchecked Sendable {
     private var pixels: CVPixelBuffer?
     private var syphonFrameID: UInt64?
     private var stillID: MediaRenderSourceID?
-    private var transform = MediaRenderTransform.identity
     private var lastTime: TimeInterval = 0
     private var result: Result?
     private var revision: UInt64 = 0
@@ -97,11 +96,10 @@ final class DeckFXOutput: @unchecked Sendable {
         let sameTick = abs(time - lastTime) < 1.0 / 120
         let sameInput = syphon == syphonFrameID && still == stillID
             && (syphon != nil || still != nil || pixels === frame.pixelBuffer)
-        var current = state.transform
-        // Two display links can sample the same turn at slightly different
-        // times. Only coalesce the angle, never an explicit zoom or mirror edit.
-        if frame.isRotating && sameTick { current.rotationRadians = transform.rotationRadians }
-        if let result, sameInput, !chain.isAnimated || sameTick, current == transform {
+        // Effects see the upright source. The deck and Master canvases apply
+        // the still transform afterwards and key their caches on it, so a
+        // rotating still reuses a static chain's result.
+        if let result, sameInput, !chain.isAnimated || sameTick {
             return result
         }
 
@@ -128,7 +126,6 @@ final class DeckFXOutput: @unchecked Sendable {
         pixels = frame.pixelBuffer
         syphonFrameID = syphon
         stillID = still
-        transform = state.transform
         lastTime = time
         return result
     }
