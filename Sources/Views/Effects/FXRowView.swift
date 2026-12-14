@@ -12,6 +12,7 @@ extension FXBlendMode: CaseIterable {
     }
 }
 
+/// The grip and the name: the part of a row that drags it.
 private final class FXDragTitle: NSView {
     let title: DeckPassiveLabel
     var drag: (NSEvent, Bool) -> Void = { _, _ in }
@@ -20,7 +21,7 @@ private final class FXDragTitle: NSView {
     /// "Blur 2" for the second Blur, as mappings and fixed OSC addresses number it.
     init(effect: FXInstance, number: Int, model: EffectsViewModel) {
         let name = FXMappingTarget.effectTitle(effect.definition.displayName, number: number)
-        title = DeckPassiveLabel(name, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor)
+        title = DeckPassiveLabel(name, font: .systemFont(ofSize: 12, weight: .semibold), color: .labelColor)
         super.init(frame: .zero)
         title.lineBreakMode = .byTruncatingTail
         addSubview(title)
@@ -33,16 +34,20 @@ private final class FXDragTitle: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override var isFlipped: Bool { true }
+
     override func layout() {
         super.layout()
-        title.frame = NSRect(x: 20, y: 6, width: bounds.width - 20, height: 18)
+        let x = FXLook.indent
+        title.frame = NSRect(x: x, y: round((bounds.height - 16) / 2), width: max(0, bounds.width - x), height: 16)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.withAlphaComponent(0.34).setFill()
-        for x in [3, 7] {
-            for y in [10, 14, 18] {
-                NSRect(x: x, y: y, width: 2, height: 2).fill()
+        NSColor.white.withAlphaComponent(0.28).setFill()
+        let top = round(bounds.midY) - 5
+        for x in [7, 11] {
+            for y in [0, 4, 8] {
+                NSRect(x: CGFloat(x), y: top + CGFloat(y), width: 2, height: 2).fill()
             }
         }
     }
@@ -60,6 +65,8 @@ private final class FXDragTitle: NSView {
     }
 }
 
+/// One effect on one line: grip, disclosure, name, On/Off, Mix, blend and
+/// remove. Its parameters unfold underneath on a darker ground.
 final class FXRowView: NSView {
     let id: UUID
     private let model: EffectsViewModel
@@ -72,12 +79,18 @@ final class FXRowView: NSView {
     let enabled = RoundedControlButton(frame: .zero)
     private(set) var isOn = false
     let mix: FXSlider
-    private let mixLabel = NSTextField(labelWithString: "Mix")
-    let blend = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let remove = ToolbarControlButton(symbol: "xmark", pointSize: 10, weight: .semibold)
+    let blend = NSPopUpButton.effects(pullsDown: false)
+    private let remove = ToolbarControlButton(symbol: "xmark", pointSize: 9, weight: .semibold,
+                                              size: NSSize(width: 18, height: 18))
     let parameters: [FXParameterView]
     var drag: (NSEvent, Bool) -> Void = { _, _ in }
-    var height: CGFloat { parameters.isEmpty ? 46 : 64 + parameters.reduce(0) { $0 + $1.height } }
+    /// Every other row is shaded, as in the Playlist.
+    var isStriped = false {
+        didSet { if isStriped != oldValue { needsDisplay = true } }
+    }
+    var height: CGFloat {
+        parameters.isEmpty ? FXLook.rowHeight : FXLook.rowHeight + 8 + parameters.reduce(0) { $0 + $1.height }
+    }
     override var isFlipped: Bool { true }
 
     /// `number` counts this effect's kind from the top of the chain, from 1.
@@ -91,38 +104,42 @@ final class FXRowView: NSView {
         self.target = target
         title = FXDragTitle(effect: effect, number: number, model: model)
         let expanded = model.expanded.contains(id)
-        disclosure = ToolbarControlButton(symbol: expanded ? "chevron.down" : "chevron.right", pointSize: 10, weight: .bold)
+        disclosure = ToolbarControlButton(symbol: expanded ? "chevron.down" : "chevron.right", pointSize: 9, weight: .bold,
+                                          size: NSSize(width: 16, height: 20))
         parameters = expanded ? effect.definition.parameters.map {
             FXParameterView(parameter: $0, effect: effect, model: model, target: target)
         } : []
-        mix = FXSlider(range: 0...1, value: effect.mix, format: .percent) { value in
+        mix = FXSlider(range: 0...1, value: effect.mix, format: .percent, readoutWidth: FXLook.mixReadoutWidth) { value in
             model.update(id) { $0.mix = value }
         }
         super.init(frame: .zero)
         title.drag = { [weak self] event, final in self?.drag(event, final) }
+        disclosure.cornerRadius = 4
+        disclosure.restingTint = .white.withAlphaComponent(0.6)
         disclosure.isEnabled = !effect.definition.parameters.isEmpty
         disclosure.onPress = { model.toggleDisclosure(id) }
         disclosure.toolTip = disclosure.isEnabled ? "Show or hide parameters" : "No parameters"
-        enabled.cornerRadius = 2
+        enabled.cornerRadius = 4
         enabled.bordersInside = true
+        enabled.toolTip = "Turn the effect on or off"
         enabled.onPress = { [weak self] in
             guard let self else { return }
             let on = !self.isOn
             model.update(id) { $0.enabled = on }
             self.setEnabled(on)
         }
-        setEnabled(effect.enabled)
-        mixLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        mixLabel.textColor = .secondaryLabelColor
-        blend.controlSize = .small
-        blend.font = .systemFont(ofSize: 12)
+        mix.toolTip = "Mix"
         blend.addItems(withTitles: FXBlendMode.allCases.map(\.title))
-        blend.selectItem(withTitle: effect.blendMode.title)
         blend.target = self
         blend.action = #selector(selectBlend)
+        blend.toolTip = "Blend mode"
+        showBlend(effect.blendMode)
+        remove.cornerRadius = 4
+        remove.restingTint = .white.withAlphaComponent(0.42)
         remove.onPress = { model.remove(id) }
         remove.toolTip = "Remove effect"
-        [title, disclosure, enabled, mixLabel, mix, blend, remove].forEach { addSubview($0) }
+        setEnabled(effect.enabled)
+        [title, disclosure, enabled, mix, blend, remove].forEach { addSubview($0) }
         parameters.forEach { addSubview($0) }
     }
 
@@ -130,21 +147,27 @@ final class FXRowView: NSView {
 
     private func setEnabled(_ on: Bool) {
         isOn = on
-        enabled.setText(on ? "ON" : "OFF", font: .systemFont(ofSize: 10, weight: .bold),
-                        color: on ? .systemCyan : .secondaryLabelColor)
+        enabled.setText(on ? "ON" : "OFF", font: .systemFont(ofSize: 9, weight: .bold),
+                        color: on ? .systemCyan : .white.withAlphaComponent(0.45))
         enabled.fillColor = on ? .systemCyan.withAlphaComponent(0.13) : .white.withAlphaComponent(0.03)
         enabled.borderColor = on ? .systemCyan.withAlphaComponent(0.45) : .white.withAlphaComponent(0.12)
-        title.title.textColor = on ? .labelColor : .secondaryLabelColor
-        needsDisplay = true
+        title.title.textColor = .white.withAlphaComponent(on ? 0.92 : 0.4)
+        mix.isDimmed = !on
+    }
+
+    /// Normal, the usual mode, stays quiet; the others stand out.
+    private func showBlend(_ mode: FXBlendMode) {
+        if let index = FXBlendMode.allCases.firstIndex(of: mode), blend.indexOfSelectedItem != index {
+            blend.selectItem(at: index)
+        }
+        blend.effectsCell?.titleColor = .white.withAlphaComponent(mode == .normal ? 0.45 : 0.88)
     }
 
     /// Shows values set elsewhere, such as by a mapping, without sending them back.
     func show(_ effect: FXInstance) {
         if effect.enabled != isOn { setEnabled(effect.enabled) }
         mix.show(effect.mix)
-        if let index = FXBlendMode.allCases.firstIndex(of: effect.blendMode), blend.indexOfSelectedItem != index {
-            blend.selectItem(at: index)
-        }
+        showBlend(effect.blendMode)
         for parameter in parameters { parameter.show(effect) }
     }
 
@@ -152,7 +175,7 @@ final class FXRowView: NSView {
     func showMapping() {
         let midi = model.engine.midi
         if midi.isMappingMode, markers.isEmpty {
-            markers = [FXMappingMarker(target: target(.on), midi: midi),
+            markers = [FXMappingMarker(target: target(.on), midi: midi, symbol: "power"),
                        FXMappingMarker(target: target(.mix), midi: midi, label: "MIX")]
             markers.forEach(addSubview)
             needsLayout = true
@@ -166,42 +189,49 @@ final class FXRowView: NSView {
 
     @objc private func selectBlend() {
         let mode = FXBlendMode.allCases[blend.indexOfSelectedItem]
+        showBlend(mode)
         model.update(id) { $0.blendMode = mode }
+    }
+
+    /// The width Mix takes: its least, growing with the window once the name has room.
+    private static func mixWidth(rowWidth: CGFloat) -> CGFloat {
+        min(220, max(120, rowWidth - FXLook.indent - 160 - 140))
     }
 
     override func layout() {
         super.layout()
         let width = bounds.width
-        let toggleX = min(233, floor(width * 0.35))
-        disclosure.frame = NSRect(x: 6, y: 10, width: 23, height: 26)
-        title.frame = NSRect(x: 33, y: 8, width: toggleX - 39, height: 30)
-        enabled.frame = NSRect(x: toggleX, y: 12, width: 39, height: 22)
-        mixLabel.frame = NSRect(x: toggleX + 55, y: 15, width: 24, height: 16)
-        mix.frame = NSRect(x: toggleX + 81, y: 11, width: width - toggleX - 232, height: 24)
-        blend.frame = NSRect(x: width - 139, y: 11, width: 102, height: 24)
-        remove.frame = NSRect(x: width - 32, y: 10, width: 26, height: 26)
+        let controlHeight = FXLook.controlHeight
+        let y = (FXLook.rowHeight - controlHeight) / 2
+        remove.frame = NSRect(x: width - FXLook.padding - 18, y: y, width: 18, height: 18)
+        blend.frame = NSRect(x: remove.frame.minX - 6 - 66, y: y, width: 66, height: controlHeight)
+        let mixWidth = Self.mixWidth(rowWidth: width)
+        mix.frame = NSRect(x: blend.frame.minX - 8 - mixWidth, y: y, width: mixWidth, height: controlHeight)
+        enabled.frame = NSRect(x: mix.frame.minX - 8 - 30, y: y, width: 30, height: controlHeight)
+        disclosure.frame = NSRect(x: 15, y: 4, width: 16, height: 20)
+        title.frame = NSRect(x: 0, y: 0, width: max(FXLook.indent, enabled.frame.minX - 6), height: FXLook.rowHeight)
         if markers.count == 2 {
             markers[0].frame = enabled.frame
-            markers[1].frame = NSRect(x: mixLabel.frame.minX - 4, y: mix.frame.minY, width: mix.frame.maxX - mixLabel.frame.minX + 4,
-                                      height: mix.frame.height)
+            markers[1].frame = mix.frame
         }
-        var y: CGFloat = 54
+        var top = FXLook.rowHeight + 3
         for parameter in parameters {
-            parameter.frame = NSRect(x: 53, y: y, width: width - 82, height: parameter.height)
-            y += parameter.height
+            parameter.frame = NSRect(x: FXLook.indent, y: top, width: width - FXLook.indent - FXLook.padding,
+                                     height: parameter.height)
+            top += parameter.height
         }
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.withAlphaComponent(0.035).setFill()
-        bounds.fill()
-        NSColor.white.withAlphaComponent(0.045).setFill()
-        NSRect(x: 0, y: 0, width: bounds.width, height: 46).fill()
-        NSColor.white.withAlphaComponent(0.08).setStroke()
-        NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
-        if isOn {
-            NSColor.systemCyan.withAlphaComponent(0.8).setFill()
-            NSRect(x: 0, y: 0, width: 2, height: 46).fill()
+        if isStriped {
+            FXLook.stripe.setFill()
+            NSRect(x: 0, y: 0, width: bounds.width, height: FXLook.rowHeight).fill()
         }
+        guard !parameters.isEmpty else { return }
+        FXLook.parameterBackground.setFill()
+        NSRect(x: 0, y: FXLook.rowHeight, width: bounds.width, height: bounds.height - FXLook.rowHeight).fill()
+        FXLook.hairline.setFill()
+        NSRect(x: 0, y: FXLook.rowHeight, width: bounds.width, height: 1).fill()
+        NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
     }
 }

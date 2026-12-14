@@ -5,11 +5,13 @@ import Combine
 final class EffectsWindowController: NSWindowController {
     let model: EffectsViewModel
     private var subscription: AnyCancellable?
+    /// Narrow enough to sit beside a deck; each effect still fits on one line.
+    static let minimumContentSize = NSSize(width: 400, height: 200)
 
     init(engine: FXMappingEngine) {
         model = EffectsViewModel(engine: engine)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 548),
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 560),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered, defer: false
         )
@@ -19,7 +21,7 @@ final class EffectsWindowController: NSWindowController {
         window.tabbingMode = .disallowed
         window.isReleasedWhenClosed = false
         window.isRestorable = false
-        window.contentMinSize = NSSize(width: 538, height: 250)
+        window.contentMinSize = Self.minimumContentSize
         window.contentView = EffectsWindowView(model: model)
         window.center()
         subscription = PlaylistViewModel.shared.$activeDecks.sink { [weak self] decks in
@@ -57,18 +59,68 @@ private final class FXList: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let dropY else { return }
         NSColor.systemCyan.setFill()
-        NSRect(x: 12, y: dropY - 1, width: bounds.width - 24, height: 2).fill()
+        NSRect(x: 6, y: dropY - 1, width: bounds.width - 12, height: 2).fill()
+    }
+}
+
+/// The tabs' rounded ground, a segmented control's.
+private final class FXTabGroup: NSView {
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+        NSColor.white.withAlphaComponent(0.04).setFill()
+        shape.fill()
+        NSColor.white.withAlphaComponent(0.08).setStroke()
+        shape.stroke()
+    }
+}
+
+/// One deck's or Master's tab. A cyan dot marks a chain with an effect on.
+final class FXTabButton: RoundedControlButton {
+    let scope: FXScope
+    var isSelected = false { didSet { if isSelected != oldValue { refresh() } } }
+    var hasEffects = false { didSet { if hasEffects != oldValue { refresh() } } }
+
+    init(scope: FXScope) {
+        self.scope = scope
+        super.init(frame: .zero)
+        cornerRadius = 4
+        bordersInside = true
+        borderWidth = 0
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hoverDidChange() { refresh() }
+
+    private func refresh() {
+        fillColor = isSelected ? .white.withAlphaComponent(0.13) : .white.withAlphaComponent(isHovering ? 0.06 : 0)
+        let color: NSColor = .white.withAlphaComponent(isSelected ? 0.95 : 0.55)
+        let text = NSMutableAttributedString()
+        if hasEffects {
+            text.append(NSAttributedString(string: "●", attributes: [
+                .font: NSFont.systemFont(ofSize: 7), .foregroundColor: NSColor.systemCyan, .baselineOffset: 1.5,
+            ]))
+            text.append(NSAttributedString(string: "  ", attributes: [.font: NSFont.systemFont(ofSize: 5)]))
+        }
+        text.append(NSAttributedString(string: scope.title, attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: color,
+        ]))
+        attributedTitle = text
     }
 }
 
 final class EffectsWindowView: NSView, NSMenuDelegate {
     let model: EffectsViewModel
-    private var tabs: [RoundedControlButton] = []
+    private let tabGroup = FXTabGroup()
+    private var tabs: [FXTabButton] = []
     let add = RoundedControlButton(frame: .zero)
     /// Input mapping is a borderless toolbar button in every window.
     let mapping = ToolbarControlButton(symbol: "link")
     /// The selected tab's preset, and the preset commands.
-    let presets = NSPopUpButton(frame: .zero, pullsDown: true)
+    let presets = NSPopUpButton.effects(pullsDown: true, font: .systemFont(ofSize: 11, weight: .medium))
+    private let separator = NSView()
     private let scroll = NSScrollView()
     private let list = FXList()
     private let empty = NSTextField(labelWithString: "No effects")
@@ -85,17 +137,23 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
 
     init(model: EffectsViewModel) {
         self.model = model
-        super.init(frame: NSRect(x: 0, y: 0, width: 620, height: 548))
+        super.init(frame: NSRect(x: 0, y: 0, width: 440, height: 560))
         wantsLayer = true
-        layer?.backgroundColor = NSColor(srgbRed: 0.075, green: 0.075, blue: 0.095, alpha: 1).cgColor
+        layer?.backgroundColor = FXLook.background.cgColor
         add.bordersInside = true
-        add.cornerRadius = 2
-        add.setText("＋  Add Effect", font: .systemFont(ofSize: 12, weight: .semibold), color: .systemCyan)
+        add.cornerRadius = 5
+        let addTitle = NSMutableAttributedString(string: "+", attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.systemCyan,
+        ])
+        addTitle.append(NSAttributedString(string: " Add", attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.systemCyan,
+        ]))
+        add.attributedTitle = addTitle
         add.fillColor = .systemCyan.withAlphaComponent(0.10)
         add.borderColor = .systemCyan.withAlphaComponent(0.35)
+        add.toolTip = "Add an effect"
         add.onPress = { [weak self] in self?.showPicker() }
-        presets.controlSize = .small
-        presets.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        presets.effectsCell?.radius = 6
         presets.menu?.delegate = self
         presets.menu?.autoenablesItems = false
         presets.isEnabled = model.engine.presets != nil
@@ -114,10 +172,12 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.documentView = list
-        empty.textColor = .secondaryLabelColor
-        empty.font = .systemFont(ofSize: 13, weight: .medium)
+        separator.wantsLayer = true
+        separator.layer?.backgroundColor = FXLook.hairline.cgColor
+        empty.textColor = .white.withAlphaComponent(0.4)
+        empty.font = .systemFont(ofSize: 12, weight: .medium)
         empty.alignment = .center
-        [add, presets, mapping, scroll, empty].forEach { addSubview($0) }
+        [tabGroup, presets, add, mapping, separator, scroll, empty].forEach { addSubview($0) }
         model.reload = { [weak self] in self?.reload() }
         model.updateMarkers = { [weak self] in self?.refreshTabs() }
         model.chainDidChange = { [weak self] in self?.refreshPresetTitle() }
@@ -129,24 +189,22 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     private func reload() {
         tabs.forEach { $0.removeFromSuperview() }
         tabs = model.targets.map { target in
-            let button = RoundedControlButton(frame: .zero)
-            button.cornerRadius = 0
-            button.bordersInside = true
-            button.borderWidth = 0
+            let button = FXTabButton(scope: target)
             button.onPress = { [weak self] in
                 self?.model.select(target)
                 self?.list.scroll(.zero)
             }
-            addSubview(button)
+            tabGroup.addSubview(button)
             return button
         }
         refreshTabs()
         rows.forEach { $0.removeFromSuperview() }
         var counts: [String: Int] = [:]
-        rows = model.chain.effects.map { effect in
+        rows = model.chain.effects.enumerated().map { index, effect in
             let number = counts[effect.kindID, default: 0] + 1
             counts[effect.kindID] = number
             let row = FXRowView(effect: effect, number: number, model: model)
+            row.isStriped = index % 2 == 1
             let id = effect.id
             row.drag = { [weak self] event, final in self?.drag(id, event: event, final: final) }
             list.addSubview(row)
@@ -236,7 +294,11 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
                 : "Load, save and manage effect chain presets"
         }
         if presets.numberOfItems == 0 { presets.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: "")) }
-        if presets.itemTitle(at: 0) != title { presets.item(at: 0)?.title = title }
+        if presets.itemTitle(at: 0) != title {
+            presets.item(at: 0)?.title = title
+            presets.needsDisplay = true
+        }
+        presets.effectsCell?.titleColor = pendingPreset != nil ? .systemOrange : .white.withAlphaComponent(0.88)
         if presets.toolTip != help { presets.toolTip = help }
     }
 
@@ -350,33 +412,42 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
 
     private func refreshTabs() {
         for (target, button) in zip(model.targets, tabs) {
-            let selected = target == model.selection
             let active = !model.chain(for: target).steps.isEmpty
             shownActive[target] = active
-            button.setText((active ? "●  " : "") + target.title, font: .systemFont(ofSize: 12, weight: .semibold),
-                           color: selected || active ? .systemCyan : .secondaryLabelColor)
-            button.fillColor = selected ? .systemCyan.withAlphaComponent(0.13) : .white.withAlphaComponent(0.045)
+            button.isSelected = target == model.selection
+            button.hasEffects = active
         }
     }
+
+    /// The tabs, then the preset pull-down with Add and input mapping, then the list.
+    static let headerHeight: CGFloat = 68
 
     override func layout() {
         super.layout()
         let width = bounds.width
-        let tabWidth = width / CGFloat(tabs.count)
+        let padding = FXLook.padding
+        tabGroup.frame = NSRect(x: padding, y: padding, width: width - padding * 2, height: 24)
+        let gap: CGFloat = 2
+        let tabWidth = (tabGroup.bounds.width - 4 - gap * CGFloat(max(0, tabs.count - 1))) / CGFloat(max(1, tabs.count))
         for (i, tab) in tabs.enumerated() {
-            tab.frame = NSRect(x: round(CGFloat(i) * tabWidth), y: 0, width: tabWidth - 1, height: 36)
+            let x = 2 + CGFloat(i) * (tabWidth + gap)
+            tab.frame = NSRect(x: round(x), y: 2, width: round(x + tabWidth) - round(x), height: 20)
         }
-        add.frame = NSRect(x: 12, y: 48, width: 111, height: 27)
-        presets.frame = NSRect(x: width - 177, y: 50, width: 126, height: 23)
-        mapping.frame = NSRect(origin: NSPoint(x: width - 12 - mapping.size.width, y: 48), size: mapping.size)
-        scroll.frame = NSRect(x: 0, y: 83, width: width, height: bounds.height - 83)
+        let toolsY = tabGroup.frame.maxY + 6
+        mapping.frame = NSRect(origin: NSPoint(x: width - padding - mapping.size.width + 2,
+                                               y: toolsY + (24 - mapping.size.height) / 2), size: mapping.size)
+        add.frame = NSRect(x: mapping.frame.minX - 4 - 58, y: toolsY, width: 58, height: 24)
+        presets.frame = NSRect(x: padding, y: toolsY, width: min(220, add.frame.minX - 12 - padding), height: 24)
+        let top = Self.headerHeight
+        separator.frame = NSRect(x: 0, y: top - 1, width: width, height: 1)
+        scroll.frame = NSRect(x: 0, y: top, width: width, height: bounds.height - top)
         empty.frame = NSRect(x: 0, y: scroll.frame.midY - 10, width: width, height: 20)
-        var y: CGFloat = 4
+        var y: CGFloat = 0
         for row in rows {
-            row.frame = NSRect(x: 12, y: y, width: scroll.contentSize.width - 24, height: row.height)
-            y += row.height + 7
+            row.frame = NSRect(x: 0, y: y, width: scroll.contentSize.width, height: row.height)
+            y += row.height
         }
-        list.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(scroll.contentSize.height, y + 5)))
+        list.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(scroll.contentSize.height, y + 8)))
     }
 
     private func drag(_ id: UUID, event: NSEvent, final: Bool) {
@@ -387,7 +458,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
             list.dropY = nil
             model.move(id, to: gap)
         } else {
-            list.dropY = gap == 0 ? 1 : rows[gap - 1].frame.maxY + 3
+            list.dropY = gap == 0 ? 1 : rows[gap - 1].frame.maxY
         }
     }
 
@@ -422,12 +493,14 @@ private final class FXPicker: NSViewController, NSSearchFieldDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        view = NSView(frame: NSRect(x: 0, y: 0, width: 256, height: 280))
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 232, height: 300))
         search.placeholderString = "Search effects"
+        search.controlSize = .small
+        search.font = .systemFont(ofSize: 11)
         search.delegate = self
-        search.frame = NSRect(x: 10, y: 244, width: 236, height: 24)
+        search.frame = NSRect(x: 8, y: 270, width: 216, height: 22)
         view.addSubview(search)
-        scroll.frame = NSRect(x: 0, y: 8, width: 256, height: 226)
+        scroll.frame = NSRect(x: 0, y: 6, width: 232, height: 258)
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
@@ -455,12 +528,15 @@ private final class FXPicker: NSViewController, NSSearchFieldDelegate {
         let query = search.stringValue.trimmingCharacters(in: .whitespaces)
         var y: CGFloat = 0
         func header(_ title: String) {
-            let label = NSTextField(labelWithString: title)
-            label.font = .systemFont(ofSize: 11, weight: .semibold)
-            label.textColor = .secondaryLabelColor
-            label.frame = NSRect(x: 14, y: y + 10, width: 225, height: 16)
+            let label = NSTextField(labelWithString: "")
+            label.attributedStringValue = NSAttributedString(string: title.uppercased(), attributes: [
+                .font: NSFont.systemFont(ofSize: 9, weight: .semibold),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.4),
+                .kern: 1,
+            ])
+            label.frame = NSRect(x: 12, y: y + 8, width: 208, height: 14)
             list.addSubview(label)
-            y += 28
+            y += 24
         }
         for category in FXDefinition.Category.allCases {
             let matches = FXDefinition.all.filter {
@@ -471,13 +547,13 @@ private final class FXPicker: NSViewController, NSSearchFieldDelegate {
             for definition in matches {
                 if firstMatch == nil { firstMatch = definition }
                 let button = ToolbarControlButton(symbol: "plus")
-                button.setText("  " + definition.displayName, font: .systemFont(ofSize: 13))
+                button.setText("  " + definition.displayName, font: .systemFont(ofSize: 12))
                 button.alignment = .left
-                button.cornerRadius = 2
-                button.frame = NSRect(x: 8, y: y, width: 225, height: 27)
+                button.cornerRadius = 4
+                button.frame = NSRect(x: 6, y: y, width: 212, height: 22)
                 button.onPress = { [weak self] in self?.choose(definition) }
                 list.addSubview(button)
-                y += 28
+                y += 22
             }
         }
         if firstMatch == nil { header("No matching effects") }

@@ -20,6 +20,28 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(segments.format.text(8), "8")
     }
 
+    /// The compact list: at the narrowest window each effect keeps its controls
+    /// on its one line, in order, and leaves its name room.
+    func testRowControlsStayOnOneLineAtTheMinimumWidth() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        let minimum = EffectsWindowController.minimumContentSize
+        view.setFrameSize(NSSize(width: minimum.width, height: 300))
+        model.add(.kaleidoscope)
+        model.add(.glow)
+        model.add(.invert)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.rows.map(\.isStriped), [false, true, false], "every other row is shaded")
+        for row in view.rows {
+            XCTAssertEqual(row.frame.width, minimum.width)
+            let line = [row.disclosure.frame, row.enabled.frame, row.mix.frame, row.blend.frame]
+            for (left, right) in zip(line, line.dropFirst()) { XCTAssertLessThanOrEqual(left.maxX, right.minX) }
+            XCTAssertTrue(line.allSatisfy { $0.minY >= 0 && $0.maxY <= FXLook.rowHeight })
+            XCTAssertLessThanOrEqual(row.blend.frame.maxX, minimum.width - FXLook.padding)
+            XCTAssertGreaterThanOrEqual(row.enabled.frame.minX - FXLook.indent, 90, "room for “Kaleidoscope”")
+        }
+    }
+
     func testControlsEditTheDeckAndClosingKeepsItsChain() throws {
         let previous = PlaylistViewModel.shared.activeDecks
         let first = PlayerViewModel()
