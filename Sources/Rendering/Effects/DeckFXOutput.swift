@@ -23,6 +23,11 @@ final class DeckFXOutput: @unchecked Sendable {
     private let processor: FXProcessor
     private let lock = NSLock()
     private var chain = FXChain()
+    /// The newest value edit, which the next encode applies, so that a mapped
+    /// knob never waits for a frame being encoded.
+    private let pendingChain = Mutex<FXChain?>(nil)
+    /// Main thread only: the history layout last applied under the lock.
+    private var appliedSignature: FXChain.HistorySignature?
     private var conversion: MTLTexture?
     private let conversionPass = MTLRenderPassDescriptor()
 
@@ -43,9 +48,32 @@ final class DeckFXOutput: @unchecked Sendable {
         conversionPass.colorAttachments[0].storeAction = .store
     }
 
+    #if VJDECK_TESTING
+    /// Edits that waited for the lock.
+    private(set) var lockedChainCount = 0
+    #endif
+
+    /// Called on the main thread for each edit. Like Master's `prepareFX`, only
+    /// an edit that changes the history layout waits for a frame being
+    /// encoded. So does one that leaves no steps, since no encode would follow
+    /// to free the last frame and the effects' textures.
     func setChain(_ snapshot: FXChain) {
+        keyed.store(snapshot.producesAlpha, ordering: .relaxed)
+        if !snapshot.steps.isEmpty, snapshot.historySignature == appliedSignature {
+            pendingChain.withLock { $0 = snapshot }
+            return
+        }
+        appliedSignature = snapshot.historySignature
         lock.lock()
         defer { lock.unlock() }
+        #if VJDECK_TESTING
+        lockedChainCount += 1
+        #endif
+        pendingChain.withLock { $0 = nil }
+        applyLocked(snapshot)
+    }
+
+    private func applyLocked(_ snapshot: FXChain) {
         guard chain.version != snapshot.version else { return }
         // Give the conversion texture mip levels whenever the chain may need
         // them, so the processor generates them in place instead of copying.
@@ -53,7 +81,6 @@ final class DeckFXOutput: @unchecked Sendable {
             setConversion(width: conversion.width, height: conversion.height, mipmapped: snapshot.mipmappedTextures)
         }
         chain = snapshot
-        keyed.store(snapshot.producesAlpha, ordering: .relaxed)
         result = nil
         pixels = nil
         processor.prepareHistory(for: snapshot)
@@ -88,6 +115,9 @@ final class DeckFXOutput: @unchecked Sendable {
     }
 
     private func encodeLocked(_ frame: Frame, at time: TimeInterval, into buffer: MTLCommandBuffer) -> Result? {
+        if let edit = pendingChain.withLock({ pending in defer { pending = nil }; return pending }) {
+            applyLocked(edit)
+        }
         guard !chain.steps.isEmpty, processor.isReady,
               frame.pixelBuffer != nil || frame.syphonTexture != nil else { return nil }
         let state = frame.renderState

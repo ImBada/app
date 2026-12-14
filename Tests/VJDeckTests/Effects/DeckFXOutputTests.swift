@@ -68,6 +68,30 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(try encode(frame(pixels()), at: 20).revision, first.revision + 2)
     }
 
+    /// A value edit, as a mapped knob makes, never waits for a frame being
+    /// encoded: the next encode applies it. A new history layout, or an edit
+    /// that leaves no steps, applies at once.
+    func testOnlyLayoutEditsWaitForTheEncodeLock() throws {
+        let input = frame(try pixels())
+        var chain = FXChain([FXInstance(.invert)])
+        output.setChain(chain)
+        XCTAssertEqual(output.lockedChainCount, 1)
+        let first = try encode(input)
+        chain.effects[0].mix = 0.5
+        output.setChain(chain)
+        XCTAssertEqual(output.lockedChainCount, 1, "a value edit")
+        XCTAssertEqual(try encode(input, at: 20).revision, first.revision + 1, "the next encode applies it")
+        chain.effects[0].enabled = false
+        output.setChain(chain)
+        XCTAssertEqual(output.lockedChainCount, 2, "no steps left")
+        chain.effects[0].enabled = true
+        output.setChain(chain)
+        XCTAssertEqual(output.lockedChainCount, 2, "steps again, same layout")
+        chain.effects.append(FXInstance(.feedback))
+        output.setChain(chain)
+        XCTAssertEqual(output.lockedChainCount, 3, "a new history")
+    }
+
     func testAnimatedChainReusesHalfFrameWithoutSlidingTheWindow() throws {
         var animated = FXDefinition.invert
         animated.animated = true
@@ -200,9 +224,9 @@ final class DeckFXOutputTests: XCTestCase {
             try assertPixel(tiled.texture, x: x, y: y, equals: flat)
         }
 
-        // Dropping the last mip-capable effect reallocates at chain set.
+        // Dropping the last mip-capable effect reallocates once the next
+        // encode applies the edit.
         output.setChain(FXChain([FXInstance(.invert)]))
-        XCTAssertEqual(output.conversionLevels, 1)
         _ = try encode(nv12)
         XCTAssertEqual(output.conversionLevels, 1)
     }
