@@ -350,6 +350,9 @@ final class MIDIViewModel: ObservableObject {
 
     private func beginMappingSelection() -> Bool {
         guard store.isMappingMode else { return false }
+        // The new pick replaces the last one: an effect control picked before a preset
+        // would otherwise keep the input, since it comes first in `pendingTarget`.
+        store.clearPendingTargets()
         releaseAllActiveInputs()
         MIDIMappingStore.prepareForMapping(onDeck: store.deck)
         MIDIViewModel.activeMappingDeck = store.deck

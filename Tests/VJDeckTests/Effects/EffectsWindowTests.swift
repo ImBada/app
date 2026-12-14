@@ -20,6 +20,19 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(segments.format.text(8), "8")
     }
 
+    /// On/Off toggles the chain's value, which a mapping may have changed since the row showed it.
+    func testOnOffTogglesTheLiveValue() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        model.add(.invert)
+        let id = try XCTUnwrap(model.chain.effects.first?.id)
+        model.update(id) { $0.enabled = false }
+        XCTAssertTrue(view.rows[0].isOn, "the row has not shown it yet")
+        view.rows[0].enabled.performClick(nil)
+        XCTAssertEqual(model.chain.effects.first?.enabled, true)
+        XCTAssertTrue(view.rows[0].isOn)
+    }
+
     /// The compact list: at the narrowest window each effect keeps its controls
     /// on its one line, in order, and leaves its name room.
     func testRowControlsStayOnOneLineAtTheMinimumWidth() throws {

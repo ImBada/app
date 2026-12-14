@@ -195,6 +195,15 @@ final class FXMappingWindowTests: XCTestCase {
         XCTAssertFalse(view.mapping.isActive)
         XCTAssertTrue(second.markers.allSatisfy(\.isHidden))
         XCTAssertTrue(view.rows[2].parameters[0].markers.allSatisfy(\.isHidden))
+
+        // Another tab could not show a pick, so switching tabs drops it.
+        view.mapping.performClick(nil)
+        await nextTurn()
+        view.rows[1].markers[1].performClick(nil)
+        XCTAssertEqual(engine.midi.pendingEffect, target("blur", .mix, number: 2))
+        model.select(.master)
+        XCTAssertNil(engine.midi.pendingEffect)
+        view.mapping.performClick(nil)
     }
 
     func testClosingTheWindowEndsMappingMode() {

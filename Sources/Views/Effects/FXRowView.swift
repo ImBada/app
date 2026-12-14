@@ -133,8 +133,9 @@ final class FXRowView: NSView {
         enabled.toolTip = "Turn the effect on or off"
         enabled.onPress = { [weak self] in
             guard let self else { return }
-            let on = !self.isOn
-            model.update(id) { $0.enabled = on }
+            // Toggles the live value: a mapping may have changed it since the row last showed it.
+            var on = !self.isOn
+            model.update(id) { $0.enabled.toggle(); on = $0.enabled }
             self.setEnabled(on)
         }
         mix.toolTip = "Mix"

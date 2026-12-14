@@ -33,6 +33,9 @@ final class EffectsViewModel {
 
     func select(_ target: Target) {
         guard targets.contains(target) else { return }
+        // A control or preset picked for mapping on the tab left behind stops waiting: the
+        // new tab could not show it.
+        if target != selection { engine.midi.store.clearPendingTargets() }
         selection = target
         reload()
     }

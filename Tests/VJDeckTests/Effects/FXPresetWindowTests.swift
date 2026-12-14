@@ -166,7 +166,10 @@ final class FXPresetWindowTests: XCTestCase {
         let chain = player.fxChain
         engine.midi.toggleMappingMode()
 
+        // A preset picked after an effect control takes the input instead of it.
+        engine.midi.selectEffectForMapping(FXMappingTarget(scope: .deck(1), kindID: "blur", number: 1, control: .mix))
         view.choosePreset(try item("Wash"))
+        XCTAssertNil(engine.midi.pendingEffect)
         XCTAssertEqual(engine.midi.pendingPreset, FXPresetTarget(scope: .deck(1), id: wash.id))
         XCTAssertEqual(player.fxChain.effects.map(\.id), chain.effects.map(\.id), "choosing it applies nothing")
         XCTAssertEqual(title, "Waiting: Wash")
