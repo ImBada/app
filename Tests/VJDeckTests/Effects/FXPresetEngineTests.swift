@@ -301,7 +301,7 @@ final class FXPresetEngineTests: XCTestCase {
         let other = makePlayer()
         newEngine.updateDecks([1: player, 2: other])
         newEngine.loadPreset(saved.id, into: .deck(2))
-        XCTAssertEqual(other.fxChain.unknownEffects, model.chain.unknownEffects)
+        XCTAssertEqual(other.fxChain.unknownEffects.map(\.record), model.chain.unknownEffects.map(\.record))
         XCTAssertFalse(newEngine.isEdited(.deck(2)))
     }
 

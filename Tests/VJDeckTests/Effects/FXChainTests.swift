@@ -61,7 +61,7 @@ final class FXChainTests: XCTestCase {
         XCTAssertEqual(decoded.effects[1].blendMode, .screen)
         XCTAssertTrue(decoded.effects[1].parameters.isEmpty)
         XCTAssertEqual(decoded.steps.count, 1)
-        XCTAssertEqual(decoded.unknownEffects.map(\.position), [1])
+        XCTAssertEqual(decoded.unknownEffects.map(\.precedingIDs), [[chain.effects[0].id]])
     }
 
     /// A chain from a later build keeps the effects this build lacks, so
@@ -81,7 +81,7 @@ final class FXChainTests: XCTestCase {
             """
         let chain = try JSONDecoder().decode(FXChain.self, from: Data(json.utf8))
         XCTAssertEqual(chain.effects.map(\.kindID), ["invert", "blur"])
-        XCTAssertEqual(chain.unknownEffects.map(\.position), [0, 1, 2])
+        XCTAssertEqual(chain.unknownEffects.map(\.precedingIDs.count), [0, 1, 2])
         XCTAssertTrue(chain.steps.allSatisfy { $0.kindID == "invert" || $0.kindID == "blur" })
 
         let encoder = JSONEncoder()
@@ -95,18 +95,32 @@ final class FXChainTests: XCTestCase {
         let text = try XCTUnwrap(String(data: encoder.encode(chain), encoding: .utf8))
         XCTAssertTrue(text.contains(sparkle), "the record comes back as read: \(text)")
 
-        // Edits keep each one after as many readable effects as before.
+        // Edits keep each one after the readable effect it followed, or the
+        // nearest one before that which is left.
         var edited = chain
-        edited.effects.remove(at: 0)
-        edited.effects.append(FXInstance(.glow))
-        XCTAssertEqual(try kinds(edited), ["sparkle", "blur", "shimmer", "glow", "ripple"])
-        edited.effects.removeAll()
-        XCTAssertEqual(try kinds(edited), ["sparkle", "shimmer", "ripple"])
+        edited.effects.insert(FXInstance(.glow), at: 0)
+        XCTAssertEqual(try kinds(edited), ["sparkle", "glow", "invert", "shimmer", "blur", "ripple"])
+        edited.effects.swapAt(1, 2)
+        XCTAssertEqual(try kinds(edited), ["sparkle", "glow", "blur", "ripple", "invert", "shimmer"])
+        var removed = chain
+        removed.effects.remove(at: 0)
+        XCTAssertEqual(try kinds(removed), ["sparkle", "shimmer", "blur", "ripple"])
+        removed.effects.removeAll()
+        XCTAssertEqual(try kinds(removed), ["sparkle", "shimmer", "ripple"])
 
-        let copy = chain.withNewInstanceIDs()
-        XCTAssertEqual(copy.unknownEffects, chain.unknownEffects)
-        XCTAssertTrue(copy.hasSameContent(as: chain))
+        // New IDs, as for a loaded preset, keep the same neighbors.
+        let copy = edited.withNewInstanceIDs()
+        XCTAssertEqual(try kinds(copy), try kinds(edited))
+        XCTAssertEqual(copy.unknownEffects.map(\.record), chain.unknownEffects.map(\.record))
+        XCTAssertTrue(copy.hasSameContent(as: edited))
         XCTAssertFalse(FXChain(chain.effects).hasSameContent(as: chain))
+        let moved = try JSONDecoder().decode(FXChain.self, from: Data("""
+            {"formatVersion": 1, "effects": [{"kindID": "invert"}, {"kindID": "blur"}, {"kindID": "shimmer"}]}
+            """.utf8))
+        let kept = try JSONDecoder().decode(FXChain.self, from: Data("""
+            {"formatVersion": 1, "effects": [{"kindID": "invert"}, {"kindID": "shimmer"}, {"kindID": "blur"}]}
+            """.utf8))
+        XCTAssertFalse(moved.hasSameContent(as: kept), "an unknown effect in another place")
     }
 
     /// Presets and autosaved chains may come from other builds: each effect

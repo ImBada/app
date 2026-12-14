@@ -118,9 +118,11 @@ struct FXChain: Codable, Sendable {
     /// kept as read so that saving the chain writes it back. The window and
     /// the renderer never see it.
     struct UnknownEffect: Equatable, Sendable {
-        /// How many readable effects preceded it. It is written back after
-        /// that many, or last if the chain has fewer now.
-        let position: Int
+        /// The readable effects before it in the file, nearest last. It is
+        /// written back after the nearest of them still in the chain, so it
+        /// keeps its neighbor when effects are added, removed or moved, or
+        /// first if none is left.
+        let precedingIDs: [UUID]
         let record: JSONValue
     }
     /// In file order. Edits to `effects` leave them alone.
@@ -217,7 +219,7 @@ struct FXChain: Codable, Sendable {
                 effects.append(try FXInstance(from: record))
             } catch is FXInstance.UnknownKind {
                 if let json = try? JSONValue(from: record) {
-                    unknown.append(UnknownEffect(position: effects.count, record: json))
+                    unknown.append(UnknownEffect(precedingIDs: effects.map(\.id), record: json))
                 }
             } catch {}
         }
@@ -226,33 +228,49 @@ struct FXChain: Codable, Sendable {
     }
 
     /// The same effects with new instance IDs, so one preset loaded on two
-    /// chains never shares an ID. Unknown effects come along unchanged.
+    /// chains never shares an ID. Unknown effects keep their neighbors.
     func withNewInstanceIDs() -> FXChain {
-        var copy = FXChain(effects.map { $0.withNewID() })
-        copy.unknownEffects = unknownEffects
+        let renewed = effects.map { $0.withNewID() }
+        var copy = FXChain(renewed)
+        let newIDs = Dictionary(zip(effects.map(\.id), renewed.map(\.id)), uniquingKeysWith: { first, _ in first })
+        copy.unknownEffects = unknownEffects.map {
+            UnknownEffect(precedingIDs: $0.precedingIDs.compactMap { newIDs[$0] }, record: $0.record)
+        }
         return copy
+    }
+
+    /// For each unknown effect, the index of the effect it is written after
+    /// now, or -1 when it comes first.
+    private var unknownPlacements: [Int] {
+        guard !unknownEffects.isEmpty else { return [] }
+        var indexByID: [UUID: Int] = [:]
+        for (index, effect) in effects.enumerated() where indexByID[effect.id] == nil {
+            indexByID[effect.id] = index
+        }
+        return unknownEffects.map { unknown in
+            unknown.precedingIDs.reversed().lazy.compactMap { indexByID[$0] }.first ?? -1
+        }
     }
 
     /// Same effects in the same order, by `FXInstance.hasSameContent`, and
     /// the same unknown effects in the same places.
     func hasSameContent(as other: FXChain) -> Bool {
         effects.count == other.effects.count && zip(effects, other.effects).allSatisfy { $0.hasSameContent(as: $1) }
-            && unknownEffects == other.unknownEffects
+            && unknownEffects.map(\.record) == other.unknownEffects.map(\.record)
+            && unknownPlacements == other.unknownPlacements
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(Self.formatVersion, forKey: .formatVersion)
         var records = container.nestedUnkeyedContainer(forKey: .effects)
-        var unknown = unknownEffects[...]
-        for (index, effect) in effects.enumerated() {
-            while let next = unknown.first, next.position <= index {
-                try records.encode(next.record)
-                unknown = unknown.dropFirst()
+        let placements = unknownPlacements
+        for index in -1..<effects.count {
+            if index >= 0 { try records.encode(effects[index]) }
+            for (unknown, placement) in zip(unknownEffects, placements) where placement == index {
+                try records.encode(unknown.record)
             }
-            try records.encode(effect)
         }
-        for rest in unknown { try records.encode(rest.record) }
     }
 }
 
