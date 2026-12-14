@@ -137,7 +137,7 @@ final class EffectsViewModel {
     func reset(_ id: UUID, parameter: String? = nil) {
         guard let index = chain.effects.firstIndex(where: { $0.id == id }) else { return }
         edit(rebuild: true) { list in
-            if let parameter { list[index].parameters[parameter] = nil }
+            if let parameter { list[index].resetParameter(parameter) }
             else { list[index] = FXInstance(list[index].definition, id: id) }
         }
     }

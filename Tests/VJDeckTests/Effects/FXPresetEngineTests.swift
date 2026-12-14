@@ -268,7 +268,7 @@ final class FXPresetEngineTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data("""
             {"formatVersion": 1, "chains": {"deck1": {"formatVersion": 1, "effects": [
-              {"kindID": "blur", "parameters": {"radius": {"slider": {"_0": 0.05}}}},
+              {"kindID": "blur", "blendMode": 9, "parameters": {"radius": {"slider": {"_0": 0.05}}, "edge": 2}},
               {"kindID": "sparkle-from-the-future", "parameters": {"glint": 3}},
               {"kindID": "invert"}
             ]}}, "presets": {}}
@@ -293,6 +293,8 @@ final class FXPresetEngineTests: XCTestCase {
         let effects = try XCTUnwrap(deck["effects"] as? [[String: Any]])
         XCTAssertEqual(effects.compactMap { $0["kindID"] as? String }, ["blur", "sparkle-from-the-future", "glow"])
         XCTAssertEqual((effects[1]["parameters"] as? [String: Any])?["glint"] as? Int, 3)
+        XCTAssertEqual(effects[0]["blendMode"] as? Int, 9, "a later build's blend mode stays")
+        XCTAssertEqual((effects[0]["parameters"] as? [String: Any])?["edge"] as? Int, 2)
         XCTAssertEqual(FXChainAutosave(url: autosaveURL).chains[.deck(1)]?.effects[0].value(of: .parameter("radius")), 0.1)
 
         // A preset saved from it, and that preset loaded elsewhere, keep it too.

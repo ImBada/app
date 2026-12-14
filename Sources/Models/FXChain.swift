@@ -16,6 +16,16 @@ struct FXInstance: Identifiable, Codable, Sendable {
     var blendMode: FXBlendMode
     /// Overrides keyed by stable parameter ID. Omitted entries use definition defaults.
     var parameters: [String: FXValue]
+    /// What this build could not read in the effect's record, such as a
+    /// parameter or blend mode from a later build, kept as read.
+    private var unread = Unread()
+
+    private struct Unread: Equatable, Sendable {
+        /// Record keys this build lacks, and known ones whose value it could not read.
+        var fields: [String: JSONValue] = [:]
+        /// The same for parameter IDs.
+        var parameters: [String: JSONValue] = [:]
+    }
 
     init(_ definition: FXDefinition, id: UUID = UUID(), enabled: Bool = true,
          mix: Float = 1, blendMode: FXBlendMode = .normal, parameters: [String: FXValue] = [:]) {
@@ -27,60 +37,126 @@ struct FXInstance: Identifiable, Codable, Sendable {
         self.parameters = parameters
     }
 
-    private enum CodingKeys: CodingKey { case id, kindID, enabled, mix, blendMode, parameters }
+    private struct RecordKey: CodingKey, Hashable {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(_ stringValue: String) { self.stringValue = stringValue }
+        init?(stringValue: String) { self.init(stringValue) }
+        init?(intValue: Int) { nil }
+
+        static let id = Self("id"), kindID = Self("kindID"), enabled = Self("enabled"), mix = Self("mix")
+        static let blendMode = Self("blendMode"), parameters = Self("parameters")
+        static let known: Set<Self> = [id, kindID, enabled, mix, blendMode, parameters]
+    }
     fileprivate struct UnknownKind: Error {}
 
     // A future value type should invalidate only that override.
     private struct Override: Decodable {
         let value: FXValue?
-        init(from decoder: Decoder) throws { value = try? FXValue(from: decoder) }
+        let record: JSONValue?
+        init(from decoder: Decoder) throws {
+            value = try? FXValue(from: decoder)
+            record = try? JSONValue(from: decoder)
+        }
     }
 
     /// Reads what it can. Only the kind is required: a missing or unreadable
     /// ID, On/Off, Mix or blend mode takes its default (a blend mode from a
     /// later build is Normal), and so does each parameter that is missing,
-    /// unknown or of another type (`FXParameter.uniform`).
+    /// unknown or of another type (`FXParameter.uniform`). What it cannot
+    /// read, other than the ID, is kept for saving (`encode(to:)`).
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let container = try decoder.container(keyedBy: RecordKey.self)
         let kind = try container.decode(String.self, forKey: .kindID)
         guard let definition = FXDefinition.byID[kind] else {
             throw UnknownKind()
         }
-        let overrides = (try? container.decodeIfPresent([String: Override].self, forKey: .parameters)) ?? [:]
+        var unread = Unread()
+        for key in container.allKeys where !RecordKey.known.contains(key) {
+            unread.fields[key.stringValue] = try? container.decode(JSONValue.self, forKey: key)
+        }
+        func read<T: Decodable>(_ type: T.Type, _ key: RecordKey) -> T? {
+            do {
+                return try container.decodeIfPresent(type, forKey: key)
+            } catch {
+                unread.fields[key.stringValue] = try? container.decode(JSONValue.self, forKey: key)
+                return nil
+            }
+        }
         var parameters: [String: FXValue] = [:]
-        for parameter in definition.parameters {
-            parameters[parameter.id] = overrides[parameter.id]?.value
+        for (id, override) in read([String: Override].self, .parameters) ?? [:] {
+            if definition.parameters.contains(where: { $0.id == id }), let value = override.value {
+                parameters[id] = value
+            } else if let record = override.record {
+                unread.parameters[id] = record
+            }
         }
         self.init(
             definition,
             id: (try? container.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID(),
-            enabled: (try? container.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true,
-            mix: (try? container.decodeIfPresent(Float.self, forKey: .mix)) ?? 1,
-            blendMode: (try? container.decodeIfPresent(FXBlendMode.self, forKey: .blendMode)) ?? .normal,
+            enabled: read(Bool.self, .enabled) ?? true,
+            mix: read(Float.self, .mix) ?? 1,
+            blendMode: read(FXBlendMode.self, .blendMode) ?? .normal,
             parameters: parameters
         )
+        self.unread = unread
+    }
+
+    /// The unread values saving writes back: each one while its field or
+    /// parameter still has the default this build took in its place.
+    private var keptUnread: Unread {
+        guard unread != Unread() else { return unread }
+        var kept = Unread()
+        kept.fields = unread.fields.filter { key, _ in
+            switch RecordKey(key) {
+            case .enabled: enabled
+            case .mix: mix == 1
+            case .blendMode: blendMode == .normal
+            case .parameters: parameters.isEmpty
+            default: true
+            }
+        }
+        kept.parameters = unread.parameters.filter { parameters[$0.key] == nil }
+        return kept
+    }
+
+    /// Back to the parameter's default, dropping any value from a later build.
+    mutating func resetParameter(_ id: String) {
+        parameters[id] = nil
+        unread.parameters[id] = nil
     }
 
     /// The same effect with a new instance ID, as a loaded preset needs.
     func withNewID() -> FXInstance {
-        FXInstance(definition, enabled: enabled, mix: mix, blendMode: blendMode, parameters: parameters)
+        var copy = FXInstance(definition, enabled: enabled, mix: mix, blendMode: blendMode, parameters: parameters)
+        copy.unread = unread
+        return copy
     }
 
-    /// Same kind, On/Off, Mix, blend and effective parameter values; the ID
-    /// does not count, and an override equal to the default matches its absence.
+    /// Same kind, On/Off, Mix, blend, effective parameter values and kept
+    /// unread values; the ID does not count, and an override equal to the
+    /// default matches its absence.
     func hasSameContent(as other: FXInstance) -> Bool {
         kindID == other.kindID && enabled == other.enabled && mix == other.mix && blendMode == other.blendMode
             && definition.parameters.allSatisfy { $0.uniform(parameters[$0.id]) == $0.uniform(other.parameters[$0.id]) }
+            && keptUnread == other.keptUnread
     }
 
     func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
+        var container = encoder.container(keyedBy: RecordKey.self)
+        let kept = keptUnread
+        // A kept value stands in for the default this build took.
+        for (key, record) in kept.fields { try container.encode(record, forKey: RecordKey(key)) }
         try container.encode(id, forKey: .id)
         try container.encode(kindID, forKey: .kindID)
-        try container.encode(enabled, forKey: .enabled)
-        try container.encode(mix, forKey: .mix)
-        try container.encode(blendMode, forKey: .blendMode)
-        try container.encode(parameters, forKey: .parameters)
+        if kept.fields[RecordKey.enabled.stringValue] == nil { try container.encode(enabled, forKey: .enabled) }
+        if kept.fields[RecordKey.mix.stringValue] == nil { try container.encode(mix, forKey: .mix) }
+        if kept.fields[RecordKey.blendMode.stringValue] == nil { try container.encode(blendMode, forKey: .blendMode) }
+        if kept.fields[RecordKey.parameters.stringValue] == nil {
+            var overrides = container.nestedContainer(keyedBy: RecordKey.self, forKey: .parameters)
+            for (id, value) in parameters { try overrides.encode(value, forKey: RecordKey(id)) }
+            for (id, record) in kept.parameters { try overrides.encode(record, forKey: RecordKey(id)) }
+        }
     }
 }
 

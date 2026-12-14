@@ -153,6 +153,58 @@ final class FXChainTests: XCTestCase {
         XCTAssertEqual(Set(chain.effects.map(\.id)).count, 4, "a missing or unreadable ID gets a new one")
     }
 
+    /// A known effect keeps what a later build wrote that this build cannot
+    /// read, such as a new parameter or blend mode, so saving it again leaves
+    /// that for the later build. A value this build sets replaces it.
+    func testKnownEffectsKeepWhatThisBuildCannotReadWhenSaved() throws {
+        let record = """
+            {"id": "6C1F7E7A-0C61-4F43-9F2B-4A3C1A1B2C3D", "kindID": "rgb-shift", "enabled": true, "mix": 0.5,
+             "blendMode": 7, "solo": {"group": 2},
+             "parameters": {"distance": {"slider": {"_0": 0.02}}, "angle": {"curve": [0.25, 0.75]},
+                            "spread": {"slider": {"_0": 0.3}}}}
+            """
+        let chain = try JSONDecoder().decode(FXChain.self, from: Data("""
+            {"formatVersion": 1, "effects": [\(record)]}
+            """.utf8))
+        let effect = try XCTUnwrap(chain.effects.first)
+        XCTAssertEqual(effect.blendMode, .normal)
+        XCTAssertEqual(effect.value(of: .parameter("angle")), 0)
+        XCTAssertEqual(try XCTUnwrap(effect.value(of: .parameter("distance"))), 0.02, accuracy: 1e-6)
+
+        func saved(_ chain: FXChain) throws -> [String: JSONValue] {
+            let file = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(chain))
+            guard case .object(let object) = file, case .array(let effects)? = object["effects"],
+                  case .object(let first)? = effects.first else { throw CocoaError(.coderReadCorrupt) }
+            return first
+        }
+        let original = try JSONDecoder().decode([String: JSONValue].self, from: Data(record.utf8))
+        XCTAssertEqual(try saved(chain), original, "saved as read")
+        var renewed = try saved(chain.withNewInstanceIDs())
+        renewed["id"] = original["id"]
+        XCTAssertEqual(renewed, original, "a loaded preset keeps it too")
+
+        var edited = chain
+        edited.effects[0].blendMode = .add
+        edited.effects[0].set(.parameter("angle"), to: 45.5)
+        let fields = try saved(edited)
+        XCTAssertEqual(fields["blendMode"], .integer(1))
+        XCTAssertEqual(fields["solo"], original["solo"])
+        guard case .object(let parameters)? = fields["parameters"] else { return XCTFail("\(fields)") }
+        XCTAssertEqual(parameters["angle"], .object(["slider": .object(["_0": .number(45.5)])]))
+        XCTAssertEqual(parameters["spread"], .object(["slider": .object(["_0": .number(0.3)])]))
+
+        var reset = chain
+        reset.effects[0].resetParameter("angle")
+        guard case .object(let resetParameters)? = try saved(reset)["parameters"] else { return XCTFail() }
+        XCTAssertNil(resetParameters["angle"], "a reset drops the later build's value")
+        XCTAssertNotNil(resetParameters["spread"])
+
+        XCTAssertTrue(chain.withNewInstanceIDs().hasSameContent(as: chain))
+        let plain = FXChain([FXInstance(.rgbShift, mix: 0.5, parameters: ["distance": .slider(0.02)])])
+        XCTAssertFalse(plain.hasSameContent(as: chain), "what a later build wrote counts")
+        XCTAssertFalse(reset.hasSameContent(as: chain))
+    }
+
     func testPresetCopiesGetNewIDsAndCompareByContent() {
         let chain = FXChain([FXInstance(.blur, parameters: ["radius": .slider(0.05)]),
                              FXInstance(.glow, enabled: false, mix: 0.5, blendMode: .add)])
