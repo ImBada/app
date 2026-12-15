@@ -74,6 +74,8 @@ final class FXProcessor {
         var due: TimeInterval = 0
         /// The last time the step ran, to tell how far off the next frame is.
         var seen: TimeInterval = 0
+        /// The interval `due` was set by.
+        var interval: TimeInterval = 0
 
         init(texture: MTLTexture) {
             self.texture = texture
@@ -440,6 +442,7 @@ final class FXProcessor {
         new.count = old.count
         new.due = old.due
         new.seen = old.seen
+        new.interval = old.interval
     }
 
     /// Stores the step input when its interval has passed since the last
@@ -455,9 +458,17 @@ final class FXProcessor {
         // will be, judging by the last gap. An interval that is not a whole
         // number of frames then still averages out to the interval, instead
         // of rounding up to the next frame every time.
+        // Another display link may run this with an earlier time; the gap is
+        // measured from the latest, and only a later frame is stored, so the
+        // stored times keep ascending.
         let ahead = min(max(time - ring.seen, 0), interval) / 2
-        ring.seen = time
-        if ring.count == 0 || time + ahead >= ring.due - Self.frameTolerance {
+        ring.seen = max(ring.seen, time)
+        // A new interval counts from the last frame stored, at once.
+        if ring.interval != interval {
+            ring.interval = interval
+            if ring.count > 0 { ring.due = ring.times[ring.newest] + interval }
+        }
+        if ring.count == 0 || (time > ring.times[ring.newest] && time + ahead >= ring.due - Self.frameTolerance) {
             let slice = ring.count == 0 ? 0 : (ring.newest + 1) % capacity
             #if VJDECK_TESTING
             captureCount += 1

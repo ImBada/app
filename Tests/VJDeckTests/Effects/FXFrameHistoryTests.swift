@@ -79,6 +79,51 @@ final class FXFrameHistoryTests: XCTestCase {
         }
     }
 
+    /// A shorter interval applies from the next frame, not after the longer
+    /// one would have ended.
+    func testAShorterIntervalAppliesAtOnce() throws {
+        let tunable = FXDefinition(
+            id: "test-frames-interval",
+            parameters: [FXParameter(id: "age", kind: .slider(range: 0...4, default: 0)),
+                         FXParameter(id: "interval", kind: .slider(range: 0.01...1, default: 0.5))],
+            fragment: "fxTestFrames",
+            frames: FXFrameHistory(capacity: 4, interval: { Double($0.float("interval")) })
+        )
+        processor = FXProcessor(pipelines: try FXPipelines(device: device, definitions: [tunable]))
+        let id = UUID()
+        func effect(_ interval: Float) -> FXInstance {
+            FXInstance(tunable, id: id, parameters: ["interval": .slider(interval)])
+        }
+        try warm([effect(0.5)])
+        let input = try texture(pixel: [50, 0, 0, 255])
+        _ = try run(input, [effect(0.5)], at: 10)
+        let stored = processor.captureCount
+        // 17 ms is closer to 20 ms than the next frame, at 33 ms, will be.
+        _ = try run(input, [effect(0.02)], at: 10 + 1.0 / 60)
+        XCTAssertEqual(processor.captureCount, stored + 1)
+        _ = try run(input, [effect(0.02)], at: 10 + 2.0 / 60)
+        XCTAssertEqual(processor.captureCount, stored + 2)
+    }
+
+    /// Display links of different rates run one deck's effects with times
+    /// that may go back a little. An earlier time stores nothing, so the
+    /// stored times keep ascending for the searches over them.
+    func testAnEarlierTimeFromAnotherDisplayLinkStoresNothing() throws {
+        let id = UUID()
+        let input = try texture(pixel: [50, 0, 0, 255])
+        try warm([probe(age: 0, id: id)])
+        _ = try run(input, [probe(age: 0, id: id)], at: 10)
+        // Late, so the next frame is due half an interval on, at 10.24.
+        _ = try run(input, [probe(age: 0, id: id)], at: 10.19)
+        let stored = processor.captureCount
+        _ = try run(input, [probe(age: 0, id: id)], at: 10.09)
+        // Before 10.19, and within half a gap of 10.24 measured from 10.09.
+        _ = try run(input, [probe(age: 0, id: id)], at: 10.1895)
+        XCTAssertEqual(processor.captureCount, stored)
+        _ = try run(input, [probe(age: 0, id: id)], at: 10.24)
+        XCTAssertEqual(processor.captureCount, stored + 1)
+    }
+
     /// After a pause of over a second, as when a window was closed, the
     /// frames start again from the current one, so no old picture returns.
     func testAPauseStartsTheFramesAgain() throws {
