@@ -212,4 +212,57 @@ final class MasterOutputLifecycleTests: XCTestCase {
         XCTAssertNil(renderer.latestSharedFrame())
         XCTAssertNil(renderer.show(frame, renderSessionID: preview, toDrawable: shown))
     }
+
+    func testNewerOutputWinsOverOneStillEnding() throws {
+        let renderer = try renderer()
+        let preview = renderer.activate()
+        let old = renderer.activate()
+        let new = renderer.activate()
+        defer { [preview, old, new].forEach { renderer.deactivate(renderSessionID: $0) } }
+        let period = 1.0 / 60
+        _ = renderer.role(for: old, period: period, isOutput: true, now: 20)
+        XCTAssertEqual(renderer.role(for: new, period: period, isOutput: true, now: 20.005), .render(sharing: true))
+        XCTAssertEqual(renderer.role(for: old, period: period, isOutput: true, now: 20.01), .show)
+        XCTAssertEqual(renderer.role(for: preview, period: period, isOutput: false, now: 20.012), .show)
+    }
+
+    func testSharedSlotsCycleAndFollowTheOutputSize() throws {
+        let renderer = try renderer()
+        let output = renderer.activate()
+        let preview = renderer.activate()
+        defer {
+            renderer.deactivate(renderSessionID: output)
+            renderer.deactivate(renderSessionID: preview)
+        }
+        let red = try texture([0, 0, 255, 255], on: renderer.device)
+        var slots: [ObjectIdentifier] = []
+        for (index, size) in [2, 2, 2, 2, 4].enumerated() {
+            let layer = CAMetalLayer()
+            layer.device = renderer.device
+            layer.pixelFormat = .bgra8Unorm
+            layer.drawableSize = CGSize(width: size, height: size)
+            guard let drawable = layer.nextDrawable() else {
+                throw XCTSkip("Offscreen CAMetalLayer drawable is unavailable")
+            }
+            let rendered = try XCTUnwrap(renderer.renderBlended(
+                renderSessionID: output,
+                frameA: .init(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: red),
+                frameB: nil, targetTimestamp: Double(index), crossfade: 0,
+                toDrawable: drawable, viewSize: CGSize(width: size, height: size), sharing: true
+            ))
+            // The buffer keeps the place it was encoded in, even if committed later.
+            XCTAssertEqual(rendered.0.status, .enqueued)
+            rendered.0.commit()
+            rendered.0.waitUntilCompleted()
+            let deadline = Date().addingTimeInterval(2)
+            while (renderer.latestSharedFrame()?.serial ?? 0) < UInt64(index + 1) && Date() < deadline { usleep(1000) }
+            let frame = try XCTUnwrap(renderer.latestSharedFrame())
+            XCTAssertEqual(frame.serial, UInt64(index + 1))
+            XCTAssertEqual(frame.texture.width, size)
+            slots.append(ObjectIdentifier(frame.texture))
+        }
+        XCTAssertEqual(Set(slots[0..<3]).count, MasterMixerRenderer.sharedSlotCount)
+        XCTAssertEqual(slots[3], slots[0])
+        XCTAssertFalse(slots[0..<4].contains(slots[4]))
+    }
 }

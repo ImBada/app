@@ -159,9 +159,12 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
         guard let fsWin = fullscreenWindow else { return }
         fullscreenWindow = nil
         viewModel.fullscreenDisplayID = nil
-        // Order out first to trigger dismantleNSView (stops CADisplayLink),
-        // then close after a short delay so the display link callback finishes.
+        // Order out, then drop the content so dismantleNSView ends the output's
+        // render session now: until it ends, the output stays the renderer's
+        // leader and the preview and Syphon get no new frames. Close after a
+        // short delay so a display link callback in flight finishes.
         fsWin.orderOut(nil)
+        fsWin.contentView = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             fsWin.close()
         }

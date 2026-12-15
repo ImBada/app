@@ -179,7 +179,7 @@ final class MasterMixerRenderer {
     }
 
     /// Display and Syphon consume the same final texture. The caller must
-    /// commit the returned buffer, which may already have a queue reservation.
+    /// commit the returned buffer, which already has a queue reservation.
     func renderBlended(
         renderSessionID: UInt64,
         frameA: PlayerViewModel.MediaFrameSnapshot?,
@@ -269,6 +269,10 @@ final class MasterMixerRenderer {
         render(texture: output, toDrawable: drawable, commandBuffer: commandBuffer)
         if sharing { share(output, commandBuffer: commandBuffer) }
         commandBuffer.present(drawable)
+        // Reserve the queue position under the lock: both views render with
+        // this renderer's history and caches, so their buffers must run in
+        // the order they were encoded even if the later one commits first.
+        if commandBuffer.status == .notEnqueued { commandBuffer.enqueue() }
         handedOff = true
         return (commandBuffer, output)
     }
@@ -278,8 +282,11 @@ final class MasterMixerRenderer {
     /// Called on each display tick that passed the view's frame-rate limit.
     /// Among the views that ticked recently, the one with the shortest period
     /// renders, and the fullscreen output wins a tie, so no view shows fewer
-    /// frames than it did when each rendered its own. A view whose display
-    /// link stops is passed over after three of its periods.
+    /// frames than it did when each rendered its own. Between two views of the
+    /// same kind, the newer session wins. A view whose display link stops is
+    /// passed over after three of its periods (at least 0.1 s); a leader whose
+    /// `nextDrawable` blocks that long is passed over the same way, and both
+    /// then render until it ticks again.
     func role(for renderSessionID: UInt64, period: CFTimeInterval, isOutput: Bool,
               now: CFTimeInterval = CACurrentMediaTime()) -> Role {
         shareLock.lock()
@@ -300,7 +307,7 @@ final class MasterMixerRenderer {
     private static func leads(_ a: Viewer, _ aID: UInt64, over b: Viewer, _ bID: UInt64) -> Bool {
         if abs(a.period - b.period) > periodTolerance { return a.period < b.period }
         if a.isOutput != b.isOutput { return a.isOutput }
-        return aID < bID
+        return aID > bID
     }
 
     /// The newest shared frame, for a view whose role is `.show`.
