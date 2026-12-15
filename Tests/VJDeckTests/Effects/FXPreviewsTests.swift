@@ -249,6 +249,9 @@ private final class FXPreviewRenderer {
             // background gradient, whose middle is this color, and leaves the
             // shapes. The gradient's dark violet corner is too far off and stays.
             return (FXInstance(definition, parameters: ["keyColor": .color(SIMD4(0.315, 0.325, 0.6, 1))]), 1)
+        case FXDefinition.asciiArt.id, FXDefinition.halftone.id:
+            // The default cells are 2–3 pixels at this size, too small to read.
+            return (FXInstance(definition, parameters: ["size": .slider(0.08)]), 1)
         case FXDefinition.transform.id:
             return (FXInstance(definition, parameters: ["scale": .slider(0.75), "rotation": .slider(12)]), 1)
         case FXDefinition.echo.id:

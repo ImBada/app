@@ -62,7 +62,7 @@ fragment float4 fxFrameCapture(FXVertex in [[stage_in]],
 
 // Copies one stored frame, frames.taps[0], into a ring of another size.
 fragment float4 fxFrameCopy(FXVertex in [[stage_in]],
-                            texture2d_array<float> stored [[texture(3)]],
+                            texture2d_array<float> stored [[texture(4)]],
                             constant FXFrames &frames [[buffer(2)]]) {
     return stored.sample(fxSampler, in.uv, frames.taps[0], level(0));
 }

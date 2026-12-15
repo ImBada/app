@@ -15,7 +15,7 @@ struct FXEchoParameters {
 // echoes of a keyed layer lose coverage too.
 fragment float4 fxEcho(FXVertex in [[stage_in]],
                        texture2d<float> input [[texture(0)]],
-                       texture2d_array<float> stored [[texture(3)]],
+                       texture2d_array<float> stored [[texture(4)]],
                        constant FXUniforms &u [[buffer(0)]],
                        constant FXEchoParameters &params [[buffer(1)]],
                        constant FXFrames &frames [[buffer(2)]]) {

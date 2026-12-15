@@ -13,8 +13,14 @@ final class FXProcessor {
     // Deck and Master must see the same time for a given display-link tick.
     static let timeEpoch = CACurrentMediaTime()
 
-    static func shaderTime(_ targetTimestamp: TimeInterval, since epoch: TimeInterval = timeEpoch) -> Float {
-        Float(targetTimestamp - epoch)
+    /// Seconds from `epoch`, clamped at 0, as whole seconds and a fraction.
+    static func shaderTime(_ targetTimestamp: TimeInterval, since epoch: TimeInterval = timeEpoch) -> FXTime {
+        let elapsed = min(max(targetTimestamp - epoch, 0), TimeInterval(UInt32.max))
+        let seconds = elapsed.rounded(.down)
+        let fraction = Float(elapsed - seconds)
+        // Just under a whole second rounds up to 1 as a Float.
+        if fraction >= 1 { return FXTime(seconds: UInt32(seconds) + 1, fraction: 0) }
+        return FXTime(seconds: UInt32(seconds), fraction: fraction)
     }
 
     private struct Pair {
@@ -256,10 +262,10 @@ final class FXProcessor {
             if let id = step.clockID {
                 // Another display link may sample slightly before the first frame.
                 if let start = clockStarts[id] {
-                    uniforms.time = Float(max(targetTimestamp - start, 0))
+                    uniforms.time = Self.shaderTime(targetTimestamp, since: start)
                 } else {
                     clockStarts[id] = targetTimestamp
-                    uniforms.time = 0
+                    uniforms.time = FXTime()
                 }
             }
 
@@ -332,8 +338,9 @@ final class FXProcessor {
 
             let target = targets[index]
             guard encode(program.final, from: current, to: target,
-                         original: program.scratch.isEmpty ? nil : source, previous: feedback, frames: frames,
-                         uniforms: &uniforms, commandBuffer: commandBuffer) else { return input }
+                         original: program.scratch.isEmpty ? nil : source, previous: feedback,
+                         lookup: program.lookup, frames: frames, uniforms: &uniforms, commandBuffer: commandBuffer)
+            else { return input }
             if let id = step.historyID {
                 // Save this step before downstream effects run. Its previous
                 // texture can immediately rejoin the writable pair, without a blit.
@@ -516,7 +523,7 @@ final class FXProcessor {
 
     private func encode(_ state: MTLRenderPipelineState, from input: MTLTexture, to output: MTLTexture,
                         level: Int = 0, slice: Int = 0, original: MTLTexture?, previous: MTLTexture?,
-                        frames: MTLTexture? = nil, uniforms: inout FXUniforms,
+                        lookup: MTLTexture? = nil, frames: MTLTexture? = nil, uniforms: inout FXUniforms,
                         commandBuffer: MTLCommandBuffer) -> Bool {
         pass.colorAttachments[0].texture = output
         pass.colorAttachments[0].level = level
@@ -529,8 +536,9 @@ final class FXProcessor {
         encoder.setFragmentTexture(input, index: 0)
         if let original { encoder.setFragmentTexture(original, index: 1) }
         if let previous { encoder.setFragmentTexture(previous, index: 2) }
+        if let lookup { encoder.setFragmentTexture(lookup, index: 3) }
         if let frames {
-            encoder.setFragmentTexture(frames, index: 3)
+            encoder.setFragmentTexture(frames, index: 4)
             encoder.setFragmentBytes(&frameUniforms, length: MemoryLayout<FXFrames>.stride, index: 2)
         }
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FXUniforms>.stride, index: 0)

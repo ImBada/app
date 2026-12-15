@@ -12,7 +12,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private static let timestampTolerance = 1.0 / Double(AV_TIME_BASE)
 
     weak var delegate: VideoPlayerServiceDelegate?
-    private let loadID: Int
+    let loadID: Int
     private let settingsSnapshot: AppSettingsSnapshot
     private var timelinePreviewCacheBudgetMB: Int
 
@@ -2969,6 +2969,29 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             }
         }
 
+    }
+
+    /// The frame the display link would take at `target`, left in the queue.
+    /// The display link runs on the deck window's display, so a display whose
+    /// vsync comes later (another monitor's phase, or a longer refresh) would
+    /// show the frame picked for that earlier vsync: up to a refresh late, or
+    /// more on a slower display. Nil whenever the display link would not show
+    /// a queued frame (a stale one gives way to the frame caches); the caller
+    /// then shows the last presented one.
+    func queuedFrame(for target: CFTimeInterval) -> CVPixelBuffer? {
+        // Only while the display link runs: a pause keeps the queue but holds
+        // the deck on its last frame. Held across the read, since teardown
+        // stops the display link before it releases `pcmAudio`.
+        displayLinkLock.lock()
+        defer { displayLinkLock.unlock() }
+        guard displayLink != nil, !isTearingDown, !isSeekPreviewing, !isReversing else { return nil }
+        let playbackTime = framePlaybackTime(at: target)
+        let bounds = playbackBounds
+        if let end = bounds.end, !isLooping, currentPlaybackTime() >= end { return nil }
+        if let end = bounds.earlyEnd, playbackTime >= end { return nil }
+        guard let frame = frameQueue.peekUpTo(pts: playbackTime),
+              playbackTime - frame.pts <= stalePlaybackFrameTolerance else { return nil }
+        return frame.pixelBuffer
     }
 
     #if VJDECK_TESTING

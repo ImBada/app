@@ -37,10 +37,10 @@ fragment float4 fxVHS(FXVertex in [[stage_in]],
     constexpr float line = 1.0f / 1080.0f;
     uint frame = fxTick(u.time, 60.0f);
     uint row = uint(in.uv.y * 1080.0f);
-    float center = fract(u.time / 11.0f) * 1.4f - 0.2f;
+    float center = fxPhase(u.time, 1.0f / 11.0f) * 1.4f - 0.2f;
     float band = saturate(1.0f - abs(in.uv.y - center) * 25.0f);
     float jitter = fxRandom(fxHash(frame, row, 3u)) - 0.5f;
-    float sway = sin(6.2831853f * fract(in.uv.y * 2.0f + u.time * 0.3f));
+    float sway = sin(6.2831853f * fract(in.uv.y * 2.0f + fxPhase(u.time, 0.3f)));
     float tracking = band * (4.0f + 16.0f * fxRandom(fxHash(frame, row, 4u)));
     float shift = wobble * line * (2.0f * jitter + 1.5f * sway + tracking);
     float2 uv = float2(in.uv.x + shift / u.aspect, in.uv.y);

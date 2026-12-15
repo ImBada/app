@@ -12,7 +12,8 @@ without waiting for the GPU, as the app's display links do. Each cell is the
 median / 95th percentile of 540 frames. Invert is the usual reference for a
 single-pass, one-tap effect. Tile was measured before it skipped its dry read
 (see [Skipping the dry read](#skipping-the-dry-read)), which took about 0.1 ms
-off its 4K median.
+off its 4K median. Categories are as they were then: Pixelate has since moved to
+Stylize.
 
 | Effect | Category | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) |
 | --- | --- | ---: | ---: |
@@ -114,6 +115,57 @@ the reference: the other 19 medians came within 5% of the reference ones at
 Chroma Key took 1.5 times Luma Key's median and 1.3 times Invert's at both
 sizes: one tap, like them, with more arithmetic. The load average was 31 at
 the start, from the Release build just before, and 8.4 at the end.
+
+### Added later: ASCII Art and Halftone
+
+Measured on 2026-12-15 between 19:03 and 19:10. Other apps kept the GPU 46–85%
+busy all evening (`Device Utilization %` from `ioreg`). Two full 22-effect
+runs at 17:56 and 18:04 drifted by up to 9 times on single rows, so they are
+not used here. Instead, fx-bench timed five effects with `--runs 20 --frames
+30 --warmup 10`, so the cases alternate more often. The Metal library was
+compiled from this branch's shaders. The table keeps the two sets where Invert
+came within 4% of the reference. Their p95 values, 5–13 ms, show the other
+apps' work, so they are left out.
+
+| Effect | 1080p median, two sets (ms) | 4K median, two sets (ms) |
+| --- | ---: | ---: |
+| Invert | 0.290, 0.283 | 1.091, 1.084 |
+| Pixelate | 0.243, 0.243 | 0.910, 0.822 |
+| Tile | 0.583, 0.567 | 2.021, 1.590 |
+| ASCII Art | 0.728, 0.513 | 2.494, 1.878 |
+| Halftone | 0.852, 0.841 | 2.962, 2.693 |
+
+Both effects read a cell's mean from mips of their input, so each frame pays
+for the copy and mip generation as Tile does. That puts them at 0.9–1.7 times
+Tile's median and in the range of Blur, Glow, Edge Detect and VHS in the
+reference table. Halftone's defaults draw the Mono screen. CMYK reads four
+screens.
+
+#### Fixed mip levels
+
+The first version sampled the mean and the glyphs with explicit gradients
+(anisotropic for ASCII Art's mean), and Halftone's circle computed its
+corner caps for every pixel. Removing one piece at a time, in sets alternating
+with the first version, found these costs:
+
+- ASCII Art's glyph read: about 1.2 ms at 4K. A cell has the atlas's shape,
+  so one fixed level fits both axes and gives the same result as the
+  gradients.
+- ASCII Art's anisotropic mean: 0.2–0.4 ms at 1080p. At the level of the
+  cell's width, linear filtering already reaches the cell's height.
+- Halftone's corner caps (`acos` and `sqrt`): about 0.1 ms at 1080p and
+  0.4 ms at 4K. They now run only past the cell's sides, where a dot meets its
+  neighbours.
+
+| Median (ms) | First version, 1080p | Fixed levels, 1080p | First version, 4K | Fixed levels, 4K |
+| --- | ---: | ---: | ---: | ---: |
+| ASCII Art | 0.730–1.061 | 0.513–0.728 | 2.931–3.184 | 1.878–2.494 |
+| Halftone | 0.892–0.903 | 0.841–0.852 | 2.764–3.229 | 2.693–2.962 |
+
+In a separate 1080p-only check with three alternating rounds, reading the
+glyphs and Halftone's mean at a fixed level, with the caps only past the
+sides, took ASCII Art from 1.046–1.061 to 0.891–0.901 ms and Halftone from
+0.879–0.881 to 0.836–0.847 ms. That check kept the anisotropic mean.
 
 ### Added later: Time Glitch and Echo
 
@@ -475,8 +527,9 @@ Measure a whole chain separately when estimating the live frame budget.
 - The Transform and Tile rows were measured as plain single passes. Both now
   take the mip path below at these settings.
 
-Pixelate is the cheapest Geometry effect because neighbouring pixels in a block
-read the same texel. The 4K p95 values in this table are much lower than in the
+Pixelate (in Geometry until ASCII Art and Halftone joined it in Stylize) is the
+cheapest effect here because neighbouring pixels in a block read the same
+texel. The 4K p95 values in this table are much lower than in the
 Color run, with the same method, which again points to scheduling noise on a
 shared GPU rather than per-effect cost.
 

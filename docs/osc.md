@@ -107,6 +107,16 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 |  |  | `speed` | Speed | 0 → -5.00, 1 → 5.00 |
 |  |  | `direction` | Direction | 선택: 0 Horizontal, 1 Vertical |
 | Pixelate | `pixelate` | `size` | Block size | 0 → 0.00, 1 → 0.25 |
+| ASCII Art | `ascii-art` | `size` | Cell size | 0 → 0.5%, 1 → 10.0% |
+|  |  | `characters` | Characters | 선택: 0 Standard, 0.5 Blocks, 1 Binary |
+|  |  | `color` | Color | 선택: 0 Original, 0.5 White, 1 Green |
+|  |  | `background` | Background | 0 → 0%, 1 → 100% |
+|  |  | `invert` | Invert | 켜기·끄기 |
+| Halftone | `halftone` | `size` | Dot size | 0 → 0.5%, 1 → 10.0% |
+|  |  | `angle` | Angle | 0 → 0°, 1 → 180° |
+|  |  | `shape` | Shape | 선택: 0 Circle, 0.5 Line, 1 Square |
+|  |  | `mode` | Mode | 선택: 0 Mono, 0.5 CMYK, 1 RGB |
+|  |  | `softness` | Softness | 0 → 0.00, 1 → 1.00 |
 | Blur | `blur` | `radius` | Radius | 0 → 0.0%, 1 → 10.0% |
 | Glow | `glow` | `threshold` | Threshold | 0 → 0.00, 1 → 1.00 |
 |  |  | `intensity` | Intensity | 0 → 0.00, 1 → 5.00 |

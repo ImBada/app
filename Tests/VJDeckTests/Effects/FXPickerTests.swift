@@ -29,29 +29,31 @@ final class FXPickerTests: XCTestCase {
     func testEveryEffectShowsByCategoryAndChipsFilter() {
         let picker = makePicker()
         XCTAssertEqual(picker.visible.map(\.id), FXDefinition.all.map(\.id))
-        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 6, 3, 7])
-        XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false])
+        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 5, 3, 3, 7])
+        XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false, false])
         XCTAssertEqual(picker.selected?.id, "color-adjust")
+        XCTAssertLessThanOrEqual(picker.chips.last?.chip.frame.maxX ?? .infinity, FXPicker.width - 12,
+                                 "every chip fits on one line")
 
         picker.chips[2].chip.performClick(nil)
         XCTAssertEqual(picker.filter, .category(.geometry))
-        XCTAssertEqual(picker.visible.map(\.id), ["transform", "mirror", "kaleidoscope", "tile", "wave-warp", "pixelate"])
+        XCTAssertEqual(picker.visible.map(\.id), ["transform", "mirror", "kaleidoscope", "tile", "wave-warp"])
         XCTAssertEqual(picker.selected?.id, "transform")
-        XCTAssertEqual(picker.chips.map(\.chip.isOn), [false, false, true, false, false])
+        XCTAssertEqual(picker.chips.map(\.chip.isOn), [false, false, true, false, false, false])
         XCTAssertTrue(picker.tiles["invert"]?.isHidden == true)
         XCTAssertTrue(picker.tiles["tile"]?.isHidden == false)
 
-        // ⌘1–⌘5 pick the chips in order, before the menu bar sees them.
+        // ⌘1–⌘6 pick the chips in order, before the menu bar sees them.
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
                                      windowNumber: 0, context: nil, characters: "4", charactersIgnoringModifiers: "4",
                                      isARepeat: false, keyCode: 21)
         XCTAssertTrue(picker.view.performKeyEquivalent(with: event!))
-        XCTAssertEqual(picker.filter, .category(.blurLight))
-        XCTAssertEqual(picker.visible.map(\.id), ["blur", "glow", "edge-detect"])
-        let six = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
-                                   windowNumber: 0, context: nil, characters: "6", charactersIgnoringModifiers: "6",
-                                   isARepeat: false, keyCode: 22)
-        XCTAssertFalse(picker.view.performKeyEquivalent(with: six!), "no sixth chip")
+        XCTAssertEqual(picker.filter, .category(.stylize))
+        XCTAssertEqual(picker.visible.map(\.id), ["pixelate", "ascii-art", "halftone"])
+        let seven = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                     windowNumber: 0, context: nil, characters: "7", charactersIgnoringModifiers: "7",
+                                     isARepeat: false, keyCode: 26)
+        XCTAssertFalse(picker.view.performKeyEquivalent(with: seven!), "no seventh chip")
         let capsLock = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .capsLock],
                                         timestamp: 0, windowNumber: 0, context: nil, characters: "1",
                                         charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18)
@@ -88,7 +90,7 @@ final class FXPickerTests: XCTestCase {
         let size = picker.view.frame.size
         type("gl", in: picker)
         XCTAssertEqual(picker.visible.map(\.id), ["glow", "glitch", "time-glitch"])
-        XCTAssertEqual(counts(picker), [3, 0, 0, 1, 2])
+        XCTAssertEqual(counts(picker), [3, 0, 0, 0, 1, 2])
         XCTAssertEqual(picker.selected?.id, "glow")
         XCTAssertEqual(picker.view.frame.size, size, "typing never resizes the popover")
         let glow = picker.tiles["glow"]?.frame ?? .zero
@@ -115,16 +117,20 @@ final class FXPickerTests: XCTestCase {
         }
         move(#selector(NSResponder.moveRight(_:)), expect: "duotone")
         move(#selector(NSResponder.moveDown(_:)), expect: "mirror")
+        move(#selector(NSResponder.moveDown(_:)), expect: "ascii-art")
         move(#selector(NSResponder.moveDown(_:)), expect: "glow")
         move(#selector(NSResponder.moveRight(_:)), expect: "edge-detect")
         // Right walks on into the next category.
         move(#selector(NSResponder.moveRight(_:)), expect: "rgb-shift")
         move(#selector(NSResponder.moveUp(_:)), expect: "blur")
-        move(#selector(NSResponder.moveLeft(_:)), expect: "pixelate")
-        move(#selector(NSResponder.moveUp(_:)), expect: "chroma-key")
+        move(#selector(NSResponder.moveUp(_:)), expect: "pixelate")
+        move(#selector(NSResponder.moveLeft(_:)), expect: "wave-warp")
+        move(#selector(NSResponder.moveUp(_:)), expect: "luma-key")
+        move(#selector(NSResponder.moveRight(_:)), expect: "chroma-key")
         move(#selector(NSResponder.moveUp(_:)), expect: "chroma-key")
         // From the end of a full row, a shorter row takes the tile closest in x.
-        move(#selector(NSResponder.moveDown(_:)), expect: "pixelate")
+        move(#selector(NSResponder.moveDown(_:)), expect: "wave-warp")
+        move(#selector(NSResponder.moveDown(_:)), expect: "halftone")
         move(#selector(NSResponder.moveDown(_:)), expect: "edge-detect")
         press(#selector(NSResponder.insertNewline(_:)), in: picker)
         XCTAssertEqual(chosen, ["edge-detect"])

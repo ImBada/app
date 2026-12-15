@@ -333,6 +333,13 @@ final class VideoPlayerService: @unchecked Sendable {
         libPlayer?.pcmAudio?.setOutputDevice(deviceID)
     }
 
+    /// The queued video frame for a vsync at `target` on a display other than
+    /// the one the player's display link runs on, with the load it belongs to.
+    func queuedFrame(for target: CFTimeInterval) -> (pixelBuffer: CVPixelBuffer, loadID: Int)? {
+        guard let player = libPlayer, let pixelBuffer = player.queuedFrame(for: target) else { return nil }
+        return (pixelBuffer, player.loadID)
+    }
+
     func setPreferredDisplayID(_ displayID: CGDirectDisplayID?) {
         displayTargetLock.lock()
         preferredDisplayID = displayID
