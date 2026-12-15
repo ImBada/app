@@ -5,13 +5,20 @@ import QuartzCore
 /// Metal-rendered preview for the Master Output mixer.
 /// Follows the same CADisplayLink + CAMetalLayer pattern as VideoPreviewView.
 struct MasterPreviewView: NSViewRepresentable {
+    enum Kind {
+        /// The Master Output window. Its display link keeps running while the
+        /// window is minimized or on an inactive Space, so Syphon keeps going.
+        case preview
+        /// Fullscreen output on another monitor. When it renders, it shows the
+        /// deck frames for this display's own vsync, not the ones the decks
+        /// picked for theirs.
+        case output
+    }
+
     let viewModel: MasterOutputViewModel
     let renderer: MasterMixerRenderer
     let syphonService: SyphonOutputService
-    var publishesSyphon: Bool = true
-    /// Fullscreen output on another monitor: show the deck frames for this
-    /// display's own vsync, not the ones the decks picked for theirs.
-    var picksFramesForOwnDisplay: Bool = false
+    var kind: Kind = .preview
     @ObservedObject private var settings = AppSettings.shared
 
     func makeNSView(context: Context) -> MetalLayerView {
@@ -43,8 +50,7 @@ struct MasterPreviewView: NSViewRepresentable {
             viewModel: viewModel,
             renderer: renderer,
             syphonService: syphonService,
-            publishesSyphon: publishesSyphon,
-            picksFramesForOwnDisplay: picksFramesForOwnDisplay
+            kind: kind
         )
     }
 
@@ -56,8 +62,9 @@ struct MasterPreviewView: NSViewRepresentable {
         private let viewModel: MasterOutputViewModel
         private let renderer: MasterMixerRenderer
         private let syphonService: SyphonOutputService
-        private let publishesSyphon: Bool
-        private let picksFramesForOwnDisplay: Bool
+        private let kind: Kind
+        /// Render thread only: the shared frame last drawn while following.
+        private var shownSerial: UInt64?
         private var displayLink: AppDisplayLinkDriver?
         private weak var displayView: MetalLayerView?
         private weak var metalLayer: CAMetalLayer?
@@ -74,16 +81,13 @@ struct MasterPreviewView: NSViewRepresentable {
             viewModel: MasterOutputViewModel,
             renderer: MasterMixerRenderer,
             syphonService: SyphonOutputService,
-            publishesSyphon: Bool,
-            picksFramesForOwnDisplay: Bool
+            kind: Kind
         ) {
             self.viewModel = viewModel
             self.renderer = renderer
             self.syphonService = syphonService
-            self.publishesSyphon = publishesSyphon
-            self.picksFramesForOwnDisplay = picksFramesForOwnDisplay
-            // Only the window preview publishes Syphon; fullscreen output does not.
-            stats = FrameStats.make(publishesSyphon ? "Master preview" : "Master output")
+            self.kind = kind
+            stats = FrameStats.make(kind == .preview ? "Master preview" : "Master output")
         }
 
         @MainActor
@@ -99,7 +103,7 @@ struct MasterPreviewView: NSViewRepresentable {
                 self?.render(at: targetTimestamp, refreshPeriod: refreshPeriod)
             }
             displayLink = driver
-            if publishesSyphon,
+            if kind == .preview,
                let screen = view.window?.screen ?? NSScreen.main ?? NSScreen.screens.first {
                 view.displayScreenDidChange = { [weak driver] screen in
                     guard let screen else { return }
@@ -171,13 +175,20 @@ struct MasterPreviewView: NSViewRepresentable {
 
                 let size = layer.drawableSize
                 guard size.width > 0, size.height > 0 else { return }
+                let period = max(currentFrameInterval(), refreshPeriod)
+                let role = renderer.role(for: renderSessionID, period: period, isOutput: kind == .output)
+                guard case .render(let sharing) = role else {
+                    show(renderSessionID: renderSessionID, layer: layer, period: period)
+                    return
+                }
+                shownSerial = nil
                 guard let drawable = layer.nextDrawable() else { return }
-                stats?.begin(period: max(currentFrameInterval(), refreshPeriod))
+                stats?.begin(period: period)
                 stats?.present(drawable)
 
                 let snapshot = viewModel.renderSnapshot()
                 let transformTime = CACurrentMediaTime()
-                let ownVsync = picksFramesForOwnDisplay
+                let ownVsync = kind == .output
                 let frameA = snapshot.playerA?.copyDeckFrame(
                     at: targetTimestamp, presentationTime: transformTime, ownVsync: ownVsync
                 )
@@ -194,15 +205,28 @@ struct MasterPreviewView: NSViewRepresentable {
                     opacity: snapshot.masterOpacity,
                     fxChain: snapshot.fxChain,
                     toDrawable: drawable,
-                    viewSize: size
+                    viewSize: size,
+                    sharing: sharing
                 ) {
-                    if publishesSyphon {
-                        syphonService.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
-                    }
+                    // Whichever view renders publishes, so Syphon gets each frame once.
+                    syphonService.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
                     stats?.commit(commandBuffer)
                     commandBuffer.commit()
                 }
             }
+        }
+
+        /// Another view rendered Master: draw its newest frame, once.
+        private func show(renderSessionID: UInt64, layer: CAMetalLayer, period: CFTimeInterval) {
+            guard let frame = renderer.latestSharedFrame(), frame.serial != shownSerial,
+                  let drawable = layer.nextDrawable() else { return }
+            stats?.begin(period: period)
+            stats?.present(drawable)
+            guard let commandBuffer = renderer.show(frame, renderSessionID: renderSessionID,
+                                                    toDrawable: drawable) else { return }
+            shownSerial = frame.serial
+            stats?.commit(commandBuffer)
+            commandBuffer.commit()
         }
 
         private func currentFrameInterval() -> Double {

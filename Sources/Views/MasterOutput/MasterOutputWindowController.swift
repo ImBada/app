@@ -10,8 +10,9 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
     let viewModel = MasterOutputViewModel()
     let midiViewModel = MIDIViewModel(deck: 5)
     private var midiFeedbackCancellable: AnyCancellable?
-    private var previewRenderer: MasterMixerRenderer?
-    private var fullscreenRenderer: MasterMixerRenderer?
+    /// Shared by the preview and the fullscreen output, which take turns
+    /// rendering so Master runs once per refresh.
+    private var renderer: MasterMixerRenderer?
     private var syphonService: SyphonOutputService?
 
     private static let stateKey = "masterOutputWindowState"
@@ -68,21 +69,21 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
             return
         }
 
-        if previewRenderer == nil {
-            previewRenderer = MasterMixerRenderer()
-            previewRenderer.map(viewModel.attachFXRenderer)
+        if renderer == nil {
+            renderer = MasterMixerRenderer()
+            renderer.map(viewModel.attachFXRenderer)
         }
-        guard let previewRenderer = previewRenderer else { return }
+        guard let renderer else { return }
 
         if syphonService == nil {
-            let service = SyphonOutputService(device: previewRenderer.device)
+            let service = SyphonOutputService(device: renderer.device)
             service.start(name: "Master")
             syphonService = service
         }
 
         let contentView = MasterOutputView(
             viewModel: viewModel,
-            renderer: previewRenderer,
+            renderer: renderer,
             syphonService: syphonService!,
             midi: midiViewModel
         )
@@ -110,11 +111,7 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
     func goFullscreen(on screen: NSScreen) {
         exitFullscreen()
 
-        if fullscreenRenderer == nil {
-            fullscreenRenderer = MasterMixerRenderer()
-            fullscreenRenderer.map(viewModel.attachFXRenderer)
-        }
-        guard let fullscreenRenderer = fullscreenRenderer, let syphonService = syphonService else { return }
+        guard let renderer, let syphonService else { return }
 
         let fsWindow = NSWindow(
             contentRect: screen.frame,
@@ -130,10 +127,9 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
         let hostingView = NSHostingView(rootView:
             MasterPreviewView(
                 viewModel: viewModel,
-                renderer: fullscreenRenderer,
+                renderer: renderer,
                 syphonService: syphonService,
-                publishesSyphon: false,
-                picksFramesForOwnDisplay: true
+                kind: .output
             )
             .ignoresSafeArea()
             .background(Color.black)
