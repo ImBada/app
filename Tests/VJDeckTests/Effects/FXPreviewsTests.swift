@@ -6,27 +6,54 @@ import UniformTypeIdentifiers
 import XCTest
 
 /// The effect picker shows each effect on the same sample image, from PNGs in
-/// the asset catalog that these tests draw with the effects themselves. After
-/// an effect changes how it looks, or one is added or removed, redraw them:
+/// the asset catalog that these tests draw with the effects themselves: a
+/// still, and for an effect that moves, a strip of its loop's frames. After an
+/// effect changes how it looks, or one is added or removed, redraw them:
 ///
 ///     TEST_RUNNER_VJDECK_WRITE_FX_PREVIEWS=1 xcodebuild test -project VJDeck.xcodeproj -scheme VJDeck \
 ///         -destination 'platform=macOS' -only-testing:VJDeckTests/FXPreviewsTests
 final class FXPreviewsTests: XCTestCase {
-    private static let folder = URL(fileURLWithPath: #filePath)
+    fileprivate static let folder = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Resources/Assets.xcassets/FXPreviews")
     private static var redrawing: Bool { ProcessInfo.processInfo.environment["VJDECK_WRITE_FX_PREVIEWS"] == "1" }
     private static let redraw = "redraw the previews as FXPreviewsTests' comment says"
 
-    /// Every effect has one preview, and no removed effect keeps one.
+    /// One image the picker reads: an effect's still, or the strip of its loop.
+    private struct Asset {
+        let definition: FXDefinition
+        let motion: FXPicker.Motion?
+        var name: String { motion == nil ? FXPicker.previewName(of: definition) : FXPicker.motionName(of: definition) }
+        var url: URL {
+            FXPreviewsTests.folder.appendingPathComponent(name + ".imageset")
+                .appendingPathComponent(definition.id + (motion == nil ? "" : "-motion") + ".png")
+        }
+        var width: Int { FXPreviewRenderer.width * (motion?.frames ?? 1) }
+        var stored: CGImage? {
+            CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        }
+
+        /// The still is a loop's first frame.
+        func image(_ drawn: [String: [CGImage]]) throws -> CGImage {
+            let frames = try XCTUnwrap(drawn[definition.id], definition.id)
+            return motion == nil ? try XCTUnwrap(frames.first) : try FXPreviewsTests.strip(frames)
+        }
+    }
+
+    private static let assets: [Asset] = FXDefinition.all.flatMap { definition in
+        [Asset(definition: definition, motion: nil)]
+            + (FXPicker.motions[definition.id].map { [Asset(definition: definition, motion: $0)] } ?? [])
+    }
+
+    /// Every effect has its images, and no removed effect keeps any.
     func testEveryEffectHasAPreview() throws {
         if Self.redrawing { throw XCTSkip("redrawing") }
         let sets = try FileManager.default.contentsOfDirectory(atPath: Self.folder.path).filter { $0.hasSuffix(".imageset") }
-        XCTAssertEqual(Set(sets), Set(FXDefinition.all.map { FXPicker.previewName(of: $0) + ".imageset" }), Self.redraw)
-        for definition in FXDefinition.all {
-            let image = try XCTUnwrap(Self.stored(definition), "\(definition.id): \(Self.redraw)")
-            XCTAssertEqual(image.width, FXPreviewRenderer.width, definition.id)
-            XCTAssertEqual(image.height, FXPreviewRenderer.height, definition.id)
+        XCTAssertEqual(Set(sets), Set(Self.assets.map { $0.name + ".imageset" }), Self.redraw)
+        for asset in Self.assets {
+            let image = try XCTUnwrap(asset.stored, "\(asset.name): \(Self.redraw)")
+            XCTAssertEqual(image.width, asset.width, asset.name)
+            XCTAssertEqual(image.height, FXPreviewRenderer.height, asset.name)
         }
     }
 
@@ -35,13 +62,19 @@ final class FXPreviewsTests: XCTestCase {
         guard let queue = MetalRenderer.deckCommandQueue else { throw XCTSkip("Metal unavailable") }
         let drawn = try FXPreviewRenderer(device: queue.device).render(FXDefinition.all)
         XCTAssertEqual(Set(drawn.keys), Set(FXDefinition.all.map(\.id)))
-        try assertUpright(try XCTUnwrap(drawn["invert"]))
+        try assertUpright(try XCTUnwrap(drawn["invert"]?.first))
+        for (id, motion) in FXPicker.motions {
+            let frames = try XCTUnwrap(drawn[id], id)
+            XCTAssertEqual(frames.count, motion.frames, id)
+            XCTAssertGreaterThan(try Self.changedShare(frames[0], frames[frames.count / 2]), 0.01, "\(id) moves")
+        }
         if Self.redrawing { return try write(drawn) }
-        for definition in FXDefinition.all {
-            guard let image = drawn[definition.id], let stored = Self.stored(definition) else { continue }
+        for asset in Self.assets {
+            guard let stored = asset.stored else { continue }
             // Allows for rounding on another GPU. A changed effect moves more
             // values, even one that only moves edges, like a wider Blur.
-            XCTAssertLessThan(try Self.changedShare(image, stored), 0.002, "\(definition.id): \(Self.redraw)")
+            XCTAssertLessThan(try Self.changedShare(try asset.image(drawn), stored), 0.002,
+                              "\(asset.name): \(Self.redraw)")
         }
     }
 
@@ -50,43 +83,48 @@ final class FXPreviewsTests: XCTestCase {
     private func assertUpright(_ inverted: CGImage) throws {
         let pixels = try Self.pixels(inverted)
         func brightness(x: Double, y: Int) -> Int {
-            let offset = (y * FXPreviewRenderer.width + Int(x * Double(FXPreviewRenderer.width))) * 4
+            let offset = (y * inverted.width + Int(x * Double(inverted.width))) * 4
             return Int(pixels[offset]) + Int(pixels[offset + 1]) + Int(pixels[offset + 2])
         }
         XCTAssertLessThan(brightness(x: 0.62, y: 2), 3 * 60, "band at the top right")
-        XCTAssertLessThan(brightness(x: 0.50, y: FXPreviewRenderer.height - 3), 3 * 60, "band at the bottom middle")
+        XCTAssertLessThan(brightness(x: 0.50, y: inverted.height - 3), 3 * 60, "band at the bottom middle")
         XCTAssertGreaterThan(brightness(x: 0.50, y: 2), 3 * 100, "no band at the top middle")
     }
 
-    private static func imageURL(_ definition: FXDefinition) -> URL {
-        folder.appendingPathComponent(FXPicker.previewName(of: definition) + ".imageset")
-            .appendingPathComponent(definition.id + ".png")
-    }
-
-    private static func stored(_ definition: FXDefinition) -> CGImage? {
-        CGImageSourceCreateWithURL(imageURL(definition) as CFURL, nil)
-            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+    /// The frames side by side, left to right.
+    fileprivate static func strip(_ frames: [CGImage]) throws -> CGImage {
+        let width = FXPreviewRenderer.width
+        let height = FXPreviewRenderer.height
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: width * frames.count, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info
+        ))
+        for (index, frame) in frames.enumerated() {
+            context.draw(frame, in: CGRect(x: index * width, y: 0, width: width, height: height))
+        }
+        return try XCTUnwrap(context.makeImage())
     }
 
     /// RGBA rows from the top, premultiplied, in sRGB.
     private static func pixels(_ image: CGImage) throws -> [UInt8] {
-        let width = FXPreviewRenderer.width
-        let height = FXPreviewRenderer.height
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
         try bytes.withUnsafeMutableBytes { buffer in
             let context = try XCTUnwrap(CGContext(
-                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ))
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         }
         return bytes
     }
 
     /// The share of color values more than a few steps apart.
     private static func changedShare(_ a: CGImage, _ b: CGImage) throws -> Double {
+        guard a.width == b.width, a.height == b.height else { return 1 }
         let changed = zip(try pixels(a), try pixels(b)).count { abs(Int($0) - Int($1)) > 8 }
-        return Double(changed) / Double(FXPreviewRenderer.width * FXPreviewRenderer.height * 4)
+        return Double(changed) / Double(a.width * a.height * 4)
     }
 
     private static let catalogInfo = """
@@ -96,21 +134,20 @@ final class FXPreviewsTests: XCTestCase {
           }
         """
 
-    /// Replaces the folder, so a removed effect's preview goes too.
-    private func write(_ drawn: [String: CGImage]) throws {
+    /// Replaces the folder, so a removed effect's images go too.
+    private func write(_ drawn: [String: [CGImage]]) throws {
         let files = FileManager.default
         if files.fileExists(atPath: Self.folder.path) { try files.removeItem(at: Self.folder) }
         try files.createDirectory(at: Self.folder, withIntermediateDirectories: true)
         try Data("{\n\(Self.catalogInfo)\n}\n".utf8).write(to: Self.folder.appendingPathComponent("Contents.json"))
-        for definition in FXDefinition.all {
-            let url = Self.imageURL(definition)
-            let set = url.deletingLastPathComponent()
+        for asset in Self.assets {
+            let set = asset.url.deletingLastPathComponent()
             try files.createDirectory(at: set, withIntermediateDirectories: true)
             let contents = """
                 {
                   "images" : [
                     {
-                      "filename" : "\(url.lastPathComponent)",
+                      "filename" : "\(asset.url.lastPathComponent)",
                       "idiom" : "universal",
                       "scale" : "2x"
                     }
@@ -120,10 +157,10 @@ final class FXPreviewsTests: XCTestCase {
 
                 """
             try Data(contents.utf8).write(to: set.appendingPathComponent("Contents.json"))
-            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString,
-                                                                            1, nil))
-            CGImageDestinationAddImage(destination, try XCTUnwrap(drawn[definition.id]), nil)
-            XCTAssertTrue(CGImageDestinationFinalize(destination), definition.id)
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(asset.url as CFURL,
+                                                                            UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, try asset.image(drawn), nil)
+            XCTAssertTrue(CGImageDestinationFinalize(destination), asset.name)
         }
     }
 }
@@ -146,7 +183,8 @@ private final class FXPreviewRenderer {
         context = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
     }
 
-    func render(_ definitions: [FXDefinition]) throws -> [String: CGImage] {
+    /// Each effect's frames: its still, or its loop, which starts with the still.
+    func render(_ definitions: [FXDefinition]) throws -> [String: [CGImage]] {
         let loader = FXPipelines.loader(device: device)
         _ = try loader.wait()
         let processor = FXProcessor(loader: loader)
@@ -155,30 +193,38 @@ private final class FXPreviewRenderer {
         context.render(Self.fitted(Self.sample), to: source, commandBuffer: buffer,
                        bounds: CGRect(x: 0, y: 0, width: Self.width, height: Self.height),
                        colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-        var outputs: [(String, MTLTexture)] = []
+        var outputs: [(String, [MTLTexture])] = []
         for definition in definitions {
             let (instance, frames) = Self.showcase(definition)
             let chain = FXChain([instance])
-            var result = source
-            for frame in 0..<frames {
-                result = processor.process(input: source, chain: chain,
-                                           targetTimestamp: FXProcessor.timeEpoch + Self.time + Double(frame) / 60,
-                                           commandBuffer: buffer)
+            // A loop keeps each of its frames, from the still on. Otherwise
+            // only the last frame is kept, after any that build up Feedback.
+            let motion = FXPicker.motions[definition.id]
+            let offsets = motion.map { motion in
+                (0..<motion.frames).map { Double($0) * motion.duration / Double(motion.frames) }
+            } ?? (0..<frames).map { Double($0) / 60 }
+            var kept: [MTLTexture] = []
+            for (index, offset) in offsets.enumerated() {
+                let result = processor.process(input: source, chain: chain,
+                                               targetTimestamp: FXProcessor.timeEpoch + Self.time + offset,
+                                               commandBuffer: buffer)
+                guard motion != nil || index == offsets.count - 1 else { continue }
+                // The next frame reuses the processor's textures, so copy each result out.
+                let copy = try XCTUnwrap(makeTexture(storage: .shared, usage: [.shaderRead]))
+                let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
+                blit.copy(from: result, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                          sourceSize: MTLSize(width: Self.width, height: Self.height, depth: 1),
+                          to: copy, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+                blit.endEncoding()
+                kept.append(copy)
             }
-            // The next effect reuses the processor's textures, so copy each result out.
-            let copy = try XCTUnwrap(makeTexture(storage: .shared, usage: [.shaderRead]))
-            let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
-            blit.copy(from: result, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
-                      sourceSize: MTLSize(width: Self.width, height: Self.height, depth: 1),
-                      to: copy, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
-            blit.endEncoding()
-            outputs.append((definition.id, copy))
+            outputs.append((definition.id, kept))
         }
         buffer.commit()
         buffer.waitUntilCompleted()
         XCTAssertEqual(buffer.status, .completed)
-        var images: [String: CGImage] = [:]
-        for (id, texture) in outputs { images[id] = try Self.image(of: texture) }
+        var images: [String: [CGImage]] = [:]
+        for (id, textures) in outputs { images[id] = try textures.map(Self.image(of:)) }
         return images
     }
 
@@ -196,8 +242,10 @@ private final class FXPreviewRenderer {
                                                         "rotation": .slider(2.5)]), 30)
         case FXDefinition.strobe.id:
             // Its first frame is the flash, full white at the defaults. Under
-            // a lower mix, the frame shows through it.
-            return (FXInstance(definition, mix: 0.6), 1)
+            // a lower mix, the frame shows through it. Its loop flashes at
+            // 2 Hz, within the three flashes a second that photosensitivity
+            // guidelines allow, so FXPicker.motions holds a flash and a gap.
+            return (FXInstance(definition, mix: 0.6, parameters: ["speed": .slider(2)]), 1)
         default:
             return (FXInstance(definition), 1)
         }

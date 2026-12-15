@@ -158,6 +158,31 @@ final class FXPickerTests: XCTestCase {
         XCTAssertEqual(picker.chips.first?.chip.count, 19)
     }
 
+    private func frames(_ count: Int) throws -> [CGImage] {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        return Array(repeating: image, count: count)
+    }
+
+    /// Lets the asset loader answer, with nothing in the test bundle.
+    private func settle() {
+        let settled = expectation(description: "settled")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+    }
+
+    /// Every moving effect loops, selected or not, and the others stay still.
+    func testMovingEffectsLoop() throws {
+        let picker = makePicker()
+        settle()
+        XCTAssertFalse(picker.tiles.values.contains { $0.isPlayingMotion })
+        picker.show(motions: ["strobe": try frames(2), "glitch": try frames(24)])
+        XCTAssertEqual(picker.tiles.filter { $0.value.isPlayingMotion }.keys.sorted(), ["glitch", "strobe"])
+        XCTAssertNotEqual(picker.selected?.id, "strobe")
+    }
+
     func testBadgesCountTheChain() {
         let picker = makePicker(chain: FXChain([FXInstance(.blur), FXInstance(.glow), FXInstance(.blur, enabled: false)]))
         XCTAssertEqual(picker.tiles["blur"]?.badgeText, "×2")

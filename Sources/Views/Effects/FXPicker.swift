@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 /// The Add popover: every effect as a preview on the same sample image, in a
 /// section per category. Focus stays in the search field: the arrows move the
 /// selection, Return adds it, Escape clears the search and then closes, and
-/// ⌘1–⌘5 pick a category chip.
+/// ⌘1–⌘5 pick a category chip. An effect that moves plays a short loop.
 final class FXPicker: NSViewController, NSSearchFieldDelegate {
     enum Filter: Equatable {
         case all
@@ -36,6 +36,7 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
     /// In the order shown.
     private(set) var visible: [FXDefinition] = []
     private(set) var selected: FXDefinition?
+    private var motionFrames: [String: [CGImage]] = [:]
 
     /// `chain` gives each effect's "×n" count.
     init(chain: FXChain, choose: @escaping (FXDefinition) -> Void, dismiss: @escaping () -> Void) {
@@ -92,15 +93,52 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
         root.frame.size = NSSize(width: Self.width, height: layout(fullHeight: true))
         preferredContentSize = root.frame.size
         update()
+        FXPreviewMotions.load { [weak self] frames in self?.show(motions: frames) }
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
         view.window?.makeFirstResponder(search)
+        // Loops decoded for an earlier picker started before the popover
+        // showed. Start them again in their window.
+        playMotions()
     }
 
     /// The asset catalog's name for an effect's preview. FXPreviewsTests draws them.
-    static func previewName(of definition: FXDefinition) -> String { "FXPreview-\(definition.id)" }
+    nonisolated static func previewName(of definition: FXDefinition) -> String { "FXPreview-\(definition.id)" }
+
+    /// A preview loop: how many frames, over how many seconds.
+    struct Motion: Sendable {
+        let frames: Int
+        let duration: TimeInterval
+    }
+
+    /// The effects that move, by ID. Each loop repeats where the effect does:
+    /// Wave Warp's default speed is one cycle a second, and Glitch and VHS
+    /// change every few frames anyway. Strobe's preview flashes at 2 Hz.
+    nonisolated static let motions: [String: Motion] = [
+        FXDefinition.strobe.id: Motion(frames: 2, duration: 0.5),
+        FXDefinition.waveWarp.id: Motion(frames: 24, duration: 1),
+        FXDefinition.glitch.id: Motion(frames: 24, duration: 1),
+        FXDefinition.vhs.id: Motion(frames: 24, duration: 1),
+    ]
+
+    /// The asset catalog's name for a moving effect's loop, its frames side by
+    /// side from the left. FXPreviewsTests draws them.
+    nonisolated static func motionName(of definition: FXDefinition) -> String { "FXPreviewMotion-\(definition.id)" }
+
+    /// The loops' frames, by ID.
+    func show(motions frames: [String: [CGImage]]) {
+        motionFrames = frames
+        playMotions()
+    }
+
+    private func playMotions() {
+        for (id, frames) in motionFrames {
+            guard let motion = Self.motions[id] else { continue }
+            tiles[id]?.playMotion(frames, duration: motion.duration)
+        }
+    }
 
     #if VJDECK_TESTING
     var searchField: NSSearchField { search }
@@ -418,7 +456,10 @@ final class FXPickerTile: NSView {
 
     #if VJDECK_TESTING
     var badgeText: String? { badge.isHidden ? nil : badge.stringValue }
+    var isPlayingMotion: Bool { preview.isPlaying }
     #endif
+
+    func playMotion(_ frames: [CGImage], duration: TimeInterval) { preview.play(frames, duration: duration) }
 
     /// Highlights the part of the name that matches the search.
     func set(match query: String?) {
@@ -473,6 +514,50 @@ final class FXPickerTile: NSView {
 /// with the preview scaled to fill.
 private final class FXPickerPreview: NSView {
     weak var tile: FXPickerTile?
+    /// Over the still, once its loop plays. Core Animation steps the frames.
+    private var motion: CALayer?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private(set) var isPlaying = false
+
+    func play(_ frames: [CGImage], duration: TimeInterval) {
+        guard let host = layer, let first = frames.first else { return }
+        let motion = self.motion ?? CALayer()
+        if self.motion == nil {
+            motion.contentsGravity = .resize
+            motion.cornerRadius = 4
+            motion.masksToBounds = true
+            host.addSublayer(motion)
+            self.motion = motion
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        motion.frame = bounds
+        motion.contents = first
+        CATransaction.commit()
+        let animation = CAKeyframeAnimation(keyPath: "contents")
+        animation.values = frames
+        animation.keyTimes = (0...frames.count).map { NSNumber(value: Double($0) / Double(frames.count)) }
+        animation.calculationMode = .discrete
+        animation.duration = duration
+        animation.repeatCount = .infinity
+        motion.add(animation, forKey: "motion")
+        isPlaying = true
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        motion?.frame = bounds
+        CATransaction.commit()
+    }
     private static let checker: NSColor = {
         let size = 8
         let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
@@ -498,5 +583,55 @@ private final class FXPickerPreview: NSView {
         bounds.fill()
         NSGraphicsContext.current?.cgContext.interpolationQuality = .high
         image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1)
+    }
+}
+
+/// Each moving effect's preview loop, decoded off the main thread when a
+/// picker first opens, then kept for the next one.
+@MainActor
+enum FXPreviewMotions {
+    private static var frames: [String: [CGImage]]?
+    private static var waiting: [([String: [CGImage]]) -> Void] = []
+
+    /// Calls `ready` with the loops by ID, at once if they are decoded.
+    static func load(_ ready: @escaping ([String: [CGImage]]) -> Void) {
+        if let frames { return ready(frames) }
+        waiting.append(ready)
+        guard waiting.count == 1 else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let loaded = decode()
+            Task { @MainActor in
+                frames = loaded
+                let callbacks = waiting
+                waiting = []
+                for ready in callbacks { ready(loaded) }
+            }
+        }
+    }
+
+    nonisolated private static func decode() -> [String: [CGImage]] {
+        var loaded: [String: [CGImage]] = [:]
+        for definition in FXDefinition.all {
+            guard let motion = FXPicker.motions[definition.id],
+                  let strip = NSImage(named: FXPicker.motionName(of: definition))?
+                      .cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
+            let width = strip.width / motion.frames
+            let frames = (0..<motion.frames).compactMap { index in
+                strip.cropping(to: CGRect(x: index * width, y: 0, width: width, height: strip.height)).flatMap(decoded)
+            }
+            if frames.count == motion.frames { loaded[definition.id] = frames }
+        }
+        return loaded
+    }
+
+    /// Drawn into memory once, so that Core Animation never decodes a frame
+    /// on the main thread.
+    nonisolated private static func decoded(_ image: CGImage) -> CGImage? {
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info)
+        else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context.makeImage()
     }
 }
