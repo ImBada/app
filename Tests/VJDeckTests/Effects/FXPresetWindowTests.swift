@@ -187,6 +187,31 @@ final class FXPresetWindowTests: XCTestCase {
         XCTAssertNil(try item("Wash").subtitle)
     }
 
+    /// A name sheet or the picker's search takes typing, so a control or
+    /// preset waiting for its input in mapping mode stops waiting first.
+    func testTextEntryEndsTheWaitForAnInput() throws {
+        model.add(.blur)
+        try savePreset("Wash")
+        engine.midi.toggleMappingMode()
+        let blur = FXMappingTarget(scope: .deck(1), kindID: "blur", number: 1, control: .mix)
+        for command in ["Save as New Preset…", "Rename “Wash”…"] {
+            engine.midi.selectEffectForMapping(blur)
+            XCTAssertEqual(engine.midi.pendingEffect, blur)
+            let item = try item(command)
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+            let sheet = try XCTUnwrap(window.attachedSheet, "\(command) opens a sheet")
+            XCTAssertNil(engine.midi.pendingEffect, command)
+            window.endSheet(sheet, returnCode: .alertSecondButtonReturn)
+        }
+        view.choosePreset(try item("Wash"))
+        XCTAssertNotNil(engine.midi.pendingPreset)
+        view.add.performClick(nil)
+        XCTAssertEqual(view.picker?.isShown, true)
+        XCTAssertNil(engine.midi.pendingPreset, "the picker's search")
+        XCTAssertEqual(title, "Wash")
+        view.picker?.close()
+    }
+
     func testRenameAndDeleteKeepTheTitleInStep() throws {
         model.add(.blur)
         try savePreset("Wash")

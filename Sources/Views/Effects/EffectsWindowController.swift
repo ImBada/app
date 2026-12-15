@@ -352,8 +352,16 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         }
     }
 
+    /// Typing a name or a search must not reach a control or preset waiting
+    /// for its input in mapping mode, which would learn or swallow the keys.
+    private func stopWaitingForInput() {
+        model.engine.midi.store.clearPendingTargets()
+        refreshMapping()
+    }
+
     @objc private func saveNewPreset(_ sender: Any?) {
         guard let window, let library = model.engine.presets else { return }
+        stopWaitingForInput()
         let scope = model.selection
         let sheet = FXPresetNameSheet(title: "Save \(scope.title)’s Effects as a New Preset", confirm: "Save",
                                       name: "", problem: { library.problem(with: $0) })
@@ -381,6 +389,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
 
     @objc private func renamePreset(_ sender: Any?) {
         guard let window, let library = model.engine.presets, let preset = model.currentPreset else { return }
+        stopWaitingForInput()
         let sheet = FXPresetNameSheet(title: "Rename “\(preset.name)”", confirm: "Rename", name: preset.name,
                                       problem: { library.problem(with: $0, renaming: preset.id) })
         sheet.begin(in: window) { [weak self] name in
@@ -524,6 +533,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     }
 
     private func showPicker() {
+        stopWaitingForInput()
         let panel = NSPopover()
         panel.behavior = .transient
         panel.animates = false
