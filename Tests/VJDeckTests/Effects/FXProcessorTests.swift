@@ -1470,13 +1470,14 @@ final class FXProcessorTests: XCTestCase {
                                   "speed \(speed) frame \(frame)")
             }
         }
-        // VHS grain changes on every 60 Hz frame.
-        let vhs = [FXInstance(.vhs)]
-        var previous = try readAllPixels(run(input, vhs, time: week + 12.5 / 60))
-        for frame in 13..<24 {
-            let pixels = try readAllPixels(run(input, vhs, time: week + (Double(frame) + 0.5) / 60))
-            XCTAssertNotEqual(pixels, previous, "frame \(frame)")
-            previous = pixels
+        // VHS grain holds within each 1/60 s and changes on the next. Without
+        // wobble nothing else moves.
+        let vhs = [FXInstance(.vhs, parameters: ["wobble": .slider(0)])]
+        for frame in 12..<20 {
+            let start = week + Double(frame) / 60
+            let pixels = try readAllPixels(run(input, vhs, time: start + 0.25 / 60))
+            XCTAssertEqual(try readAllPixels(run(input, vhs, time: start + 0.75 / 60)), pixels, "frame \(frame)")
+            XCTAssertNotEqual(try readAllPixels(run(input, vhs, time: start + 1.25 / 60)), pixels, "frame \(frame)")
         }
         // Glitch holds each 8 Hz period, and a second processor, as Master
         // beside a deck, draws the same pattern at the same moment.
