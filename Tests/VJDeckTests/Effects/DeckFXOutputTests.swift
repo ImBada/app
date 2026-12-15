@@ -903,6 +903,42 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(last.status, .completed)
     }
 
+    func testDeckThatEmptiesInALoopLeavesNoOldPictureBehind() throws {
+        let other = DeckFXOutput(renderer: renderer)
+        _ = source(output, deck: 1, frame: nil)
+        _ = source(other, deck: 2, frame: nil)
+        output.setChain(displace(from: 2))
+        other.setChain(displace(from: 1))
+        let a = frame(try bgraPixels(width: 8, height: 4, top: white, bottom: white))
+        let b = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: top, bottom: bottom),
+                      renderState: .identity, sourceID: nil, fxOutput: other)
+        let first = try command()
+        _ = DeckFXOutput.encode(a, b, at: 1, into: first)
+        first.commit()
+        first.waitUntilCompleted()
+
+        // Deck 1 unloads but keeps its effects, and Master still shows it.
+        let empty = Frame(pixelBuffer: nil, renderState: .identity, sourceID: nil, fxOutput: output)
+        let second = try command()
+        let (deckA, deckB) = DeckFXOutput.encode(empty, b, at: 2, into: second)
+        second.commit()
+        second.waitUntilCompleted()
+        XCTAssertNil(deckA)
+        try assertPixel(try XCTUnwrap(deckB).texture, x: 4, y: 0, equals: top)
+    }
+
+    func testDeckShownWithoutEffectsStillGivesItsPictureToReaders() throws {
+        _ = source(output, deck: 1, frame: nil)
+        // Its effects were removed after Master copied the frame.
+        let a = frame(try bgraPixels(width: 8, height: 4, top: white, bottom: white))
+        let cb = try command()
+        let (left, _, pictures) = DeckFXOutput.encode(a, nil, reading: 1 << 1, at: 1, into: cb)
+        cb.commit()
+        cb.waitUntilCompleted()
+        XCTAssertNil(left)
+        try assertPixel(try XCTUnwrap(pictures[1]), x: 4, y: 0, equals: white)
+    }
+
     func testMasterChainReadsADeck() throws {
         let master = try XCTUnwrap(MasterMixerRenderer())
         let session = master.activate()

@@ -231,7 +231,8 @@ final class DeckFXOutput: @unchecked Sendable {
 
     private enum Progress {
         case drawing
-        case drawn(Result?)
+        /// `forReaders` tells whether a deck without effects gave its picture.
+        case drawn(Result?, forReaders: Bool)
     }
 
     private static func encodeLocked(_ outputs: [DeckFXOutput], roots: (DeckFXOutput?, DeckFXOutput?),
@@ -243,25 +244,31 @@ final class DeckFXOutput: @unchecked Sendable {
         func draw(_ output: DeckFXOutput, forReaders: Bool) -> Result? {
             let id = ObjectIdentifier(output)
             switch progress[id] {
-            case .drawn(let result): return result
+            case .drawn(let result, let drawnForReaders) where result != nil || drawnForReaders || !forReaders:
+                return result
             case .drawing:
                 // Reached again in a loop: its last finished frame.
                 used = used || output.result != nil
                 return output.result
-            case nil: break
+            default: break
+            }
+            // An empty deck reads nothing, and leaves no frame for a loop to
+            // read: the picture it had before it emptied is gone.
+            guard let frame = frames[id], frame.pixelBuffer != nil || frame.syphonTexture != nil else {
+                output.result = nil
+                progress[id] = .drawn(nil, forReaders: true)
+                return nil
             }
             progress[id] = .drawing
             var pictures: [Int: Result] = [:]
-            let own = output.number.load(ordering: .relaxed)
-            for deck in bits(output.chain.sourceDecks) where deck != own {
-                if let source = numbers[deck], let picture = draw(source, forReaders: true) {
+            // By identity: a deck closing meanwhile no longer has its number.
+            for deck in bits(output.chain.sourceDecks) {
+                if let source = numbers[deck], source !== output, let picture = draw(source, forReaders: true) {
                     pictures[deck] = picture
                 }
             }
-            let result = frames[id].flatMap {
-                output.encodeLocked($0, at: time, pictures: pictures, forReaders: forReaders, into: buffer)
-            }
-            progress[id] = .drawn(result)
+            let result = output.encodeLocked(frame, at: time, pictures: pictures, forReaders: forReaders, into: buffer)
+            progress[id] = .drawn(result, forReaders: forReaders)
             used = used || result != nil
             return result
         }
