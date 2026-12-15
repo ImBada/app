@@ -24,7 +24,9 @@ extension FXDefinition {
         // Color
         .colorAdjust, .duotone, .invert, .posterize, .lumaKey, .chromaKey,
         // Geometry
-        .transform, .mirror, .kaleidoscope, .tile, .waveWarp, .pixelate,
+        .transform, .mirror, .kaleidoscope, .tile, .waveWarp,
+        // Stylize
+        .pixelate, .asciiArt, .halftone,
         // Blur · Light
         .blur, .glow, .edgeDetect,
         // Glitch · Motion

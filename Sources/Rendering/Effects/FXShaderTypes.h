@@ -11,6 +11,9 @@ typedef simd_float4 FXFloat4;
 #endif
 
 #define FX_PARAMETER_COUNT 8
+// ASCII Art's glyph atlas holds this many tones per character set, from the
+// least ink to the most (FXASCIIArt.swift).
+#define FX_ASCII_TONES 10
 // Clamped frame edge around level 0 of a pyramid, in level 0 texels on every
 // side: one texel of the deepest level, so each level clamps like the frame.
 #define FX_PYRAMID_MARGIN 64

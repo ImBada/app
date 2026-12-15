@@ -233,7 +233,8 @@ final class FXProcessor {
             let target = targets[index]
             guard encode(program.final, from: current, to: target,
                          original: program.scratch.isEmpty ? nil : source, previous: feedback,
-                         uniforms: &uniforms, commandBuffer: commandBuffer) else { return input }
+                         lookup: program.lookup, uniforms: &uniforms, commandBuffer: commandBuffer)
+            else { return input }
             if let id = step.historyID {
                 // Save this step before downstream effects run. Its previous
                 // texture can immediately rejoin the writable pair, without a blit.
@@ -250,7 +251,7 @@ final class FXProcessor {
     }
 
     private func encode(_ state: MTLRenderPipelineState, from input: MTLTexture, to output: MTLTexture,
-                        level: Int = 0, original: MTLTexture?, previous: MTLTexture?,
+                        level: Int = 0, original: MTLTexture?, previous: MTLTexture?, lookup: MTLTexture? = nil,
                         uniforms: inout FXUniforms, commandBuffer: MTLCommandBuffer) -> Bool {
         pass.colorAttachments[0].texture = output
         pass.colorAttachments[0].level = level
@@ -262,6 +263,7 @@ final class FXProcessor {
         encoder.setFragmentTexture(input, index: 0)
         if let original { encoder.setFragmentTexture(original, index: 1) }
         if let previous { encoder.setFragmentTexture(previous, index: 2) }
+        if let lookup { encoder.setFragmentTexture(lookup, index: 3) }
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FXUniforms>.stride, index: 0)
         // Each effect reads its parameter slots by name from its own struct (FXCommon.h).
         withUnsafeBytes(of: &uniforms.parameters) { slots in

@@ -659,6 +659,178 @@ final class FXProcessorTests: XCTestCase {
         try assertPixel(half, x: 0, y: 0, expected: [30, 130, 120, 255])
     }
 
+    func testASCIIArtDrawsEachCellsToneAsInkInItsColor() throws {
+        // At the largest size, cells are 6.4 pixels tall in a 64-pixel frame.
+        func ascii(_ pixel: [UInt8], _ values: [String: FXValue]) throws -> [[UInt8]] {
+            let input = try texture(width: 64, height: 64, pixel: pixel)
+            let parameters = values.merging(["size": .slider(0.1), "characters": .dropdown("Blocks")]) { value, _ in value }
+            let bytes = try readAllPixels(run(input, [FXInstance(.asciiArt, parameters: parameters)]))
+            return stride(from: 0, to: bytes.count, by: 4).map { Array(bytes[$0..<$0 + 4]) }
+        }
+        // White fills every cell with the full block, edge to edge; black is a space.
+        XCTAssertEqual(Set(try ascii([255, 255, 255, 255], [:])), [[255, 255, 255, 255]])
+        XCTAssertEqual(Set(try ascii([0, 0, 0, 255], [:])), [[0, 0, 0, 255]])
+        // Each tone takes a tenth of the range, so the top tenth draws the densest character.
+        let standard: [String: FXValue] = ["characters": .dropdown("Standard")]
+        XCTAssertEqual(try ascii([242, 242, 242, 255], standard), try ascii([255, 255, 255, 255], standard))
+        XCTAssertNotEqual(try ascii([228, 228, 228, 255], standard), try ascii([255, 255, 255, 255], standard))
+        XCTAssertEqual(Set(try ascii([255, 255, 255, 255], ["color": .dropdown("Green")])), [[102, 255, 51, 255]])
+        // Inverted, a dark red has the most ink, drawn in its hue at full brightness.
+        XCTAssertEqual(Set(try ascii([0, 0, 128, 255], ["invert": .toggle(true)])), [[0, 0, 255, 255]])
+        // Inverted, black and near-black draw it in white, not in their noise's hue.
+        XCTAssertEqual(Set(try ascii([0, 0, 0, 255], ["invert": .toggle(true)])), [[255, 255, 255, 255]])
+        for pixel in try Set(ascii([3, 1, 2, 255], ["invert": .toggle(true)])) {
+            XCTAssertGreaterThan(pixel.min() ?? 0, 230, "\(pixel)")
+        }
+        // Inverted, white is a space, with half the picture behind it.
+        XCTAssertEqual(Set(try ascii([255, 255, 255, 255], ["invert": .toggle(true), "background": .slider(0.5)])),
+                       [[128, 128, 128, 255]])
+        // Behind spaces, the whole picture shows with its own alpha, even in
+        // cells that are half transparent.
+        let keyed = try customTexture(width: 64, height: 64) { x, y in
+            (x + y).isMultiple(of: 2) ? [20, 20, 20, 255] : [0, 0, 0, 0]
+        }
+        XCTAssertEqual(try readAllPixels(run(keyed, [FXInstance(.asciiArt, parameters: ["background": .slider(1)])])),
+                       try readAllPixels(keyed))
+
+        // Each cell reads its mean, so a fine pattern draws as its flat mean does.
+        let pattern = try customTexture(width: 64, height: 64) { x, y in
+            (x + y).isMultiple(of: 2) ? [128, 128, 128, 255] : [192, 192, 192, 255]
+        }
+        let flat = try texture(width: 64, height: 64, pixel: [160, 160, 160, 255])
+        for characters in ["Standard", "Blocks", "Binary"] {
+            let effect = FXInstance(.asciiArt, parameters: ["size": .slider(0.1), "characters": .dropdown(characters)])
+            let drawn = try readAllPixels(run(pattern, [effect]))
+            XCTAssertNotEqual(Set(drawn).count, 1, characters)
+            XCTAssertEqual(drawn, try readAllPixels(run(flat, [effect])), characters)
+        }
+    }
+
+    func testASCIIGlyphsAreSortedByInkAndSpreadOverTheTones() {
+        for (set, glyphs) in zip(FXASCIIAtlas.sets, FXASCIIAtlas.glyphs()) {
+            XCTAssertEqual(Set(glyphs.map(\.character)), Set(set.characters), set.name)
+            XCTAssertEqual(glyphs.first?.character, " ", set.name)
+            XCTAssertEqual(glyphs.map(\.ink), glyphs.map(\.ink).sorted(), set.name)
+            let shown = (0..<Int(FX_ASCII_TONES)).map { FXASCIIAtlas.character(forTone: $0, count: glyphs.count) }
+            XCTAssertEqual(shown, shown.sorted(), set.name)
+            XCTAssertEqual(Set(shown), Set(glyphs.indices), "\(set.name) shows every character")
+        }
+        let block = FXASCIIAtlas.glyphs()[1].last
+        XCTAssertEqual(block?.character, "█")
+        XCTAssertEqual(block?.pixels.allSatisfy { $0 == 255 }, true, "the full block fills its cell")
+    }
+
+    func testASCIIGlyphMipsKeepTheLeftoverRowAndColumn() {
+        XCTAssertEqual(FXASCIIAtlas.halve([0, 0, 255], (3, 1)).0, [85])
+        XCTAssertEqual(FXASCIIAtlas.halve([0, 0, 255], (1, 3)).0, [85])
+        XCTAssertEqual(FXASCIIAtlas.halve([10, 20, 30, 40, 50, 60, 70, 80, 90, 100], (5, 2)).0, [40, 65])
+        let full = FXASCIIAtlas.halve([UInt8](repeating: 0, count: 4 * 4) + [255, 255, 255, 255], (4, 5))
+        XCTAssertEqual(full.0, [0, 0, 85, 85])
+        XCTAssertTrue(full.1 == (2, 2))
+    }
+
+    func testHalftoneKeepsBlackWhiteAndMeanToneInEveryModeAndShape() throws {
+        // 256 pixels tall at the largest dots: 10 cells, enough for a mean.
+        let white = try texture(width: 256, height: 256, pixel: [255, 255, 255, 255])
+        let black = try texture(width: 256, height: 256, pixel: [0, 0, 0, 255])
+        let clear = try texture(width: 256, height: 256, pixel: [0, 0, 0, 0])
+        // Light grays need the circle past its cell's sides, toward the corners.
+        let grays = try [64, 128, 192, 230].map { level in
+            (level, try texture(width: 256, height: 256, pixel: [UInt8(level), UInt8(level), UInt8(level), 255]))
+        }
+        for mode in ["Mono", "CMYK", "RGB"] {
+            for shape in ["Circle", "Line", "Square"] {
+                let halftone = FXInstance(.halftone, parameters: [
+                    "size": .slider(0.1), "mode": .dropdown(mode), "shape": .dropdown(shape)
+                ])
+                let name = "\(mode) \(shape)"
+                XCTAssertEqual(Set(try readAllPixels(run(white, [halftone]))), [255], name)
+                XCTAssertEqual(Set(try readAllPixels(run(black, [halftone]))), [0, 255], name)
+                XCTAssertEqual(Set(try readAllPixels(run(clear, [halftone]))), [0], name)
+                for (level, gray) in grays {
+                    let bytes = try readAllPixels(run(gray, [halftone]))
+                    for channel in 0..<3 {
+                        let values = stride(from: channel, to: bytes.count, by: 4).map { Double(bytes[$0]) }
+                        XCTAssertEqual(values.reduce(0, +) / Double(values.count), Double(level), accuracy: 6,
+                                       "\(name) \(level) channel \(channel)")
+                    }
+                }
+            }
+        }
+        // However wide the soft edge, a nearly black or white cell keeps its
+        // mean: a dot or hole smaller than the edge does not spread over it.
+        for level in [2, 253] {
+            let input = try texture(width: 256, height: 256, pixel: [UInt8(level), UInt8(level), UInt8(level), 255])
+            for mode in ["Mono", "CMYK", "RGB"] {
+                for (size, softness) in [(0.1, 1), (0.005, 0)] as [(Float, Float)] {
+                    let halftone = FXInstance(.halftone, parameters: [
+                        "size": .slider(size), "softness": .slider(softness), "mode": .dropdown(mode)
+                    ])
+                    let bytes = try readAllPixels(run(input, [halftone]))
+                    let values = bytes.indices.filter { $0 % 4 != 3 }.map { Double(bytes[$0]) }
+                    XCTAssertEqual(values.reduce(0, +) / Double(values.count), Double(level), accuracy: 1.5,
+                                   "\(mode) \(level) size \(size) softness \(softness)")
+                }
+            }
+        }
+        // Each dot is sized for its cell's mean, so a fine pattern prints as
+        // its flat mean does.
+        let pattern = try customTexture(width: 256, height: 256) { x, y in
+            (x + y).isMultiple(of: 2) ? [64, 128, 192, 255] : [192, 128, 64, 255]
+        }
+        let flat = try texture(width: 256, height: 256, pixel: [128, 128, 128, 255])
+        for mode in ["Mono", "CMYK", "RGB"] {
+            let halftone = FXInstance(.halftone, parameters: ["size": .slider(0.1), "mode": .dropdown(mode)])
+            XCTAssertEqual(try readAllPixels(run(pattern, [halftone])), try readAllPixels(run(flat, [halftone])), mode)
+        }
+        // Primaries print and add as themselves.
+        let red = try texture(width: 64, height: 64, pixel: [0, 0, 255, 255])
+        let cyan = try texture(width: 64, height: 64, pixel: [255, 255, 0, 255])
+        for mode in ["CMYK", "RGB"] {
+            let halftone = FXInstance(.halftone, parameters: ["mode": .dropdown(mode)])
+            XCTAssertEqual(Set(try readAllPixels(run(red, [halftone]))), [0, 255], mode)
+            try assertPixel(run(red, [halftone]), x: 10, y: 10, expected: [0, 0, 255, 255], accuracy: 0)
+            try assertPixel(run(cyan, [halftone]), x: 10, y: 10, expected: [255, 255, 0, 255], accuracy: 0)
+        }
+    }
+
+    func testStylizeEffectsSkipTheirDryReadOnlyWhereItCannotShow() throws {
+        let input = try customTexture(width: 72, height: 40) { x, y in
+            [UInt8(x * 3), UInt8(y * 6), UInt8((x + 2 * y) * 2 % 256), 255]
+        }
+        let dry = try readAllPixels(input)
+        let effects: [(FXDefinition, [String: FXValue])] = [
+            (.asciiArt, ["size": .slider(0.1)]),
+            (.halftone, ["size": .slider(0.1), "mode": .dropdown("CMYK")])
+        ]
+        for (definition, values) in effects {
+            func effect(mix: Float = 1) -> FXInstance { FXInstance(definition, mix: mix, parameters: values) }
+            let wet = try readAllPixels(run(input, [effect()]))
+            XCTAssertNotEqual(wet, dry)
+            // Glyph edges take any value, so a few can round the other way.
+            let nearlyWet = try readAllPixels(run(input, [effect(mix: Float(1).nextDown)]))
+            let half = try readAllPixels(run(input, [effect(mix: 0.5)]))
+            for index in dry.indices {
+                XCTAssertEqual(Int(nearlyWet[index]), Int(wet[index]), accuracy: 1, "\(definition.id) byte \(index)")
+            }
+            for index in dry.indices where index % 4 != 3 {
+                XCTAssertEqual(Int(half[index]), (Int(dry[index]) + Int(wet[index]) + 1) / 2, accuracy: 1,
+                               "\(definition.id) byte \(index)")
+            }
+        }
+    }
+
+    func testStylizeSizeSlidersNeverAllocate() throws {
+        let input = try texture(width: 640, height: 360, pixel: bgra)
+        _ = try run(input, [FXInstance(.asciiArt), FXInstance(.halftone)])
+        let allocated = processor.textureCount
+        for size in [0.005, 0.013, 0.05, 0.1] as [Float] {
+            _ = try run(input, [FXInstance(.asciiArt, parameters: ["size": .slider(size)]),
+                                FXInstance(.halftone, parameters: ["size": .slider(size)])])
+        }
+        XCTAssertEqual(processor.textureCount, allocated)
+    }
+
     func testGeometryEffectsMatchAcrossResolutions() throws {
         func gradient(width: Int, height: Int) throws -> MTLTexture {
             try customTexture(width: width, height: height) { x, y in

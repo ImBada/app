@@ -116,6 +116,7 @@ struct FXDefinition: Sendable {
     enum Category: String, CaseIterable, Sendable {
         case color = "Color"
         case geometry = "Geometry"
+        case stylize = "Stylize"
         case blurLight = "Blur · Light"
         case glitchMotion = "Glitch · Motion"
     }
@@ -165,6 +166,10 @@ struct FXDefinition: Sendable {
 
     /// Required for, and only for, an `animated` effect (FXLibraryTests).
     var previewLoop: FXPreviewLoop? = nil
+
+    /// A texture the final fragment reads at index 3, such as ASCII Art's
+    /// glyphs. Made once per device with the pipelines, never per frame.
+    var lookup: FXLookup? = nil
 
     func producesAlpha(for values: FXParameterValues) -> Bool {
         producesAlphaWhen?(values) ?? producesAlpha
