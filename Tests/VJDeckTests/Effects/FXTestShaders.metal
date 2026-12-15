@@ -66,3 +66,17 @@ fragment float4 fxTestClock(FXVertex in [[stage_in]],
                             constant FXUniforms &u [[buffer(0)]]) {
     return float4(u.historyAge / 0.2f, fxTestSeconds(u.time) / 4.0f, -u.historyAge * 10.0f, 1.0f);
 }
+
+struct FXTestFramesParameters {
+    FX_SLOT float age;
+};
+
+// Blue is the blue of the stored frame closest to `age` seconds ago, and red
+// the number of stored frames.
+fragment float4 fxTestFrames(FXVertex in [[stage_in]],
+                             texture2d_array<float> stored [[texture(4)]],
+                             constant FXTestFramesParameters &params [[buffer(1)]],
+                             constant FXFrames &frames [[buffer(2)]]) {
+    float4 frame = fxFrame(stored, frames, in.uv, params.age);
+    return float4(float(frames.count) / 255.0f, 0.0f, frame.b, 1.0f);
+}

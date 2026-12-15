@@ -29,7 +29,7 @@ final class FXPickerTests: XCTestCase {
     func testEveryEffectShowsByCategoryAndChipsFilter() {
         let picker = makePicker()
         XCTAssertEqual(picker.visible.map(\.id), FXDefinition.all.map(\.id))
-        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 5, 3, 3, 5])
+        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 5, 3, 3, 7])
         XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false, false])
         XCTAssertEqual(picker.selected?.id, "color-adjust")
         XCTAssertLessThanOrEqual(picker.chips.last?.chip.frame.maxX ?? .infinity, FXPicker.width - 12,
@@ -89,8 +89,8 @@ final class FXPickerTests: XCTestCase {
         let picker = makePicker()
         let size = picker.view.frame.size
         type("gl", in: picker)
-        XCTAssertEqual(picker.visible.map(\.id), ["glow", "glitch"])
-        XCTAssertEqual(counts(picker), [2, 0, 0, 0, 1, 1])
+        XCTAssertEqual(picker.visible.map(\.id), ["glow", "glitch", "time-glitch"])
+        XCTAssertEqual(counts(picker), [3, 0, 0, 0, 1, 2])
         XCTAssertEqual(picker.selected?.id, "glow")
         XCTAssertEqual(picker.view.frame.size, size, "typing never resizes the popover")
         let glow = picker.tiles["glow"]?.frame ?? .zero

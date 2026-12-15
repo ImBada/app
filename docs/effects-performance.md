@@ -167,6 +167,63 @@ glyphs and Halftone's mean at a fixed level, with the caps only past the
 sides, took ASCII Art from 1.046–1.061 to 0.891–0.901 ms and Halftone from
 0.879–0.881 to 0.836–0.847 ms. That check kept the anisotropic mean.
 
+### Added later: Time Glitch and Echo
+
+Measured on 2026-12-15 between 21:19 and 21:32 with the same tool and
+defaults (Echo: 4 echoes 100 ms apart, Average; Time Glitch: RGB, 300 ms,
+2 Hz). Other builds and test runs kept the machine busy: the load average was
+4–12 and Invert's median 1.5–4.5 times the reference one. The paced run at
+that load was too noisy to use (Invert 0.52 ms at 1080p), so the table gives
+the three runs that waited for each buffer, each a whole session of all 22
+effects, as median / p95 (ms). Compare the new effects with Feedback in the
+same run, not with the reference table.
+
+| Run (load at start) | Effect | 1920 × 1080 | 3840 × 2160 |
+| --- | --- | ---: | ---: |
+| 21:19 (11.9) | Feedback | 0.292 / 4.34 | 0.894 / 8.33 |
+|  | Time Glitch | 0.314 / 7.03 | 0.727 / 8.25 |
+|  | Echo | 0.649 / 6.77 | 1.867 / 11.03 |
+| 21:20 (6.6) | Feedback | 0.280 / 5.50 | 0.802 / 9.51 |
+|  | Time Glitch | 0.297 / 6.09 | 0.705 / 7.99 |
+|  | Echo | 0.555 / 5.81 | 1.585 / 11.84 |
+| 21:31 (4.1) | Feedback | 0.363 / 5.67 | 0.831 / 9.43 |
+|  | Time Glitch | 0.475 / 5.27 | 0.797 / 8.73 |
+|  | Echo | 0.624 / 6.80 | 1.822 / 13.60 |
+
+Time Glitch took 1.1–1.3 times Feedback's median at 1080p and 0.8–1.0 times
+at 4K: the input and two stored frames. Echo took 1.7–2.2 times Feedback's
+median at either size: the input and four stored frames. Encoding and
+committing took at most 0.022 ms of CPU time (medians), like the other
+effects. Re-measure both on an idle machine with `scripts/fx-bench.sh`.
+
+Both effects store their input in a ring of frames at most 1920 × 1088, so a
+4K source is stored at 1920 × 1080 and every frame they read is a quarter of
+the 4K input's size. A stored frame is written once per interval (Echo 0.1 s,
+Time Glitch 20 ms), on the display frame closest to a grid of that interval,
+so most frames only read. A source halved more than once, such as
+8K, is stored with four taps instead of one.
+
+Picking the stored frame closest to each delay matters. With a linear search
+over the stored frames in every pixel, Echo's default four echoes took
+1.2 ms at 1080p and 5.0 ms at 4K in the same kind of run (Feedback 0.13 and
+0.58 ms). Unrolled into selects it took 0.49 and 2.6 ms, and as a binary
+search 0.52 and 2.2 ms. Delays that are the same
+for the whole frame (`FXFrameHistory.taps`: Echo's echoes, Time Glitch's RGB
+delays) are now resolved once a frame on the CPU, and only Time Glitch's
+Block mode searches per pixel, with a four-step binary search.
+
+Memory per effect, allocated off the render thread when the effect first
+draws, kept while it is bypassed, and freed when it is removed. When the
+source size changes, the old ring keeps the effect drawing until one of the
+new size is ready, the stored frames are copied over (at most 16 draws, once),
+and only one allocation per effect runs at a time. A failed allocation is
+tried again a second later.
+
+| Effect | Stored frames | Up to 1920 × 1088 source | 3840 × 2160 source | 1280 × 720 source |
+| --- | ---: | ---: | ---: | ---: |
+| Echo | 9 | 74.6 MB (1080p) | 74.6 MB | 33.2 MB |
+| Time Glitch | 16 | 132.7 MB (1080p) | 132.7 MB | 59.0 MB |
+
 ## Preset switches
 
 Loading a preset replaces the whole chain in one snapshot. The pipelines are
@@ -230,8 +287,9 @@ stays within budget, the processor does not prepare resources before a switch.
 A mapped knob can publish a chain up to 120 times a second. Each Master edit
 used to take both Master renderers' render locks on the main thread. Now a
 renderer takes its lock only when the edit changes the chain's
-`historySignature`: the Feedback and Strobe steps and the number of Feedback
-effects, which is all `prepareHistory` acts on. The render thread prepares
+`historySignature`: the Feedback, Strobe, Echo and Time Glitch steps, the
+number of Feedback effects and which Echo and Time Glitch effects the chain
+holds, which is all `prepareHistory` acts on. The render thread prepares
 every snapshot it draws, so value edits need nothing on the main thread.
 A deck edit still takes its deck's lock, because the snapshot swap needs it.
 
