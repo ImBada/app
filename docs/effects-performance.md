@@ -224,6 +224,47 @@ tried again a second later.
 | Echo | 9 | 74.6 MB (1080p) | 74.6 MB | 33.2 MB |
 | Time Glitch | 16 | 132.7 MB (1080p) | 132.7 MB | 59.0 MB |
 
+### Added later: Displace
+
+Measured on 2026-12-16 between 02:22 and 02:42 with no other VJDeck or build
+running, but other apps kept the GPU 75–92% busy (`Device Utilization %` from
+`ioreg`). A full paced run of all 25 effects at 02:22 drifted by up to 14
+times on single rows (Glitch 9.9 ms at 4K, Strobe 1.56 ms at 1080p), and
+three paced sets of four effects with `--runs 20 --frames 30 --warmup 10`
+drifted by up to 6 times, so neither is used. Instead the table gives four
+sets of the same four effects that waited for each buffer (`--pace none`),
+which kept the GPU clock up: Invert's median there is a quarter to a third of
+the reference one, so compare the rows with each other, not with the
+reference table. Displace reads the clip four frames on as the other deck's
+picture (`scripts/fx-bench` passes it for every deck a chain reads).
+
+| Effect | 1080p median, four sets (ms) | 4K median, four sets (ms) |
+| --- | ---: | ---: |
+| Invert | 0.074, 0.082, 0.078, 0.079 | 0.277, 0.315, 0.292, 0.309 |
+| Wave Warp | 0.070, 0.076, 0.071, 0.074 | 0.261, 0.295, 0.276, 0.287 |
+| Displace (Luma, default) | 0.081, 0.089, 0.082, 0.085 | 0.319, 0.354, 0.336, 0.347 |
+| Displace (Red/Green) | 0.081, 0.090, 0.083, 0.084 | 0.341, 0.379, 0.364, 0.372 |
+
+Displace took 1.05–1.09 times Invert's median at 1080p and 1.12–1.15 times at
+4K in every set, and 1.15–1.21 times Wave Warp's, which computes its offset
+from a sine instead of reading it from another texture. Red/Green
+matched Luma at 1080p and took 7% more at 4K. In the noisy paced run at 02:22
+it came within 8% of Wave Warp at both sizes (0.292 and 0.818 ms against 0.270
+and 0.759), which puts it near 0.30 ms at 1080p and 1.15 ms at 4K at the
+reference's clock. Encoding and committing took 0.11 ms of CPU time (medians),
+like Wave Warp.
+
+A deck without effects that another deck reads also converts its frame to
+upright BGRA for the reader, once a frame, in the same buffer. For an NV12
+frame that is one draw, timed by a separate harness with the app's
+`videoQuadVertex` and `yuvToRGBFragment` on the same clip as NV12, in three
+sets of 180 frames waiting for each buffer, alongside the sets above: 0.054,
+0.060 and 0.065 ms at 1080p and 0.192, 0.238 and 0.257 ms at 4K, about 0.8
+times Invert's median. A deck with effects converts its frame anyway, and a
+BGRA frame is read in place, so neither pays this. A deck that no chain reads
+pays nothing: chains without Displace take the old path, with no other
+deck's lock or frame.
+
 ## Preset switches
 
 Loading a preset replaces the whole chain in one snapshot. The pipelines are

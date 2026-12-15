@@ -106,6 +106,10 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 |  |  | `frequency` | Frequency | 0 → 0.50, 1 → 20.00 |
 |  |  | `speed` | Speed | 0 → -5.00, 1 → 5.00 |
 |  |  | `direction` | Direction | 선택: 0 Horizontal, 1 Vertical |
+| Displace | `displace` | `source` | Source | 선택: 0 Deck 1, 0.33 Deck 2, 0.67 Deck 3, 1 Deck 4 |
+|  |  | `amount` | Amount | 0 → 0%, 1 → 50% |
+|  |  | `mode` | Mode | 선택: 0 Luma, 1 Red/Green |
+|  |  | `angle` | Angle | 0 → -180°, 1 → 180° |
 | Pixelate | `pixelate` | `size` | Block size | 0 → 0.00, 1 → 0.25 |
 | ASCII Art | `ascii-art` | `size` | Cell size | 0 → 0.5%, 1 → 10.0% |
 |  |  | `characters` | Characters | 선택: 0 Standard, 0.5 Blocks, 1 Binary |

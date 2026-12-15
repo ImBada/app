@@ -651,6 +651,98 @@ final class FXProcessorTests: XCTestCase {
         try assertPixel(half, x: 5, y: 3, expected: [30, 130, 120, 255])
     }
 
+    private func displace(_ parameters: [String: FXValue], mix: Float = 1) -> FXInstance {
+        FXInstance(.displace, mix: mix, parameters: ["source": .dropdown("Deck 2"), "amount": .slider(0.25)]
+                   .merging(parameters) { $1 })
+    }
+
+    private func run(_ input: MTLTexture, _ effects: [FXInstance], sources: [Int: MTLTexture],
+                     ownDeck: Int? = nil) throws -> MTLTexture {
+        let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+        let result = processor.process(input: input, chain: FXChain(effects), targetTimestamp: FXProcessor.timeEpoch,
+                                       commandBuffer: buffer, sources: sources, ownDeck: ownDeck)
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertEqual(buffer.status, .completed)
+        return result
+    }
+
+    func testDisplaceMovesThePictureByTheSourceDecksLumaOrRedGreenAlongTheAngle() throws {
+        let tl: [UInt8] = [20, 40, 220, 255]
+        let tr: [UInt8] = [40, 220, 20, 255]
+        let bl: [UInt8] = [220, 60, 40, 255]
+        let br: [UInt8] = [200, 200, 40, 255]
+        let input = try quadTexture(width: 16, height: 16, tl: tl, tr: tr, bl: bl, br: br)
+        func source(_ pixel: [UInt8]) throws -> [Int: MTLTexture] { [2: try texture(width: 2, height: 2, pixel: pixel)] }
+        let white = try source([255, 255, 255, 255])
+        let black = try source([0, 0, 0, 255])
+
+        // White moves the picture along the angle, right at 0°, by Amount
+        // (a quarter of 16 pixels), and black the other way.
+        try assertPixel(try run(input, [displace([:])], sources: white), x: 10, y: 3, expected: tl)
+        try assertPixel(try run(input, [displace([:])], sources: black), x: 5, y: 3, expected: tr)
+        // 90° is up.
+        try assertPixel(try run(input, [displace(["angle": .slider(90)])], sources: white), x: 3, y: 5, expected: bl)
+        // Mid gray and transparent areas move nothing.
+        try assertPixel(try run(input, [displace([:])], sources: try source([128, 128, 128, 255])), x: 5, y: 3, expected: tl)
+        let clear = try run(input, [displace([:])], sources: try source([0, 0, 0, 0]))
+        try assertPixel(clear, x: 5, y: 3, expected: tl)
+        try assertPixel(clear, x: 10, y: 3, expected: tr)
+
+        // Red moves it right and green up, both turned by the angle. BGRA.
+        let red = try source([128, 128, 255, 255])
+        let green = try source([128, 255, 128, 255])
+        let redGreen = FXValue.dropdown("Red/Green")
+        try assertPixel(try run(input, [displace(["mode": redGreen])], sources: red), x: 10, y: 3, expected: tl)
+        try assertPixel(try run(input, [displace(["mode": redGreen])], sources: green), x: 3, y: 5, expected: bl)
+        try assertPixel(try run(input, [displace(["mode": redGreen, "angle": .slider(90)])], sources: red),
+                        x: 3, y: 5, expected: bl)
+
+        // Amount is a share of the height: on a wide frame the picture moves
+        // as many pixels sideways as it would up.
+        let wide = try customTexture(width: 32, height: 16) { x, _ in x < 16 ? tl : tr }
+        let moved = try run(wide, [displace([:])], sources: white)
+        try assertPixel(moved, x: 18, y: 8, expected: tl)
+        try assertPixel(moved, x: 21, y: 8, expected: tr)
+
+        let half = try run(input, [displace([:], mix: 0.5)], sources: white)
+        try assertPixel(half, x: 10, y: 3, expected: [30, 130, 120, 255])
+    }
+
+    func testDisplaceReadsTheSourceByFrameUVAtAnySize() throws {
+        let left: [UInt8] = [20, 40, 220, 255]
+        let right: [UInt8] = [40, 220, 20, 255]
+        let input = try customTexture(width: 16, height: 16) { x, _ in x < 8 ? left : right }
+        // A 2 × 1 source, black on the left half and white on the right,
+        // spread over the whole frame: the halves move apart, so near the
+        // middle each side shows the other.
+        let map = try customTexture(width: 2, height: 1) { x, _ in x == 0 ? [0, 0, 0, 255] : [255, 255, 255, 255] }
+        let result = try run(input, [displace(["amount": .slider(0.4)])], sources: [2: map])
+        try assertPixel(result, x: 6, y: 8, expected: right)
+        try assertPixel(result, x: 9, y: 8, expected: left)
+    }
+
+    func testDisplaceOnItsOwnDeckReadsItsInputAndWithoutAPictureIsSkipped() throws {
+        let white: [UInt8] = [255, 255, 255, 255]
+        let black: [UInt8] = [0, 0, 0, 255]
+        let input = try customTexture(width: 16, height: 16) { x, _ in x < 8 ? black : white }
+        // Its own black half moves left, and the white half comes after it.
+        let own = try run(input, [displace([:])], sources: [:], ownDeck: 2)
+        try assertPixel(own, x: 5, y: 8, expected: white)
+        // Only its own deck's number reads the input.
+        let gray = try texture(width: 1, height: 1, pixel: [128, 128, 128, 255])
+        try assertPixel(try run(input, [displace([:])], sources: [2: gray], ownDeck: 1), x: 5, y: 8, expected: black)
+
+        // No picture: the step is left out, and the steps around it still
+        // alternate their textures (Invert twice is the input).
+        try assertPixel(try run(input, [displace([:])], sources: [:]), x: 5, y: 8, expected: black)
+        let around = try run(input, [FXInstance(.invert), displace([:]), FXInstance(.invert)], sources: [:])
+        try assertPixel(around, x: 5, y: 8, expected: black)
+        try assertPixel(around, x: 12, y: 8, expected: white)
+        let afterward = try run(input, [displace([:]), FXInstance(.invert)], sources: [3: gray])
+        try assertPixel(afterward, x: 5, y: 8, expected: white)
+    }
+
     func testPixelateIdentitySquareBlocksAndMix() throws {
         let base: [UInt8] = [20, 40, 220, 255]
         let topBlock: [UInt8] = [40, 220, 20, 255]

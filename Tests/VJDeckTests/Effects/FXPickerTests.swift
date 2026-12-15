@@ -29,7 +29,7 @@ final class FXPickerTests: XCTestCase {
     func testEveryEffectShowsByCategoryAndChipsFilter() {
         let picker = makePicker()
         XCTAssertEqual(picker.visible.map(\.id), FXDefinition.all.map(\.id))
-        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 5, 3, 3, 7])
+        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 6, 3, 3, 7])
         XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false, false])
         XCTAssertEqual(picker.selected?.id, "color-adjust")
         XCTAssertLessThanOrEqual(picker.chips.last?.chip.frame.maxX ?? .infinity, FXPicker.width - 12,
@@ -37,7 +37,7 @@ final class FXPickerTests: XCTestCase {
 
         picker.chips[2].chip.performClick(nil)
         XCTAssertEqual(picker.filter, .category(.geometry))
-        XCTAssertEqual(picker.visible.map(\.id), ["transform", "mirror", "kaleidoscope", "tile", "wave-warp"])
+        XCTAssertEqual(picker.visible.map(\.id), ["transform", "mirror", "kaleidoscope", "tile", "wave-warp", "displace"])
         XCTAssertEqual(picker.selected?.id, "transform")
         XCTAssertEqual(picker.chips.map(\.chip.isOn), [false, false, true, false, false, false])
         XCTAssertTrue(picker.tiles["invert"]?.isHidden == true)
@@ -124,12 +124,13 @@ final class FXPickerTests: XCTestCase {
         move(#selector(NSResponder.moveRight(_:)), expect: "rgb-shift")
         move(#selector(NSResponder.moveUp(_:)), expect: "blur")
         move(#selector(NSResponder.moveUp(_:)), expect: "pixelate")
+        move(#selector(NSResponder.moveLeft(_:)), expect: "displace")
         move(#selector(NSResponder.moveLeft(_:)), expect: "wave-warp")
         move(#selector(NSResponder.moveUp(_:)), expect: "luma-key")
         move(#selector(NSResponder.moveRight(_:)), expect: "chroma-key")
         move(#selector(NSResponder.moveUp(_:)), expect: "chroma-key")
         // From the end of a full row, a shorter row takes the tile closest in x.
-        move(#selector(NSResponder.moveDown(_:)), expect: "wave-warp")
+        move(#selector(NSResponder.moveDown(_:)), expect: "displace")
         move(#selector(NSResponder.moveDown(_:)), expect: "halftone")
         move(#selector(NSResponder.moveDown(_:)), expect: "edge-detect")
         press(#selector(NSResponder.insertNewline(_:)), in: picker)

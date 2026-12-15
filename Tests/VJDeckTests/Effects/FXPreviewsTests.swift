@@ -174,6 +174,8 @@ private final class FXPreviewRenderer {
     /// Effects that move with time draw this moment of the shader clock, and
     /// ones that count from their appearance draw their first frame.
     private static let time: CFTimeInterval = 1
+    /// The deck the sample plays on. Displace reading it bends the sample by itself.
+    private static let deck = 2
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -212,9 +214,10 @@ private final class FXPreviewRenderer {
             var kept: [MTLTexture] = []
             for (index, offset) in offsets.enumerated() {
                 let input = moving ? try movingSource(at: offset, buffer: buffer) : source
+                // An effect that reads a deck reads the sample's own deck.
                 let result = processor.process(input: input, chain: chain,
                                                targetTimestamp: FXProcessor.timeEpoch + Self.time + offset,
-                                               commandBuffer: buffer)
+                                               commandBuffer: buffer, ownDeck: Self.deck)
                 // The first frame only starts allocating the stored frames.
                 if index == 0 && moving { processor.waitForFrameRings() }
                 guard (motion != nil && offset >= 0) || index == offsets.count - 1 else { continue }
@@ -254,6 +257,10 @@ private final class FXPreviewRenderer {
             return (FXInstance(definition, parameters: ["size": .slider(0.08)]), 1)
         case FXDefinition.transform.id:
             return (FXInstance(definition, parameters: ["scale": .slider(0.75), "rotation": .slider(12)]), 1)
+        case FXDefinition.displace.id:
+            // Bent by its own shapes, at the sample's own deck.
+            return (FXInstance(definition, parameters: ["source": .dropdown("Deck \(deck)"), "amount": .slider(0.12),
+                                                        "angle": .slider(45)]), 1)
         case FXDefinition.echo.id:
             // A second of the moving sample (`movingSource`) builds the echoes.
             return (FXInstance(definition, parameters: ["mode": .dropdown("Lighten"), "decay": .slider(0.2)]), 60)

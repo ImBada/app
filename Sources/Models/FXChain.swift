@@ -192,6 +192,8 @@ struct FXChain: Codable, Sendable {
         /// Smallest pyramid texel, as a fraction of the frame height. Nil when
         /// the effect does not use a pyramid.
         let pyramidTexel: Float?
+        /// The deck whose picture the step reads (`FXDefinition.sourceDeckWhen`).
+        let sourceDeck: Int?
         /// Set for effects that read past inputs (`FXDefinition.frames`).
         let frames: Frames?
         var uniforms: FXUniforms
@@ -232,6 +234,8 @@ struct FXChain: Codable, Sendable {
     private(set) var mipmappedTextures = false
     /// Like `mipmappedTextures`, for effects that blur on a pyramid.
     private(set) var usesPyramid = false
+    /// The decks the steps read, as bits: deck n is `1 << n`.
+    private(set) var sourceDecks: UInt64 = 0
     /// Effects that keep past inputs, enabled or not, like `historyCount`.
     /// Bypass keeps their storage. Removal frees it.
     private(set) var frameIDs: [UUID] = []
@@ -269,6 +273,7 @@ struct FXChain: Codable, Sendable {
         historySignature.frameStepIDs.removeAll(keepingCapacity: true)
         historySignature.clockIDs.removeAll(keepingCapacity: true)
         historySignature.historyCount = historyCount
+        sourceDecks = 0
         historySignature.frameIDs = frameIDs
         for effect in effects where effect.enabled && effect.mix > 0 {
             let definition = effect.definition
@@ -293,11 +298,14 @@ struct FXChain: Codable, Sendable {
             if definition.needsPreviousFrame { historySignature.historyIDs.append(effect.id) }
             if definition.frames != nil { historySignature.frameStepIDs.append(effect.id) }
             if definition.timeFromAppearance { historySignature.clockIDs.append(effect.id) }
+            let sourceDeck = definition.sourceDeckWhen?(values)
+            if let sourceDeck, (0..<64).contains(sourceDeck) { sourceDecks |= 1 << UInt64(sourceDeck) }
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
                               clockID: definition.timeFromAppearance ? effect.id : nil,
                               mipmappedInput: definition.mipmappedInputWhen?(values) ?? false,
                               pyramidTexel: definition.pyramidTexelWhen?(values),
+                              sourceDeck: sourceDeck,
                               frames: definition.frames.map {
                                   Step.Frames(id: effect.id, capacity: $0.capacity, interval: $0.interval(values),
                                               taps: $0.taps?(values) ?? [])

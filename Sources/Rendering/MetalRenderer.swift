@@ -166,8 +166,8 @@ final class MetalRenderer {
     }
 
     /// Create BGRA texture from pixel buffer (AVPlayer / swscale output)
-    func texture(from pixelBuffer: CVPixelBuffer) -> MTLTexture? {
-        guard let cache = textureCache else { return nil }
+    func texture(from pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache? = nil) -> MTLTexture? {
+        guard let cache = cache ?? textureCache else { return nil }
 
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
@@ -184,8 +184,8 @@ final class MetalRenderer {
 
     /// Swizzled BGRA texture view with alpha forced to 1, so deck sources enter
     /// the premultiplied FX chain opaque with no extra GPU pass.
-    func opaqueTexture(from pixelBuffer: CVPixelBuffer) -> MTLTexture? {
-        guard let cache = textureCache else { return nil }
+    func opaqueTexture(from pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache? = nil) -> MTLTexture? {
+        guard let cache = cache ?? textureCache else { return nil }
 
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
@@ -209,8 +209,8 @@ final class MetalRenderer {
     /// 16-bit components; sampling via `.r16Unorm`/`.rg16Unorm` yields
     /// normalized floats nearly identical to the 8-bit case, so the same
     /// yuvToRGBFragment shader renders both correctly.
-    func texturesNV12(from pixelBuffer: CVPixelBuffer) -> (y: MTLTexture, uv: MTLTexture)? {
-        guard let cache = textureCache else { return nil }
+    func texturesNV12(from pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache? = nil) -> (y: MTLTexture, uv: MTLTexture)? {
+        guard let cache = cache ?? textureCache else { return nil }
 
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
@@ -645,6 +645,15 @@ final class MetalRenderer {
 
         commandBuffer.present(drawable)
         commandBuffer.commit()
+    }
+
+    /// A separate cache for a thread that reads the same pixel buffers
+    /// without this renderer's display link (CVMetalTextureCache is not
+    /// documented as thread-safe).
+    func makeTextureCache() -> CVMetalTextureCache? {
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
+        return cache
     }
 
     func flushTextureCache() {

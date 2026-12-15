@@ -129,8 +129,15 @@ func draw(_ chain: FXChain, with processor: FXProcessor, inputs: [MTLTexture], c
         let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         guard let commandBuffer = queue.makeCommandBuffer() else { fail("no command buffer") }
         let time = options.pace == nil ? syntheticStart + Double(index) / 60 : CACurrentMediaTime()
+        // An effect that reads another deck (Displace) reads the clip four
+        // frames on, a second of motion away, as that deck's picture.
+        var sources: [Int: MTLTexture] = [:]
+        if chain.sourceDecks != 0 {
+            let picture = inputs[(frameOffset + index + inputs.count / 2) % inputs.count]
+            for deck in 1...4 { sources[deck] = picture }
+        }
         _ = processor.process(input: inputs[(frameOffset + index) % inputs.count], chain: chain,
-                              targetTimestamp: time, commandBuffer: commandBuffer)
+                              targetTimestamp: time, commandBuffer: commandBuffer, sources: sources)
         group.enter()
         commandBuffer.addCompletedHandler { buffer in
             let gpu = (buffer.gpuEndTime - buffer.gpuStartTime) * 1000
