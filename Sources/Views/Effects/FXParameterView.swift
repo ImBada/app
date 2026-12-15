@@ -411,10 +411,22 @@ final class FXParameterView: NSView {
         if let title = popup.titleOfSelectedItem { change(.dropdown(title)) }
     }
     @objc private func tint(_ well: NSColorWell) {
-        guard let c = well.color.usingColorSpace(.sRGB) else { return }
-        let value = SIMD4(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent), Float(c.alphaComponent))
+        guard let value = Self.values(of: well.color) else { return }
         readout.stringValue = Self.hex(value)
         change(.color(value))
+    }
+
+    /// The values to store for a color from the color panel. Deck and Master
+    /// previews put texture values on the display unconverted, so a color the
+    /// eyedropper samples from a screen, which comes in that screen's color
+    /// space, already holds them: converting it would move a Chroma Key off
+    /// the pixels it was picked from. Any other color is converted to sRGB.
+    static func values(of color: NSColor,
+                       screens: [NSColorSpace] = NSScreen.screens.compactMap(\.colorSpace)) -> SIMD4<Float>? {
+        let sampled = color.type == .componentBased && color.colorSpace.colorSpaceModel == .rgb
+            && screens.contains(color.colorSpace)
+        guard let c = sampled ? color : color.usingColorSpace(.sRGB) else { return nil }
+        return SIMD4(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent), Float(c.alphaComponent))
     }
 }
 

@@ -118,6 +118,90 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(processor.encoderCount, 7)
     }
 
+    /// #136: the key goes by hue and saturation, so a dimmer green goes too,
+    /// and what stays is unchanged unless Spill takes the key's hue out of it.
+    func testChromaKeyRemovesTheKeyColorDownToAQuarterOfItsBrightness() throws {
+        let key = FXInstance(.chromaKey)
+        try check(try texture(pixel: [0, 255, 0, 255]), [key], expected: [0, 0, 0, 0])
+        try check(try texture(pixel: [0, 64, 0, 255]), [key], expected: [0, 0, 0, 0])
+        // An eighth of the key's brightness is half way into the 0.4...0.6 edge
+        // (0.498), and a tenth is almost through it (0.592).
+        try check(try texture(pixel: [0, 32, 0, 255]), [key], expected: [0, 16, 0, 124])
+        try check(try texture(pixel: [0, 26, 0, 255]), [key], expected: [0, 26, 0, 254])
+        try check(try texture(pixel: [200, 200, 200, 255]), [key], expected: [200, 200, 200, 255])
+        try check(try texture(), [key], expected: bgra)
+        try check(try texture(pixel: [0, 255, 0, 255]), [FXInstance(.chromaKey, mix: 0.5)], expected: [0, 128, 0, 128])
+
+        // A studio green screen goes in shadow, lit brighter and in a hot spot
+        // that clipping has washed out; what stands in front of it stays,
+        // neutrals included, though their Cb-Cr distance from the key (0.356)
+        // is less than the default tolerance.
+        let screen = FXInstance(.chromaKey, parameters: ["keyColor": .color(SIMD4(0, 0.694, 0.251, 1))])
+        let shades: [[UInt8]] = [[64, 177, 0, 255], [32, 89, 0, 255], [16, 44, 0, 255], [92, 255, 0, 255], [153, 255, 115, 255]]
+        for shade in shades {
+            try check(try texture(pixel: shade), [screen], expected: [0, 0, 0, 0])
+        }
+        for subject: [UInt8] in [[255, 255, 255, 255], [128, 128, 128, 255], [0, 0, 0, 255], [153, 179, 230, 255]] {
+            try check(try texture(pixel: subject), [screen], expected: subject)
+        }
+        // Neutrals are as far as Tolerance + Softness reaches at 1.
+        let wide = FXInstance(.chromaKey, parameters: ["tolerance": .slider(0.9), "softness": .slider(0.2)])
+        try check(try texture(pixel: [200, 200, 200, 255]), [wide], expected: [100, 100, 100, 128])
+
+        // Neutrals measure exactly 1, so at the edge of the widest hard key
+        // every gray level stays, whatever float rounding does to its chroma.
+        let ramp = try texture(width: 256)
+        let levels = (0..<256).flatMap { level -> [UInt8] in [UInt8(level), UInt8(level), UInt8(level), 255] }
+        ramp.replace(region: MTLRegionMake2D(0, 0, 256, 1), mipmapLevel: 0, withBytes: levels, bytesPerRow: 256 * 4)
+        let hardest = FXInstance(.chromaKey, parameters: ["tolerance": .slider(1), "softness": .slider(0)])
+        XCTAssertEqual(try readAllPixels(run(ramp, [hardest])), levels)
+
+        // A dark violet is far more colorful than a shadow of this blue would
+        // be, so it stays.
+        let blue = FXInstance(.chromaKey, parameters: ["keyColor": .color(SIMD4(0.315, 0.325, 0.6, 1))])
+        try check(try texture(pixel: [84, 15, 43, 255]), [blue], expected: [84, 15, 43, 255])
+
+        // A dark key goes, and so does a brighter shade of it.
+        let dark = FXInstance(.chromaKey, parameters: ["keyColor": .color(SIMD4(0, 0, 0.12, 1))])
+        try check(try texture(pixel: [31, 0, 0, 255]), [dark], expected: [0, 0, 0, 0])
+        try check(try texture(pixel: [51, 0, 0, 255]), [dark], expected: [0, 0, 0, 0])
+
+        let off = FXInstance(.chromaKey, parameters: ["tolerance": .slider(0), "softness": .slider(0)])
+        let input = try texture(pixel: [0, 255, 0, 255])
+        XCTAssertTrue(try run(input, [off]) === input, "no tolerance and no softness keep every pixel")
+    }
+
+    func testChromaKeyInvertMatteAndSpill() throws {
+        let green = try texture(pixel: [0, 255, 0, 255])
+        let gray = try texture(pixel: [200, 200, 200, 255])
+        let inverted = FXInstance(.chromaKey, parameters: ["invert": .toggle(true)])
+        try check(green, [inverted], expected: [0, 255, 0, 255])
+        try check(gray, [inverted], expected: [0, 0, 0, 0])
+
+        let matte = FXInstance(.chromaKey, parameters: ["matte": .toggle(true)])
+        try check(green, [matte], expected: [0, 0, 0, 255])
+        try check(gray, [matte], expected: [255, 255, 255, 255])
+        XCTAssertTrue(FXChain([FXInstance(.chromaKey)]).producesAlpha)
+        XCTAssertFalse(FXChain([matte]).producesAlpha, "the matte is opaque")
+        let none: [String: FXValue] = ["tolerance": .slider(0), "softness": .slider(0), "spill": .slider(0.5)]
+        XCTAssertFalse(FXChain([FXInstance(.chromaKey, parameters: none)]).producesAlpha, "nothing goes")
+        var all = none
+        all["invert"] = .toggle(true)
+        XCTAssertTrue(FXChain([FXInstance(.chromaKey, parameters: all)]).producesAlpha, "everything goes")
+
+        // A green-tinted gray loses its tint and keeps its luma; a pink has
+        // none of the key's hue. Inverted, what stays is the green itself,
+        // which spill leaves alone.
+        let tinted = try texture(pixel: [110, 130, 110, 255])
+        let pink = try texture(pixel: [140, 77, 255, 255])
+        let spill = FXInstance(.chromaKey, parameters: ["spill": .slider(1)])
+        try check(tinted, [FXInstance(.chromaKey)], expected: [110, 130, 110, 255])
+        try check(tinted, [spill], expected: [124, 124, 124, 255])
+        try check(pink, [spill], expected: [140, 77, 255, 255])
+        let invertedSpill = FXInstance(.chromaKey, parameters: ["spill": .slider(1), "invert": .toggle(true)])
+        try check(green, [invertedSpill], expected: [0, 255, 0, 255])
+    }
+
     func testKeyedBlackStaysTransparentThroughColorEffects() throws {
         let dark = try texture(pixel: [16, 32, 48, 255])
         let effects = [
