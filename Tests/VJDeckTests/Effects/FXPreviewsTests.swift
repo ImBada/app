@@ -237,6 +237,11 @@ private final class FXPreviewRenderer {
         switch definition.id {
         case FXDefinition.colorAdjust.id:
             return (FXInstance(definition, parameters: ["hue": .slider(120), "saturation": .slider(1.3)]), 1)
+        case FXDefinition.chromaKey.id:
+            // The sample has no green screen, so the key takes out its
+            // background gradient, whose middle is this color, and leaves the
+            // shapes. The gradient's dark violet corner is too far off and stays.
+            return (FXInstance(definition, parameters: ["keyColor": .color(SIMD4(0.315, 0.325, 0.6, 1))]), 1)
         case FXDefinition.transform.id:
             return (FXInstance(definition, parameters: ["scale": .slider(0.75), "rotation": .slider(12)]), 1)
         case FXDefinition.feedback.id:

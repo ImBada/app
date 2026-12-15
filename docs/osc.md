@@ -86,6 +86,12 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 | Luma Key | `luma-key` | `threshold` | Threshold | 0 → 0.00, 1 → 1.00 |
 |  |  | `softness` | Softness | 0 → 0.00, 1 → 1.00 |
 |  |  | `invert` | Invert | 켜기·끄기 |
+| Chroma Key | `chroma-key` | `keyColor` | Key Color | 매핑하지 않음 (색) |
+|  |  | `tolerance` | Tolerance | 0 → 0.00, 1 → 1.00 |
+|  |  | `softness` | Softness | 0 → 0.00, 1 → 1.00 |
+|  |  | `spill` | Spill | 0 → 0%, 1 → 100% |
+|  |  | `invert` | Invert | 켜기·끄기 |
+|  |  | `matte` | Show Matte | 켜기·끄기 |
 | Transform | `transform` | `position`, `position/x`, `position/y` | Position | 0–1 (X는 왼쪽→오른쪽, Y는 위→아래) |
 |  |  | `scale` | Scale | 0 → 0.10, 1 → 4.00 |
 |  |  | `rotation` | Rotation | 0 → -180°, 1 → 180° |

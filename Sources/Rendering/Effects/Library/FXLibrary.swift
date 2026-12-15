@@ -22,7 +22,7 @@
 extension FXDefinition {
     static let all: [FXDefinition] = [
         // Color
-        .colorAdjust, .duotone, .invert, .posterize, .lumaKey,
+        .colorAdjust, .duotone, .invert, .posterize, .lumaKey, .chromaKey,
         // Geometry
         .transform, .mirror, .kaleidoscope, .tile, .waveWarp, .pixelate,
         // Blur · Light

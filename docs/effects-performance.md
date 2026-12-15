@@ -4,12 +4,12 @@ Times are milliseconds per frame for one enabled effect, from command-buffer
 GPU elapsed time (`gpuEndTime - gpuStartTime`). The reference table below is
 the one to compare against. Later sections keep older measurements.
 
-## Reference: every effect in one session
+## Reference: the first 19 effects in one session
 
 Measured with `scripts/fx-bench.sh` (defaults) on 2026-12-14: one session,
-every effect at its default settings, frames committed at 60 Hz without
-waiting for the GPU, as the app's display links do. Each cell is the median
-/ 95th percentile of 540 frames. Invert is the usual reference for a
+every effect of the time at its default settings, frames committed at 60 Hz
+without waiting for the GPU, as the app's display links do. Each cell is the
+median / 95th percentile of 540 frames. Invert is the usual reference for a
 single-pass, one-tap effect. Tile was measured before it skipped its dry read
 (see [Skipping the dry read](#skipping-the-dry-read)), which took about 0.1 ms
 off its 4K median.
@@ -95,6 +95,25 @@ Encoding and committing took 0.05–0.19 ms of CPU time per frame at 1080p and
   5120 × 2880 displays and the built-in one off. The main display ran at
   60 Hz, the other at 30 Hz. Load average 7.0 → 3.7 during the 60 Hz run, 5.4 → 3.4 at 120 Hz
   and 5.8 → 5.5 waiting. Thermal state `fair` throughout.
+
+### Added later: Chroma Key
+
+Measured on 2026-12-15 at 17:16 with the same tool and defaults, all 20
+effects in one session, so not in the reference one. Its GPU clock matched
+the reference: the other 19 medians came within 5% of the reference ones at
+1080p and within 6% at 4K, apart from Luma Key and Glitch at 4K (0.51 and
+0.70 times). The reference's own 120 Hz medians for those two, 0.748 and
+1.414 ms, are also far below its 60 Hz ones.
+
+| Effect | 1080p median / p95 (ms) | 4K median / p95 (ms) |
+| --- | ---: | ---: |
+| Invert | 0.277 / 0.28 | 1.051 / 1.10 |
+| Luma Key | 0.238 / 0.25 | 0.897 / 7.46 |
+| Chroma Key | 0.353 / 1.78 | 1.349 / 1.54 |
+
+Chroma Key took 1.5 times Luma Key's median and 1.3 times Invert's at both
+sizes: one tap, like them, with more arithmetic. The load average was 31 at
+the start, from the Release build just before, and 8.4 at the end.
 
 ## Preset switches
 

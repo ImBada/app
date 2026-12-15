@@ -29,7 +29,7 @@ final class FXPickerTests: XCTestCase {
     func testEveryEffectShowsByCategoryAndChipsFilter() {
         let picker = makePicker()
         XCTAssertEqual(picker.visible.map(\.id), FXDefinition.all.map(\.id))
-        XCTAssertEqual(counts(picker), [19, 5, 6, 3, 5])
+        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 6, 3, 5])
         XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false])
         XCTAssertEqual(picker.selected?.id, "color-adjust")
 
@@ -121,10 +121,13 @@ final class FXPickerTests: XCTestCase {
         move(#selector(NSResponder.moveRight(_:)), expect: "rgb-shift")
         move(#selector(NSResponder.moveUp(_:)), expect: "blur")
         move(#selector(NSResponder.moveLeft(_:)), expect: "pixelate")
-        move(#selector(NSResponder.moveUp(_:)), expect: "luma-key")
-        move(#selector(NSResponder.moveUp(_:)), expect: "luma-key")
+        move(#selector(NSResponder.moveUp(_:)), expect: "chroma-key")
+        move(#selector(NSResponder.moveUp(_:)), expect: "chroma-key")
+        // From the end of a full row, a shorter row takes the tile closest in x.
+        move(#selector(NSResponder.moveDown(_:)), expect: "pixelate")
+        move(#selector(NSResponder.moveDown(_:)), expect: "edge-detect")
         press(#selector(NSResponder.insertNewline(_:)), in: picker)
-        XCTAssertEqual(chosen, ["luma-key"])
+        XCTAssertEqual(chosen, ["edge-detect"])
     }
 
     func testEscapeClearsTheSearchThenCloses() {
@@ -133,7 +136,7 @@ final class FXPickerTests: XCTestCase {
         XCTAssertEqual(picker.visible.map(\.id), ["blur"])
         press(#selector(NSResponder.cancelOperation(_:)), in: picker)
         XCTAssertEqual(picker.searchField.stringValue, "")
-        XCTAssertEqual(picker.visible.count, 19)
+        XCTAssertEqual(picker.visible.count, FXDefinition.all.count)
         XCTAssertEqual(dismissed, 0)
         press(#selector(NSResponder.cancelOperation(_:)), in: picker)
         XCTAssertEqual(dismissed, 1)
@@ -150,12 +153,12 @@ final class FXPickerTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(picker.searchField))
         let editor = try XCTUnwrap(picker.searchField.currentEditor() as? NSTextView)
         editor.insertText("blur", replacementRange: editor.selectedRange())
-        XCTAssertLessThan(picker.visible.count, 19)
+        XCTAssertLessThan(picker.visible.count, FXDefinition.all.count)
         let clear = try XCTUnwrap((picker.searchField.cell as? NSSearchFieldCell)?.cancelButtonCell)
         NSApp.sendAction(try XCTUnwrap(clear.action), to: clear.target, from: clear)
         XCTAssertEqual(picker.searchField.stringValue, "")
-        XCTAssertEqual(picker.visible.count, 19)
-        XCTAssertEqual(picker.chips.first?.chip.count, 19)
+        XCTAssertEqual(picker.visible.count, FXDefinition.all.count)
+        XCTAssertEqual(picker.chips.first?.chip.count, FXDefinition.all.count)
     }
 
     private func frames(_ count: Int) throws -> [CGImage] {
