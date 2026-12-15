@@ -226,15 +226,18 @@ final class FXPresetLibrary: ObservableObject {
     /// a mapping that loads it by ID finds it again. The rest of its record is
     /// kept, as a rename keeps it.
     func add(_ file: FXPresetFile.Contents) -> ImportOutcome {
-        let name = file.name.isEmpty ? "Imported Preset" : file.name
         if let id = file.id, let existing = preset(id: id),
-           FXPreset.key(for: existing.name) == FXPreset.key(for: name), existing.chain.hasSameContent(as: file.chain) {
+           FXPreset.key(for: existing.name) == FXPreset.key(for: file.name), existing.chain.hasSameContent(as: file.chain) {
             return .alreadyPresent(existing)
         }
         var id = file.id ?? UUID()
         let newerFile = url(for: id).lastPathComponent
-        if records[id] != nil || newerPresets.contains(where: { $0.id == newerFile }) { id = UUID() }
-        let preset = FXPreset(id: id, name: availableName(for: name), chain: file.chain)
+        // A later build's file may spell its ID in lowercase; APFS would still overwrite it.
+        if records[id] != nil
+            || newerPresets.contains(where: { $0.id.caseInsensitiveCompare(newerFile) == .orderedSame }) {
+            id = UUID()
+        }
+        let preset = FXPreset(id: id, name: availableName(for: file.name), chain: file.chain)
         var record = file.record
         record["formatVersion"] = FXPreset.formatVersion
         record["id"] = id.uuidString

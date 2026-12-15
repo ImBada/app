@@ -27,7 +27,7 @@ enum FXPresetFile {
     struct Contents {
         /// Nil when the file has none or it is not a UUID.
         let id: UUID?
-        /// Trimmed; the file's name when the record has none.
+        /// Trimmed and never empty: the file's name when the record has none.
         let name: String
         let chain: FXChain
         /// The whole record, so importing keeps what this build does not understand.
@@ -51,20 +51,23 @@ enum FXPresetFile {
             throw Problem.notAPreset
         }
         let stored = (record["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let name = stored.isEmpty ? (fileName as NSString).deletingPathExtension : stored
+        let stem = (fileName as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
         let records = (chainRecord["effects"] as? [Any])?.count ?? 0
         return Contents(
             id: (record["id"] as? String).flatMap(UUID.init(uuidString:)),
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            name: !stored.isEmpty ? stored : !stem.isEmpty ? stem : "Imported Preset",
             chain: chain,
             record: record,
             unusableEffects: max(0, records - chain.effects.count)
         )
     }
 
+    /// Only a regular file, after links, of a known size: reading a pipe would block the queue.
     static func read(contentsOf url: URL) throws -> Contents {
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard size <= maximumSize, let data = try? Data(contentsOf: url) else { throw Problem.unreadable }
+        let resolved = url.resolvingSymlinksInPath()
+        let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values?.isRegularFile == true, let size = values?.fileSize, size <= maximumSize,
+              let data = try? Data(contentsOf: resolved) else { throw Problem.unreadable }
         return try read(data, fileName: url.lastPathComponent)
     }
 
@@ -72,8 +75,8 @@ enum FXPresetFile {
     /// cannot keep or that would hide the file.
     static func fileName(for name: String) -> String {
         var base = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        while base.hasPrefix(".") { base.removeFirst() }
-        base = base.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasPrefix(".") { base = base.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines) }
         return (base.isEmpty ? "Preset" : base) + "." + pathExtension
     }
 }

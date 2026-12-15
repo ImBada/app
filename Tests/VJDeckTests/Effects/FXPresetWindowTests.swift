@@ -290,8 +290,17 @@ final class FXPresetWindowTests: XCTestCase {
         let broken = files.appendingPathComponent("Broken.json")
         try Data("nope".utf8).write(to: broken)
 
+        // A drop or a Finder double-click can come while an input is awaited:
+        // Return closing the report must not map it.
+        engine.midi.toggleMappingMode()
+        let blur = FXMappingTarget(scope: .deck(1), kindID: "blur", number: 1, control: .mix)
+        engine.midi.selectEffectForMapping(blur)
+        XCTAssertEqual(engine.midi.pendingEffect, blur)
+
         let shown = expectation(for: NSPredicate { _, _ in self.window.attachedSheet != nil }, evaluatedWith: nil)
         view.importPresets([wash, broken])
+        XCTAssertNil(engine.midi.pendingEffect)
+        engine.midi.toggleMappingMode()
         wait(for: [shown], timeout: 5)
         let alert = try XCTUnwrap(view.importAlert)
         XCTAssertEqual(alert.messageText, "Imported 1 of 2 Presets")

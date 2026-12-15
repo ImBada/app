@@ -466,6 +466,8 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     /// Adds the files' presets, then says what came in and what did not.
     func importPresets(_ urls: [URL]) {
         guard let library = model.engine.presets, !urls.isEmpty else { return }
+        // Return or Space closing the report must not map a waiting control.
+        stopWaitingForInput()
         FXPresetTransfer.importFiles(urls, into: library) { [weak self] report in
             self?.showImportReport(report)
         }

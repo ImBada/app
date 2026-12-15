@@ -171,6 +171,68 @@ final class FXPresetFileTests: XCTestCase {
         XCTAssertEqual(library().preset(id: imported.id)?.name, "Night Drive")
     }
 
+    func testAFileWithNoUsableNameIsAnImportedPreset() throws {
+        let url = try file("   .vjdeckfx", """
+            {"formatVersion": 1, "chain": {"formatVersion": 1, "effects": []}}
+            """)
+        let report = importFiles([url], into: library())
+        XCTAssertEqual(report.imported.map(\.preset.name), ["Imported Preset"])
+        XCTAssertNil(report.imported.first?.renamedFrom)
+        XCTAssertEqual(report.details, "")
+    }
+
+    func testFilesInOneImportThatShareANameEachGetTheirOwn() throws {
+        let contents = """
+            {"formatVersion": 1, "name": "Wash", "chain": {"formatVersion": 1, "effects": []}}
+            """
+        let first = try file("A.vjdeckfx", contents)
+        let second = try file("B.vjdeckfx", contents)
+        let report = importFiles([first, second], into: library())
+        XCTAssertEqual(report.imported.map(\.preset.name), ["Wash", "Wash 2"])
+        XCTAssertEqual(report.imported.map(\.renamedFrom), [nil, "Wash"])
+    }
+
+    func testALaterBuildsFileNamedInLowercaseKeepsItsID() throws {
+        let target = library()
+        try FileManager.default.createDirectory(at: target.directory, withIntermediateDirectories: true)
+        let futureID = UUID()
+        let futureJSON = #"{"formatVersion": 2, "name": "Future"}"#
+        let futureFile = target.directory.appendingPathComponent(futureID.uuidString.lowercased() + ".json")
+        try Data(futureJSON.utf8).write(to: futureFile)
+        target.reload()
+        let url = try file("Other.vjdeckfx", """
+            {"formatVersion": 1, "id": "\(futureID.uuidString.lowercased())", "name": "Other",
+             "chain": {"formatVersion": 1, "effects": []}}
+            """)
+
+        let imported = try XCTUnwrap(importFiles([url], into: target).imported.first?.preset)
+        XCTAssertNotEqual(imported.id, futureID)
+        FXStorage.flush()
+        XCTAssertEqual(try String(contentsOf: futureFile, encoding: .utf8), futureJSON)
+    }
+
+    func testOnlyRegularFilesWithinTheSizeLimitAreRead() throws {
+        let big = files.appendingPathComponent("Big.vjdeckfx")
+        XCTAssertTrue(FileManager.default.createFile(atPath: big.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: big)
+        try handle.truncate(atOffset: UInt64(FXPresetFile.maximumSize + 1))
+        try handle.close()
+        let link = files.appendingPathComponent("Link.vjdeckfx")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: big)
+        let folder = files.appendingPathComponent("Folder.json", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let good = try file("Good.vjdeckfx", """
+            {"formatVersion": 1, "name": "Good", "chain": {"formatVersion": 1, "effects": []}}
+            """)
+        let goodLink = files.appendingPathComponent("Good Link.vjdeckfx")
+        try FileManager.default.createSymbolicLink(at: goodLink, withDestinationURL: good)
+
+        let report = importFiles([big, link, folder, goodLink], into: library())
+        XCTAssertEqual(report.failures.map(\.fileName), ["Big.vjdeckfx", "Link.vjdeckfx", "Folder.json"])
+        XCTAssertEqual(report.failures.map(\.problem), [.unreadable, .unreadable, .unreadable])
+        XCTAssertEqual(report.imported.map(\.preset.name), ["Good"], "a link to a preset still imports")
+    }
+
     // MARK: - What a build cannot read
 
     func testEffectsThisBuildCannotUseAreKeptAndCounted() throws {
@@ -269,6 +331,8 @@ final class FXPresetFileTests: XCTestCase {
         XCTAssertEqual(FXPresetFile.fileName(for: "A/B: C"), "A-B- C.vjdeckfx")
         XCTAssertEqual(FXPresetFile.fileName(for: "..hidden"), "hidden.vjdeckfx")
         XCTAssertEqual(FXPresetFile.fileName(for: "..."), "Preset.vjdeckfx")
+        XCTAssertEqual(FXPresetFile.fileName(for: ". .hidden"), "hidden.vjdeckfx")
+        XCTAssertEqual(FXPresetFile.fileName(for: ". ."), "Preset.vjdeckfx")
         XCTAssertTrue(FXPresetFile.isImportable(URL(fileURLWithPath: "/tmp/A.VJDECKFX")))
         XCTAssertTrue(FXPresetFile.isImportable(URL(fileURLWithPath: "/tmp/A.json")))
         XCTAssertFalse(FXPresetFile.isImportable(URL(fileURLWithPath: "/tmp/A.mov")))
