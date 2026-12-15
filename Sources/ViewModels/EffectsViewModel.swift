@@ -82,12 +82,23 @@ final class EffectsViewModel {
         reload()
     }
 
-    func savePreset(named name: String) throws {
-        try engine.savePreset(named: name, from: selection)
+    /// Saves the chain of `scope`, the tab the name sheet opened on: a deck's
+    /// FX button can select another tab while the sheet is up. False if that
+    /// deck closed meanwhile.
+    @discardableResult
+    func savePreset(named name: String, from scope: Target) throws -> Bool {
+        guard targets.contains(scope) else { return false }
+        try engine.savePreset(named: name, from: scope)
+        return true
     }
 
-    func overwriteCurrentPreset() {
-        engine.overwriteCurrentPreset(from: selection)
+    /// Stores the scope's chain in the preset if it is still the scope's
+    /// current one: a mapped input can load another while the alert is up.
+    @discardableResult
+    func overwritePreset(_ id: UUID, from scope: Target) -> Bool {
+        guard targets.contains(scope), engine.currentPreset(for: scope)?.id == id else { return false }
+        engine.overwriteCurrentPreset(from: scope)
+        return true
     }
 
     func renameCurrentPreset(to name: String) throws {

@@ -76,7 +76,7 @@ final class FXPresetWindowTests: XCTestCase {
     }
 
     private func savePreset(_ name: String) throws {
-        try model.savePreset(named: name)
+        try model.savePreset(named: name, from: model.selection)
         view.refreshPresetTitle()
     }
 
@@ -197,6 +197,47 @@ final class FXPresetWindowTests: XCTestCase {
         view.refreshPresetTitle()
         XCTAssertEqual(title, "Presets")
         XCTAssertEqual(try menu().map(\.title), ["Save as New Preset…", "Overwrite Preset", "Rename Preset…", "Delete Preset…"])
+    }
+
+    /// Opens the command's sheet and confirms it after `meanwhile`, typing
+    /// `name` into a name sheet.
+    private func confirm(_ command: String, name: String? = nil, meanwhile: () throws -> Void) throws {
+        let item = try item(command)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        let sheet = try XCTUnwrap(window.attachedSheet, "\(command) opens a sheet")
+        if let name { try XCTUnwrap(field(in: sheet.contentView)).stringValue = name }
+        try meanwhile()
+        window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+    }
+
+    private func field(in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { self.field(in: $0) }.first
+    }
+
+    /// A deck's FX button can select another tab while a sheet is up. The
+    /// sheet still saves or overwrites the tab it opened on.
+    func testSheetsKeepTheTabTheyOpenedOn() throws {
+        model.add(.blur)
+        try confirm("Save as New Preset…", name: "Wash") { model.select(.master) }
+        let wash = try XCTUnwrap(engine.currentPreset(for: .deck(1)))
+        XCTAssertEqual(wash.name, "Wash")
+        XCTAssertEqual(wash.chain.effects.map(\.kindID), ["blur"])
+        XCTAssertNil(engine.currentPreset(for: .master))
+
+        model.select(.deck(1))
+        model.add(.invert)
+        try confirm("Overwrite “Wash”") { model.select(.master) }
+        XCTAssertEqual(library.preset(id: wash.id)?.chain.effects.map(\.kindID), ["blur", "invert"])
+
+        // A mapped input loads another preset while the alert is up.
+        let ocean = try XCTUnwrap(try engine.savePreset(named: "Ocean", from: .master))
+        XCTAssertTrue(engine.loadPreset(ocean.id, into: .deck(1)))
+        XCTAssertFalse(model.overwritePreset(wash.id, from: .deck(1)))
+        XCTAssertEqual(library.preset(id: wash.id)?.chain.effects.count, 2)
+        XCTAssertFalse(try model.savePreset(named: "Gone", from: .deck(2)), "a closed deck saves nothing")
+        XCTAssertNil(library.preset(named: "Gone"))
     }
 
     // MARK: - Name sheet

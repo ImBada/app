@@ -354,11 +354,12 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
 
     @objc private func saveNewPreset(_ sender: Any?) {
         guard let window, let library = model.engine.presets else { return }
-        let sheet = FXPresetNameSheet(title: "Save \(model.selection.title)’s Effects as a New Preset", confirm: "Save",
+        let scope = model.selection
+        let sheet = FXPresetNameSheet(title: "Save \(scope.title)’s Effects as a New Preset", confirm: "Save",
                                       name: "", problem: { library.problem(with: $0) })
         sheet.begin(in: window) { [weak self] name in
             guard let self else { return }
-            do { try self.model.savePreset(named: name) } catch { NSSound.beep() }
+            do { if try !self.model.savePreset(named: name, from: scope) { NSSound.beep() } } catch { NSSound.beep() }
             self.refreshPresetTitle()
         }
     }
@@ -372,8 +373,8 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         alert.addButton(withTitle: "Overwrite")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .alertFirstButtonReturn, self.model.selection == scope else { return }
-            self.model.overwriteCurrentPreset()
+            guard let self, response == .alertFirstButtonReturn else { return }
+            if !self.model.overwritePreset(preset.id, from: scope) { NSSound.beep() }
             self.refreshPresetTitle()
         }
     }
