@@ -142,6 +142,8 @@ private func midiDeviceOptions(from sources: [MIDIDeviceInfo]) -> [MIDIDeviceOpt
 private struct FXMappingAssignmentsSection: View {
     @ObservedObject var store: MIDIMappingStore
     @ObservedObject private var midiService = MIDIService.shared
+    /// Preset rows show and sort by name, which a rename changes.
+    @ObservedObject private var presetLibrary = FXPresetLibrary.shared
 
     var body: some View {
         let presets = store.presetMappings.keys.sorted { lhs, rhs in
