@@ -242,6 +242,100 @@ final class FXMappingBehaviorTests: XCTestCase {
         XCTAssertEqual(value(ids[1], .on), 1)
     }
 
+    /// #141: release restores the effect the press turned on, not whichever
+    /// effect has its title by then.
+    func testHoldRestoresOnlyTheEffectItPressed() {
+        let model = EffectsViewModel(engine: engine)
+        model.updateDecks([1: player])
+        model.select(.deck(1))
+        map(target("strobe", .on), note: 60, mode: .hold)
+        map(target("blur", .on), note: 61, mode: .hold)
+
+        let strobe = model.add(.strobe)
+        model.update(strobe) { $0.enabled = false }
+        send(note(60, on: true))
+        XCTAssertEqual(value(strobe, .on), 1)
+        model.remove(strobe)
+        let added = model.add(.strobe)
+        send(note(60, on: false))
+        XCTAssertEqual(value(added, .on), 1, "the Strobe added while held stays on")
+
+        let first = model.add(.blur)
+        let second = model.add(.blur)
+        model.update(first) { $0.enabled = false }
+        send(note(61, on: true))
+        XCTAssertEqual(value(first, .on), 1)
+        model.move(second, to: 1)
+        XCTAssertEqual(player.fxChain.effects.map(\.id), [added, second, first])
+        send(note(61, on: false))
+        XCTAssertEqual(value(first, .on), 0, "the held Blur, now Blur 2, turns back off")
+        XCTAssertEqual(value(second, .on), 1, "the Blur now first keeps its state")
+    }
+
+    /// #141 review: each Hold button's release ends its own press, and an
+    /// effect turns back off only when the last button holding it is
+    /// released. A target takes one input of each kind, so the second button
+    /// on one target is an OSC one.
+    func testEachHoldButtonEndsItsOwnPress() {
+        let model = EffectsViewModel(engine: engine)
+        model.updateDecks([1: player])
+        model.select(.deck(1))
+        func oscHold(_ target: FXMappingTarget, _ address: String) {
+            var map = MIDIMap(target: .effect(target), oscAddress: address)
+            map.switchMode = .hold
+            XCTAssertTrue(effects.setMapping(map))
+        }
+        func osc(_ address: String, down: Bool) {
+            engine.midi.processOSCForTesting(self.osc(address, .float32(down ? 1 : 0)))
+        }
+        map(target("blur", .on), note: 70, mode: .hold)
+        map(target("blur", .on, number: 2), note: 71, mode: .hold)
+        oscHold(target("blur", .on), "/blur")
+        let x = model.add(.blur)
+        let y = model.add(.blur)
+        model.update(x) { $0.enabled = false }
+        model.update(y) { $0.enabled = false }
+
+        // X held as "Blur", then again as "Blur 2" after Y moves above it.
+        send(note(70, on: true))
+        model.move(y, to: 0)
+        send(note(71, on: true))
+        send(note(70, on: false))
+        XCTAssertEqual(value(x, .on), 1, "still held as Blur 2")
+        send(note(71, on: false))
+        XCTAssertEqual(value(x, .on), 0)
+
+        // Two buttons on "Blur" hold Y, then X after Y moves below it, and
+        // are released the other way round.
+        send(note(70, on: true))
+        model.move(y, to: 2)
+        osc("/blur", down: true)
+        osc("/blur", down: false)
+        XCTAssertEqual(value(x, .on), 0, "the OSC button ends its own press")
+        XCTAssertEqual(value(y, .on), 1)
+        send(note(70, on: false))
+        XCTAssertEqual(value(y, .on), 0)
+
+        // A press before the effect exists holds nothing, and its release does nothing.
+        map(target("strobe", .on), note: 73, mode: .hold)
+        oscHold(target("strobe", .on), "/strobe")
+        send(note(73, on: true))
+        let strobe = model.add(.strobe)
+        model.update(strobe) { $0.enabled = false }
+        osc("/strobe", down: true)
+        send(note(73, on: false))
+        XCTAssertEqual(value(strobe, .on), 1, "the press that found nothing ends")
+        osc("/strobe", down: false)
+        XCTAssertEqual(value(strobe, .on), 0)
+
+        // A second press of a button already down, which inputs never send,
+        // holds nothing more: one release ends it.
+        engine.apply(.press(.hold), to: target("strobe", .on), from: .osc)
+        engine.apply(.press(.hold), to: target("strobe", .on), from: .osc)
+        engine.apply(.release(.hold), to: target("strobe", .on), from: .osc)
+        XCTAssertEqual(value(strobe, .on), 0)
+    }
+
     func testToggleFlipsOnPressOnly() {
         let ids = setChain([FXInstance(.blur)])
         map(target("blur", .on), note: 60)

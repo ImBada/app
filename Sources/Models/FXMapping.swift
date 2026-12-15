@@ -127,7 +127,9 @@ enum FXSwitchMode: String, Codable, CaseIterable, Sendable {
 /// effect by kind and number, not by instance ID, because loading a preset
 /// creates new IDs. Reordering a chain keeps a lone Blur mapped. Swapping two
 /// Blurs swaps which one "Blur" and "Blur 2" mean, by design: the number
-/// follows the row titles in the Effects window, top to bottom.
+/// follows the row titles in the Effects window, top to bottom. Only a Hold
+/// release goes by instance: it restores the effect its press turned on,
+/// wherever that is by then (`FXMappingEngine`).
 ///
 /// Mappings to other things, such as loading a preset (#123), get their own
 /// stored record. This build keeps records it cannot read (`MIDIMappingStore`).

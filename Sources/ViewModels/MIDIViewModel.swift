@@ -112,8 +112,9 @@ final class MIDIViewModel: ObservableObject {
     var onRelativeCCValue: ((MIDIAction, Int, MIDIRelativeMode) -> Void)?
     /// Requests that the owner resend current state-backed LED values.
     var onFeedbackSyncRequested: (() -> Void)?
-    /// Effect mappings, on the Effects window's handler (`MIDIMappingStore.effectsDeck`).
-    var onEffect: ((FXMappingTarget, FXInputEvent) -> Void)?
+    /// Effect mappings, on the Effects window's handler (`MIDIMappingStore.effectsDeck`),
+    /// with the kind of input that sent each event.
+    var onEffect: ((FXMappingTarget, FXInputEvent, MappingInputKind) -> Void)?
     /// Preset mappings, on the Effects window's handler: a press loads the preset.
     var onPreset: ((FXPresetTarget) -> Void)?
     /// OSC messages that no mapping of this handler claimed, outside learning.
@@ -944,7 +945,7 @@ final class MIDIViewModel: ObservableObject {
 
     private func sendEffect(_ map: MIDIMap, _ event: FXInputEvent) {
         if let effect = map.effect {
-            onEffect?(effect, event)
+            onEffect?(effect, event, map.kind)
         } else if let preset = map.preset {
             // A preset loads when its button goes down; the release does nothing.
             switch event {

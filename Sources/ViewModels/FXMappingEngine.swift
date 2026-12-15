@@ -37,12 +37,30 @@ final class FXMappingEngine {
     }
     /// Values changed since the last publish.
     private var working: [FXScope: Working] = [:]
+    private struct HeldControl: Hashable {
+        let scope: FXScope
+        let effect: UUID
+        let control: FXControl
+    }
     private struct Hold {
         let wasOn: Float
         var count: Int
     }
-    /// Hold buttons that are down, with the state to restore on release.
-    private var holds: [FXMappingTarget: Hold] = [:]
+    /// Controls of effect instances that Hold buttons keep on, with the state
+    /// from before the first press, restored when the last button is released.
+    /// Release finds the instance wherever it is then, and nothing if it is
+    /// gone, so an effect removed and added again while a button is down, or
+    /// two Blurs swapped, keep their own state.
+    private var holds: [HeldControl: Hold] = [:]
+    /// A Hold button: a target has at most one mapping of each input kind.
+    /// Calls without an input kind share one button per target.
+    private struct Press: Hashable {
+        let target: FXMappingTarget
+        let input: MappingInputKind?
+    }
+    /// The instance each Hold button still down turned on. A press that
+    /// found no effect holds nothing, and its release does nothing.
+    private var presses: [Press: UUID] = [:]
     /// Parsed fixed OSC addresses. Senders repeat a few addresses many times a second.
     private var fixedAddresses: [String: FXFixedAddress] = [:]
     private var loggedAddresses = Set<String>()
@@ -63,7 +81,7 @@ final class FXMappingEngine {
         self.presets = presets
         self.autosave = autosave
         midi = MIDIViewModel(deck: MIDIMappingStore.effectsDeck, liveInputsEnabled: liveInputsEnabled)
-        midi.onEffect = { [weak self] target, event in self?.apply(event, to: target) }
+        midi.onEffect = { [weak self] target, event, input in self?.apply(event, to: target, from: input) }
         midi.onPreset = { [weak self] target in self?.loadPreset(target.id, into: target.scope) }
         midi.onUnmappedOSC = { [weak self] message in self?.receiveFixedOSC(message) }
         if let autosave {
@@ -121,14 +139,13 @@ final class FXMappingEngine {
 
     /// Replaces the chain with the preset's, with new effect IDs, in one
     /// publish: the render thread never sees a chain in between. Mapped values
-    /// not yet published on that chain are dropped with it, and Hold buttons
-    /// down on it restore nothing on release.
+    /// not yet published on that chain are dropped with it. Hold buttons down
+    /// on it restore nothing on release, as their effects are gone.
     @discardableResult
     func loadPreset(_ id: UUID, into scope: FXScope) -> Bool {
         guard let preset = presets?.preset(id: id), chain(for: scope) != nil else { return false }
         working[scope] = nil
         flush()
-        holds = holds.filter { $0.key.scope != scope }
         set(preset.chain.withNewInstanceIDs(), for: scope)
         autosave?.setCurrentPreset(id, for: scope)
         published.send(scope)
@@ -167,7 +184,9 @@ final class FXMappingEngine {
 
     // MARK: - Mapped input
 
-    func apply(_ event: FXInputEvent, to target: FXMappingTarget) {
+    /// `input` is the kind of input that sent the event. A target has at most
+    /// one mapping of each kind, so it tells which button a Hold release ends.
+    func apply(_ event: FXInputEvent, to target: FXMappingTarget, from input: MappingInputKind? = nil) {
         guard let role = target.role else { return }
         switch (role, event) {
         case (.range(let range, let whole), .value(let value)), (.range(let range, let whole), .nearest(let value)):
@@ -186,24 +205,17 @@ final class FXMappingEngine {
         case (.onOff, .press(.toggle)), (.onOff, .tap):
             update(target) { current in current > 0 ? 0 : 1 }
         case (.onOff, .press(.hold)):
-            update(target) { current in
-                if var hold = self.holds[target] {
-                    hold.count += 1
-                    self.holds[target] = hold
-                } else {
-                    self.holds[target] = Hold(wasOn: current, count: 1)
-                }
-                return 1
-            }
+            let press = Press(target: target, input: input)
+            // Inputs send no second press before the release (MIDIViewModel),
+            // and one from a direct call holds nothing more.
+            guard presses[press] == nil else { return }
+            var wasOn: Float = 0
+            guard let effect = update(target, { current in wasOn = current; return 1 }) else { return }
+            presses[press] = effect
+            holds[HeldControl(scope: target.scope, effect: effect, control: target.control),
+                  default: Hold(wasOn: wasOn, count: 0)].count += 1
         case (.onOff, .release(.hold)):
-            guard var hold = holds[target] else { return }
-            hold.count -= 1
-            guard hold.count == 0 else {
-                holds[target] = hold
-                return
-            }
-            holds[target] = nil
-            update(target) { _ in hold.wasOn }
+            endHold(Press(target: target, input: input))
         case (.choice(let options), .value(let value)):
             // Each option gets an equal share of the fader's travel.
             update(target) { _ in Float(min(options.count - 1, Int(value * Float(options.count)))) }
@@ -214,6 +226,21 @@ final class FXMappingEngine {
         default:
             return
         }
+    }
+
+    /// Releases what the button's press holds on: the last release on an
+    /// effect restores its state from before the first press.
+    private func endHold(_ press: Press) {
+        guard let effect = presses.removeValue(forKey: press) else { return }
+        let key = HeldControl(scope: press.target.scope, effect: effect, control: press.target.control)
+        guard var hold = holds[key] else { return }
+        hold.count -= 1
+        guard hold.count == 0 else {
+            holds[key] = hold
+            return
+        }
+        holds[key] = nil
+        update(press.target, effect: effect) { _ in hold.wasOn }
     }
 
     /// An OSC message no learned mapping claimed. Addresses under `/deck{n}/fx/`
@@ -273,24 +300,36 @@ final class FXMappingEngine {
     #endif
 
     /// Reads the control in the newest values, and changes it if `next`
-    /// returns a different number. A chain without the effect is left alone.
-    private func update(_ target: FXMappingTarget, _ next: (Float) -> Float) {
+    /// returns a different number. The effect is the instance `effect` if
+    /// given, wherever it is, or else the target's kind and number. A chain
+    /// without it is left alone. Returns the instance read, changed or not.
+    @discardableResult
+    private func update(_ target: FXMappingTarget, effect: UUID? = nil, _ next: (Float) -> Float) -> UUID? {
         let scope = target.scope
         let pending = working[scope] != nil
         let live = pending ? nil : chain(for: scope)
-        guard let structureVersion = pending ? working[scope]?.structureVersion : live?.structureVersion,
-              let index = index(of: target, structureVersion: structureVersion, chain: live),
+        guard let structureVersion = pending ? working[scope]?.structureVersion : live?.structureVersion else {
+            return nil
+        }
+        let found = if let effect {
+            (pending ? working[scope]?.effects : live?.effects)?.firstIndex { $0.id == effect }
+        } else {
+            index(of: target, structureVersion: structureVersion, chain: live)
+        }
+        guard let index = found,
+              let id = pending ? working[scope]?.effects[index].id : live?.effects[index].id,
               let current = pending
                 ? working[scope]?.effects[index].value(of: target.control)
-                : live?.effects[index].value(of: target.control) else { return }
+                : live?.effects[index].value(of: target.control) else { return nil }
         let value = next(current)
-        guard value != current else { return }
+        guard value != current else { return id }
         if let live {
             working[scope] = Working(structureVersion: structureVersion, effects: live.effects)
         }
         // In place: the working copy is the only reference to its array.
         working[scope]?.effects[index].set(target.control, to: value)
         schedulePublish()
+        return id
     }
 
     private func index(of target: FXMappingTarget, structureVersion: UInt64, chain: FXChain?) -> Int? {
