@@ -1,0 +1,258 @@
+import AppKit
+import XCTest
+
+@MainActor
+final class EffectsWindowTests: XCTestCase {
+    func testEffectValueFormatsAndWholeNumberEdits() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        model.add(.posterize)
+        let control = try XCTUnwrap(view.rows[0].parameters.first?.control as? FXSlider)
+        control.slider.floatValue = 8.6
+        control.slider.sendAction(control.slider.action, to: control.slider.target)
+        XCTAssertEqual(model.chain.effects[0].parameters["levels"], .slider(9))
+        XCTAssertEqual(FXDefinition.posterize.parameters[0].format.text(9), "9")
+        let hue = try XCTUnwrap(FXDefinition.colorAdjust.parameters.first { $0.id == "hue" })
+        XCTAssertEqual(hue.format.text(-45), "-45°")
+        let rotation = try XCTUnwrap(FXDefinition.transform.parameters.first { $0.id == "rotation" })
+        XCTAssertEqual(rotation.format.text(90), "90°")
+        let segments = try XCTUnwrap(FXDefinition.kaleidoscope.parameters.first { $0.id == "segments" })
+        XCTAssertEqual(segments.format.text(8), "8")
+    }
+
+    /// On/Off toggles the chain's value, which a mapping may have changed since the row showed it.
+    func testOnOffTogglesTheLiveValue() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        model.add(.invert)
+        let id = try XCTUnwrap(model.chain.effects.first?.id)
+        model.update(id) { $0.enabled = false }
+        XCTAssertTrue(view.rows[0].isOn, "the row has not shown it yet")
+        view.rows[0].enabled.performClick(nil)
+        XCTAssertEqual(model.chain.effects.first?.enabled, true)
+        XCTAssertTrue(view.rows[0].isOn)
+    }
+
+    /// The compact list: at the narrowest window each effect keeps its controls
+    /// on its one line, in order, and leaves its name room.
+    func testRowControlsStayOnOneLineAtTheMinimumWidth() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        let minimum = EffectsWindowController.minimumContentSize
+        view.setFrameSize(NSSize(width: minimum.width, height: 300))
+        model.add(.kaleidoscope)
+        model.add(.glow)
+        model.add(.invert)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.rows.map(\.isStriped), [false, true, false], "every other row is shaded")
+        for row in view.rows {
+            XCTAssertEqual(row.frame.width, minimum.width)
+            let line = [row.disclosure.frame, row.enabled.frame, row.mix.frame, row.blend.frame]
+            for (left, right) in zip(line, line.dropFirst()) { XCTAssertLessThanOrEqual(left.maxX, right.minX) }
+            XCTAssertTrue(line.allSatisfy { $0.minY >= 0 && $0.maxY <= FXLook.rowHeight })
+            XCTAssertLessThanOrEqual(row.blend.frame.maxX, minimum.width - FXLook.padding)
+            XCTAssertGreaterThanOrEqual(row.enabled.frame.minX - FXLook.indent, 90, "room for “Kaleidoscope”")
+        }
+    }
+
+    /// No title bar: the tabs sit beside the traffic lights, centered on them, and take
+    /// clicks there. The bar's free space right of them still moves the window.
+    func testTabsSitInTheTitleBarBesideTheTrafficLights() throws {
+        let previous = PlaylistViewModel.shared.activeDecks
+        let decks = (1...4).map { _ in PlayerViewModel() }
+        PlaylistViewModel.shared.activeDecks = Dictionary(uniqueKeysWithValues: zip(1...4, decks))
+        let controller = EffectsWindowController(engine: FXMappingEngine(master: MasterOutputViewModel(),
+                                                                         liveInputsEnabled: false))
+        let window = try XCTUnwrap(controller.window)
+        defer {
+            window.close()
+            PlaylistViewModel.shared.activeDecks = previous
+            decks.forEach { $0.cleanup() }
+        }
+        let view = try XCTUnwrap(window.contentView as? EffectsWindowView)
+        let frameView = try XCTUnwrap(view.superview)
+        func descendants(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(descendants) }
+        let tabs = descendants(view).compactMap { $0 as? FXTabButton }
+        XCTAssertEqual(tabs.map(\.scope.title), ["Deck 1", "Deck 2", "Deck 3", "Deck 4", "Master"])
+        let zoom = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        func inWindow(_ view: NSView) -> NSRect {
+            frameView.layoutSubtreeIfNeeded()
+            return view.convert(view.bounds, to: nil)
+        }
+        window.setContentSize(EffectsWindowController.minimumContentSize)
+        XCTAssertGreaterThan(inWindow(tabs[0]).minX, inWindow(zoom).maxX + 8)
+        XCTAssertLessThanOrEqual(inWindow(tabs[4]).maxX, window.frame.width - FXLook.padding)
+
+        window.setContentSize(NSSize(width: 440, height: 580))
+        let first = inWindow(tabs[0])
+        let last = inWindow(tabs[4])
+        XCTAssertEqual(first.midY, inWindow(zoom).midY, accuracy: 1.5)
+        XCTAssertGreaterThan(first.minY, window.contentLayoutRect.maxY, "the tabs are in the title bar")
+        let hit = try XCTUnwrap(frameView.hitTest(NSPoint(x: first.midX, y: first.midY)))
+        XCTAssertTrue(hit === tabs[0] || hit.isDescendant(of: tabs[0]), "\(hit)")
+        let free = try XCTUnwrap(frameView.hitTest(NSPoint(x: (last.maxX + window.frame.width) / 2, y: last.midY)))
+        XCTAssertTrue(free.mouseDownCanMoveWindow, "\(free)")
+
+        // The second row's free space, between the preset pull-down and Add, and the gap
+        // between the rows reach the view, which moves the window from the header only.
+        let presets = inWindow(view.presets)
+        let add = inWindow(view.add)
+        for point in [NSPoint(x: (presets.maxX + add.minX) / 2, y: presets.midY),
+                      NSPoint(x: presets.midX, y: (first.minY + presets.maxY) / 2)] {
+            XCTAssertTrue(frameView.hitTest(point) === view, "\(String(describing: frameView.hitTest(point)))")
+            XCTAssertTrue(view.isInHeader(view.convert(point, from: nil)))
+        }
+        XCTAssertFalse(view.isInHeader(view.convert(NSPoint(x: presets.midX, y: presets.minY - 10), from: nil)))
+
+        // Like the title bar, the header takes the first click on an inactive window, so
+        // coming from another app it moves the window at once. The list does not.
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let gap = NSPoint(x: (presets.maxX + add.minX) / 2, y: presets.midY)
+        let listPoint = NSPoint(x: presets.midX, y: presets.minY - 10)
+        XCTAssertTrue(view.acceptsFirstMouse(for: try mouse(.leftMouseDown, at: gap)))
+        XCTAssertFalse(view.acceptsFirstMouse(for: try mouse(.leftMouseDown, at: listPoint)))
+
+        // A drag from the gap moves the window with the mouse until the button comes up.
+        // Each event's location is in the window as it stood when the event came.
+        let start = window.frame.origin
+        view.mouseDown(with: try mouse(.leftMouseDown, at: gap))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: NSPoint(x: gap.x + 30, y: gap.y - 20)))
+        XCTAssertEqual(window.frame.origin, NSPoint(x: start.x + 30, y: start.y - 20))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: NSPoint(x: gap.x + 5, y: gap.y)))
+        XCTAssertEqual(window.frame.origin, NSPoint(x: start.x + 35, y: start.y - 20))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: gap))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: NSPoint(x: gap.x + 40, y: gap.y)))
+        XCTAssertEqual(window.frame.origin, NSPoint(x: start.x + 35, y: start.y - 20))
+        // The list does not move it, even after a header press whose release never came.
+        view.mouseDown(with: try mouse(.leftMouseDown, at: gap))
+        view.mouseDown(with: try mouse(.leftMouseDown, at: listPoint))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: NSPoint(x: listPoint.x + 40, y: listPoint.y)))
+        XCTAssertEqual(window.frame.origin, NSPoint(x: start.x + 35, y: start.y - 20))
+    }
+
+    func testControlsEditTheDeckAndClosingKeepsItsChain() throws {
+        let previous = PlaylistViewModel.shared.activeDecks
+        let first = PlayerViewModel()
+        let second = PlayerViewModel()
+        PlaylistViewModel.shared.activeDecks = [1: first, 2: second]
+        let master = MasterOutputViewModel()
+        let controller = EffectsWindowController(engine: FXMappingEngine(master: master, liveInputsEnabled: false))
+        let window = try XCTUnwrap(controller.window)
+        defer {
+            window.close()
+            PlaylistViewModel.shared.activeDecks = previous
+            first.cleanup()
+            second.cleanup()
+        }
+        controller.show(for: 1)
+        let view = try XCTUnwrap(window.contentView as? EffectsWindowView)
+        let model = controller.model
+        XCTAssertEqual(model.selection, .deck(1))
+        view.add.performClick(nil)
+        XCTAssertEqual(view.picker?.isShown, true)
+        let picker = try XCTUnwrap(view.picker?.contentViewController as? FXPicker)
+        let search = picker.searchField
+        search.stringValue = "inv"
+        search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
+        XCTAssertEqual(picker.visible.map(\.id), ["invert"])
+        XCTAssertTrue(picker.control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertEqual(view.picker?.isShown, false, "adding closes the picker")
+        let firstID = try XCTUnwrap(model.chain.effects.first?.id)
+        XCTAssertEqual(model.chain.effects.first?.kindID, "invert")
+        let channel = try XCTUnwrap(view.rows[0].parameters.first?.control as? NSPopUpButton)
+        XCTAssertEqual(channel.titleOfSelectedItem, "RGB")
+        channel.selectItem(withTitle: "Luma only")
+        channel.sendAction(channel.action, to: channel.target)
+        XCTAssertEqual(model.chain.effects[0].parameters["channel"], .dropdown("Luma only"))
+        model.toggleDisclosure(firstID)
+
+        let duotoneID = model.add(.duotone)
+        let tileID = model.add(.tile)
+        let transformID = model.add(.transform)
+
+        let row = view.rows[0]
+        row.mix.slider.floatValue = 0.75
+        row.mix.slider.sendAction(row.mix.slider.action, to: row.mix.slider.target)
+        XCTAssertEqual(first.fxChain.effects[0].mix, 0.75)
+        XCTAssertTrue(view.rows[0] === row)
+
+        // Color well via Duotone
+        let well = try XCTUnwrap(view.rows[1].parameters[0].control as? NSColorWell)
+        well.color = NSColor(srgbRed: 0.9, green: 0.35, blue: 0.15, alpha: 1)
+        well.sendAction(well.action, to: well.target)
+        XCTAssertEqual(first.fxChain.effects[1].parameters["shadows"], .color(SIMD4(0.9, 0.35, 0.15, 1)))
+        view.rows[1].enabled.performClick(nil)
+        XCTAssertFalse(first.fxChain.effects[1].enabled)
+        let blend = view.rows[1].blend
+        blend.selectItem(withTitle: "Screen")
+        blend.sendAction(blend.action, to: blend.target)
+        XCTAssertEqual(first.fxChain.effects[1].blendMode, .screen)
+        model.toggleDisclosure(duotoneID)
+
+        // Toggle + integer slider via Tile
+        let cols = try XCTUnwrap(view.rows[2].parameters[0].control as? FXSlider).slider
+        cols.floatValue = 3.6
+        cols.sendAction(cols.action, to: cols.target)
+        let mirrorToggle = try XCTUnwrap(view.rows[2].parameters[2].control as? NSButton)
+        mirrorToggle.performClick(nil)
+        XCTAssertEqual(first.fxChain.effects[2].parameters["columns"], .slider(4))
+        XCTAssertEqual(first.fxChain.effects[2].parameters["mirror"], .toggle(true))
+        model.toggleDisclosure(tileID)
+
+        // Disclosure + XY pad + slider via Transform
+        view.rows[3].disclosure.performClick(nil)
+        XCTAssertTrue(view.rows[3].parameters.isEmpty)
+        view.rows[3].disclosure.performClick(nil)
+        let controls = view.rows[3].parameters.map(\.control)
+        XCTAssertEqual(controls.count, 3)
+        let pad = try XCTUnwrap(controls[0] as? FXPointPad)
+        let scaleSlider = try XCTUnwrap(controls[1] as? FXSlider).slider
+        scaleSlider.floatValue = 1.5
+        scaleSlider.sendAction(scaleSlider.action, to: scaleSlider.target)
+        let rotSlider = try XCTUnwrap(controls[2] as? FXSlider).slider
+        rotSlider.floatValue = 45
+        rotSlider.sendAction(rotSlider.action, to: rotSlider.target)
+        window.displayIfNeeded()
+        view.layoutSubtreeIfNeeded()
+        let location = pad.convert(NSPoint(x: pad.bounds.width * 0.65, y: pad.bounds.height * 0.4), to: nil)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        pad.mouseDown(with: click)
+        let values = first.fxChain.effects[3].parameters
+        XCTAssertEqual(values["position"], .point(SIMD2(0.65, 0.4)))
+        XCTAssertEqual(values["scale"], .slider(1.5))
+        XCTAssertEqual(values["rotation"], .slider(45))
+        XCTAssertTrue(master.fxChain.effects.isEmpty)
+        XCTAssertTrue(second.fxChain.effects.isEmpty)
+
+        // Contextual reset of one parameter preserves sibling parameters.
+        let reset = try XCTUnwrap(view.rows[3].parameters[1].menu?.items.first)
+        _ = (reset.target as? NSObject)?.perform(reset.action)
+        XCTAssertNil(first.fxChain.effects[3].parameters["scale"])
+        XCTAssertEqual(first.fxChain.effects[3].parameters["rotation"], .slider(45))
+
+        view.layoutSubtreeIfNeeded()
+        let grip = try XCTUnwrap(view.rows[0].hitTest(NSPoint(x: view.rows[0].frame.minX + 39,
+                                                            y: view.rows[0].frame.midY)))
+        func event(_ type: NSEvent.EventType, row: Int) throws -> NSEvent {
+            let point = view.rows[row].convert(NSPoint(x: 39, y: 34), to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        grip.mouseDown(with: try event(.leftMouseDown, row: 0))
+        grip.mouseDragged(with: try event(.leftMouseDragged, row: 1))
+        grip.mouseUp(with: try event(.leftMouseUp, row: 1))
+        window.close()
+        XCTAssertEqual(first.fxChain.effects[1].id, firstID)
+        XCTAssertEqual(first.fxChain.steps.count, 3)
+        controller.show(for: 2)
+        XCTAssertTrue(controller.window === window)
+        XCTAssertEqual(model.selection, .deck(2))
+        XCTAssertTrue(view.rows.isEmpty)
+        controller.show(for: 1)
+        XCTAssertEqual(view.rows.last?.id, transformID)
+    }
+}

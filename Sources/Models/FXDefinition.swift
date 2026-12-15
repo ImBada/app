@@ -1,0 +1,172 @@
+import Foundation
+
+/// Distances and positions are fractions of the full image dimensions, including
+/// when a shader runs at reduced resolution. Each parameter fills one uniform slot,
+/// in definition order, which the effect's shader reads as the field named by its ID.
+struct FXParameter: Sendable {
+    enum Kind: Sendable {
+        case slider(range: ClosedRange<Float>, default: Float)
+        case toggle(default: Bool)
+        case dropdown(options: [String], default: String)
+        case color(default: SIMD4<Float>)
+        case point(default: SIMD2<Float>)
+    }
+
+    enum ValueFormat: Sendable {
+        case decimal, degrees, integer, percent, hertz
+        /// One decimal, for fractions up to 10% such as radii.
+        case finePercent
+        /// One decimal, for small per-frame angles.
+        case fineDegrees
+
+        func text(_ value: Float) -> String {
+            switch self {
+            case .decimal: return String(format: "%.2f", value)
+            case .degrees: return "\(Int(value.rounded()))°"
+            case .integer: return "\(Int(value.rounded()))"
+            case .percent: return "\(Int((value * 100).rounded()))%"
+            case .finePercent: return String(format: "%.1f%%", value * 100)
+            case .fineDegrees: return String(format: "%.1f°", value)
+            case .hertz: return String(format: "%.1f Hz", value)
+            }
+        }
+    }
+
+    let id: String
+    let kind: Kind
+    var label: String? = nil
+    var format: ValueFormat = .decimal
+    var displayName: String { label ?? id.capitalized }
+
+    // Resolve missing or incompatible preset values on edit, off the render thread.
+    func uniform(_ value: FXValue?) -> SIMD4<Float> {
+        switch kind {
+        case let .slider(range, fallback):
+            var x = fallback
+            if case let .slider(v) = value { x = min(max(v, range.lowerBound), range.upperBound) }
+            return SIMD4(x, 0, 0, 0)
+        case let .toggle(fallback):
+            var on = fallback
+            if case let .toggle(v) = value { on = v }
+            return SIMD4(on ? 1 : 0, 0, 0, 0)
+        case let .dropdown(options, fallback):
+            var index: Int?
+            if case let .dropdown(v) = value { index = options.firstIndex(of: v) }
+            return SIMD4(Float(index ?? options.firstIndex(of: fallback) ?? 0), 0, 0, 0)
+        case let .color(fallback):
+            if case let .color(v) = value { return v }
+            return fallback
+        case let .point(fallback):
+            var point = fallback
+            if case let .point(v) = value { point = v }
+            return SIMD4(point.x, point.y, 0, 0)
+        }
+    }
+}
+
+enum FXValue: Codable, Equatable, Sendable {
+    case slider(Float)
+    case toggle(Bool)
+    case dropdown(String)
+    case color(SIMD4<Float>)
+    case point(SIMD2<Float>)
+}
+
+/// An effect's resolved values, read by parameter ID, for the definition's conditions
+/// (`identityWhen` and the others). `FXChain` builds them when a chain changes, off
+/// the render thread.
+struct FXParameterValues: Sendable {
+    let parameters: [FXParameter]
+    let uniforms: FXUniforms
+
+    /// The parameter's slot: x for sliders, toggles (0 or 1) and dropdowns (the
+    /// option's index), xy for points, all four for colors.
+    subscript(id: String) -> SIMD4<Float> {
+        guard let index = parameters.firstIndex(where: { $0.id == id }) else {
+            assertionFailure("No parameter \"\(id)\" among \(parameters.map(\.id))")
+            return .zero
+        }
+        return withUnsafeBytes(of: uniforms.parameters) {
+            $0.load(fromByteOffset: index * MemoryLayout<SIMD4<Float>>.stride, as: SIMD4<Float>.self)
+        }
+    }
+
+    func float(_ id: String) -> Float { self[id].x }
+
+    func point(_ id: String) -> SIMD2<Float> {
+        let slot = self[id]
+        return SIMD2(slot.x, slot.y)
+    }
+}
+
+/// How the picker shows an animated effect: `frames` drawn over `duration`
+/// seconds, looped. The loop has no seam when the effect repeats in that time
+/// at its preview values. FXPreviewsTests draws it.
+struct FXPreviewLoop: Sendable {
+    let frames: Int
+    let duration: TimeInterval
+}
+
+/// Each scratch fragment reads the preceding result and writes at 1/divisor
+/// resolution, or on a pyramid (see `pyramidTexelWhen`). The final fragment
+/// always writes at full resolution and owns wet/dry blending. E.g. Glow
+/// extracts → blurs X → blurs Y → composites. The effects themselves, and how
+/// to add one, are in Rendering/Effects/Library (FXLibrary.swift).
+struct FXDefinition: Sendable {
+    enum Category: String, CaseIterable, Sendable {
+        case color = "Color"
+        case geometry = "Geometry"
+        case blurLight = "Blur · Light"
+        case glitchMotion = "Glitch · Motion"
+    }
+
+    let id: String
+    var displayName: String = ""
+    var category: Category = .color
+    var parameters: [FXParameter] = []
+    var scratchFragments: [String] = []
+    var divisor = 2
+    let fragment: String
+    var needsPreviousFrame = false
+    var animated = false
+    /// The shader time of this effect counts seconds from the first frame drawn
+    /// after the step appears (added, enabled, or Mix raised from 0), instead of
+    /// the clock decks and Master share. A strobe can then flash on the frame a
+    /// key goes down.
+    var timeFromAppearance = false
+    var producesAlpha = false
+    /// Replaces `producesAlpha` when set. `FXChain.prepare()` calls it off the render
+    /// thread with the resolved (defaulted, clamped) values.
+    var producesAlphaWhen: (@Sendable (FXParameterValues) -> Bool)? = nil
+
+    /// For effects that minify their input. When this returns true for the resolved
+    /// values, the processor generates the step input's mip levels that frame. Any
+    /// effect that sets it makes the processor allocate mipmapped textures when the
+    /// chain is set, so crossing the threshold on a slider only switches per-frame
+    /// work. Shaders pick an explicit level that is 0 whenever this returns false.
+    var mipmappedInputWhen: (@Sendable (FXParameterValues) -> Bool)? = nil
+
+    /// Settings whose wet output is the input itself. With Normal blend the
+    /// chain then skips the step. Other blend modes still run it, because they
+    /// combine the input with that copy.
+    var identityWhen: (@Sendable (FXParameterValues) -> Bool)? = nil
+
+    /// Runs the scratch passes on a mip pyramid, for blurs whose cost would
+    /// otherwise grow with the radius. Returns the smallest texel the passes can
+    /// work with, as a fraction of the frame height. The first scratch pass writes
+    /// level 0, half the frame size, and the processor reduces it level by level
+    /// to the finest level whose texels are at least that tall (fxPyramidReduce).
+    /// Every later scratch pass writes that level and reads the preceding pass at
+    /// the same level, given in FXUniforms.level. The final pass reads it too.
+    /// The divisor is ignored. Any effect that sets it makes the processor
+    /// allocate the pyramid when the chain is set, so a slider never allocates,
+    /// even across levels.
+    var pyramidTexelWhen: (@Sendable (FXParameterValues) -> Float)? = nil
+
+    /// Required for, and only for, an `animated` effect (FXLibraryTests).
+    var previewLoop: FXPreviewLoop? = nil
+
+    func producesAlpha(for values: FXParameterValues) -> Bool {
+        producesAlphaWhen?(values) ?? producesAlpha
+    }
+}

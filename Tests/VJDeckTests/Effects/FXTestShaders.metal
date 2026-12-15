@@ -1,0 +1,64 @@
+#include "../../../Sources/Rendering/Effects/FXCommon.h"
+
+// Each scratch pass adds its output width in byte units. The final pass
+// verifies that scratch, the original and all uniform blocks are distinct.
+fragment float4 fxTestScratch(FXVertex in [[stage_in]],
+                              texture2d<float> input [[texture(0)]],
+                              constant FXUniforms &u [[buffer(0)]]) {
+    float4 value = input.sample(fxSampler, in.uv);
+    value.b += (u.resolution.x / 2.0) / 255.0;
+    return value;
+}
+
+struct FXTestCompositeParameters {
+    FX_SLOT float amount;
+    FX_SLOT float2 center;
+};
+
+fragment float4 fxTestComposite(FXVertex in [[stage_in]],
+                                texture2d<float> scratch [[texture(0)]],
+                                texture2d<float> original [[texture(1)]],
+                                constant FXUniforms &u [[buffer(0)]],
+                                constant FXTestCompositeParameters &params [[buffer(1)]]) {
+    float4 dry = original.sample(fxSampler, in.uv);
+    float4 wet = scratch.sample(fxSampler, in.uv);
+    wet.b += float(scratch.get_width()) / 255.0;
+    wet.g = params.amount + params.center.y;
+    wet.r = (u.time + u.aspect + u.resolution.y) / 255.0;
+    return fxBlend(dry, wet, u);
+}
+
+fragment float4 fxTestPrevious(FXVertex in [[stage_in]],
+                               texture2d<float> input [[texture(0)]],
+                               texture2d<float> previous [[texture(2)]],
+                               constant FXUniforms &u [[buffer(0)]]) {
+    return fxBlend(input.sample(fxSampler, in.uv), previous.sample(fxSampler, in.uv), u);
+}
+
+// Pyramid: a half-size copy into level 0, a copy at u.level, then the final
+// pass reads that level at frame UV and reports the level in blue.
+fragment float4 fxTestPyramidDown(FXVertex in [[stage_in]],
+                                  texture2d<float> input [[texture(0)]],
+                                  constant FXUniforms &u [[buffer(0)]]) {
+    return input.sample(fxSampler, fxPyramidFrameUV(in.position.xy, u));
+}
+
+fragment float4 fxTestPyramidLevel(FXVertex in [[stage_in]],
+                                   texture2d<float> input [[texture(0)]],
+                                   constant FXUniforms &u [[buffer(0)]]) {
+    return input.sample(fxLevelSampler, in.uv, level(float(u.level)));
+}
+
+fragment float4 fxTestPyramidFinal(FXVertex in [[stage_in]],
+                                   texture2d<float> pyramid [[texture(0)]],
+                                   constant FXUniforms &u [[buffer(0)]]) {
+    float4 color = pyramid.sample(fxLevelSampler, fxPyramidUV(pyramid, in.uv, u), level(float(u.level)));
+    return float4(color.rg, float(u.level) / 8.0f, 1.0f);
+}
+
+// Red is the history age over 0.2 s, green the step time over 4 s, and blue
+// shows a negative age or time. Shared time is never negative in tests.
+fragment float4 fxTestClock(FXVertex in [[stage_in]],
+                            constant FXUniforms &u [[buffer(0)]]) {
+    return float4(u.historyAge / 0.2f, u.time / 4.0f, -min(u.historyAge, u.time) * 10.0f, 1.0f);
+}

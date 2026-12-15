@@ -1,0 +1,578 @@
+# Effects GPU timings
+
+Times are milliseconds per frame for one enabled effect, from command-buffer
+GPU elapsed time (`gpuEndTime - gpuStartTime`). The reference table below is
+the one to compare against. Later sections keep older measurements.
+
+## Reference: every effect in one session
+
+Measured with `scripts/fx-bench.sh` (defaults) on 2026-12-14: one session,
+every effect at its default settings, frames committed at 60 Hz without
+waiting for the GPU, as the app's display links do. Each cell is the median
+/ 95th percentile of 540 frames. Invert is the usual reference for a
+single-pass, one-tap effect. Tile was measured before it skipped its dry read
+(see [Skipping the dry read](#skipping-the-dry-read)), which took about 0.1 ms
+off its 4K median.
+
+| Effect | Category | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) |
+| --- | --- | ---: | ---: |
+| Color Adjust | Color | 0.289 / 9.45 | 1.101 / 6.73 |
+| Duotone | Color | 0.227 / 4.69 | 0.856 / 8.97 |
+| Invert | Color | 0.278 / 5.75 | 1.050 / 5.69 |
+| Posterize | Color | 0.254 / 5.67 | 0.954 / 12.22 |
+| Luma Key | Color | 0.240 / 0.39 | 1.770 / 12.24 |
+| Transform | Geometry | 0.239 / 7.23 | 0.915 / 13.46 |
+| Mirror | Geometry | 0.190 / 4.92 | 0.709 / 4.64 |
+| Kaleidoscope | Geometry | 0.339 / 3.40 | 1.296 / 12.82 |
+| Tile | Geometry | 0.599 / 0.92 | 2.105 / 11.81 |
+| Wave Warp | Geometry | 0.270 / 2.66 | 1.013 / 13.02 |
+| Pixelate | Geometry | 0.233 / 9.84 | 0.856 / 8.21 |
+| Blur | Blur · Light | 0.777 / 10.81 | 2.348 / 12.96 |
+| Glow | Blur · Light | 0.837 / 10.94 | 2.486 / 11.51 |
+| Edge Detect | Blur · Light | 0.719 / 3.07 | 2.821 / 12.39 |
+| RGB Shift | Glitch · Motion | 0.264 / 9.61 | 0.980 / 12.27 |
+| Glitch | Glitch · Motion | 0.527 / 10.32 | 2.028 / 12.92 |
+| VHS | Glitch · Motion | 0.910 / 11.43 | 3.610 / 12.97 |
+| Feedback | Glitch · Motion | 0.342 / 5.04 | 1.301 / 12.72 |
+| Strobe | Glitch · Motion | 0.183 / 7.84 | 0.677 / 9.12 |
+
+The same session also ran the other two paces. Medians only (ms):
+
+| Effect | 60 Hz 1080p | 60 Hz 4K | 120 Hz 1080p | 120 Hz 4K | Waiting 1080p | Waiting 4K |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Color Adjust | 0.289 | 1.101 | 0.300 | 1.139 | 0.099 | 0.306 |
+| Duotone | 0.227 | 0.856 | 0.231 | 0.871 | 0.079 | 0.284 |
+| Invert | 0.278 | 1.050 | 0.281 | 1.050 | 0.084 | 0.328 |
+| Posterize | 0.254 | 0.954 | 0.179 | 0.692 | 0.075 | 0.315 |
+| Luma Key | 0.240 | 1.770 | 0.243 | 0.748 | 0.066 | 0.310 |
+| Transform | 0.239 | 0.915 | 0.237 | 0.912 | 0.062 | 0.299 |
+| Mirror | 0.190 | 0.709 | 0.189 | 0.704 | 0.050 | 0.238 |
+| Kaleidoscope | 0.339 | 1.296 | 0.337 | 1.288 | 0.081 | 0.403 |
+| Tile | 0.599 | 2.105 | 0.421 | 1.165 | 0.145 | 0.724 |
+| Wave Warp | 0.270 | 1.013 | 0.269 | 1.013 | 0.067 | 0.361 |
+| Pixelate | 0.233 | 0.856 | 0.235 | 0.645 | 0.060 | 0.310 |
+| Blur | 0.777 | 2.348 | 0.780 | 1.255 | 0.197 | 0.839 |
+| Glow | 0.837 | 2.486 | 0.816 | 1.381 | 0.231 | 0.962 |
+| Edge Detect | 0.719 | 2.821 | 0.719 | 2.810 | 0.212 | 1.081 |
+| RGB Shift | 0.264 | 0.980 | 0.257 | 0.726 | 0.081 | 0.369 |
+| Glitch | 0.527 | 2.028 | 0.529 | 1.414 | 0.145 | 0.694 |
+| VHS | 0.910 | 3.610 | 1.912 | 2.447 | 0.261 | 1.252 |
+| Feedback | 0.342 | 1.301 | 0.341 | 1.085 | 0.100 | 0.454 |
+| Strobe | 0.183 | 0.677 | 0.382 | 0.670 | 0.054 | 0.235 |
+
+Waiting for each buffer, the older method, gave medians about a third of the
+paced ones (a factor of 2.9 at 4K and 3.6 at 1080p, median over the effects)
+and a p95 of at most 0.27 ms at 1080p and 1.42 ms at 4K. Paced at 60 or
+120 Hz, most effects had a p95 between 5 and 13 ms at either size. Paced
+frames leave the GPU idle between short bursts, which plausibly runs it at a
+lower clock, and the 120 Hz medians were no lower than the 60 Hz ones. These
+measurements do not isolate either cause. For the live frame budget, use the
+paced medians. The paced p95 includes the stalls a frame can meet in the app.
+
+Encoding and committing took 0.05–0.19 ms of CPU time per frame at 1080p and
+0.07–0.22 ms at 4K (medians), with Tile, Blur and Glow highest.
+
+### Method
+
+- `scripts/fx-bench.sh [--size 1080p|4k|both] [--pace 60|120|none]` builds
+  VJDeck in Release for its Metal library, compiles the app's `FXChain`,
+  `FXDefinition`, `FXPipelines` and `FXProcessor` with `-O` into a small bench
+  app, and prints the tables. It is not part of the test target.
+- Input: eight frames of ffmpeg's `testsrc2` pattern (moving color bars, a
+  gradient, shapes and a counter), 0.25 s apart, uploaded once into private,
+  render-target textures like a deck's conversion texture or Master's
+  composite. Frames cycle every draw. Unlike the seeded noise of the older
+  tables, this content leaves the GPU's lossless texture compression effective.
+- Each case is one effect at its defaults in an otherwise empty chain, with a
+  fresh `FXProcessor`. Three runs interleaved all 19 cases at both sizes, in
+  table order. Each case discarded 30 warm-up frames per run and recorded the
+  next 180. A paced frame is committed on a `mach_wait_until` schedule and
+  never waited for; GPU times come from completion handlers. Shader time is
+  the wall clock, so animated effects move as they do in the app.
+- Median: mean of the middle pair. p95: nearest rank (the 513th of 540
+  sorted values). No outliers were removed.
+- Apple M5 (Mac17,4), 10 GPU cores, 24 GB, macOS 27.2.1, with two external
+  5120 × 2880 displays and the built-in one off. The main display ran at
+  60 Hz, the other at 30 Hz. Load average 7.0 → 3.7 during the 60 Hz run, 5.4 → 3.4 at 120 Hz
+  and 5.8 → 5.5 waiting. Thermal state `fair` throughout.
+
+## Preset switches
+
+Loading a preset replaces the whole chain in one snapshot. The pipelines are
+built at launch, so a switch builds none. On its first frame, the processor
+allocates what the new chain needs and the old one lacked: the half-size
+pyramid pair for Blur and Glow and one history texture per Feedback. It frees
+them when a chain without those effects arrives. Wash below is
+Blur + Glow + Feedback and Dark is Glitch + VHS + Kaleidoscope. Every switch
+into Wash therefore allocates on the render thread, and every switch into Dark
+frees.
+
+CPU time is `process` plus `commit` on the render thread, in milliseconds.
+Steady frames are frames 10–29 after every switch.
+
+| Into | Size | Steady median / p95 | Cold switch median / max | Warm switch median / max |
+| --- | --- | ---: | ---: | ---: |
+| Wash | 1920 × 1080 | 0.065 / 0.20 | 0.206 / 0.60 | 0.108 / 0.90 |
+| Dark | 1920 × 1080 | 0.022 / 0.10 | 0.066 / 0.20 | 0.036 / 0.31 |
+| Wash | 3840 × 2160 | 0.083 / 0.31 | 0.270 / 0.65 | 0.139 / 1.74 |
+| Dark | 3840 × 2160 | 0.027 / 0.14 | 0.069 / 0.33 | 0.043 / 0.81 |
+
+GPU time is command-buffer elapsed time in milliseconds. Frame 0 is the
+switch frame, pooled over cold and warm switches.
+
+| Into | Size | Frame 0 median | Frame 1 median | Steady median | Cold switch median | Over 8.3 ms: steady / cold / warm |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Wash | 1920 × 1080 | 0.95 | 0.97 | 0.85 | 1.00 | 5.0% / 0% / 5.7% |
+| Dark | 1920 × 1080 | 0.70 | 0.69 | 0.69 | 0.83 | 3.8% / 0% / 4.3% |
+| Wash | 3840 × 2160 | 3.23 | 4.16 | 3.42 | 3.15 | 19.9% / 16.7% / 22.8% |
+| Dark | 3840 × 2160 | 3.39 | 3.09 | 3.11 | 3.13 | 18.2% / 13.3% / 16.3% |
+
+- Same machine as above. A temporary harness, compiled with `-O`, used
+  `FXChain`, `FXDefinition`, `FXPipelines` and `FXProcessor` from the preset
+  commit and the app's Release Metal library. The shaders had not changed since
+  the Glitch · Motion commit. All effects used their defaults, Normal blend and
+  100% Mix. The input was the seeded pseudorandom texture of the earlier
+  per-effect tables below.
+- Each process created its `FXProcessor`, which compiles every pipeline as the
+  app does at launch. It then drew 120 frames of its first preset, then 21
+  phases of 30 frames that alternated between the two presets. Each phase used
+  a fresh copy with new instance IDs, as loading a preset does. Phase 1 is the
+  cold switch, the first switch in the process. Phases 2–21 are warm switches.
+  Frames were 1/120 s apart on the shader clock. The harness waited for each
+  command buffer to complete before encoding the next.
+- 120 processes: 30 for each starting preset at each size. Each preset and size
+  had 30 cold switches, 600 warm switches and 12,600 steady frames. The load
+  average was 5.5–12 during the runs. No outliers were removed.
+
+No switch came near the 8.3 ms frame budget of a 120 Hz display. The slowest
+switch frame encoded in 1.74 ms on the CPU, and the slowest cold switch in
+0.65 ms. Switch frames exceeded 8.3 ms of GPU time about as often as steady
+frames did, so those overruns match the desktop spikes noted under the
+earlier Color table. By median, a switch into Wash, which allocates, took 0.14–0.19 ms
+more CPU time than a steady frame when cold and 0.04–0.06 ms more when warm.
+At 4K, the frame after it took 0.74 ms more GPU time than the steady median.
+These measurements do not show why. Because the cold switch
+stays within budget, the processor does not prepare resources before a switch.
+
+## Chain edits and render locks
+
+A mapped knob can publish a chain up to 120 times a second. Each Master edit
+used to take both Master renderers' render locks on the main thread. Now a
+renderer takes its lock only when the edit changes the chain's
+`historySignature`: the Feedback and Strobe steps and the number of Feedback
+effects, which is all `prepareHistory` acts on. The render thread prepares
+every snapshot it draws, so value edits need nothing on the main thread.
+A deck edit still takes its deck's lock, because the snapshot swap needs it.
+
+| Sweep of 5000 CC, three runs | Main-thread publishing | Lock waits on the main thread |
+| --- | ---: | --- |
+| Master, before | 6.85 / 7.19 / 10.64 ms (11.5–17.9 µs per publish) | 1190 per sweep, 0.36–0.80 ms in total, longest 47–76 µs |
+| Master, after | 5.88 / 6.50 / 6.61 ms (9.9–11.1 µs per publish) | none |
+| Deck, unchanged (six runs) | 5.96–10.25 ms (10.0–17.2 µs per publish) | 594–595 per sweep, 0.03–0.30 ms in total, longest 20–124 µs, none over 1 ms |
+
+- Debug test build. An `FXMappingEngine` drove a Master or deck 1 chain of
+  Blur, Feedback and Strobe, with a CC mapped to Blur's radius. The 5000 CC
+  messages came 1 ms apart, as in the #122 flood test, so each sweep published
+  594–595 chains. Publishing time is the engine's, including `setFXChain`.
+- Meanwhile a render thread drew at 120 Hz. For Master, two
+  `MasterMixerRenderer`s, like the preview and fullscreen output, each drew a
+  black 1920 × 1080 composite through the chain. For the deck, it encoded a
+  1920 × 1080 BGRA frame through a `DeckFXOutput` that received every
+  published deck chain. A temporary timer around `lock()` measured the waits.
+
+## Master's composite with mips
+
+Tile and a shrinking Transform sample mip levels. A deck's conversion texture
+already had them while its chain held such an effect, so a first Tile built
+them in place. Master's composite had one level, so a first Tile on Master
+drew a full-size copy each frame and built the mips on that. The composite now
+gets mip levels whenever the Master chain holds Tile or Transform, enabled or
+not, so the processor builds them in place too. It is reallocated only when
+that changes, not on value or bypass edits.
+
+| 3840 × 2160, Tile 16 × 16 first on Master | 60 Hz, not waiting | Waiting for each buffer |
+| --- | ---: | ---: |
+| One-level composite, copy (before) | 2.721–2.751 / 2.810–3.581 ms | 0.732–0.745 / 1.015–1.126 ms |
+| Mipmapped composite, in place (after) | 2.098–2.141 / 2.450–3.265 ms | 0.553–0.573 / 0.592–0.598 ms |
+
+GPU time per frame, median / p95, as the range of three sessions. The copy
+cost about 0.6 ms of a paced frame and 0.18 ms of an unpaced one, a quarter
+of the frame either way.
+
+- 2026-12-14, the machine and display of the reference table, load average
+  3.3–4.0, thermal state fair throughout.
+- A temporary build of the `scripts/fx-bench.sh` harness: the app's Release
+  Metal library and the real `FXChain` and `FXProcessor`, with the 4K
+  `testsrc2` frames. Each frame blitted the next frame into a private
+  3840 × 2160 composite, as Master's blend rewrites its level 0, then ran Tile
+  at 16 columns and 16 rows on it. Per session: 3 runs × 180 frames per
+  composite after 30 warm-up frames, alternating which composite ran first.
+
+## Skipping the dry read
+
+Every final pass samples its input at the pixel's own position (the dry color)
+for the blend, even at Normal and 100% Mix, where the blend returns the wet
+color exactly. Nine effects compute wet without that sample: Transform, Mirror,
+Kaleidoscope, Tile, Wave Warp, Pixelate, Blur above its fade-in radius, Glitch
+and VHS. The others use the dry color or its alpha in wet. A uniform branch
+that skipped the sample at Normal and 100% was measured on all nine:
+
+| 3840 × 2160 median at 60 Hz (ms) | Dry read (2 sessions) | Skipped (2 sessions) | Change |
+| --- | ---: | ---: | ---: |
+| Transform | 0.899–0.901 | 0.925–0.928 | +0.027 |
+| Mirror | 0.705 | 0.722–0.726 | +0.019 |
+| Kaleidoscope | 1.285–1.286 | 1.345–1.346 | +0.060 |
+| Tile | 2.070–2.111 | 1.985–1.994 | −0.101 |
+| Wave Warp | 1.014–1.021 | 1.061–1.062 | +0.044 |
+| Pixelate | 0.864–0.868 | 0.852–0.857 | −0.011 |
+| Blur | 2.337–2.342 | 2.418–2.419 | +0.079 |
+| Glitch | 2.027–2.028 | 2.084–2.086 | +0.058 |
+| VHS | 3.518–3.539 | 3.597–3.611 | +0.075 |
+
+Only Tile, whose wet reads lower mip levels, beat the 0.05 ms bar, so only Tile
+skips the read. Seven of the others ran slower at 60 Hz; why was not
+investigated. Their shaders are unchanged.
+
+- 2026-12-14 02:34–02:47, the reference table's tool and settings at 4K and
+  60 Hz, in the order skipped, dry, dry, skipped, each with its own Release
+  Metal library. Load average 2.2–4.6, thermal state fair. The ten unchanged
+  effects moved −0.006 to +0.012 ms between the two libraries.
+- Tile alone, both libraries in one process, alternating 60-frame blocks:
+  waiting for each buffer, the defaults went 0.500 → 0.481 ms and 16 × 16
+  0.521 → 0.501 ms, faster in all 20 blocks each. A paced run of the same check
+  at 11:05 had a virtual machine and other apps busy, with p95 near 15 ms, and
+  is not used.
+- Pixels: Tile at Normal and 100% wrote the same bytes with both libraries for
+  the eight 4K `testsrc2` frames at 2 × 2, 16 × 16, 3 × 1 and mirrored 5 × 3.
+
+## Live app: frame pacing with effects
+
+Launch the app with `VJDECK_FRAME_STATS=1` in its environment (for a Finder
+launch, `launchctl setenv VJDECK_FRAME_STATS 1` first and `launchctl unsetenv`
+after) and each deck preview, the Master preview and the Master output log a
+line every 10 s: frames rendered, the interval they aim at, present intervals
+at p50/p95/p99 from `MTLDrawable.presentedTime`, drops (intervals over 1.5
+periods), drawables never shown, CPU time from holding the drawable to commit,
+the command buffer's GPU span, and for decks the new frames the decoder
+delivered. Read them with
+`log stream --predicate 'subsystem == "VJDeck" AND category == "FrameStats"'`.
+Without the variable no stats object exists. The GPU span runs from the
+buffer's first command to its last, so it includes waits for drawables and
+time shared with other renderers; it bounds GPU work from above.
+
+A window covered by other windows is not presented, and its drawables count as
+never shown. Keep every measured window in front.
+
+### Two decks and Master at 60 Hz
+
+| Renderer | Run | Frames/s | Present p50 / worst p95 / worst p99 (ms) | Drops | CPU p50 / worst p95 (ms) | GPU span p50 (ms) | Decoded frames/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Deck 1 preview, 1080p H.264 | Effects off | 59.95 | 16.67 / 16.67 / 16.67 | 28 | 0.34 / 0.73 | 0.12 | 59.83 |
+| | Effects on | 59.89 | 16.67 / 16.67 / 33.33 | 38 | 0.87 / 1.54 | 9.36 | 59.77 |
+| Deck 2 preview, 4K HEVC | Effects off | 59.96 | 16.67 / 16.67 / 16.67 | 27 | 0.38 / 0.80 | 0.17 | 59.81 |
+| | Effects on | 59.88 | 16.67 / 16.67 / 33.33 | 37 | 0.97 / 1.68 | 8.79 | 59.76 |
+| Master preview, 1920 × 1080 | Effects off | 59.92 | 16.67 / 16.67 / 16.67 | 28 | 1.00 / 1.42 | 11.00 | |
+| | Effects on | 59.90 | 16.67 / 16.67 / 33.33 | 28 | 1.16 / 1.80 | 7.32 | |
+| Master output, 1920 × 1080 on the 30 Hz display | Effects off | 30.07 | 33.33 / 33.33 / 33.33 | 0 | 0.55 / 1.05 | 32.40 | |
+| | Effects on | 30.07 | 33.33 / 33.33 / 33.34 | 1 | 0.94 / 1.40 | 9.26 | |
+
+Each run is 3.5 minutes, about 12 600 frames per 60 Hz renderer. Drops in the
+first and last minute, deck 1 / deck 2 / Master preview / Master output:
+effects off 6 / 7 / 8 / 0 and 10 / 12 / 12 / 0, effects on 2 / 2 / 2 / 0 and
+6 / 6 / 6 / 0. Thermal state stayed fair throughout, and CPU and GPU medians
+matched between the first and last minute.
+
+**60 fps holds.** Every 60 Hz renderer rendered and presented at 59.9 fps,
+with p50 and p95 present intervals of one refresh, effects on or off. Drops
+stayed at 0.2–0.3% of frames, single refreshes that came in the same
+10-second windows for all three main-display renderers (deck 1 had up to 4 per
+window with effects off and three windows of 7–9 with them on), so they are
+not any one renderer's work. Decoding was not the limit: both decks delivered
+59.8 new frames a second, 4K HEVC included. Effects raised CPU encode by under
+1 ms. The 30 Hz Master output dropped 1 frame in 7 minutes.
+
+GPU load, from `ioreg`'s `Device Utilization %` sampled every 2 s after the
+run, same app session: with the same chains on, 84.5% in the first minute but
+38.5% five minutes later, when the Master preview's GPU span had shrunk too
+(7.4 → 3.1 ms). The GPU had moved to a faster clock. The spans during the run
+match the slower state, so the run itself most likely
+had the GPU about 85% busy at a clock the system chose, and still met every
+refresh but those drops. In the minute of 84.5% the renderers dropped 20–24
+frames each; spawning `ioreg` every 2 s may have caused part of that, and the
+faster minute dropped none. Effects off gave 29%. At the faster clock, deck 1
+and Master alone gave 30%, deck 2 alone 32.5%, and all but Master's Tile 33%,
+in 40-second samples.
+
+### Decisions
+
+- **No merged color pass.** With effects on, the GPU was 38.5% busy at its
+  faster clock, so over 30% of the frame was free; the system ran it slower
+  and about 85% busy instead, and that still held 60 fps. No chain here has two
+  color effects in a row, so merging would not have removed a pass. Revisit
+  when drops with effects clearly exceed those without and utilization stays
+  above about 70% at the faster clock, when chains with two or more adjacent
+  color effects at 4K become common, or for a 4K Master output at 60 Hz, which
+  this setup could not show.
+- **`max_anisotropy` stays 16.** Tile is not the bottleneck: Master's Tile
+  added about 5 points of utilization against 38.5% in all, and its 1080p
+  median in the reference table is 0.6 ms against 3.6 ms for 4K VHS.
+
+### Setup
+
+- 2026-12-14 12:32:34–12:39:50, Release build, the user away from the machine
+  throughout, other apps open but no virtual machine. Load average 4.6 → 3.8
+  with effects off and 3.8 → 5.7 with them on.
+- Displays: two HP Z32k G3 at 5120 × 2880 (2560 × 1440 points); the main at
+  60 Hz held both deck windows and the Master Output window, and the Master
+  output ran fullscreen on the other at 30 Hz. Master resolution 1080, frame
+  rate 60, crossfader at 0.5 in Crossfade mode with deck 1 on A and deck 2 on B.
+- Clips: two minutes of ffmpeg `testsrc2` at 60 fps, 1920 × 1080 H.264 at
+  20 Mb/s on deck 1 and 3840 × 2160 HEVC at 40 Mb/s on deck 2, looping, loaded
+  with `vjdeck://load`.
+- Chains at defaults: deck 1 Color Adjust, Blur, RGB Shift, Feedback; deck 2
+  Kaleidoscope, Glow, VHS; Master Duotone, Tile 2 × 2. They started bypassed,
+  and the fixed OSC addresses (`/deck1/fx/blur/on 1` and so on) turned them on
+  between the runs, so both runs share one app session.
+
+## Earlier per-effect measurements
+
+Each table below came from its own session and the older harness: a seeded
+pseudorandom input and a wait for each command buffer. Desktop load differed
+between sessions (Invert at 4K took 0.66–1.16 ms), so compare rows within one
+table only, and use the reference table across categories.
+
+### Color
+
+| Effect | Passes | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) | Machine | Date |
+| --- | ---: | ---: | ---: | --- | --- |
+| Color Adjust | 1 | 0.138 / 0.755 | 0.706 / 10.329 | MacBook Air M5 | 2026-12-13 |
+| Duotone | 1 | 0.112 / 0.783 | 0.647 / 10.011 | MacBook Air M5 | 2026-12-13 |
+| Invert (RGB) | 1 | 0.115 / 0.676 | 0.702 / 10.207 | MacBook Air M5 | 2026-12-13 |
+| Posterize | 1 | 0.122 / 3.148 | 0.699 / 9.765 | MacBook Air M5 | 2026-12-13 |
+| Luma Key | 1 | 0.132 / 1.249 | 0.758 / 9.541 | MacBook Air M5 | 2026-12-13 |
+| Invert (Luma only) | 1 | 0.129 / 0.800 | 0.700 / 9.934 | MacBook Air M5 | 2026-12-13 |
+
+#### Method
+
+- Apple M5, 10 GPU cores, 24 GB unified memory, macOS 27.2.1. A temporary
+  optimized Swift harness used the app's Release Metal library and `FXProcessor`.
+- Each case rendered the same opaque, seeded pseudorandom `.bgra8Unorm` texture
+  into a reusable private texture at source resolution. Each command buffer
+  contained one pass. The harness waited for completion before submitting the
+  next buffer and measured `(gpuEndTime - gpuStartTime) * 1000`. The interval
+  excludes input generation, decoding, presentation, Syphon and CPU readback.
+- Three runs interleaved the six cases in table order at each resolution.
+  Each run discarded 40 warm-up frames per case and recorded the next 200.
+  The table pools all 600 samples per cell, taking the mean of the middle
+  pair for the median and the 570th sorted value for p95. No outliers were removed.
+- All cases used Normal blend and 100% Mix. Color Adjust used brightness +0.1,
+  contrast 1.2, saturation 0.75, gamma 1.2 and hue +45° to exercise every stage.
+  Other effects used their defaults except for the second Invert channel.
+
+At 4K, every case had a median below 0.8 ms and a p95 above 9 ms. The GPU was
+shared with the desktop. These elapsed times include any scheduling interruptions
+during execution, and the measurements do not isolate the cause of the spikes.
+Measure a whole chain separately when estimating the live frame budget.
+
+### Geometry
+
+| Effect | Passes | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) | Machine | Date |
+| --- | ---: | ---: | ---: | --- | --- |
+| Transform (before mips) | 1 | 0.120 / 0.168 | 0.570 / 1.406 | MacBook Air M5 | 2026-12-13 |
+| Mirror | 1 | 0.111 / 0.180 | 0.594 / 1.405 | MacBook Air M5 | 2026-12-13 |
+| Kaleidoscope | 1 | 0.125 / 0.243 | 0.568 / 1.316 | MacBook Air M5 | 2026-12-13 |
+| Tile (before mips) | 1 | 0.611 / 0.821 | 2.447 / 4.537 | MacBook Air M5 | 2026-12-13 |
+| Wave Warp | 1 | 0.108 / 0.177 | 0.509 / 1.358 | MacBook Air M5 | 2026-12-13 |
+| Pixelate | 1 | 0.099 / 0.162 | 0.350 / 0.973 | MacBook Air M5 | 2026-12-13 |
+
+#### Method
+
+- Same machine, harness, input texture, warm-up, run count and statistics as
+  the Color table above (three interleaved runs, 600 pooled samples per cell,
+  no outliers removed), using the Release Metal library built from the #125
+  commit.
+- Settings: Transform position (0.55, 0.5), scale 0.75, rotation 30°;
+  Mirror Quad; Kaleidoscope defaults (6 segments); Tile 3 × 3 with Mirror on;
+  Wave Warp amount 0.05 with other defaults; Pixelate default (0.02).
+  Normal blend and 100% Mix throughout.
+- The Transform and Tile rows were measured as plain single passes. Both now
+  take the mip path below at these settings.
+
+Pixelate is the cheapest Geometry effect because neighbouring pixels in a block
+read the same texel. The 4K p95 values in this table are much lower than in the
+Color run, with the same method, which again points to scheduling noise on a
+shared GPU rather than per-effect cost.
+
+#### Tile and Transform with mips
+
+Tile with more than one column or row and Transform below scale 1 sample a mip
+chain of their input. After another effect, the processor generates mips on
+that effect's output in place. As the first step, it does the same on an input
+that already has mip levels. It draws any other input into a mipmapped pair
+texture first. This table measured the copy path for every first step. The
+anisotropic Tile below renders square counts the same as when this table was
+measured (bit-identical at powers of two, within 1/255 otherwise), so these
+timings still apply.
+
+| Case | Work per frame | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) | Before, single pass, 1080p / 4K median (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Invert alone (reference) | 1 pass | 0.196 / 1.416 | 0.660 / 8.383 | |
+| Tile 2 × 2, first step | copy + mips + pass | 0.378 / 6.928 | 1.997 / 10.738 | — |
+| Tile 2 × 2, after Invert | Invert + mips + pass | 0.437 / 7.052 | 2.030 / 10.823 | |
+| Tile 4 × 4, first step | copy + mips + pass | 0.417 / 6.910 | 1.817 / 10.787 | 1.232 / 4.269 |
+| Tile 4 × 4, after Invert | Invert + mips + pass | 0.409 / 6.442 | 1.815 / 10.532 | |
+| Tile 8 × 8, first step | copy + mips + pass | 0.402 / 7.387 | 1.743 / 10.578 | 3.713 / 17.913 |
+| Tile 8 × 8, after Invert | Invert + mips + pass | 0.402 / 7.291 | 1.739 / 10.500 | |
+| Tile 16 × 16, first step | copy + mips + pass | 0.402 / 6.976 | 1.715 / 10.488 | 10.328 / 74.073 |
+| Tile 16 × 16, after Invert | Invert + mips + pass | 0.397 / 7.286 | 1.726 / 10.393 | |
+| Transform scale 0.5, first step | copy + mips + pass | 0.391 / 7.190 | 1.698 / 10.382 | |
+| Transform scale 0.5, after Invert | Invert + mips + pass | 0.387 / 7.157 | 1.727 / 10.507 | |
+| Transform table settings, first step | copy + mips + pass | 0.390 / 7.249 | 2.002 / 10.386 | 0.120 / 0.570 |
+
+- Same harness, input and statistics, from the Release Metal library of the mip
+  commit. One `FXProcessor` per case, so changing chains never reallocates.
+  Tiles have Mirror off and equal columns and rows. "After Invert" chains are
+  Invert (RGB) then the effect, so they include the Invert pass.
+- The last row is a separate set of three runs, with Invert alone at
+  0.214 / 0.638 ms in that set. The Tile "before" medians come from a
+  single-pass check of the #125 commit on the same machine (shared input,
+  200 frames). The Transform one is its row in the table above.
+- `generateMipmaps` alone on a 4K private texture holding the same noise took
+  0.37–0.44 ms median in two 600-frame runs (0.08–0.11 ms at 1080p).
+
+The pass itself no longer depends on the tile count, because each level
+is read at roughly one texel per output pixel. At 4K, the cost splits into the
+copy or preceding effect (about 0.6 ms), mip generation (about 0.4 ms) and the
+pass (0.7–1.0 ms, slowest at 2 × 2, which reads the largest level). The
+1080p p95 values in this run were much higher than in the main table with
+the same method. Only one of the three runs had a clean 1080p tail, so treat
+these p95 values as scheduling noise.
+
+#### In-place mips and anisotropic Tile
+
+DeckFXOutput's conversion texture has mip levels while the chain contains Tile
+or Transform, so NV12, P010 and Syphon decks skip the copy. BGRA pixel buffers
+(swizzled views) and the Master composite still go through the copy.
+
+| First step, 3840 × 2160 unless noted | Converted input, in place: median / p95 (ms) | BGRA input, copy: median / p95 (ms) |
+| --- | ---: | ---: |
+| Invert alone (reference) | 0.783 / 9.233 | |
+| Tile 16 × 16 | 1.089 / 9.739 | 1.611 / 10.676 |
+| Transform scale 0.75 | 1.063 / 9.946 | 1.589 / 10.551 |
+| Tile 3 × 1 | 1.460 / 10.417 | 2.091 / 11.107 |
+| Tile 16 × 1 | 4.232 / 12.376 | 5.659 / 13.303 |
+| Tile 16 × 16, 1920 × 1080 | 0.274 / 6.968 | 0.377 / 6.757 |
+| Transform scale 0.75, 1920 × 1080 | 0.285 / 6.331 | 0.365 / 5.802 |
+| Tile 3 × 1, 1920 × 1080 | 0.348 / 7.367 | 0.435 / 7.672 |
+| Tile 16 × 1, 1920 × 1080 | 0.707 / 6.742 | 0.798 / 7.974 |
+
+- Same harness and statistics, from the Release Metal library of the in-place
+  commit. Each in-place case used its own private mipmapped texture holding the
+  noise, standing in for the conversion texture. The conversion pass itself is
+  not included, because those decks run it with or without FX.
+- A first set of three runs, under heavier desktop load (load average up to
+  22), was slower across the board: Invert alone took 0.915 ms and Tile 16 × 1
+  in place 9.1 ms at 4K. The table uses the second set. Invert alone here was
+  also slower than in the earlier tables (0.66 ms), so compare rows within
+  this table.
+
+Skipping the copy saves about 0.5–0.6 ms per 4K frame. Master FX still pays it
+for a first-step Tile or shrinking Transform, because its composite has no mip
+levels.
+
+Non-square tiles filter anisotropically with constant gradients. The level
+comes from the shorter axis, so 3 × 1 keeps full vertical resolution. The cost
+grows with the ratio, because each output pixel then reads up to 16 full-level
+texels along the longer axis, about 16 times the frame for 16 × 1. That case
+is also the most sensitive to memory contention. Medians of three alternating
+rounds, 100 frames each, converted input at 4K, with the anisotropy limit
+compiled in at 4, 8 and 16:
+
+| `max_anisotropy` | 3 × 1 (ms) | 8 × 1 (ms) | 16 × 1 (ms) | 16 × 16 (ms) | Vertical resolution at 16 × 1 |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 16 (shipped) | 1.38–1.47 | 1.94–2.04 | 3.10–3.45 | 1.08–1.15 | full |
+| 8 | 1.36–1.49 | 1.90–2.07 | 1.71–1.84 | 1.05–1.12 | half |
+| 4 | 1.32–1.59 | 1.16–1.34 | 1.11–1.29 | 0.93–1.10 | quarter (half at 8 × 1) |
+
+
+### Blur · Light
+
+Blur and Glow run on a half-size pyramid. Their first pass writes level 0, one
+reduction per level brings it to the level the radius needs, two Gaussian
+passes run there, and a final pass upsamples at full size. The level is the
+finest one whose texels, 2 << level frame pixels, are at least a third of the
+sigma, so the Gaussian passes always read ten texels each side. Radii are
+Gaussian sigmas as a percentage of the frame height.
+
+| Case | Level 1080p / 4K | Passes 1080p / 4K | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Invert alone (reference) | — | 1 / 1 | 0.170 / 4.123 | 1.158 / 10.532 |
+| Blur radius 0.05% | 0 / 0 | 4 / 4 | 0.441 / 8.986 | 2.029 / 11.624 |
+| Blur radius 0.2% | 0 / 0 | 4 / 4 | 0.630 / 8.663 | 2.911 / 12.559 |
+| Blur radius 0.5% | 0 / 1 | 4 / 5 | 0.597 / 8.829 | 2.149 / 11.609 |
+| Blur radius 1.0% (default) | 1 / 2 | 5 / 6 | 0.420 / 8.595 | 1.826 / 11.351 |
+| Blur radius 2.0% | 2 / 3 | 6 / 7 | 0.383 / 7.756 | 1.811 / 11.336 |
+| Blur radius 4.0% | 3 / 4 | 7 / 8 | 0.377 / 8.169 | 1.887 / 11.391 |
+| Blur radius 7.0% | 4 / 5 | 8 / 9 | 0.386 / 8.650 | 1.809 / 11.293 |
+| Blur radius 10% (maximum) | 5 / 6 | 9 / 10 | 0.386 / 7.949 | 1.777 / 11.348 |
+| Glow radius 0.2% (minimum) | 0 / 0 | 4 / 4 | 0.677 / 8.759 | 2.861 / 12.636 |
+| Glow radius 0.5% | 0 / 1 | 4 / 5 | 0.680 / 9.238 | 2.128 / 11.770 |
+| Glow radius 1.0% (default) | 1 / 2 | 5 / 6 | 0.478 / 8.297 | 1.889 / 11.484 |
+| Glow radius 2.0% | 2 / 3 | 6 / 7 | 0.435 / 8.356 | 1.965 / 11.511 |
+| Glow radius 5.0% | 4 / 5 | 8 / 9 | 0.436 / 6.965 | 1.966 / 11.445 |
+| Glow radius 10% (maximum) | 5 / 6 | 9 / 10 | 0.438 / 8.168 | 1.996 / 11.420 |
+| Edge Detect (default) | — | 1 / 1 | 0.311 / 6.854 | 1.508 / 11.046 |
+
+- Same harness, input and statistics as above (three interleaved runs, 600
+  pooled samples per cell, no outliers removed), from the Release Metal library
+  of the Blur · Light commit. One `FXProcessor` per case. Glow used threshold
+  0.7 and intensity 1.5, Edge Detect strength 3 with white lines. Normal blend
+  and 100% Mix throughout.
+- The desktop load average was 7–8 during the runs. Invert alone took
+  1.16 ms at 4K here, against 0.66–0.78 ms in the earlier tables, so compare
+  rows within this table.
+
+The most expensive settings are small radii at level 0, where the two Gaussian
+passes run on the whole half-size level (2048 × 1216 texels at 4K, margin
+included). From level 2 on, cost stays within about 0.1 ms (Blur 1.78–1.89 ms,
+Glow 1.89–2.00 ms at 4K), because the Gaussian passes become tiny. The first
+pass, which reads the whole frame, and the full-size final pass dominate. Each
+extra level adds one small reduction pass. At the maximum radius on a 4K
+source, Blur is 0.62 ms and Glow 0.84 ms above Invert alone. Below a sigma of
+about 1.26 pixels (0.05% at 4K), the Gaussian passes have nothing to add and
+stop after one tap, which is why that row is cheaper than 0.2%. Glow costs
+about the same as Blur plus its four-texel extract. Edge Detect is one pass
+with eight taps.
+
+### Glitch · Motion
+
+Every effect here is one full-size pass. Feedback also reads its previous
+output, which the processor keeps as one extra full-size texture.
+
+| Case | Taps | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Invert alone (reference) | 1 | 0.136 / 3.027 | 0.732 / 9.342 |
+| RGB Shift (default) | 3 | 0.155 / 3.605 | 0.749 / 9.445 |
+| Glitch (default) | 2–4 | 0.201 / 4.651 | 0.907 / 9.752 |
+| VHS (default) | 10 | 0.351 / 4.662 | 1.675 / 10.640 |
+| Feedback, zoom 0, rotation 0 | 2 | 0.278 / 2.551 | 1.330 / 10.126 |
+| Feedback (default: amount 0.85, zoom +1%) | 2 | 0.243 / 3.639 | 1.063 / 9.741 |
+| Feedback, zoom +1%, rotation 2° | 2 | 0.235 / 3.450 | 1.047 / 9.600 |
+| Strobe (default) | 1 | 0.125 / 1.257 | 0.618 / 8.845 |
+
+- Same harness, input and statistics as above (three interleaved runs, 40
+  warm-up and 200 recorded frames per case and run, 600 pooled samples per
+  cell, no outliers removed), from the Release Metal library of the
+  Glitch · Motion commit. One `FXProcessor` per case, so each Feedback case
+  kept its own history. Frames were 1/60 s apart on the shader clock, so
+  Feedback ran one 1/60 s step per frame and Glitch changed its pattern every
+  1/8 s. Normal blend and 100% Mix throughout.
+- The desktop load average was 4.2–5.6 during the runs.
+
+VHS is the most expensive: ten taps (the dry pixel, three for softened luma
+and six for chroma that trails to the right) plus three hashes per pixel.
+Glitch reads two samples, or four in blocks that split their channels.
+Feedback costs 1.4 to 2 times Invert, for the second texture read and the
+stochastic rounding. Zoom and rotation did not add measurable time. The
+still case was the slowest Feedback case at both sizes, though it does the
+same arithmetic. These measurements do not show why.

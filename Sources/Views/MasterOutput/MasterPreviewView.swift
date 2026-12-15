@@ -63,6 +63,7 @@ struct MasterPreviewView: NSViewRepresentable {
         private var frameInterval: Double = 1.0 / 60.0
         private var throttle = DisplayLinkFrameThrottle()
         private let timingLock = NSLock()
+        private let stats: FrameStats?
 
         init(
             viewModel: MasterOutputViewModel,
@@ -74,6 +75,8 @@ struct MasterPreviewView: NSViewRepresentable {
             self.renderer = renderer
             self.syphonService = syphonService
             self.publishesSyphon = publishesSyphon
+            // Only the window preview publishes Syphon; fullscreen output does not.
+            stats = FrameStats.make(publishesSyphon ? "Master preview" : "Master output")
         }
 
         @MainActor
@@ -85,8 +88,8 @@ struct MasterPreviewView: NSViewRepresentable {
 
             let driver = AppDisplayLinkDriver(
                 label: "com.bada.VJDeck.master-preview-display-link"
-            ) { [weak self] in
-                self?.render()
+            ) { [weak self] targetTimestamp, refreshPeriod in
+                self?.render(at: targetTimestamp, refreshPeriod: refreshPeriod)
             }
             displayLink = driver
             if publishesSyphon,
@@ -151,7 +154,7 @@ struct MasterPreviewView: NSViewRepresentable {
             return sessionID
         }
 
-        private func render() {
+        private func render(at targetTimestamp: CFTimeInterval, refreshPeriod: CFTimeInterval) {
             autoreleasepool {
                 guard let renderSessionID = activeRendererSession(),
                       let layer = metalLayer else { return }
@@ -162,44 +165,38 @@ struct MasterPreviewView: NSViewRepresentable {
                 let size = layer.drawableSize
                 guard size.width > 0, size.height > 0 else { return }
                 guard let drawable = layer.nextDrawable() else { return }
+                stats?.begin(period: max(currentFrameInterval(), refreshPeriod))
+                stats?.present(drawable)
 
                 let snapshot = viewModel.renderSnapshot()
                 let transformTime = CACurrentMediaTime()
-                let mediaFrameA = snapshot.playerA?.copyMediaFrameSnapshot(at: transformTime)
-                let mediaFrameB = snapshot.playerB?.copyMediaFrameSnapshot(at: transformTime)
-                let syphonTexA = snapshot.playerA?.copySyphonInputTexture()
-                let syphonTexB = snapshot.playerB?.copySyphonInputTexture()
-                let renderStateA = syphonTexA == nil ? mediaFrameA?.renderState ?? .identity : .identity
-                let renderStateB = syphonTexB == nil ? mediaFrameB?.renderState ?? .identity : .identity
-
+                let frameA = snapshot.playerA?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
+                let frameB = snapshot.playerB?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
                 if let (commandBuffer, texture) = renderer.renderBlended(
                     renderSessionID: renderSessionID,
-                    pixelBufferA: mediaFrameA?.pixelBuffer,
-                    pixelBufferB: mediaFrameB?.pixelBuffer,
-                    syphonTextureA: syphonTexA,
-                    syphonTextureB: syphonTexB,
-                    transformA: renderStateA.transform,
-                    transformB: renderStateB.transform,
-                    sourceIDA: mediaFrameA?.sourceID,
-                    sourceIDB: mediaFrameB?.sourceID,
-                    isStillImageA: renderStateA.isStillImage,
-                    isStillImageB: renderStateB.isStillImage,
-                    contentModeA: renderStateA.contentMode,
-                    contentModeB: renderStateB.contentMode,
+                    frameA: frameA, frameB: frameB, targetTimestamp: targetTimestamp,
                     crossfade: snapshot.crossfade,
                     transitionDirection: snapshot.transitionDirection,
                     transitionOrigin: snapshot.transitionOrigin,
                     blendMode: snapshot.blendMode,
                     opacity: snapshot.masterOpacity,
+                    fxChain: snapshot.fxChain,
                     toDrawable: drawable,
                     viewSize: size
                 ) {
                     if publishesSyphon {
                         syphonService.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
                     }
+                    stats?.commit(commandBuffer)
                     commandBuffer.commit()
                 }
             }
+        }
+
+        private func currentFrameInterval() -> Double {
+            timingLock.lock()
+            defer { timingLock.unlock() }
+            return frameInterval
         }
 
         private func shouldRender(at now: CFAbsoluteTime) -> Bool {

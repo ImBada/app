@@ -28,6 +28,17 @@ final class PlayerViewModel: ObservableObject {
         let pixelBuffer: CVPixelBuffer?
         let renderState: MediaRenderState
         let sourceID: MediaRenderSourceID?
+        var syphonTexture: MTLTexture?
+        var syphonFrameID: UInt64 = 0
+        var fxOutput: DeckFXOutput?
+
+        // Still canvases downstream must refresh when FX changes the pixels
+        // without a new still, including on each animated tick.
+        func sourceID(for result: DeckFXOutput.Result?) -> MediaRenderSourceID? {
+            guard let result, var id = sourceID else { return sourceID }
+            id.fxRevision = result.revision
+            return id
+        }
     }
 
     private struct RenderState {
@@ -150,6 +161,13 @@ final class PlayerViewModel: ObservableObject {
     var syphonInputServerUUID: String?
     nonisolated(unsafe) private var syphonInputClient: SyphonMetalClient?
     private let syphonInputLock = NSLock()
+    private let deckFX: DeckFXOutput?
+    private(set) var fxChain = FXChain()
+    @Published private(set) var hasActiveFX = false
+    // Published alongside the input under the existing lock. Bypassed decks
+    // never acquire the producer lock or even create an FX command buffer.
+    nonisolated(unsafe) private var activeFX: DeckFXOutput?
+    nonisolated(unsafe) private var syphonFrameID: UInt64 = 0
     nonisolated(unsafe) private var hasSyphonInput = false
     private var syphonRetireObserver: Any?
 
@@ -237,7 +255,9 @@ final class PlayerViewModel: ObservableObject {
 
     init(webVideoDownloadService: WebVideoDownloadService = WebVideoDownloadService()) {
         self.webVideoDownloadService = webVideoDownloadService
-        self.renderer = MetalRenderer()
+        let renderer = MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue)
+        self.renderer = renderer
+        self.deckFX = renderer.map { DeckFXOutput(renderer: $0) }
         if let device = renderer?.device {
             let service = SyphonOutputService(device: device)
             self.syphonService = service
@@ -1718,6 +1738,7 @@ final class PlayerViewModel: ObservableObject {
         unloadVideo()
         syphonInputLock.lock()
         syphonInputClient = client
+        syphonFrameID &+= 1
         hasSyphonInput = true
         syphonInputLock.unlock()
         syphonInputActive = true
@@ -2309,13 +2330,45 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Rendering (runs on a display-link queue, off main thread)
 
-    /// Thread-safe Syphon input texture for Master Output mixer.
-    nonisolated func copySyphonInputTexture() -> MTLTexture? {
+    #if VJDECK_TESTING
+    /// Chains received, so tests can tell one replacement from several.
+    private(set) var fxChainSetCount = 0
+    #endif
+
+    func setFXChain(_ chain: FXChain) {
+        #if VJDECK_TESTING
+        fxChainSetCount += 1
+        #endif
+        fxChain = chain
+        let active = !chain.steps.isEmpty
+        if hasActiveFX != active { hasActiveFX = active }
+        deckFX?.setChain(chain)
         syphonInputLock.lock()
-        defer { syphonInputLock.unlock() }
-        guard hasSyphonInput else { return nil }
-        let tex = syphonInputClient?.newFrameImage()
-        return tex
+        activeFX = chain.steps.isEmpty ? nil : deckFX
+        syphonInputLock.unlock()
+    }
+
+    /// Syphon may recycle a live texture or return a different wrapper for
+    /// the same surface. Sample hasNewFrame and consume the frame atomically
+    /// for all display links so the cache key follows the server's updates.
+    nonisolated func copyDeckFrame(at targetTimestamp: CFTimeInterval,
+                                   presentationTime: CFTimeInterval) -> MediaFrameSnapshot {
+        syphonInputLock.lock()
+        let output = activeFX
+        if hasSyphonInput, let client = syphonInputClient {
+            if output != nil && client.hasNewFrame { syphonFrameID &+= 1 }
+            let frame = MediaFrameSnapshot(
+                pixelBuffer: nil, renderState: .identity, sourceID: nil,
+                syphonTexture: client.newFrameImage(), syphonFrameID: syphonFrameID, fxOutput: output
+            )
+            syphonInputLock.unlock()
+            return frame
+        }
+        syphonInputLock.unlock()
+
+        var frame = copyMediaFrameSnapshot(at: output == nil ? presentationTime : targetTimestamp)
+        frame.fxOutput = output
+        return frame
     }
 
     /// True when the preview layer has dynamic content worth presenting every
@@ -2337,51 +2390,57 @@ final class PlayerViewModel: ObservableObject {
         return hasPixelBuffer
     }
 
-    nonisolated func renderToLayer(_ layer: CAMetalLayer) {
+    nonisolated func renderToLayer(_ layer: CAMetalLayer, targetTimestamp: CFTimeInterval, stats: FrameStats? = nil) {
         // Publish only while something receives this deck's Syphon output.
         // Without a receiver, the copy and (for NV12) the full-size BGRA
         // frame it needs are wasted work.
         let syphonService = self.syphonService
         let syphon = syphonService?.hasClients == true ? syphonService : nil
 
-        // Syphon input — texture directly from client, no pixel buffer conversion
-        syphonInputLock.lock()
-        let inputClient = hasSyphonInput ? syphonInputClient : nil
-        syphonInputLock.unlock()
-        if let inputClient {
-            guard let renderer = renderer else { return }
-            let size = layer.drawableSize
-            guard size.width > 0, size.height > 0 else { return }
-            guard let drawable = layer.nextDrawable() else { return }
+        let frame = copyDeckFrame(at: targetTimestamp, presentationTime: CACurrentMediaTime())
+        stats?.source(frame.pixelBuffer)
+        guard let renderer else { return }
+        if !frame.renderState.isStillImage && frame.syphonTexture == nil {
+            renderer.releaseStillImageResources()
+        }
+        let size = layer.drawableSize
+        guard size.width > 0, size.height > 0, let drawable = layer.nextDrawable() else { return }
+        stats?.present(drawable)
 
-            guard let texture = inputClient.newFrameImage() else {
-                renderer.clearDrawable(drawable)
-                return
+        if frame.fxOutput != nil, let buffer = renderer.commandQueue.makeCommandBuffer(),
+           let result = DeckFXOutput.encode(frame, at: targetTimestamp, into: buffer).0 {
+            // Process the upright source before presentation. Fill stills can
+            // then crop to each viewport without baking in the preview aspect.
+            defer {
+                stats?.commit(buffer)
+                buffer.commit()
             }
+            if frame.renderState.isStillImage, let id = frame.sourceID(for: result),
+               let (_, canvas) = renderer.renderStillImageAndGetTexture(
+                   texture: result.texture, toDrawable: drawable, viewSize: size,
+                   transform: frame.renderState.transform, sourceID: id,
+                   contentMode: frame.renderState.contentMode, into: buffer
+               ) {
+                syphon?.publishFrame(texture: canvas, commandBuffer: buffer, flipped: true)
+            } else {
+                _ = renderer.renderAndGetCommandBuffer(
+                    texture: result.texture, toDrawable: drawable, viewSize: size, into: buffer
+                )
+                syphon?.publishFrame(texture: result.texture, commandBuffer: buffer, flipped: true)
+            }
+            return
+        }
 
+        if let texture = frame.syphonTexture {
             if let cb = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size, flipped: true) {
                 syphon?.publishFrame(texture: texture, commandBuffer: cb)
+                stats?.commit(cb)
                 cb.commit()
             }
             return
         }
 
-        // Normal video/still-image file path. The frame and its transform must
-        // come from the same locked snapshot during media transitions.
-        let mediaFrame = copyMediaFrameSnapshot()
-        let pixelBuffer = mediaFrame.pixelBuffer
-
-        guard let renderer = renderer else { return }
-        if !mediaFrame.renderState.isStillImage {
-            // Also handles an old display-link snapshot that raced with reset
-            // and repopulated the cache immediately after the main-thread release.
-            renderer.releaseStillImageResources()
-        }
-        let size = layer.drawableSize
-        guard size.width > 0, size.height > 0 else { return }
-        guard let drawable = layer.nextDrawable() else { return }
-
-        guard let pixelBuffer = pixelBuffer else {
+        guard let pixelBuffer = frame.pixelBuffer else {
             renderer.clearDrawable(drawable)
             return
         }
@@ -2391,15 +2450,19 @@ final class PlayerViewModel: ObservableObject {
         if MetalRenderer.isNV12(pixelBuffer),
            let textures = renderer.texturesNV12(from: pixelBuffer) {
             guard let syphon else {
-                renderer.renderYUV(
+                if let commandBuffer = renderer.renderYUV(
                     yTexture: textures.y, uvTexture: textures.uv, toDrawable: drawable, viewSize: size
-                )?.commit()
+                ) {
+                    stats?.commit(commandBuffer)
+                    commandBuffer.commit()
+                }
                 return
             }
             if let (commandBuffer, bgraTexture) = renderer.renderYUVAndGetTexture(
                 yTexture: textures.y, uvTexture: textures.uv, toDrawable: drawable, viewSize: size
             ) {
                 syphon.publishFrame(texture: bgraTexture, commandBuffer: commandBuffer, flipped: true)
+                stats?.commit(commandBuffer)
                 commandBuffer.commit()
             }
             return
@@ -2408,9 +2471,9 @@ final class PlayerViewModel: ObservableObject {
         // BGRA path (AVPlayer, swscale)
         guard let texture = renderer.texture(from: pixelBuffer) else { return }
 
-        let mediaRenderState = mediaFrame.renderState
+        let mediaRenderState = frame.renderState
         if mediaRenderState.isStillImage,
-           let sourceID = mediaFrame.sourceID,
+           let sourceID = frame.sourceID,
            let (commandBuffer, transformedTexture) = renderer.renderStillImageAndGetTexture(
                texture: texture,
                toDrawable: drawable,
@@ -2424,12 +2487,14 @@ final class PlayerViewModel: ObservableObject {
                 commandBuffer: commandBuffer,
                 flipped: true
             )
+            stats?.commit(commandBuffer)
             commandBuffer.commit()
             return
         }
 
         if let commandBuffer = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size) {
             syphon?.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
+            stats?.commit(commandBuffer)
             commandBuffer.commit()
         } else {
             renderer.render(texture: texture, toDrawable: drawable, viewSize: size)

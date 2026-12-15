@@ -2,7 +2,7 @@ import AppKit
 import Combine
 
 /// The deck's title row: what is loaded, which also drags the window, then eject, the input
-/// menu, the Web Browser and "More" buttons, and the close button at the trailing edge.
+/// menu, Web Browser, Effects, More and the close button at the trailing edge.
 final class DeckTitleRowView: DeckModelView {
     static let height: CGFloat = 26
     private static let spacing: CGFloat = 6
@@ -18,6 +18,7 @@ final class DeckTitleRowView: DeckModelView {
         var showWebBrowserWindow: () -> Void = {}
         var newDeck: () -> Void = {}
         var showPlaylist: () -> Void = {}
+        var showEffects: () -> Void = {}
         var showMasterOutput: () -> Void = {}
         var showSettings: () -> Void = {}
         var closeWindow: () -> Void = {}
@@ -34,6 +35,7 @@ final class DeckTitleRowView: DeckModelView {
     let titleLabel = DeckWindowDragLabel()
     let ejectButton = DeckEjectButton()
     let inputButton: DeckInputMenuButton
+    let effectsButton = ToolbarControlButton(symbol: "fx")
     let webBrowserButton = ToolbarControlButton(symbol: "globe")
     let moreButton = DeckMoreMenuButton()
     let closeButton = DeckWindowCloseButton()
@@ -52,11 +54,13 @@ final class DeckTitleRowView: DeckModelView {
         }
         inputButton.toggleURLImport = { [weak self] in self?.actions.toggleURLImport() }
         webBrowserButton.onPress = { [weak self] in self?.actions.showWebBrowser() }
+        effectsButton.toolTip = "Effects (⌘E)"
+        effectsButton.onPress = { [weak self] in self?.actions.showEffects() }
         moreButton.updater = updater
         moreButton.actions = { [weak self] in self?.actions ?? Actions() }
         closeButton.onPress = { [weak self] in self?.actions.closeWindow() }
 
-        for view in [titleLabel, ejectButton, inputButton, webBrowserButton, moreButton, closeButton] as [NSView] {
+        for view in [titleLabel, ejectButton, inputButton, webBrowserButton, effectsButton, moreButton, closeButton] as [NSView] {
             addSubview(view)
         }
 
@@ -65,6 +69,7 @@ final class DeckTitleRowView: DeckModelView {
                 self?.inputButton.servers = servers
             }
             .store(in: &subscriptions)
+        observe(player.$hasActiveFX)
         observe(player.$videoTitle)
         observe(player.$syphonInputActive)
         observe(player.$syphonInputServerName)
@@ -107,6 +112,9 @@ final class DeckTitleRowView: DeckModelView {
         webBrowserButton.isActive = browserActive
         webBrowserButton.toolTip = browserActive ? "Show Connected Web Browser Tab" : "Open Web Browser in New Tab"
 
+        effectsButton.isActive = player.hasActiveFX
+        effectsButton.setText("FX", font: .systemFont(ofSize: 11, weight: .bold),
+                              color: player.hasActiveFX ? .systemCyan : .white.withAlphaComponent(0.86))
         moreButton.hasUpdate = updater.availableVersion != nil
     }
 
@@ -122,7 +130,7 @@ final class DeckTitleRowView: DeckModelView {
         placeTrailing(closeButton, size: DeckWindowCloseButton.size)
         x -= Self.spacing
         // Borderless toolbar buttons, spaced as in the Web Browser's toolbar: none of them can be mapped.
-        for (index, button) in [moreButton, webBrowserButton, inputButton, ejectButton].enumerated() {
+        for (index, button) in [moreButton, effectsButton, webBrowserButton, inputButton, ejectButton].enumerated() {
             if index > 0 { x -= ToolbarButtonLook.spacing }
             placeTrailing(button, size: ToolbarControlButton.size)
         }
@@ -397,6 +405,7 @@ final class DeckMoreMenuButton: ToolbarControlButton {
         let actions = actions()
         menu.addItem(item("New Deck", symbol: "plus.rectangle", perform: actions.newDeck))
         menu.addItem(item("Playlist", symbol: "list.bullet", perform: actions.showPlaylist))
+        menu.addItem(item("Effects", symbol: "slider.horizontal.3", perform: actions.showEffects))
         menu.addItem(item("Master Output", symbol: "tv", perform: actions.showMasterOutput))
         menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowserWindow))
         menu.addItem(.separator())

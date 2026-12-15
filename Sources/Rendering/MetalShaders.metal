@@ -54,6 +54,12 @@ fragment float4 videoQuadFragment(VertexOut in [[stage_in]],
     return videoTexture.sample(textureSampler, in.texCoord);
 }
 
+fragment float4 videoQuadOpaqueFragment(VertexOut in [[stage_in]],
+                                        texture2d<float> videoTexture [[texture(0)]]) {
+    constexpr sampler textureSampler(mag_filter::linear, min_filter::linear);
+    return float4(videoTexture.sample(textureSampler, in.texCoord).rgb, 1.0);
+}
+
 struct AtlasTileUniforms {
     // xy: top-left UV origin, zw: UV width and height for this tile
     float4 uvRect;
@@ -105,6 +111,25 @@ float2 clampUV(float2 uv) {
 
 float luminance(float3 color) {
     return dot(color, float3(0.2126, 0.7152, 0.0722));
+}
+
+// Addition needs the raw premultiplied sum at the midpoint. Interpolate
+// from the foreground-over-background endpoint so a hole never dims the
+// background or adds it twice. Ignore alpha on inputs without a keyer.
+fragment float4 masterKeyedAddition(VertexOut in [[stage_in]],
+                                    texture2d<float> textureA [[texture(0)]],
+                                    texture2d<float> textureB [[texture(1)]],
+                                    constant float &crossfade [[buffer(1)]],
+                                    constant int &keyedSides [[buffer(2)]],
+                                    constant float &opacity [[buffer(3)]]) {
+    constexpr sampler s(filter::linear);
+    float4 a = textureA.sample(s, in.texCoord);
+    float4 b = textureB.sample(s, in.texCoord);
+    if (!(keyedSides & 1)) a.a = 1.0;
+    if (!(keyedSides & 2)) b.a = 1.0;
+    float4 endpoint = crossfade < 0.5 ? a + b * (1.0 - a.a) : b + a * (1.0 - b.a);
+    float4 result = mix(saturate(a + b), endpoint, abs(2.0 * crossfade - 1.0));
+    return float4(result.rgb * opacity, result.a);
 }
 
 // MARK: - Master Output blend modes

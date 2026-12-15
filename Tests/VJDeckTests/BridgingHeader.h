@@ -1,6 +1,7 @@
 #ifndef VJDeckTests_BridgingHeader_h
 #define VJDeckTests_BridgingHeader_h
 
+#import "FXShaderTypes.h"
 #import "SignalsmithStretchBridge.h"
 #import "AVAudioEngineExceptionGuard.h"
 #import "VJDeckCookieScope.h"

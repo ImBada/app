@@ -1,0 +1,192 @@
+import AppKit
+import XCTest
+
+@MainActor
+final class FXPickerTests: XCTestCase {
+    private var chosen: [String] = []
+    private var dismissed = 0
+
+    private func makePicker(chain: FXChain = FXChain()) -> FXPicker {
+        let picker = FXPicker(chain: chain, choose: { [weak self] definition in
+            self?.chosen.append(definition.id)
+        }, dismiss: { [weak self] in self?.dismissed += 1 })
+        _ = picker.view
+        return picker
+    }
+
+    private func type(_ text: String, in picker: FXPicker) {
+        picker.searchField.stringValue = text
+        picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: picker.searchField))
+    }
+
+    @discardableResult
+    private func press(_ command: Selector, in picker: FXPicker) -> Bool {
+        picker.control(picker.searchField, textView: NSTextView(), doCommandBy: command)
+    }
+
+    private func counts(_ picker: FXPicker) -> [Int] { picker.chips.map(\.chip.count) }
+
+    func testEveryEffectShowsByCategoryAndChipsFilter() {
+        let picker = makePicker()
+        XCTAssertEqual(picker.visible.map(\.id), FXDefinition.all.map(\.id))
+        XCTAssertEqual(counts(picker), [19, 5, 6, 3, 5])
+        XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false])
+        XCTAssertEqual(picker.selected?.id, "color-adjust")
+
+        picker.chips[2].chip.performClick(nil)
+        XCTAssertEqual(picker.filter, .category(.geometry))
+        XCTAssertEqual(picker.visible.map(\.id), ["transform", "mirror", "kaleidoscope", "tile", "wave-warp", "pixelate"])
+        XCTAssertEqual(picker.selected?.id, "transform")
+        XCTAssertEqual(picker.chips.map(\.chip.isOn), [false, false, true, false, false])
+        XCTAssertTrue(picker.tiles["invert"]?.isHidden == true)
+        XCTAssertTrue(picker.tiles["tile"]?.isHidden == false)
+
+        // ⌘1–⌘5 pick the chips in order, before the menu bar sees them.
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                     windowNumber: 0, context: nil, characters: "4", charactersIgnoringModifiers: "4",
+                                     isARepeat: false, keyCode: 21)
+        XCTAssertTrue(picker.view.performKeyEquivalent(with: event!))
+        XCTAssertEqual(picker.filter, .category(.blurLight))
+        XCTAssertEqual(picker.visible.map(\.id), ["blur", "glow", "edge-detect"])
+        let six = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                   windowNumber: 0, context: nil, characters: "6", charactersIgnoringModifiers: "6",
+                                   isARepeat: false, keyCode: 22)
+        XCTAssertFalse(picker.view.performKeyEquivalent(with: six!), "no sixth chip")
+        let capsLock = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .capsLock],
+                                        timestamp: 0, windowNumber: 0, context: nil, characters: "1",
+                                        charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18)
+        XCTAssertTrue(picker.view.performKeyEquivalent(with: capsLock!), "Caps Lock leaves the shortcut alone")
+        XCTAssertEqual(picker.filter, .all)
+        // AZERTY types "é" on the 2 key without Shift.
+        let azerty = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                      windowNumber: 0, context: nil, characters: "é", charactersIgnoringModifiers: "é",
+                                      isARepeat: false, keyCode: 19)
+        XCTAssertTrue(picker.view.performKeyEquivalent(with: azerty!), "the key, not its character")
+        XCTAssertEqual(picker.filter, .category(.color))
+    }
+
+    /// A hidden tile keeps its old place under the shown ones, so the pointer
+    /// can enter it.
+    func testHiddenTilesIgnoreThePointer() throws {
+        let picker = makePicker()
+        type("inv", in: picker)
+        XCTAssertEqual(picker.selected?.id, "invert")
+        let hidden = try XCTUnwrap(picker.tiles["color-adjust"])
+        XCTAssertTrue(hidden.isHidden)
+        let entered = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+                                                           timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                                                           trackingNumber: 0, userData: nil))
+        hidden.mouseEntered(with: entered)
+        XCTAssertEqual(picker.selected?.id, "invert")
+        type("", in: picker)
+        hidden.mouseEntered(with: entered)
+        XCTAssertEqual(picker.selected?.id, "color-adjust", "shown again")
+    }
+
+    func testSearchKeepsCategoriesAndTheSize() {
+        let picker = makePicker()
+        let size = picker.view.frame.size
+        type("gl", in: picker)
+        XCTAssertEqual(picker.visible.map(\.id), ["glow", "glitch"])
+        XCTAssertEqual(counts(picker), [2, 0, 0, 1, 1])
+        XCTAssertEqual(picker.selected?.id, "glow")
+        XCTAssertEqual(picker.view.frame.size, size, "typing never resizes the popover")
+        let glow = picker.tiles["glow"]?.frame ?? .zero
+        let glitch = picker.tiles["glitch"]?.frame ?? .zero
+        XCTAssertGreaterThan(glitch.minY, glow.maxY, "each category keeps its own section")
+
+        // A chip narrows the search further; a category without matches shows none.
+        picker.setFilter(.category(.color))
+        XCTAssertTrue(picker.visible.isEmpty)
+        XCTAssertNil(picker.selected)
+        press(#selector(NSResponder.insertNewline(_:)), in: picker)
+        XCTAssertEqual(chosen, [])
+        picker.setFilter(.all)
+        press(#selector(NSResponder.insertNewline(_:)), in: picker)
+        XCTAssertEqual(chosen, ["glow"])
+    }
+
+    func testArrowsMoveThroughTheGrid() {
+        let picker = makePicker()
+        func move(_ command: Selector, expect id: String, line: UInt = #line) {
+            XCTAssertTrue(press(command, in: picker), line: line)
+            XCTAssertEqual(picker.selected?.id, id, line: line)
+            XCTAssertTrue(picker.tiles[id]?.isSelected == true, line: line)
+        }
+        move(#selector(NSResponder.moveRight(_:)), expect: "duotone")
+        move(#selector(NSResponder.moveDown(_:)), expect: "mirror")
+        move(#selector(NSResponder.moveDown(_:)), expect: "glow")
+        move(#selector(NSResponder.moveRight(_:)), expect: "edge-detect")
+        // Right walks on into the next category.
+        move(#selector(NSResponder.moveRight(_:)), expect: "rgb-shift")
+        move(#selector(NSResponder.moveUp(_:)), expect: "blur")
+        move(#selector(NSResponder.moveLeft(_:)), expect: "pixelate")
+        move(#selector(NSResponder.moveUp(_:)), expect: "luma-key")
+        move(#selector(NSResponder.moveUp(_:)), expect: "luma-key")
+        press(#selector(NSResponder.insertNewline(_:)), in: picker)
+        XCTAssertEqual(chosen, ["luma-key"])
+    }
+
+    func testEscapeClearsTheSearchThenCloses() {
+        let picker = makePicker()
+        type("blur", in: picker)
+        XCTAssertEqual(picker.visible.map(\.id), ["blur"])
+        press(#selector(NSResponder.cancelOperation(_:)), in: picker)
+        XCTAssertEqual(picker.searchField.stringValue, "")
+        XCTAssertEqual(picker.visible.count, 19)
+        XCTAssertEqual(dismissed, 0)
+        press(#selector(NSResponder.cancelOperation(_:)), in: picker)
+        XCTAssertEqual(dismissed, 1)
+        XCTAssertFalse(press(#selector(NSResponder.deleteBackward(_:)), in: picker), "editing stays with the field")
+    }
+
+    /// The search field's clear button shows every effect again.
+    func testClearingTheSearchWithItsButtonShowsEveryEffect() throws {
+        let picker = makePicker()
+        let window = NSWindow(contentRect: picker.view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = picker.view
+        XCTAssertTrue(window.makeFirstResponder(picker.searchField))
+        let editor = try XCTUnwrap(picker.searchField.currentEditor() as? NSTextView)
+        editor.insertText("blur", replacementRange: editor.selectedRange())
+        XCTAssertLessThan(picker.visible.count, 19)
+        let clear = try XCTUnwrap((picker.searchField.cell as? NSSearchFieldCell)?.cancelButtonCell)
+        NSApp.sendAction(try XCTUnwrap(clear.action), to: clear.target, from: clear)
+        XCTAssertEqual(picker.searchField.stringValue, "")
+        XCTAssertEqual(picker.visible.count, 19)
+        XCTAssertEqual(picker.chips.first?.chip.count, 19)
+    }
+
+    private func frames(_ count: Int) throws -> [CGImage] {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        return Array(repeating: image, count: count)
+    }
+
+    /// Lets the asset loader answer, with nothing in the test bundle.
+    private func settle() {
+        let settled = expectation(description: "settled")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+    }
+
+    /// Every moving effect loops, selected or not, and the others stay still.
+    func testMovingEffectsLoop() throws {
+        let picker = makePicker()
+        settle()
+        XCTAssertFalse(picker.tiles.values.contains { $0.isPlayingMotion })
+        picker.show(motions: ["strobe": try frames(2), "glitch": try frames(24)])
+        XCTAssertEqual(picker.tiles.filter { $0.value.isPlayingMotion }.keys.sorted(), ["glitch", "strobe"])
+        XCTAssertNotEqual(picker.selected?.id, "strobe")
+    }
+
+    func testBadgesCountTheChain() {
+        let picker = makePicker(chain: FXChain([FXInstance(.blur), FXInstance(.glow), FXInstance(.blur, enabled: false)]))
+        XCTAssertEqual(picker.tiles["blur"]?.badgeText, "×2")
+        XCTAssertEqual(picker.tiles["glow"]?.badgeText, "×1")
+        XCTAssertNil(picker.tiles["invert"]?.badgeText)
+    }
+}

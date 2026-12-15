@@ -1,0 +1,857 @@
+import CoreVideo
+import Metal
+import QuartzCore
+import XCTest
+
+final class DeckFXOutputTests: XCTestCase {
+    private typealias Frame = PlayerViewModel.MediaFrameSnapshot
+    private var renderer: MetalRenderer!
+    private var output: DeckFXOutput!
+
+    override func setUpWithError() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
+        renderer = try XCTUnwrap(MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue))
+        _ = try FXPipelines.shared(device: renderer.device)
+        output = DeckFXOutput(renderer: renderer)
+    }
+
+    private func frame(_ pixels: CVPixelBuffer) -> Frame {
+        Frame(pixelBuffer: pixels, renderState: .identity, sourceID: nil, fxOutput: output)
+    }
+
+    private func command() throws -> MTLCommandBuffer {
+        try XCTUnwrap(renderer.commandQueue.makeCommandBuffer())
+    }
+
+    private func encode(_ frame: Frame, at time: Double = 1) throws -> DeckFXOutput.Result {
+        let cb = try command()
+        let result = DeckFXOutput.encode(frame, at: time, into: cb).0
+        cb.commit()
+        cb.waitUntilCompleted()
+        XCTAssertEqual(cb.status, .completed)
+        return try XCTUnwrap(result)
+    }
+
+    func testEmptyAndBypassedChainsLeaveCommandBufferUntouched() throws {
+        let input = frame(try pixels())
+        let cb = try command()
+        XCTAssertNil(DeckFXOutput.encode(input, at: 1, into: cb).0)
+        output.setChain(FXChain([FXInstance(.invert, mix: 0), FXInstance(.invert, enabled: false)]))
+        XCTAssertNil(DeckFXOutput.encode(input, at: 2, into: cb).0)
+        XCTAssertEqual(cb.status, .notEnqueued)
+    }
+
+    func testFramesPassThroughUncachedUntilPipelinesFinishCompiling() throws {
+        let loader = FXPipelines.Loader(device: renderer.device)
+        output = DeckFXOutput(renderer: renderer, pipelines: loader)
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let input = frame(try pixels())
+        let cb = try command()
+        XCTAssertNil(DeckFXOutput.encode(input, at: 1, into: cb).0)
+        XCTAssertEqual(cb.status, .notEnqueued)
+        loader.finish(.success(try FXPipelines.shared(device: renderer.device)))
+        // The same pixel buffer is processed once the pipelines are ready.
+        XCTAssertEqual(try topBlue(encode(input, at: 1).texture), 223)
+    }
+
+    func testTwoConsumersReuseUntilNewPixelBufferOrVersion() throws {
+        let input = frame(try pixels())
+        var chain = FXChain([FXInstance(.invert)])
+        output.setChain(chain)
+        let first = try encode(input)
+        let cached = try encode(input, at: 20)
+        XCTAssertTrue(cached.texture === first.texture)
+        XCTAssertEqual(cached.revision, first.revision)
+        chain.effects[0].mix = 0.5
+        output.setChain(chain)
+        XCTAssertEqual(try encode(input, at: 20).revision, first.revision + 1)
+        XCTAssertEqual(try encode(frame(pixels()), at: 20).revision, first.revision + 2)
+    }
+
+    /// A value edit, as a mapped knob makes, never waits for a frame being
+    /// encoded: the next encode applies it. A new history layout, or an edit
+    /// that leaves no steps, applies at once.
+    func testOnlyLayoutEditsWaitForTheEncodeLock() throws {
+        let input = frame(try pixels())
+        var chain = FXChain([FXInstance(.invert)])
+        output.setChain(chain)
+        XCTAssertEqual(output.lockedChainCount, 1)
+        let first = try encode(input)
+        chain.effects[0].mix = 0.5
+        output.setChain(chain)
+        XCTAssertEqual(output.lockedChainCount, 1, "a value edit")
+        XCTAssertEqual(try encode(input, at: 20).revision, first.revision + 1, "the next encode applies it")
+        chain.effects[0].enabled = false
+        output.setChain(chain)
+        XCTAssertEqual(output.lockedChainCount, 2, "no steps left")
+        chain.effects[0].enabled = true
+        output.setChain(chain)
+        XCTAssertEqual(output.lockedChainCount, 2, "steps again, same layout")
+        chain.effects.append(FXInstance(.feedback))
+        output.setChain(chain)
+        XCTAssertEqual(output.lockedChainCount, 3, "a new history")
+    }
+
+    func testAnimatedChainReusesHalfFrameWithoutSlidingTheWindow() throws {
+        var animated = FXDefinition.invert
+        animated.animated = true
+        output.setChain(FXChain([FXInstance(animated)]))
+        let input = frame(try pixels())
+        let first = try encode(input)
+        XCTAssertEqual(try encode(input, at: 1.007).revision, first.revision)
+        XCTAssertEqual(try encode(input, at: 1.010).revision, first.revision + 1)
+        XCTAssertEqual(try encode(input, at: 1.009).revision, first.revision + 1)
+    }
+
+    func testMasterReservesTwoActiveDecksAndHandlesDuplicateRouting() throws {
+        let other = DeckFXOutput(renderer: renderer)
+        let chain = FXChain([FXInstance(.invert)])
+        output.setChain(chain)
+        other.setChain(chain)
+        let a = frame(try pixels())
+        let b = Frame(pixelBuffer: try pixels(top: 120), renderState: .identity, sourceID: nil, fxOutput: other)
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let (cb, composite) = try XCTUnwrap(master.renderBlended(
+            renderSessionID: session, frameA: a, frameB: b, targetTimestamp: 1,
+            crossfade: 0.5, blendMode: 1, toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+        ))
+        cb.commit()
+        XCTAssertEqual(Int(try topBlue(composite)), 179, accuracy: 1)
+        let reversed = try command()
+        let (right, left) = DeckFXOutput.encode(b, a, at: 1, into: reversed)
+        reversed.commit()
+        XCTAssertEqual(left?.revision, 1)
+        XCTAssertEqual(right?.revision, 1)
+        XCTAssertFalse(left?.texture === right?.texture)
+        let duplicate = try command()
+        let (first, second) = DeckFXOutput.encode(a, a, at: 1, into: duplicate)
+        duplicate.commit()
+        duplicate.waitUntilCompleted()
+        XCTAssertEqual(first?.revision, 1)
+        XCTAssertTrue(first?.texture === second?.texture)
+    }
+
+    func testReservedOrderSurvivesReverseCommitsAndNextFrameReuse() throws {
+        output.setChain(FXChain([FXInstance(.invert), FXInstance(.invert), FXInstance(.invert)]))
+        let input = frame(try pixels())
+        let producer = try command()
+        let reader = try command()
+        let next = try command()
+        let first = DeckFXOutput.encode(input, at: 1, into: producer).0
+        let cached = DeckFXOutput.encode(input, at: 1, into: reader).0
+        XCTAssertEqual(first?.revision, cached?.revision)
+        let readback = try readTopPixel(try XCTUnwrap(cached?.texture), into: reader)
+        let replacement = DeckFXOutput.encode(frame(try pixels(top: 120)), at: 2, into: next).0
+        XCTAssertTrue(replacement?.texture === first?.texture)
+        next.commit()
+        reader.commit()
+        producer.commit()
+        next.waitUntilCompleted()
+        XCTAssertEqual(next.status, .completed)
+        XCTAssertEqual(readback.contents().load(as: UInt8.self), 223)
+    }
+
+    func testSyphonFlipsBeforeInvertAndFrameSerialInvalidatesReusedTexture() throws {
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let pb = try pixels()
+        let source = try XCTUnwrap(renderer.texture(from: pb))
+        var input = Frame(pixelBuffer: nil, renderState: .identity, sourceID: nil,
+                          syphonTexture: source, syphonFrameID: 1, fxOutput: output)
+        let first = try encode(input)
+        XCTAssertEqual(try topBlue(first.texture), 63) // 255 - bottom row (192)
+        XCTAssertEqual(try encode(input).revision, first.revision)
+        input.syphonFrameID += 1
+        XCTAssertEqual(try encode(input).revision, first.revision + 1)
+        XCTAssertEqual(try topBlue(encode(frame(pb)).texture), 223) // upright BGRA
+    }
+
+    func testDeckSourcesEnterFXOpaqueForStraightAlphaBGRAAndSyphon() throws {
+        output.setChain(FXChain([FXInstance(.colorAdjust)]))
+        let transparent: [UInt8] = [32, 96, 192, 0]
+        let translucent: [UInt8] = [48, 128, 224, 64]
+        let pb = try bgraPixels(width: 8, height: 4, top: transparent, bottom: translucent)
+
+        let bgra = try encode(frame(pb))
+        try assertPixel(bgra.texture, x: 0, y: 0, equals: [32, 96, 192, 255])
+        try assertPixel(bgra.texture, x: 0, y: 3, equals: [48, 128, 224, 255])
+
+        let syphonSource = try XCTUnwrap(renderer.texture(from: pb))
+        let syphonFrame = Frame(pixelBuffer: nil, renderState: .identity, sourceID: nil,
+                                syphonTexture: syphonSource, syphonFrameID: 1, fxOutput: output)
+        let syphon = try encode(syphonFrame)
+        // Syphon flips vertically before entering FX, so bottom row becomes top.
+        try assertPixel(syphon.texture, x: 0, y: 0, equals: [48, 128, 224, 255])
+        try assertPixel(syphon.texture, x: 0, y: 3, equals: [32, 96, 192, 255])
+    }
+
+    func testMipmappedFirstStepKeepsStraightAlphaBGRAOpaque() throws {
+        // Tile as the first step copies the swizzled view before its mips.
+        // A blit would read the stored alpha and bring the translucency back.
+        output.setChain(FXChain([FXInstance(.tile)]))
+        let translucent: [UInt8] = [48, 128, 224, 64]
+        let pb = try bgraPixels(width: 8, height: 4, top: translucent, bottom: translucent)
+        let tiled = try encode(frame(pb))
+        for (x, y) in [(0, 0), (3, 1), (4, 2), (7, 3)] {
+            try assertPixel(tiled.texture, x: x, y: y, equals: [48, 128, 224, 255])
+        }
+        XCTAssertEqual(output.fxCopyCount, 1)
+        XCTAssertEqual(output.fxMipmapCount, 1)
+    }
+
+    func testConvertedSourcesGetMipsInPlaceWithoutACopy() throws {
+        output.setChain(FXChain([FXInstance(.tile, parameters: ["columns": .slider(1), "rows": .slider(1)])]))
+        let nv12 = frame(try pixels(format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange))
+        let identity = try encode(nv12)
+        XCTAssertGreaterThan(output.conversionLevels, 1)
+        XCTAssertEqual(output.fxMipmapCount, 0)
+        // Read now: the next encode reuses the processor's textures.
+        let cb = try command()
+        let top = try readTopPixel(identity.texture, into: cb)
+        cb.commit()
+        cb.waitUntilCompleted()
+        let flat = Array(UnsafeBufferPointer(start: top.contents().assumingMemoryBound(to: UInt8.self), count: 4))
+
+        output.setChain(FXChain([FXInstance(.tile, parameters: ["columns": .slider(4), "rows": .slider(2)])]))
+        let tiled = try encode(nv12)
+        XCTAssertEqual(output.fxCopyCount, 0)
+        XCTAssertEqual(output.fxMipmapCount, 1)
+        for (x, y) in [(0, 0), (1, 1), (2, 2), (7, 3)] {
+            try assertPixel(tiled.texture, x: x, y: y, equals: flat)
+        }
+
+        // Dropping the last mip-capable effect reallocates once the next
+        // encode applies the edit.
+        output.setChain(FXChain([FXInstance(.invert)]))
+        _ = try encode(nv12)
+        XCTAssertEqual(output.conversionLevels, 1)
+    }
+
+    func testNV12AndP010ConvertAtSourceSizeBeforeInvert() throws {
+        output.setChain(FXChain([FXInstance(.invert)]))
+        for format in [kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                       kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange] {
+            let result = try encode(frame(pixels(format: format)))
+            XCTAssertEqual(result.texture.width, 8)
+            XCTAssertEqual(result.texture.height, 4)
+            XCTAssertEqual(result.texture.pixelFormat, .bgra8Unorm)
+            XCTAssertEqual(Int(try topBlue(result.texture)), 223, accuracy: 2)
+        }
+    }
+
+    func testStillFXIgnoresTheTransformAndTracksSourceRevision() throws {
+        let id = MediaRenderSourceID(owner: ObjectIdentifier(self), loadID: 1, revision: 1)
+        let pb = try pixels()
+        var state = MediaRenderState(transform: .identity, isStillImage: true, contentMode: .fill)
+        func still() -> Frame {
+            Frame(pixelBuffer: pb, renderState: state, sourceID: id, fxOutput: output)
+        }
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let first = try encode(still())
+        XCTAssertEqual(try encode(still(), at: 10).revision, first.revision)
+        state.transform = MediaRenderTransform(rotationRadians: 0.1, zoomScale: 1.5, isMirroredHorizontally: true)
+        XCTAssertEqual(try encode(still(), at: 11).revision, first.revision)
+        let nextID = MediaRenderSourceID(owner: id.owner, loadID: 1, revision: 2)
+        let next = Frame(pixelBuffer: pb, renderState: state, sourceID: nextID, fxOutput: output)
+        XCTAssertEqual(try encode(next, at: 11).revision, first.revision + 1)
+    }
+
+    func testStillCanvasesFollowTheTransformWhileReusingFX() throws {
+        let id = MediaRenderSourceID(owner: ObjectIdentifier(self), loadID: 1, revision: 1)
+        let pb = try pixels()
+        var transform = MediaRenderTransform.identity
+        func still() -> Frame {
+            Frame(pixelBuffer: pb, renderState: MediaRenderState(transform: transform, isStillImage: true,
+                                                                 contentMode: .fit),
+                  sourceID: id, fxOutput: output)
+        }
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+        // Draws like the deck preview, then Master, and returns the FX revision.
+        func draw(top expected: UInt8, line: UInt = #line) throws -> UInt64 {
+            let frame = still()
+            let cb = try command()
+            let result = try XCTUnwrap(DeckFXOutput.encode(frame, at: 1, into: cb).0)
+            let (_, canvas) = try XCTUnwrap(renderer.renderStillImageAndGetTexture(
+                texture: result.texture, toDrawable: try XCTUnwrap(layer.nextDrawable()),
+                viewSize: layer.drawableSize, transform: transform,
+                sourceID: try XCTUnwrap(frame.sourceID(for: result)), contentMode: .fit, into: cb
+            ))
+            cb.commit()
+            try assertPixel(canvas, x: 4, y: 1, equals: [expected, 255, 255, 255], line: line)
+            let (masterCB, composite) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: frame, frameB: nil, targetTimestamp: 1, crossfade: 0,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            masterCB.commit()
+            try assertPixel(composite, x: 4, y: 1, equals: [expected, 255, 255, 255], line: line)
+            return result.revision
+        }
+        let first = try draw(top: 223)
+        // A half turn puts the inverted bottom rows (63) on top.
+        transform.rotationRadians = .pi
+        XCTAssertEqual(try draw(top: 63), first)
+    }
+
+    @MainActor
+    func testMasterProducesUprightBrowserFXWhilePreviewIdleThenDeckReuses() throws {
+        let player = PlayerViewModel()
+        let tab = UUID()
+        defer {
+            player.cleanup()
+            WebBrowserSharedFrameStore.shared.removeTab(tab)
+        }
+        XCTAssertTrue(player.connectBrowserInput(tabID: tab, title: "Test"))
+        WebBrowserSharedFrameStore.shared.store(try pixels(), for: tab)
+        XCTAssertNil(player.copyDeckFrame(at: 1, presentationTime: 1).fxOutput)
+        player.setFXChain(FXChain([FXInstance(.invert)]))
+        let input = player.copyDeckFrame(at: 1, presentationTime: 1)
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let (cb, composite) = try XCTUnwrap(master.renderBlended(
+            renderSessionID: session, frameA: nil, frameB: input, targetTimestamp: 1,
+            crossfade: 1, toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+        ))
+        XCTAssertTrue(cb.commandQueue === player.renderer?.commandQueue)
+        cb.commit()
+        XCTAssertEqual(try topBlue(composite), 223)
+        player.renderToLayer(layer, targetTimestamp: 1)
+        XCTAssertEqual(try encode(input).revision, 1)
+        player.setFXChain(FXChain())
+        XCTAssertNil(player.copyDeckFrame(at: 2, presentationTime: 2).fxOutput)
+    }
+
+    func testMasterFXRunsAfterBlendAndOpacityOnEveryOutputPath() throws {
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let a = Frame(pixelBuffer: try pixels(), renderState: .identity, sourceID: nil)
+        let b = Frame(pixelBuffer: try pixels(top: 120), renderState: .identity, sourceID: nil)
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 16, height: 8)
+        let invert = FXChain([FXInstance(.invert)])
+        func render(_ fade: Float, _ opacity: Float, _ chain: FXChain) throws -> UInt8 {
+            let (cb, final) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: a, frameB: b, targetTimestamp: 1,
+                crossfade: fade, blendMode: 1, opacity: opacity, fxChain: chain,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            XCTAssertEqual(final.width, 16)
+            XCTAssertEqual(final.height, 8)
+            return try topBlue(final)
+        }
+
+        XCTAssertEqual(try render(0, 1, FXChain()), 32)
+        XCTAssertEqual(try render(1, 1, FXChain([FXInstance(.invert, enabled: false)])), 120)
+        XCTAssertEqual(master.fxEncoderCount, 0)
+        XCTAssertEqual(master.conversionCount, 2)
+        XCTAssertEqual(try render(0, 1, invert), 223)
+        XCTAssertEqual(try render(1, 1, invert), 135)
+        XCTAssertEqual(try render(0.5, 1, invert), 179)
+        XCTAssertEqual(try render(0.5, 0.5, invert), 217)
+        XCTAssertEqual(try render(0, 0.5, invert), 239)
+        XCTAssertEqual(try render(0.5, 0, invert), 0, "opacity 0 stays black")
+        XCTAssertEqual(master.fxEncoderCount, 6, "the chain still runs at opacity 0")
+        XCTAssertEqual(master.conversionCount, 9)
+    }
+
+    /// Master bypass must restart Strobe and Feedback in both the preview and
+    /// fullscreen renderers, even while neither draws between the two edits.
+    @MainActor
+    func testMasterEditsPrepareEveryRendererWhileItDrawsNothing() throws {
+        let viewModel = MasterOutputViewModel()
+        let renderers = [try XCTUnwrap(MasterMixerRenderer()), try XCTUnwrap(MasterMixerRenderer())]
+        renderers.forEach(viewModel.attachFXRenderer)
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 16, height: 8)
+        var strobe = FXInstance(.strobe)
+        func render(_ master: MasterMixerRenderer, at time: Double) throws -> UInt8 {
+            let session = master.activate()
+            defer { master.deactivate(renderSessionID: session) }
+            let (cb, final) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: nil, frameB: nil, targetTimestamp: time,
+                crossfade: 0, fxChain: viewModel.renderSnapshot().fxChain,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            return try topBlue(final)
+        }
+
+        viewModel.setFXChain(FXChain([strobe]))
+        for master in renderers {
+            XCTAssertEqual(try render(master, at: 12.07), 255, "first frame flashes")
+            XCTAssertEqual(try render(master, at: 12.07 + 1.0 / 16), 0)
+        }
+        strobe.enabled = false
+        viewModel.setFXChain(FXChain([strobe]))
+        strobe.enabled = true
+        viewModel.setFXChain(FXChain([strobe]))
+        // Without the restart, the clock started at 12.07 is off here.
+        for master in renderers {
+            XCTAssertEqual(try render(master, at: 13.07 + 1.0 / 16), 255)
+        }
+    }
+
+    /// #128: a mapped knob sweeping a Master value publishes up to 120 chains a
+    /// second. Those take no renderer lock. Edits that change which effects
+    /// keep trails or clocks still do, so they restart while Master draws nothing.
+    @MainActor
+    func testMasterValueEditsTakeNoRendererLock() throws {
+        let viewModel = MasterOutputViewModel()
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        viewModel.attachFXRenderer(master)
+        XCTAssertEqual(master.fxPrepareCount, 1, "a new renderer always prepares")
+        var chain = FXChain([FXInstance(.blur), FXInstance(.feedback), FXInstance(.strobe)])
+        func publish(_ expected: Int, _ message: String, line: UInt = #line) {
+            viewModel.setFXChain(chain)
+            XCTAssertEqual(master.fxPrepareCount, expected, message, line: line)
+        }
+        publish(2, "new effects")
+        chain.effects[0].set(.parameter("radius"), to: 0.05)
+        publish(2, "a parameter")
+        chain.effects[1].mix = 0.5
+        chain.effects[2].blendMode = .add
+        publish(2, "Mix and blend")
+        chain.effects[0].enabled = false
+        publish(2, "bypassing an effect without trails or clock")
+        chain.effects[1].enabled = false
+        publish(3, "bypassing Feedback")
+        chain.effects[1].enabled = true
+        publish(4, "Feedback back on")
+        chain.effects[2].mix = 0
+        publish(5, "Strobe at Mix 0")
+        chain.effects[2].mix = 1
+        publish(6, "Strobe back")
+        chain.effects.swapAt(1, 2)
+        publish(6, "reordering keeps trails and clocks, as the processor tests check")
+        chain.effects.append(FXInstance(.feedback, enabled: false))
+        publish(7, "a bypassed Feedback still keeps storage")
+        viewModel.attachFXRenderer(master)
+        XCTAssertEqual(master.fxPrepareCount, 8, "attaching again prepares")
+
+        // Mix 0 and back restarts Strobe like bypass does, and a value edit in
+        // between frames does not.
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 16, height: 8)
+        func render(at time: Double) throws -> UInt8 {
+            let session = master.activate()
+            defer { master.deactivate(renderSessionID: session) }
+            let (cb, final) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: nil, frameB: nil, targetTimestamp: time,
+                crossfade: 0, fxChain: viewModel.renderSnapshot().fxChain,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            return try topBlue(final)
+        }
+        var strobe = FXInstance(.strobe)
+        viewModel.setFXChain(FXChain([strobe]))
+        XCTAssertEqual(try render(at: 12.07), 255, "first frame flashes")
+        XCTAssertEqual(try render(at: 12.07 + 1.0 / 16), 0)
+        strobe.blendMode = .screen
+        viewModel.setFXChain(FXChain([strobe]))
+        XCTAssertEqual(try render(at: 13.07 + 1.0 / 16), 0, "a value edit keeps the clock")
+        strobe.mix = 0
+        viewModel.setFXChain(FXChain([strobe]))
+        strobe.mix = 1
+        viewModel.setFXChain(FXChain([strobe]))
+        XCTAssertEqual(try render(at: 14.07 + 1.0 / 16), 255, "Mix 0 restarts the clock")
+    }
+
+    /// #128: Master's composite gets mips while its chain may need them, so a
+    /// first Tile builds them in place instead of drawing a copy, with the
+    /// same pixels as the copy.
+    func testMasterCompositeGetsMipsInPlaceWithoutACopy() throws {
+        var pb: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]]
+        CVPixelBufferCreate(nil, 16, 8, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &pb)
+        let gradient = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(gradient, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(gradient))
+        for y in 0..<8 {
+            let row = (base + y * CVPixelBufferGetBytesPerRow(gradient)).assumingMemoryBound(to: UInt32.self)
+            for x in 0..<16 { row[x] = 0xff000000 | UInt32(x * 16) << 16 | UInt32(y * 32) << 8 | UInt32((x * y * 7) % 256) }
+        }
+        CVPixelBufferUnlockBaseAddress(gradient, [])
+        let deck = Frame(pixelBuffer: gradient, renderState: .identity, sourceID: nil)
+
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 64, height: 32)
+        func render(_ chain: FXChain?) throws -> MTLTexture {
+            let (cb, final) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: deck, frameB: nil, targetTimestamp: 1, crossfade: 0,
+                fxChain: chain, toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            cb.waitUntilCompleted()
+            XCTAssertEqual(cb.status, .completed)
+            return final
+        }
+        func contents(_ texture: MTLTexture) throws -> [UInt8] {
+            let length = texture.width * texture.height * 4
+            let bytes = try XCTUnwrap(renderer.device.makeBuffer(length: length, options: .storageModeShared))
+            let cb = try command()
+            let blit = try XCTUnwrap(cb.makeBlitCommandEncoder())
+            blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                      sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1), to: bytes,
+                      destinationOffset: 0, destinationBytesPerRow: texture.width * 4, destinationBytesPerImage: length)
+            blit.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+            return Array(UnsafeBufferPointer(start: bytes.contents().assumingMemoryBound(to: UInt8.self), count: length))
+        }
+
+        // The copy path: the composite without FX, in a plain texture.
+        let composite = try render(nil)
+        XCTAssertEqual(composite.mipmapLevelCount, 1)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 64, height: 32,
+                                                                  mipmapped: false)
+        descriptor.usage = [.shaderRead, .renderTarget]
+        let plain = try XCTUnwrap(renderer.device.makeTexture(descriptor: descriptor))
+        let copy = try command()
+        let blit = try XCTUnwrap(copy.makeBlitCommandEncoder())
+        blit.copy(from: composite, to: plain)
+        blit.endEncoding()
+        let tile = FXChain([FXInstance(.tile, parameters: ["columns": .slider(5), "rows": .slider(3)])])
+        let processor = FXProcessor(device: renderer.device)
+        let reference = processor.process(input: plain, chain: tile, targetTimestamp: 1, commandBuffer: copy)
+        copy.commit()
+        copy.waitUntilCompleted()
+        XCTAssertEqual(processor.copyCount, 1)
+        let expected = try contents(reference)
+
+        let tiled = try render(tile)
+        let mipmapped = try XCTUnwrap(master.compositeForTesting)
+        XCTAssertGreaterThan(mipmapped.mipmapLevelCount, 1)
+        XCTAssertEqual(master.fxCopyCount, 0)
+        XCTAssertEqual(master.fxMipmapCount, 1)
+        XCTAssertEqual(try contents(tiled), expected)
+        _ = try render(tile)
+        XCTAssertTrue(master.compositeForTesting === mipmapped, "the same need keeps the texture")
+
+        // Dropping the last mip-capable effect reallocates without levels.
+        _ = try render(FXChain([FXInstance(.invert)]))
+        XCTAssertEqual(master.compositeForTesting?.mipmapLevelCount, 1)
+        XCTAssertEqual(master.fxCopyCount, 0)
+    }
+
+    func testMasterSkipsFXOnHiddenDecksAndBothWhenBlack() throws {
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let hidden = frame(try pixels())
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+        for fade: Float in [0, 1, 0.5] {
+            let (cb, _) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: fade == 0 ? nil : hidden, frameB: fade == 1 ? nil : hidden,
+                targetTimestamp: 1, crossfade: fade, opacity: fade == 0.5 ? 0 : 0.5,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            XCTAssertEqual(cb.status, .notEnqueued)
+            cb.commit()
+            cb.waitUntilCompleted()
+        }
+        // The first visible request must still be the producer.
+        XCTAssertEqual(try encode(hidden).revision, 1)
+        XCTAssertEqual(master.conversionCount, 0)
+    }
+
+    func testMasterKeyedDeckShowsOtherDeckAcrossEndpointsCrossfadeAdditionAndBars() throws {
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+
+        let dark: [UInt8] = [16, 16, 16, 255]
+        let bright: [UInt8] = [180, 200, 150, 255]
+        let colorB: [UInt8] = [40, 80, 100, 255]
+
+        output.setChain(FXChain([FXInstance(.lumaKey)]))
+        let keyedA = frame(try bgraPixels(width: 8, height: 4, top: dark, bottom: bright))
+        let opaqueB = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: colorB, bottom: colorB),
+                            renderState: .identity, sourceID: nil)
+
+        func render(_ a: Frame?, _ b: Frame?, crossfade: Float, blendMode: Int32 = 1,
+                    opacity: Float = 1) throws -> MTLTexture {
+            let (cb, composite) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: a, frameB: b, targetTimestamp: 1,
+                crossfade: crossfade, blendMode: blendMode, opacity: opacity,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            cb.waitUntilCompleted()
+            XCTAssertEqual(cb.status, .completed)
+            return composite
+        }
+
+        // Crossfade 0 (fast path): keyed top of A reveals B; bright bottom stays A.
+        let atZero = try render(keyedA, opaqueB, crossfade: 0)
+        try assertPixel(atZero, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(atZero, x: 4, y: 3, equals: [180, 200, 150, 255])
+
+        // Crossfade 0.5 in Crossfade mode: keyed top shows full B, not half B.
+        let crossfadeMid = try render(keyedA, opaqueB, crossfade: 0.5, blendMode: 1)
+        try assertPixel(crossfadeMid, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(crossfadeMid, x: 4, y: 3, equals: [110, 140, 125, 255])
+
+        // Addition mode across endpoints and midpoint: keyed top stays full B without double-counting.
+        let addMid = try render(keyedA, opaqueB, crossfade: 0.5, blendMode: 2)
+        try assertPixel(addMid, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(addMid, x: 4, y: 3, equals: [220, 255, 250, 255])
+
+        let addQuarter = try render(keyedA, opaqueB, crossfade: 0.25, blendMode: 2)
+        try assertPixel(addQuarter, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(addQuarter, x: 4, y: 3, equals: [200, 228, 200, 255])
+
+        let addThreeQuarter = try render(keyedA, opaqueB, crossfade: 0.75, blendMode: 2)
+        try assertPixel(addThreeQuarter, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(addThreeQuarter, x: 4, y: 3, equals: [130, 168, 175, 255])
+
+        let addHalfOpacity = try render(keyedA, opaqueB, crossfade: 0, blendMode: 2, opacity: 0.5)
+        try assertPixel(addHalfOpacity, x: 4, y: 0, equals: [20, 40, 50, 255])
+        try assertPixel(addHalfOpacity, x: 4, y: 3, equals: [90, 100, 75, 255])
+
+        // Crossfade 1 with keyed B: keyed top of B reveals opaque A.
+        let atOneKeyedB = try render(opaqueB, keyedA, crossfade: 1)
+        try assertPixel(atOneKeyedB, x: 4, y: 0, equals: [40, 80, 100, 255])
+        try assertPixel(atOneKeyedB, x: 4, y: 3, equals: [180, 200, 150, 255])
+
+        // Both decks keyed (A keys dark top; B keys bright bottom): each fills the other's hole.
+        let otherFX = DeckFXOutput(renderer: renderer)
+        otherFX.setChain(FXChain([FXInstance(.lumaKey, parameters: ["invert": .toggle(true)])]))
+        let darkB: [UInt8] = [40, 80, 100, 255] // luma ~0.31 -> kept by inverted key
+        let brightB: [UInt8] = [230, 230, 230, 255] // keyed out by inverted key
+        let keyedB = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: darkB, bottom: brightB),
+                           renderState: .identity, sourceID: nil, fxOutput: otherFX)
+        for (fade, mode) in [(Float(0), Int32(1)), (0.5, 1), (0.5, 2), (1, 1)] {
+            let result = try render(keyedA, keyedB, crossfade: fade, blendMode: mode)
+            try assertPixel(result, x: 4, y: 0, equals: [40, 80, 100, 255])
+            try assertPixel(result, x: 4, y: 3, equals: [180, 200, 150, 255])
+        }
+
+        // Letterbox/pillarbox bars of a keyed deck reveal the other deck on every path.
+        let squareKeyedA = frame(try bgraPixels(width: 4, height: 4, top: bright, bottom: bright))
+        for (fade, mode) in [(Float(0), Int32(1)), (0.5, 1), (0.5, 2)] {
+            let result = try render(squareKeyedA, opaqueB, crossfade: fade, blendMode: mode)
+            try assertPixel(result, x: 0, y: 2, equals: [40, 80, 100, 255])
+        }
+    }
+
+    func testMasterOpaqueDecksKeepOutputBarsAndEndpointCulling() throws {
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+
+        let fxA = DeckFXOutput(renderer: renderer)
+        let fxB = DeckFXOutput(renderer: renderer)
+        fxA.setChain(FXChain([FXInstance(.invert)]))
+        fxB.setChain(FXChain([FXInstance(.invert)]))
+
+        // 4x4 square A in an 8x4 Master viewport produces pillarbox bars on columns 0..<2 and 6..<8.
+        let rawA: [UInt8] = [200, 155, 105, 255] // inverted -> [55, 100, 150, 255]
+        let rawB: [UInt8] = [155, 215, 235, 255] // inverted -> [100, 40, 20, 255]
+        let a = Frame(pixelBuffer: try bgraPixels(width: 4, height: 4, top: rawA, bottom: rawA),
+                      renderState: .identity, sourceID: nil, fxOutput: fxA)
+        let b = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: rawB, bottom: rawB),
+                      renderState: .identity, sourceID: nil, fxOutput: fxB)
+        let plainB = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: rawB, bottom: rawB),
+                           renderState: .identity, sourceID: nil)
+
+        func render(_ left: Frame?, _ right: Frame?, crossfade: Float, blendMode: Int32 = 1) throws -> MTLTexture {
+            let (cb, composite) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: left, frameB: right, targetTimestamp: 1,
+                crossfade: crossfade, blendMode: blendMode,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            cb.waitUntilCompleted()
+            XCTAssertEqual(cb.status, .completed)
+            return composite
+        }
+
+        // At crossfade 0 with opaque A, B is culled and A's pillarbox bar stays opaque black.
+        let atZero = try render(a, b, crossfade: 0)
+        try assertPixel(atZero, x: 4, y: 2, equals: [55, 100, 150, 255])
+        try assertPixel(atZero, x: 0, y: 2, equals: [0, 0, 0, 255])
+        let zeroWithPlainB = try render(a, plainB, crossfade: 0)
+        try assertPixel(zeroWithPlainB, x: 4, y: 2, equals: [55, 100, 150, 255])
+        XCTAssertEqual(master.conversionCount, 0)
+
+        // B's FX was never encoded at crossfade 0; encoding it now yields revision 1.
+        let cbB = try command()
+        let firstB = DeckFXOutput.encode(b, at: 1, into: cbB).0
+        cbB.commit()
+        cbB.waitUntilCompleted()
+        XCTAssertEqual(firstB?.revision, 1)
+
+        // Crossfade 0.5 Crossfade & Addition with two opaque decks match existing opaque math.
+        let midCrossfade = try render(a, b, crossfade: 0.5, blendMode: 1)
+        try assertPixel(midCrossfade, x: 4, y: 2, equals: [78, 70, 85, 255])
+        try assertPixel(midCrossfade, x: 0, y: 2, equals: [50, 20, 10, 255])
+
+        let midAddition = try render(a, b, crossfade: 0.5, blendMode: 2)
+        try assertPixel(midAddition, x: 4, y: 2, equals: [155, 140, 170, 255])
+        try assertPixel(midAddition, x: 0, y: 2, equals: [100, 40, 20, 255])
+
+        // At crossfade 1 with opaque B, A is culled (plain A is not converted).
+        let plainA = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: rawA, bottom: rawA),
+                           renderState: .identity, sourceID: nil)
+        let atOne = try render(plainA, b, crossfade: 1)
+        try assertPixel(atOne, x: 4, y: 2, equals: [100, 40, 20, 255])
+        XCTAssertEqual(master.conversionCount, 0)
+    }
+
+    func testMasterTransformIdentityKeepsCullingAndShrunkTransformShowsPiP() throws {
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+
+        let colorA: [UInt8] = [180, 200, 150, 255]
+        let colorB: [UInt8] = [40, 80, 100, 255]
+        output.setChain(FXChain([FXInstance(.transform)]))
+        let a = frame(try bgraPixels(width: 8, height: 4, top: colorA, bottom: colorA))
+        let b = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: colorB, bottom: colorB),
+                      renderState: .identity, sourceID: nil)
+
+        // Identity Transform does not produce alpha, so B is culled at crossfade 0.
+        let (cbIdentity, identityOut) = try XCTUnwrap(master.renderBlended(
+            renderSessionID: session, frameA: a, frameB: b, targetTimestamp: 1,
+            crossfade: 0, blendMode: 1, toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+        ))
+        cbIdentity.commit()
+        cbIdentity.waitUntilCompleted()
+        try assertPixel(identityOut, x: 0, y: 0, equals: colorA)
+        XCTAssertEqual(master.conversionCount, 0)
+
+        // Shrunk Transform produces alpha, revealing B around the edges at crossfade 0.
+        output.setChain(FXChain([FXInstance(.transform, parameters: ["scale": .slider(0.5)])]))
+        let (cbShrunk, shrunkOut) = try XCTUnwrap(master.renderBlended(
+            renderSessionID: session, frameA: a, frameB: b, targetTimestamp: 1,
+            crossfade: 0, blendMode: 1, toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+        ))
+        cbShrunk.commit()
+        cbShrunk.waitUntilCompleted()
+        try assertPixel(shrunkOut, x: 0, y: 0, equals: colorB)
+        try assertPixel(shrunkOut, x: 4, y: 2, equals: colorA)
+        XCTAssertEqual(master.conversionCount, 1)
+    }
+
+    // MARK: - GPU fixtures
+
+    private func bgraPixels(width: Int, height: Int, top: [UInt8], bottom: [UInt8]) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]]
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &pb)
+        let buffer = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        for y in 0..<height {
+            let row = (base + y * CVPixelBufferGetBytesPerRow(buffer)).assumingMemoryBound(to: UInt8.self)
+            let pixel = y < height / 2 ? top : bottom
+            for x in 0..<width {
+                for c in 0..<4 { row[x * 4 + c] = pixel[c] }
+            }
+        }
+        return buffer
+    }
+
+    private func assertPixel(_ texture: MTLTexture, x: Int, y: Int, equals expected: [UInt8],
+                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let cb = try command()
+        let bytes = try XCTUnwrap(renderer.device.makeBuffer(length: 256, options: .storageModeShared))
+        let blit = try XCTUnwrap(cb.makeBlitCommandEncoder())
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: x, y: y, z: 0),
+                  sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: bytes, destinationOffset: 0,
+                  destinationBytesPerRow: 256, destinationBytesPerImage: 256)
+        blit.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        XCTAssertEqual(cb.status, .completed, file: file, line: line)
+        let actual = bytes.contents().assumingMemoryBound(to: UInt8.self)
+        for c in 0..<4 {
+            XCTAssertEqual(Int(actual[c]), Int(expected[c]), accuracy: 1, file: file, line: line)
+        }
+    }
+
+    private func pixels(top: UInt8 = 32, format: OSType = kCVPixelFormatType_32BGRA) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]]
+        CVPixelBufferCreate(nil, 8, 4, format, attributes as CFDictionary, &pb)
+        let buffer = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        if format == kCVPixelFormatType_32BGRA {
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+            for y in 0..<4 {
+                let row = (base + y * CVPixelBufferGetBytesPerRow(buffer)).assumingMemoryBound(to: UInt32.self)
+                for x in 0..<8 { row[x] = 0xff000000 | UInt32(y < 2 ? top : 192) }
+            }
+        } else {
+            for plane in 0...1 {
+                let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, plane))
+                let value = plane == 0 ? top : 128
+                for y in 0..<CVPixelBufferGetHeightOfPlane(buffer, plane) {
+                    let row = base + y * CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+                    if format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange {
+                        for x in 0..<8 { row.assumingMemoryBound(to: UInt16.self)[x] = UInt16(value) << 8 }
+                    } else {
+                        memset(row, Int32(value), 8)
+                    }
+                }
+            }
+        }
+        return buffer
+    }
+
+    private func readTopPixel(_ texture: MTLTexture, into cb: MTLCommandBuffer) throws -> MTLBuffer {
+        let bytes = try XCTUnwrap(renderer.device.makeBuffer(length: 256, options: .storageModeShared))
+        let blit = try XCTUnwrap(cb.makeBlitCommandEncoder())
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: bytes, destinationOffset: 0,
+                  destinationBytesPerRow: 256, destinationBytesPerImage: 256)
+        blit.endEncoding()
+        return bytes
+    }
+
+    private func topBlue(_ texture: MTLTexture) throws -> UInt8 {
+        let cb = try command()
+        let bytes = try readTopPixel(texture, into: cb)
+        cb.commit()
+        cb.waitUntilCompleted()
+        XCTAssertEqual(cb.status, .completed)
+        return bytes.contents().load(as: UInt8.self)
+    }
+}

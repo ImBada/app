@@ -37,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         OSCService.shared.bind(to: AppSettings.shared)
+        // Effect mappings work whether or not the Effects window is open.
+        _ = FXMappingEngine.shared
 
         NSWindow.allowsAutomaticWindowTabbing = false
         let mainMenu = makeMainMenu()
@@ -108,6 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
         PlaylistStore.flushPendingWrites()
+        // Mapped values not yet published belong in the saved chains.
+        FXMappingEngine.shared.flush()
+        FXChainAutosave.shared.flush()
         WebBrowserWaveformService.shared.diskStore?.flushPendingCues()
         FFmpegDecoder.cleanupTempFiles()
         OSCService.shared.stop()
@@ -309,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let openMenu = NSMenu(title: "Open")
         openMenu.addItem(menuItem("New Deck", action: #selector(openNewDeck), key: "n"))
         openMenu.addItem(menuItem("Playlist", action: #selector(openPlaylist), key: "p"))
+        openMenu.addItem(menuItem("Effects", action: #selector(openEffects), key: "e"))
         openMenu.addItem(menuItem("Master Output", action: #selector(openMasterOutput), key: "m"))
         openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
@@ -338,6 +344,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PlaylistWindowController.shared.showWindow()
     }
 
+    @objc private func openEffects() {
+        let deck = (NSApp.keyWindow?.contentView as? DeckWindowRootView)?.deck
+        EffectsWindowController.shared.show(for: deck?.player.syphonInstanceNumber)
+    }
+
     @objc private func openMasterOutput() {
         MasterOutputWindowController.shared.showWindow()
     }
@@ -355,4 +366,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.open(url)
         }
     }
+}
+
+@MainActor
+extension EffectsWindowController {
+    static let shared = EffectsWindowController(engine: .shared)
+}
+
+@MainActor
+extension FXMappingEngine {
+    /// Follows the app's decks from launch, so effect mappings work before the
+    /// Effects window first opens. Restores Master's saved chain before its
+    /// first frame, and each deck's when its player registers.
+    static let shared: FXMappingEngine = {
+        let engine = FXMappingEngine(
+            master: MasterOutputWindowController.shared.viewModel,
+            presets: .shared,
+            autosave: .shared
+        )
+        engine.deckSubscription = PlaylistViewModel.shared.$activeDecks.sink { [weak engine] decks in
+            engine?.updateDecks(decks)
+        }
+        return engine
+    }()
 }

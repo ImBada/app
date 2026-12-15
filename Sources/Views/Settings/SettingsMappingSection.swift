@@ -8,6 +8,7 @@ struct SettingsMappingSectionView: View {
         switch selectedDeck {
         case MIDIMappingStore.masterDeck: return .master
         case MIDIMappingStore.browserDeck: return .browser
+        case MIDIMappingStore.effectsDeck: return .effects
         case 0: return .playlist
         default: return .forDeck(selectedDeck)
         }
@@ -33,6 +34,7 @@ struct SettingsMappingSectionView: View {
                     Text("Playlist").tag(0)
                     Text("Master").tag(MIDIMappingStore.masterDeck)
                     Text("Browser").tag(MIDIMappingStore.browserDeck)
+                    Text("FX").tag(MIDIMappingStore.effectsDeck)
                 } label: {
                     Text("Mapping Target")
                     Text("Deck or surface the assignments below control")
@@ -41,10 +43,14 @@ struct SettingsMappingSectionView: View {
                 MIDIMappingTargetDevicePicker(deckStore: deckStore)
             }
 
-            MIDIMappingAssignmentsSection(
-                deckStore: deckStore,
-                category: category
-            )
+            if selectedDeck == MIDIMappingStore.effectsDeck {
+                FXMappingAssignmentsSection(store: deckStore)
+            } else {
+                MIDIMappingAssignmentsSection(
+                    deckStore: deckStore,
+                    category: category
+                )
+            }
         }
         .formStyle(.grouped)
     }
@@ -132,6 +138,215 @@ private func midiDeviceOptions(from sources: [MIDIDeviceInfo]) -> [MIDIDeviceOpt
     .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 }
 
+/// Effect assignments, learned with the Effects window's link button.
+private struct FXMappingAssignmentsSection: View {
+    @ObservedObject var store: MIDIMappingStore
+    @ObservedObject private var midiService = MIDIService.shared
+    /// Preset rows show and sort by name, which a rename changes.
+    @ObservedObject private var presetLibrary = FXPresetLibrary.shared
+
+    var body: some View {
+        let presets = store.presetMappings.keys.sorted { lhs, rhs in
+            lhs.scope == rhs.scope
+                ? lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+                : FXScope.all.firstIndex(of: lhs.scope) ?? 0 < FXScope.all.firstIndex(of: rhs.scope) ?? 0
+        }
+        let targets = store.effectMappings.keys.sorted().map(MappingTarget.effect) + presets.map(MappingTarget.preset)
+        Section {
+            if targets.isEmpty {
+                Text("No effect assignments. Turn on mapping with the link button in the Effects window, then click a control or choose a preset.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(targets, id: \.self) { target in
+                FXMappingRow(
+                    target: target,
+                    store: store,
+                    availableDevices: midiDeviceOptions(from: midiService.availableSources)
+                )
+            }
+        } header: {
+            Text("Assignments")
+        } footer: {
+            Text(
+                "An assignment follows the effect's kind and number in its chain, such as Blur 2. "
+                    + "Toggle flips On/Off on each press; Hold keeps it on while held and then restores it. "
+                    + "A dropdown on a CC or OSC control picks by Position; choose Step for a pad or push button. "
+                    + "A preset assignment loads its preset on each press. "
+                    + "Fixed OSC addresses such as /deck1/fx/blur/radius and /deck1/fx/preset \"Name\" work without learning."
+            )
+        }
+    }
+}
+
+private struct FXMappingRow: View {
+    /// An effect control or a preset load.
+    let target: MappingTarget
+    @ObservedObject var store: MIDIMappingStore
+    let availableDevices: [MIDIDeviceOption]
+
+    private var role: FXControlRole? {
+        if case .effect(let effect) = target { return effect.role }
+        return nil
+    }
+
+    private var maps: [MIDIMap] {
+        switch target {
+        case .effect(let effect): return store.mappings(for: effect)
+        case .preset(let preset): return store.mappings(for: preset)
+        case .action: return []
+        }
+    }
+
+    private func remove(_ kind: MappingInputKind) {
+        switch target {
+        case .effect(let effect): store.removeMapping(for: effect, kind: kind)
+        case .preset(let preset): store.removeMapping(for: preset, kind: kind)
+        case .action: return
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(target.title)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            ForEach(maps) { map in
+                HStack(spacing: 6) {
+                    Text(map.kind.badge)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(badgeColor(for: map.kind))
+                        .frame(width: 30, alignment: .leading)
+
+                    Text(map.inputDisplayString)
+                        .font(.system(.callout, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help(map.inputDisplayString)
+
+                    if role == .onOff {
+                        Picker("Mode", selection: switchModeBinding(map)) {
+                            ForEach(FXSwitchMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 84)
+                        .help("Toggle flips On/Off on each press. Hold keeps it on while held, then restores it.")
+                    }
+
+                    if case .choice = role, map.isOSC || (map.isMIDI && map.isCC) {
+                        Picker("Mode", selection: choiceModeBinding(map)) {
+                            ForEach(FXChoiceMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 84)
+                        .help("Position picks the option at a knob's position. Step moves to the next option on each press of a pad or button.")
+                    }
+
+                    if map.isMIDI, map.isCC, map.target.allowsRelativeMode {
+                        Picker("Encoding", selection: relativeBinding(map)) {
+                            Text("Absolute (0…127)").tag(MIDIRelativeMode?.none)
+                            ForEach(Self.relativeModes, id: \.self) { Text($0.displayName).tag(Optional($0)) }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 136)
+                        .help("How the knob sends its value. Endless encoders send relative steps.")
+                    }
+
+                    if map.isMIDI {
+                        Picker("Device", selection: deviceBinding(map)) {
+                            Text(MIDIMap.allDevicesName).tag(MIDIMap.allDevicesID)
+                            ForEach(availableDevices) { device in
+                                Text(device.name).tag(device.id)
+                            }
+                            if map.deviceID != MIDIMap.allDevicesID,
+                               !availableDevices.contains(where: { $0.id == map.deviceID }) {
+                                Text("\(map.deviceName) (Disconnected)").tag(map.deviceID)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 136)
+                        .help("Limit this assignment to a MIDI device")
+                    }
+
+                    Button(role: .destructive) {
+                        remove(map.kind)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove assignment")
+                }
+            }
+        }
+    }
+
+    /// Relative encodings for knobs; `.absolute` belongs to jog rings.
+    private static let relativeModes: [MIDIRelativeMode] = [.binaryOffset, .twosComplement, .signedBit, .centeredVelocity]
+
+    private func switchModeBinding(_ map: MIDIMap) -> Binding<FXSwitchMode> {
+        Binding(
+            get: { map.switchMode },
+            set: { mode in
+                var next = map
+                next.switchMode = mode
+                store.setMapping(next)
+            }
+        )
+    }
+
+    private func choiceModeBinding(_ map: MIDIMap) -> Binding<FXChoiceMode> {
+        Binding(
+            get: { map.choiceMode },
+            set: { mode in
+                var next = map
+                next.choiceMode = mode
+                store.setMapping(next)
+            }
+        )
+    }
+
+    private func deviceBinding(_ map: MIDIMap) -> Binding<Int32> {
+        Binding(
+            get: { map.deviceID },
+            set: { deviceID in
+                var next = map
+                next.deviceID = deviceID
+                next.deviceName = deviceID == MIDIMap.allDevicesID
+                    ? MIDIMap.allDevicesName
+                    : availableDevices.first { $0.id == deviceID }?.name ?? map.deviceName
+                store.setMapping(next)
+            }
+        )
+    }
+
+    private func relativeBinding(_ map: MIDIMap) -> Binding<MIDIRelativeMode?> {
+        Binding(
+            get: { map.relativeMode },
+            set: { mode in
+                var next = map
+                next.relativeMode = mode
+                next.relativeDirection = 1
+                store.setMapping(next)
+            }
+        )
+    }
+}
+
+private func badgeColor(for kind: MappingInputKind) -> Color {
+    switch kind {
+    case .midi: return .secondary
+    case .osc: return .mint
+    case .keyboard: return .orange
+    }
+}
+
 private struct MIDIMappingRow: View {
     let action: MIDIAction
     @ObservedObject var deckStore: MIDIMappingStore
@@ -201,14 +416,6 @@ private struct MIDIMappingRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-        }
-    }
-
-    private func badgeColor(for kind: MappingInputKind) -> Color {
-        switch kind {
-        case .midi: return .secondary
-        case .osc: return .mint
-        case .keyboard: return .orange
         }
     }
 

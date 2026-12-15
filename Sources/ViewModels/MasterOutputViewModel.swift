@@ -65,6 +65,7 @@ final class MasterOutputViewModel: ObservableObject {
         let transitionOrigin: Float
         let blendMode: Int32
         let masterOpacity: Float
+        let fxChain: FXChain
         let playerA: PlayerViewModel?
         let playerB: PlayerViewModel?
     }
@@ -75,6 +76,7 @@ final class MasterOutputViewModel: ObservableObject {
         var transitionOrigin: Float = 0.5
         var blendMode: Int32 = MasterBlendMode.crossfade.rawValue
         var masterOpacity: Float = 1.0
+        var fxChain = FXChain()
         var playerA: PlayerViewModel?
         var playerB: PlayerViewModel?
     }
@@ -143,6 +145,8 @@ final class MasterOutputViewModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var crossfadeSaveWork: DispatchWorkItem?
     private var knownDecks = Set<Int>()
+    private struct WeakRenderer { weak var value: MasterMixerRenderer? }
+    private var fxRenderers: [WeakRenderer] = []
 
     var playerA: PlayerViewModel? {
         guard let a = deckA else { return nil }
@@ -214,6 +218,31 @@ final class MasterOutputViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
+    var fxChain: FXChain { renderState.fxChain }
+
+    #if VJDECK_TESTING
+    /// Chains received, so tests can tell one replacement from several.
+    private(set) var fxChainSetCount = 0
+    #endif
+
+    /// Every edit also reaches each Master renderer's processor, like a deck's
+    /// `setChain`, so bypass resets Feedback trails and Strobe phase even while
+    /// Master draws nothing.
+    func setFXChain(_ chain: FXChain) {
+        #if VJDECK_TESTING
+        fxChainSetCount += 1
+        #endif
+        updateRenderState { $0.fxChain = chain }
+        for renderer in fxRenderers { renderer.value?.prepareFX(for: chain) }
+    }
+
+    /// The preview and fullscreen renderers each keep their own FX history.
+    func attachFXRenderer(_ renderer: MasterMixerRenderer) {
+        fxRenderers.removeAll { $0.value == nil || $0.value === renderer }
+        fxRenderers.append(WeakRenderer(value: renderer))
+        renderer.prepareFX(for: fxChain, always: true)
+    }
+
     func setDeckA(_ number: Int?) {
         pendingDeckA = nil
         deckA = number
@@ -275,6 +304,7 @@ final class MasterOutputViewModel: ObservableObject {
             transitionOrigin: state.transitionOrigin,
             blendMode: state.blendMode,
             masterOpacity: state.masterOpacity,
+            fxChain: state.fxChain,
             playerA: state.playerA,
             playerB: state.playerB
         )

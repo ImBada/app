@@ -99,6 +99,7 @@ struct VideoPreviewView: NSViewRepresentable {
         private var throttle = DisplayLinkFrameThrottle()
         private static let frameInterval: Double = 1.0 / 60.0
         private var presentedEmptyFrame = false
+        private let stats = FrameStats.make("Deck preview")
 
         init(playerViewModel: PlayerViewModel) {
             self.playerViewModel = playerViewModel
@@ -112,8 +113,8 @@ struct VideoPreviewView: NSViewRepresentable {
 
             let driver = AppDisplayLinkDriver(
                 label: "com.bada.VJDeck.video-preview-display-link"
-            ) { [weak self] in
-                self?.render()
+            ) { [weak self] targetTimestamp, refreshPeriod in
+                self?.render(at: targetTimestamp, refreshPeriod: refreshPeriod)
             }
             displayLink = driver
             view.displayScreenDidChange = { [weak self, weak driver] screen in
@@ -158,7 +159,7 @@ struct VideoPreviewView: NSViewRepresentable {
             return value
         }
 
-        private func render() {
+        private func render(at targetTimestamp: CFTimeInterval, refreshPeriod: CFTimeInterval) {
             autoreleasepool {
                 guard !isInvalidated(), let layer = metalLayer else { return }
 
@@ -178,7 +179,8 @@ struct VideoPreviewView: NSViewRepresentable {
                     return
                 }
 
-                playerViewModel.renderToLayer(layer)
+                stats?.begin(period: max(Self.frameInterval, refreshPeriod))
+                playerViewModel.renderToLayer(layer, targetTimestamp: targetTimestamp, stats: stats)
                 presentedEmptyFrame = !hasContent
             }
         }

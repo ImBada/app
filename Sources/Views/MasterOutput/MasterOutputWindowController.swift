@@ -70,6 +70,7 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
 
         if previewRenderer == nil {
             previewRenderer = MasterMixerRenderer()
+            previewRenderer.map(viewModel.attachFXRenderer)
         }
         guard let previewRenderer = previewRenderer else { return }
 
@@ -111,6 +112,7 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
 
         if fullscreenRenderer == nil {
             fullscreenRenderer = MasterMixerRenderer()
+            fullscreenRenderer.map(viewModel.attachFXRenderer)
         }
         guard let fullscreenRenderer = fullscreenRenderer, let syphonService = syphonService else { return }
 

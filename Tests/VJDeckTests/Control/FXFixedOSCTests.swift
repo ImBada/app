@@ -1,0 +1,261 @@
+import XCTest
+
+/// Fixed OSC addresses (`/deck1/fx/blur/radius`) that reach effects without learning.
+@MainActor
+final class FXFixedOSCTests: XCTestCase {
+    private var master: MasterOutputViewModel!
+    private var player: PlayerViewModel!
+    private var engine: FXMappingEngine!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        resetStores()
+        master = MasterOutputViewModel()
+        player = PlayerViewModel()
+        engine = FXMappingEngine(master: master, liveInputsEnabled: false)
+        engine.updateDecks([1: player])
+    }
+
+    override func tearDown() async throws {
+        engine.midi.cancelMapping()
+        player.cleanup()
+        resetStores()
+        UserDefaults.standard.removeObject(forKey: MIDIMappingStore.effectStorageKey)
+        try await super.tearDown()
+    }
+
+    private func resetStores() {
+        for store in MIDIMappingStore.shared.values {
+            store.pendingAction = nil
+            store.pendingEffect = nil
+            store.isMappingMode = false
+            store.mappings = [:]
+            store.effectMappings = [:]
+        }
+        MIDIViewModel.activeMappingDeck = nil
+    }
+
+    // MARK: - Helpers
+
+    private func send(_ address: String, _ arguments: OSCArgument...) {
+        engine.midi.processOSCForTesting(OSCInputMessage(address: address, arguments: arguments, sender: "127.0.0.1:9000"))
+    }
+
+    @discardableResult
+    private func setChain(_ effects: [FXInstance], scope: FXScope = .deck(1)) -> [UUID] {
+        engine.flush()
+        engine.set(FXChain(effects), for: scope)
+        return effects.map(\.id)
+    }
+
+    private func value(_ id: UUID, _ control: FXControl, in scope: FXScope = .deck(1)) -> Float? {
+        engine.flush()
+        return engine.chain(for: scope)?.effects.first { $0.id == id }?.value(of: control)
+    }
+
+    private func target(_ kind: String, _ control: FXControl, scope: FXScope = .deck(1), number: Int = 1) -> FXMappingTarget {
+        FXMappingTarget(scope: scope, kindID: kind, number: number, control: control)
+    }
+
+    // MARK: - Done condition
+
+    /// #122: the four addresses from the issue change values and On/Off without learning.
+    func testIssueAddressesWorkWithoutLearning() throws {
+        let blur = setChain([FXInstance(.blur)])[0]
+        let shift = setChain([FXInstance(.rgbShift)], scope: .master)[0]
+
+        send("/deck1/fx/blur/radius", .float32(0.5))
+        XCTAssertEqual(try XCTUnwrap(value(blur, .parameter("radius"))), 0.05, accuracy: 0.00001)
+        send("/deck1/fx/blur/on", .int32(0))
+        XCTAssertEqual(value(blur, .on), 0)
+        send("/deck1/fx/blur/on", .float32(1))
+        XCTAssertEqual(value(blur, .on), 1)
+        send("/deck1/fx/blur/on", .bool(false))
+        XCTAssertEqual(value(blur, .on), 0)
+        send("/deck1/fx/blur/on")
+        XCTAssertEqual(value(blur, .on), 1, "an impulse toggles")
+        send("/deck1/fx/blur/on", .impulse)
+        XCTAssertEqual(value(blur, .on), 0)
+        send("/deck1/fx/blur/mix", .float32(0.25))
+        XCTAssertEqual(value(blur, .mix), 0.25)
+        send("/deck1/fx/blur/mix", .float32(7))
+        XCTAssertEqual(value(blur, .mix), 1, "values are clamped to 0–1")
+
+        send("/master/fx/rgb-shift/distance", .float32(1))
+        XCTAssertEqual(value(shift, .parameter("distance"), in: .master), 0.05)
+        send("/master/fx/rgb-shift/distance", .double(0))
+        XCTAssertEqual(value(shift, .parameter("distance"), in: .master), 0)
+        XCTAssertEqual(value(blur, .mix), 1, "Master addresses leave decks alone")
+    }
+
+    // MARK: - Addresses
+
+    func testAddressesParseToTheirTargets() {
+        XCTAssertEqual(FXFixedAddress("/deck1/fx/blur/radius"), .control(target("blur", .parameter("radius"))))
+        XCTAssertEqual(FXFixedAddress("/deck4/fx/blur-2/on"), .control(target("blur", .on, scope: .deck(4), number: 2)))
+        XCTAssertEqual(FXFixedAddress("/master/fx/rgb-shift-3/mix"), .control(target("rgb-shift", .mix, scope: .master, number: 3)))
+        XCTAssertEqual(FXFixedAddress("/deck2/fx/transform/position/y"), .control(target("transform", .axis("position", .y), scope: .deck(2))))
+        XCTAssertEqual(FXFixedAddress("/deck2/fx/transform/position"), .point(
+            x: target("transform", .axis("position", .x), scope: .deck(2)),
+            y: target("transform", .axis("position", .y), scope: .deck(2))
+        ))
+        // Every mappable target's own address leads back to it.
+        for definition in FXDefinition.all {
+            for number in [1, 2] {
+                var controls: [FXControl] = [.on, .mix]
+                for parameter in definition.parameters {
+                    if case .point = parameter.kind {
+                        controls += [.axis(parameter.id, .x), .axis(parameter.id, .y)]
+                    } else {
+                        controls.append(.parameter(parameter.id))
+                    }
+                }
+                for control in controls {
+                    let mapped = target(definition.id, control, scope: .master, number: number)
+                    guard mapped.role != nil else { continue }
+                    XCTAssertEqual(FXFixedAddress(mapped.oscAddress), .control(mapped), mapped.oscAddress)
+                }
+            }
+        }
+
+        for outside in ["/deck1/play", "/deck1", "/deck", "/master/crossfader", "/fx/blur/on", "/master", "blur/on"] {
+            XCTAssertNil(FXFixedAddress(outside), outside)
+        }
+        let invalid = [
+            "/deck0/fx/blur/on", "/deck5/fx/blur/on", "/decks/fx/blur/on", "/deck1/fx/bloom/on",
+            "/deck1/fx/blur/size", "/deck1/fx/blur", "/deck1/fx/blur/on/x", "/deck1/fx/blur/radius/x",
+            "/deck1/fx/blur/on/", "/deck1/fx/blur-1/on", "/deck1/fx/blur-02/on", "/deck1/fx/blur-/on",
+            "/deck1/fx/blur-0/on", "/deck1/fx/blur-x/on", "/deck1/fx/strobe/color", "/deck1/fx/transform/position/z",
+            "/deck1/fx/transform/position/x/y", "/master/fx/", "/deck1/fx/rgb/on",
+        ]
+        for address in invalid {
+            XCTAssertEqual(FXFixedAddress(address), .invalid, address)
+        }
+    }
+
+    func testSecondEffectOfAKindIsNumberTwo() {
+        let ids = setChain([FXInstance(.blur), FXInstance(.invert), FXInstance(.blur)])
+        send("/deck1/fx/blur-2/radius", .float32(1))
+        XCTAssertEqual(value(ids[2], .parameter("radius")), 0.1)
+        XCTAssertEqual(value(ids[0], .parameter("radius")), 0.01)
+        send("/deck1/fx/blur-3/radius", .float32(0))
+        XCTAssertEqual(value(ids[0], .parameter("radius")), 0.01, "a third Blur is not in the chain")
+        XCTAssertEqual(value(ids[2], .parameter("radius")), 0.1)
+    }
+
+    func testMissingEffectsAndClosedDecksDoNothing() {
+        let ids = setChain([FXInstance(.invert)])
+        send("/deck1/fx/blur/on", .int32(0))
+        send("/deck3/fx/invert/on", .int32(0))
+        send("/master/fx/invert/on", .int32(0))
+        XCTAssertEqual(value(ids[0], .on), 1)
+        XCTAssertTrue(engine.chain(for: .master)?.effects.isEmpty ?? false)
+    }
+
+    // MARK: - Values
+
+    func testPointsTakeTwoArgumentsOrOneAxis() throws {
+        let transform = setChain([FXInstance(.transform)])[0]
+        send("/deck1/fx/transform/position", .float32(0.2), .float32(0.8))
+        XCTAssertEqual(try XCTUnwrap(value(transform, .axis("position", .x))), 0.2, accuracy: 0.00001)
+        XCTAssertEqual(try XCTUnwrap(value(transform, .axis("position", .y))), 0.8, accuracy: 0.00001)
+        send("/deck1/fx/transform/position/x", .float32(0.4))
+        XCTAssertEqual(try XCTUnwrap(value(transform, .axis("position", .x))), 0.4, accuracy: 0.00001)
+        XCTAssertEqual(try XCTUnwrap(value(transform, .axis("position", .y))), 0.8, accuracy: 0.00001)
+        send("/deck1/fx/transform/position/y", .int32(2))
+        XCTAssertEqual(value(transform, .axis("position", .y)), 1)
+        send("/deck1/fx/transform/position", .float32(0.1))
+        send("/deck1/fx/transform/position")
+        XCTAssertEqual(try XCTUnwrap(value(transform, .axis("position", .x))), 0.4, accuracy: 0.00001, "one argument sets nothing")
+        send("/deck1/fx/transform/position", .string("a"), .float32(0), .int32(1))
+        XCTAssertEqual(value(transform, .axis("position", .x)), 0, "the first two numbers")
+        XCTAssertEqual(value(transform, .axis("position", .y)), 1)
+        send("/deck1/fx/transform/scale")
+        XCTAssertEqual(value(transform, .parameter("scale")), 1, "a slider needs a value")
+    }
+
+    func testWholeNumbersDropdownsAndCheckboxesTakeTheNearestValue() {
+        let ids = setChain([FXInstance(.posterize), FXInstance(.mirror), FXInstance(.tile)])
+        // Levels 2–16: 0.5 is 9, 0.52 is 9.28 → 9, 0.54 is 9.56 → 10.
+        send("/deck1/fx/posterize/levels", .float32(0.52))
+        XCTAssertEqual(value(ids[0], .parameter("levels")), 9)
+        send("/deck1/fx/posterize/levels", .float32(0.54))
+        XCTAssertEqual(value(ids[0], .parameter("levels")), 10)
+
+        // Three modes sit at 0, 0.5 and 1.
+        send("/deck1/fx/mirror/mode", .float32(1))
+        XCTAssertEqual(value(ids[1], .parameter("mode")), 2)
+        send("/deck1/fx/mirror/mode", .float32(0.3))
+        XCTAssertEqual(value(ids[1], .parameter("mode")), 1)
+        send("/deck1/fx/mirror/mode", .float32(0.2))
+        XCTAssertEqual(value(ids[1], .parameter("mode")), 0)
+        send("/deck1/fx/mirror/mode")
+        XCTAssertEqual(value(ids[1], .parameter("mode")), 1, "an impulse steps to the next option")
+        send("/deck1/fx/mirror/mode", .impulse)
+        send("/deck1/fx/mirror/mode", .impulse)
+        XCTAssertEqual(value(ids[1], .parameter("mode")), 0, "and wraps")
+
+        send("/deck1/fx/tile/mirror", .float32(0.7))
+        XCTAssertEqual(value(ids[2], .parameter("mirror")), 1)
+        send("/deck1/fx/tile/mirror", .float32(0.3))
+        XCTAssertEqual(value(ids[2], .parameter("mirror")), 0)
+        send("/deck1/fx/tile/mirror")
+        XCTAssertEqual(value(ids[2], .parameter("mirror")), 1, "an impulse toggles")
+        send("/deck1/fx/tile/columns", .float32(1))
+        XCTAssertEqual(value(ids[2], .parameter("columns")), 16)
+    }
+
+    func testInvalidAddressesAreIgnoredAndLoggedOnce() {
+        let ids = setChain([FXInstance(.blur), FXInstance(.strobe)])
+        engine.flush()
+        let before = engine.chain(for: .deck(1))?.version
+        for address in ["/deck1/fx/blur/size", "/deck1/fx/strobe/color", "/deck5/fx/blur/on", "/deck1/fx/blur-1/on"] {
+            send(address, .float32(0))
+            send(address, .float32(0))
+            XCTAssertTrue(engine.hasLoggedInvalidAddress(address), address)
+        }
+        send("/deck1/play", .float32(1))
+        XCTAssertFalse(engine.hasLoggedInvalidAddress("/deck1/play"), "other addresses are not ours to report")
+        engine.flush()
+        XCTAssertEqual(engine.chain(for: .deck(1))?.version, before)
+        XCTAssertEqual(value(ids[0], .on), 1)
+    }
+
+    // MARK: - Learned mappings and learning
+
+    func testLearnedAddressesTakeOverAndLearningPausesFixedAddresses() throws {
+        let blur = setChain([FXInstance(.blur)])[0]
+        // Learned to a deck action, the address no longer reaches the effect.
+        XCTAssertTrue(MIDIMappingStore.forDeck(1).setMapping(MIDIMap(action: .playPause, oscAddress: "/deck1/fx/blur/on")))
+        send("/deck1/fx/blur/on", .int32(0))
+        XCTAssertEqual(value(blur, .on), 1)
+        MIDIMappingStore.forDeck(1).mappings = [:]
+        send("/deck1/fx/blur/on", .int32(0))
+        XCTAssertEqual(value(blur, .on), 0)
+
+        // Learned to another effect control, it drives that control instead.
+        XCTAssertTrue(MIDIMappingStore.effects.setMapping(MIDIMap(target: .effect(target("blur", .mix)), oscAddress: "/deck1/fx/blur/radius")))
+        send("/deck1/fx/blur/radius", .float32(0.5))
+        XCTAssertEqual(value(blur, .mix), 0.5)
+        XCTAssertEqual(value(blur, .parameter("radius")), 0.01)
+
+        // While a target waits for input, the address is learned, not applied.
+        engine.midi.toggleMappingMode()
+        engine.midi.selectEffectForMapping(target("blur", .on))
+        send("/deck1/fx/blur/on", .int32(1))
+        XCTAssertEqual(value(blur, .on), 0)
+        XCTAssertEqual(MIDIMappingStore.effects.mappings(for: target("blur", .on)).first?.oscAddress, "/deck1/fx/blur/on")
+    }
+
+    func testFixedValuesJoinTheFramesPublish() {
+        let blur = setChain([FXInstance(.blur)])[0]
+        let published = engine.publishCount
+        for step in 0...100 { send("/deck1/fx/blur/mix", .float32(Float(step) / 100)) }
+        send("/deck1/fx/blur/on", .int32(0))
+        XCTAssertEqual(engine.publishCount, published, "nothing is published per message")
+        engine.flush()
+        XCTAssertEqual(engine.publishCount, published + 1)
+        XCTAssertEqual(value(blur, .mix), 1)
+        XCTAssertEqual(value(blur, .on), 0)
+    }
+}
