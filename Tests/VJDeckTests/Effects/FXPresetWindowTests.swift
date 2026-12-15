@@ -300,8 +300,11 @@ final class FXPresetWindowTests: XCTestCase {
         let shown = expectation(for: NSPredicate { _, _ in self.window.attachedSheet != nil }, evaluatedWith: nil)
         view.importPresets([wash, broken])
         XCTAssertNil(engine.midi.pendingEffect)
-        engine.midi.toggleMappingMode()
+        // Nor may one picked while the files are read.
+        engine.midi.selectEffectForMapping(blur)
         wait(for: [shown], timeout: 5)
+        XCTAssertNil(engine.midi.pendingEffect)
+        engine.midi.toggleMappingMode()
         let alert = try XCTUnwrap(view.importAlert)
         XCTAssertEqual(alert.messageText, "Imported 1 of 2 Presets")
         XCTAssertEqual(alert.informativeText, """

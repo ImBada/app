@@ -483,6 +483,8 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         alert.alertStyle = report.failures.isEmpty ? .informational : .warning
         importAlert = alert
         guard let window else { return }
+        // A control picked while the files were read must not learn the key that closes this.
+        stopWaitingForInput()
         alert.beginSheetModal(for: window) { [weak self] _ in
             if self?.importAlert === alert { self?.importAlert = nil }
         }
@@ -533,6 +535,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         alert.messageText = message
         alert.informativeText = details
         alert.alertStyle = .warning
+        stopWaitingForInput()
         alert.beginSheetModal(for: window)
     }
 
