@@ -111,6 +111,16 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 |  |  | `mode` | Mode | 선택: 0 Luma, 1 Red/Green |
 |  |  | `angle` | Angle | 0 → -180°, 1 → 180° |
 | Pixelate | `pixelate` | `size` | Block size | 0 → 0.00, 1 → 0.25 |
+| ASCII Art | `ascii-art` | `size` | Cell size | 0 → 0.5%, 1 → 10.0% |
+|  |  | `characters` | Characters | 선택: 0 Standard, 0.5 Blocks, 1 Binary |
+|  |  | `color` | Color | 선택: 0 Original, 0.5 White, 1 Green |
+|  |  | `background` | Background | 0 → 0%, 1 → 100% |
+|  |  | `invert` | Invert | 켜기·끄기 |
+| Halftone | `halftone` | `size` | Dot size | 0 → 0.5%, 1 → 10.0% |
+|  |  | `angle` | Angle | 0 → 0°, 1 → 180° |
+|  |  | `shape` | Shape | 선택: 0 Circle, 0.5 Line, 1 Square |
+|  |  | `mode` | Mode | 선택: 0 Mono, 0.5 CMYK, 1 RGB |
+|  |  | `softness` | Softness | 0 → 0.00, 1 → 1.00 |
 | Blur | `blur` | `radius` | Radius | 0 → 0.0%, 1 → 10.0% |
 | Glow | `glow` | `threshold` | Threshold | 0 → 0.00, 1 → 1.00 |
 |  |  | `intensity` | Intensity | 0 → 0.00, 1 → 5.00 |
@@ -122,6 +132,10 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 | Glitch | `glitch` | `amount` | Amount | 0 → 0.00, 1 → 1.00 |
 |  |  | `block` | Block size | 0 → 1%, 1 → 25% |
 |  |  | `speed` | Speed | 0 → 0.0 Hz, 1 → 30.0 Hz |
+| Time Glitch | `time-glitch` | `mode` | Mode | 선택: 0 RGB, 1 Block |
+|  |  | `delay` | Max delay | 0 → 50 ms, 1 → 1000 ms |
+|  |  | `block` | Block size | 0 → 2%, 1 → 50% |
+|  |  | `speed` | Speed | 0 → 0.0 Hz, 1 → 30.0 Hz |
 | VHS | `vhs` | `scanlines` | Scanlines | 0 → 0.00, 1 → 1.00 |
 |  |  | `noise` | Noise | 0 → 0.00, 1 → 1.00 |
 |  |  | `wobble` | Wobble | 0 → 0.00, 1 → 1.00 |
@@ -129,5 +143,9 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 | Feedback | `feedback` | `amount` | Amount | 0 → 0.00, 1 → 1.00 |
 |  |  | `zoom` | Zoom | 0 → -10.0%, 1 → 10.0% |
 |  |  | `rotation` | Rotation | 0 → -10.0°, 1 → 10.0° |
+| Echo | `echo` | `interval` | Interval | 0 → 20 ms, 1 → 500 ms |
+|  |  | `count` | Echoes | 0 → 1, 1 → 8 (정수) |
+|  |  | `decay` | Decay | 0 → 0.00, 1 → 1.00 |
+|  |  | `mode` | Mode | 선택: 0 Average, 1 Lighten |
 | Strobe | `strobe` | `speed` | Speed | 0 → 0.0 Hz, 1 → 30.0 Hz |
 |  |  | `color` | Color | 매핑하지 않음 (색) |

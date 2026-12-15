@@ -495,8 +495,12 @@ final class PlayerViewModel: ObservableObject {
 
     /// Atomically captures the current frame and every still-image value needed
     /// to render it. Master Output uses the same snapshot as the deck preview.
+    /// `vsync`: the time a display other than the deck's shows this frame.
+    /// Playing video then shows the frame queued for that time instead of the
+    /// one last presented for the deck's display.
     nonisolated func copyMediaFrameSnapshot(
-        at time: CFTimeInterval = CACurrentMediaTime()
+        at time: CFTimeInterval = CACurrentMediaTime(),
+        vsync: CFTimeInterval? = nil
     ) -> MediaFrameSnapshot {
         browserInputLock.lock()
         let isBrowser = hasBrowserInput
@@ -510,10 +514,17 @@ final class PlayerViewModel: ObservableObject {
             )
         }
 
+        let queued = vsync.flatMap { playerService.queuedFrame(for: $0) }
         renderStateLock.lock()
         defer { renderStateLock.unlock() }
+        var pixelBuffer = latestPixelBuffer
+        // Only a frame of the load already on screen: a queued frame from a
+        // player being replaced must not show between loads.
+        if let queued, pixelBuffer != nil, !renderState.isStillImage, queued.loadID == renderState.loadID {
+            pixelBuffer = queued.pixelBuffer
+        }
         return MediaFrameSnapshot(
-            pixelBuffer: latestPixelBuffer,
+            pixelBuffer: pixelBuffer,
             renderState: MediaRenderState(
                 transform: MediaRenderTransform(
                     rotationRadians: resolvedStillImageRotation(for: renderState, at: time),
@@ -2361,21 +2372,25 @@ final class PlayerViewModel: ObservableObject {
     /// deck's chain, or plain when it has none.
     nonisolated func copySourceFrame(at targetTimestamp: CFTimeInterval) -> MediaFrameSnapshot? {
         guard let deckFX else { return nil }
-        return copyDeckFrame(at: targetTimestamp, presentationTime: targetTimestamp, output: deckFX)
+        return copyDeckFrame(at: targetTimestamp, presentationTime: targetTimestamp, ownVsync: false, output: deckFX)
     }
 
     /// Syphon may recycle a live texture or return a different wrapper for
     /// the same surface. Sample hasNewFrame and consume the frame atomically
     /// for all display links, and for decks that read this one, so the cache
     /// key follows the server's updates.
+    /// `ownVsync`: the frame is for a display other than the deck's (Master's
+    /// fullscreen output), shown at `targetTimestamp`. See
+    /// `copyMediaFrameSnapshot(at:vsync:)`.
     nonisolated func copyDeckFrame(at targetTimestamp: CFTimeInterval,
-                                   presentationTime: CFTimeInterval) -> MediaFrameSnapshot {
-        copyDeckFrame(at: targetTimestamp, presentationTime: presentationTime, output: nil)
+                                   presentationTime: CFTimeInterval,
+                                   ownVsync: Bool = false) -> MediaFrameSnapshot {
+        copyDeckFrame(at: targetTimestamp, presentationTime: presentationTime, ownVsync: ownVsync, output: nil)
     }
 
     /// `output` replaces the active chain's.
     nonisolated private func copyDeckFrame(at targetTimestamp: CFTimeInterval, presentationTime: CFTimeInterval,
-                                           output reader: DeckFXOutput?) -> MediaFrameSnapshot {
+                                           ownVsync: Bool, output reader: DeckFXOutput?) -> MediaFrameSnapshot {
         syphonInputLock.lock()
         let output = reader ?? activeFX
         if hasSyphonInput, let client = syphonInputClient {
@@ -2389,7 +2404,11 @@ final class PlayerViewModel: ObservableObject {
         }
         syphonInputLock.unlock()
 
-        var frame = copyMediaFrameSnapshot(at: output == nil ? presentationTime : targetTimestamp)
+        // Deck FX run once per frame for every view of the deck, so an FX deck
+        // keeps the frame its own display link presented.
+        var frame = output == nil
+            ? copyMediaFrameSnapshot(at: presentationTime, vsync: ownVsync ? targetTimestamp : nil)
+            : copyMediaFrameSnapshot(at: targetTimestamp)
         frame.fxOutput = output
         return frame
     }

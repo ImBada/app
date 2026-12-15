@@ -41,6 +41,40 @@ inline float2 fxPyramidUV(texture2d<float> pyramid, float2 uv, constant FXUnifor
          / float2(pyramid.get_width(), pyramid.get_height());
 }
 
+// Clock rates are rounded to 1/65536 Hz, so whole seconds times the rate is an
+// exact integer product. Phases and ticks then keep full precision at any
+// uptime, and every GPU gets the same bits, so a deck preview and Master match.
+// Rates stay within ±32767 Hz.
+struct FXCycles {
+    // Whole cycles since the clock's zero, wrapping at 2^32.
+    uint count;
+    // Position in the current cycle, 0 up to, not including, 1.
+    float phase;
+};
+
+inline FXCycles fxCycles(FXTime time, float rate) {
+    int fixedRate = int(rint(clamp(rate, -32767.0f, 32767.0f) * 65536.0f));
+    // The 64-bit product of seconds and the 16.16 rate.
+    uint low = time.seconds * as_type<uint>(fixedRate);
+    int high = mulhi(as_type<int>(time.seconds), fixedRate);
+    float cycles = float(low & 0xFFFFu) * (1.0f / 65536.0f)
+                 + time.fraction * (float(fixedRate) * (1.0f / 65536.0f));
+    float whole = floor(cycles);
+    uint count = (as_type<uint>(high) << 16 | low >> 16) + as_type<uint>(int(whole));
+    return { count, cycles - whole };
+}
+
+// fract(time × rate). Animated effects build motion on this instead of
+// multiplying time themselves.
+inline float fxPhase(FXTime time, float rate) {
+    return fxCycles(time, rate).phase;
+}
+
+// Whole periods of the clock at the given rate. A rate of 0 holds period 0.
+inline uint fxTick(FXTime time, float rate) {
+    return fxCycles(time, rate).count;
+}
+
 // Parameters: each effect declares a struct with one FX_SLOT field per parameter,
 // in definition order, named by its ID: float for sliders, toggles (0 or 1) and
 // dropdowns (the option's index), float2 for points, float4 for colors. Its
@@ -66,7 +100,9 @@ inline float fxLuma(float3 rgb) {
 
 // Texture 0 is the preceding pass (the effect input for single-pass effects).
 // Multi-pass effects also get the original at 1. Feedback reads history at 2.
-// Displace reads another deck's picture at 3 (FXDefinition.sourceDeckWhen).
+// A final fragment reads its definition's lookup texture at 3, and an effect
+// with FXDefinition.frames reads its stored frames at 4 (FXFrames). Displace
+// reads another deck's picture at 5 (FXDefinition.sourceDeckWhen).
 // Only the final fragment calls this helper. Fold wet alpha into the blend
 // equations so only dry RGB needs unpremultiplication, even for a keyer.
 inline float4 fxBlend(float4 dry, float4 wet, constant FXUniforms &u) {
@@ -76,4 +112,25 @@ inline float4 fxBlend(float4 dry, float4 wet, constant FXUniforms &u) {
         case 3: wet.rgb += fxStraight(dry) * (wet.a - wet.rgb); break;
     }
     return mix(dry, wet, u.mix);
+}
+
+// Effects with FXDefinition.frames read their past inputs through these. The
+// stored frames may be smaller than the input, so sample them by UV.
+// The slice stored closest to `age` seconds ago. Ties go to the newer one.
+// Ages ascend, so a binary search with a fixed number of steps finds the
+// newest frame at most `age` old. Ages that every pixel reads are cheaper as
+// FXFrameHistory.taps, found once on the CPU.
+static_assert((FX_FRAME_CAPACITY & (FX_FRAME_CAPACITY - 1)) == 0, "binary search steps");
+inline uint fxFrameSlice(constant FXFrames &frames, float age) {
+    uint i = 0;
+    for (uint step = FX_FRAME_CAPACITY / 2; step > 0; step /= 2) {
+        uint next = i + step;
+        i = next < frames.count && frames.ages[next] <= age ? next : i;
+    }
+    uint older = min(i + 1, frames.count - 1);
+    return age - frames.ages[i] <= frames.ages[older] - age ? frames.slices[i] : frames.slices[older];
+}
+
+inline float4 fxFrame(texture2d_array<float> stored, constant FXFrames &frames, float2 uv, float age) {
+    return stored.sample(fxSampler, uv, fxFrameSlice(frames, age), level(0));
 }

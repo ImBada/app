@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 /// The Add popover: every effect as a preview on the same sample image, in a
 /// section per category. Focus stays in the search field: the arrows move the
 /// selection, Return adds it, Escape clears the search and then closes, and
-/// ⌘1–⌘5 pick a category chip. An effect that moves plays a short loop.
+/// ⌘1–⌘6 pick a category chip. An effect that moves plays a short loop.
 final class FXPicker: NSViewController, NSSearchFieldDelegate {
     enum Filter: Equatable {
         case all

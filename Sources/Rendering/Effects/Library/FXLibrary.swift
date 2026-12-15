@@ -9,7 +9,8 @@
 ///    `previewLoop`, the picker's loop of it.
 /// 2. The fragments read the parameters from `constant FX<Name>Parameters &params [[buffer(1)]]`,
 ///    one `FX_SLOT` field per parameter, in order, named by its ID (FXCommon.h). Conditions
-///    such as `identityWhen` read them by ID too: `values.float("radius")`.
+///    such as `identityWhen` read them by ID too: `values.float("radius")`. Animated fragments
+///    read the clock through `fxPhase` and `fxTick`, which stay precise at any uptime.
 /// 3. List it below and run `xcodegen generate`, which adds the new files to the project.
 /// 4. Draw its picker preview, and its loop if any: run FXPreviewsTests with
 ///    `TEST_RUNNER_VJDECK_WRITE_FX_PREVIEWS=1`. Until then that test fails. If the
@@ -24,11 +25,13 @@ extension FXDefinition {
         // Color
         .colorAdjust, .duotone, .invert, .posterize, .lumaKey, .chromaKey,
         // Geometry
-        .transform, .mirror, .kaleidoscope, .tile, .waveWarp, .displace, .pixelate,
+        .transform, .mirror, .kaleidoscope, .tile, .waveWarp, .displace,
+        // Stylize
+        .pixelate, .asciiArt, .halftone,
         // Blur · Light
         .blur, .glow, .edgeDetect,
         // Glitch · Motion
-        .rgbShift, .glitch, .vhs, .feedback, .strobe,
+        .rgbShift, .glitch, .timeGlitch, .vhs, .feedback, .echo, .strobe,
     ]
 
     static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })

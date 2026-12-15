@@ -571,7 +571,9 @@ final class DeckFXOutputTests: XCTestCase {
                 targetTimestamp: 1, crossfade: fade, opacity: fade == 0.5 ? 0 : 0.5,
                 toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
             ))
-            XCTAssertEqual(cb.status, .notEnqueued)
+            // Master reserves the buffer's place itself, so the status no longer
+            // shows whether a deck producer encoded; the revision below does.
+            XCTAssertEqual(cb.status, .enqueued)
             cb.commit()
             cb.waitUntilCompleted()
         }

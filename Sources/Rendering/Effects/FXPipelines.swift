@@ -1,6 +1,12 @@
 import Foundation
 import Metal
 
+/// Makes the texture an effect's final fragment reads at index 3
+/// (`FXDefinition.lookup`), once per device on the compile queue.
+struct FXLookup: Sendable {
+    let make: @Sendable (MTLDevice) throws -> MTLTexture
+}
+
 /// Compiles every effect pipeline once per device on a background queue. The
 /// first compile after an app update takes about 0.2 s, which would otherwise
 /// stall the main thread while it creates the first deck.
@@ -9,6 +15,8 @@ final class FXPipelines {
         let scratch: [MTLRenderPipelineState]
         let divisor: Int
         let final: MTLRenderPipelineState
+        /// FXDefinition.lookup's texture, made with the pipelines.
+        let lookup: MTLTexture?
     }
 
     /// Hands the pipelines from the compiling thread to the render threads.
@@ -82,6 +90,10 @@ final class FXPipelines {
     let copy: MTLRenderPipelineState
     /// Builds each pyramid level from the one above.
     let reduce: MTLRenderPipelineState
+    /// Stores a step input into a slice of its frame ring.
+    let frameCapture: MTLRenderPipelineState
+    /// Copies a frame into a ring of another size.
+    let frameCopy: MTLRenderPipelineState
 
     enum SetupError: Error {
         case missingFunction(String)
@@ -113,15 +125,19 @@ final class FXPipelines {
         for definition in definitions {
             precondition(definition.parameters.count <= FX_PARAMETER_COUNT && definition.divisor > 0)
             precondition(definition.pyramidTexelWhen == nil || !definition.scratchFragments.isEmpty)
+            precondition(definition.frames.map { (1...Int(FX_FRAME_CAPACITY)).contains($0.capacity) } ?? true)
             precondition(programs[definition.id] == nil, "Duplicate FX kind: \(definition.id)")
             programs[definition.id] = try Program(
                 scratch: definition.scratchFragments.map(pipeline),
                 divisor: definition.divisor,
-                final: pipeline(definition.fragment)
+                final: pipeline(definition.fragment),
+                lookup: definition.lookup?.make(device)
             )
         }
         self.programs = programs
         self.copy = try pipeline("fxCopy")
         self.reduce = try pipeline("fxPyramidReduce")
+        self.frameCapture = try pipeline("fxFrameCapture")
+        self.frameCopy = try pipeline("fxFrameCopy")
     }
 }

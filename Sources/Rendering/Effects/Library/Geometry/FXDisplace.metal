@@ -9,7 +9,7 @@ struct FXDisplaceParameters {
 
 fragment float4 fxDisplace(FXVertex in [[stage_in]],
                            texture2d<float> input [[texture(0)]],
-                           texture2d<float> map [[texture(3)]],
+                           texture2d<float> map [[texture(5)]],
                            constant FXUniforms &u [[buffer(0)]],
                            constant FXDisplaceParameters &params [[buffer(1)]]) {
     float4 dry = input.sample(fxSampler, in.uv);

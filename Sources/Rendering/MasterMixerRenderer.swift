@@ -6,7 +6,39 @@ import simd
 
 /// Metal renderer for the Master Output mixer — blends two deck textures via crossfade shader.
 /// Uses the deck queue for ordered FX reads and its own cache for unprocessed inputs.
+///
+/// The Master preview and the fullscreen output share one renderer. Each
+/// display tick asks `role(for:...)`: one view renders the mix and runs the
+/// Master chain, and the others draw its newest result, so Master is rendered
+/// once per refresh however many views show it.
 final class MasterMixerRenderer {
+    /// What a view does on a display tick.
+    enum Role: Equatable {
+        /// Render the mix. `sharing` copies the result for the other views.
+        case render(sharing: Bool)
+        /// Draw the newest frame another view rendered.
+        case show
+    }
+
+    /// A view showing this renderer, as of its last tick.
+    private struct Viewer {
+        var period: CFTimeInterval
+        var isOutput: Bool
+        var lastTick: CFTimeInterval
+    }
+
+    /// A rendered frame the other views can draw.
+    struct SharedFrame {
+        let texture: MTLTexture
+        let serial: UInt64
+    }
+
+    /// Ticks this close in period count as the same rate.
+    static let periodTolerance: CFTimeInterval = 0.0005
+    /// Slots that hold shared frames. The renderer writes the next slot while
+    /// views may still be drawing the previous ones.
+    static let sharedSlotCount = 3
+
     private struct Layer {
         let texture: MTLTexture
         let keyed: Bool
@@ -63,7 +95,20 @@ final class MasterMixerRenderer {
     /// The last signature `prepareFX` handled. Main thread only.
     private var preparedSignature: FXChain.HistorySignature?
     private var nextRenderSessionID: UInt64 = 0
-    private var activeRenderSessionID: UInt64?
+    private var activeRenderSessionIDs: Set<UInt64> = []
+
+    /// Guards the sessions below, the shared slots and `sharedFrame`, apart
+    /// from the render lock so a view that only draws never waits for a mix
+    /// being encoded.
+    private let shareLock = NSLock()
+    /// Active sessions, so a tick that races `deactivate` cannot register again.
+    private var liveSessionIDs: Set<UInt64> = []
+    private var viewers: [UInt64: Viewer] = [:]
+    private var sharedSlots: [MTLTexture] = []
+    private var nextSharedSerial: UInt64 = 0
+    /// Published once its command buffer is scheduled, so a view drawing it
+    /// always runs after the frame was written.
+    private var sharedFrame: SharedFrame?
 
     /// Composite output texture for Syphon publishing
     private var compositeTexture: MTLTexture?
@@ -134,7 +179,7 @@ final class MasterMixerRenderer {
     }
 
     /// Display and Syphon consume the same final texture. The caller must
-    /// commit the returned buffer, which may already have a queue reservation.
+    /// commit the returned buffer, which already has a queue reservation.
     func renderBlended(
         renderSessionID: UInt64,
         frameA: PlayerViewModel.MediaFrameSnapshot?,
@@ -147,12 +192,13 @@ final class MasterMixerRenderer {
         opacity: Float = 1.0,
         fxChain: FXChain? = nil,
         toDrawable drawable: CAMetalDrawable,
-        viewSize: CGSize
+        viewSize: CGSize,
+        sharing: Bool = false
     ) -> (MTLCommandBuffer, MTLTexture)? {
         renderLock.lock()
         defer { renderLock.unlock() }
 
-        guard activeRenderSessionID == renderSessionID else { return nil }
+        guard activeRenderSessionIDs.contains(renderSessionID) else { return nil }
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
 
@@ -214,8 +260,8 @@ final class MasterMixerRenderer {
             }
         }
 
-        // Run after opacity. Each Master renderer owns its own history and
-        // uses its display link's timestamp. Opacity 0 shows black: Invert or
+        // Run after opacity. The chain's history advances once per rendered
+        // frame, at the rendering view's timestamp. Opacity 0 shows black: Invert or
         // Strobe must not light a blacked-out screen. The chain still runs on
         // the black, so trails fade out meanwhile instead of returning with
         // the picture, and clocks keep their phase.
@@ -225,9 +271,107 @@ final class MasterMixerRenderer {
         } ?? composite
         let output = opacity > 0 ? processed : composite
         render(texture: output, toDrawable: drawable, commandBuffer: commandBuffer)
+        if sharing { share(output, commandBuffer: commandBuffer) }
         commandBuffer.present(drawable)
+        // Reserve the queue position under the lock: both views render with
+        // this renderer's history and caches, so their buffers must run in
+        // the order they were encoded even if the later one commits first.
+        if commandBuffer.status == .notEnqueued { commandBuffer.enqueue() }
         handedOff = true
         return (commandBuffer, output)
+    }
+
+    // MARK: - Sharing frames between views
+
+    /// Called on each display tick that passed the view's frame-rate limit.
+    /// Among the views that ticked recently, the one with the shortest period
+    /// renders, and the fullscreen output wins a tie, so no view shows fewer
+    /// frames than it did when each rendered its own. Between two views of the
+    /// same kind, the newer session wins. A view whose display link stops is
+    /// passed over after three of its periods (at least 0.1 s); a leader whose
+    /// `nextDrawable` blocks that long is passed over the same way, and both
+    /// then render until it ticks again.
+    func role(for renderSessionID: UInt64, period: CFTimeInterval, isOutput: Bool,
+              now: CFTimeInterval = CACurrentMediaTime()) -> Role {
+        shareLock.lock()
+        defer { shareLock.unlock() }
+        // An ended session renders, and `renderBlended` turns it away.
+        guard liveSessionIDs.contains(renderSessionID) else { return .render(sharing: false) }
+        viewers[renderSessionID] = Viewer(period: period, isOutput: isOutput, lastTick: now)
+        var leader = renderSessionID
+        var others = 0
+        for (id, viewer) in viewers where id != renderSessionID {
+            guard now - viewer.lastTick < max(0.1, 3 * viewer.period) else { continue }
+            others += 1
+            if Self.leads(viewer, id, over: viewers[leader]!, leader) { leader = id }
+        }
+        return leader == renderSessionID ? .render(sharing: others > 0) : .show
+    }
+
+    private static func leads(_ a: Viewer, _ aID: UInt64, over b: Viewer, _ bID: UInt64) -> Bool {
+        if abs(a.period - b.period) > periodTolerance { return a.period < b.period }
+        if a.isOutput != b.isOutput { return a.isOutput }
+        return aID > bID
+    }
+
+    /// The newest shared frame, for a view whose role is `.show`.
+    func latestSharedFrame() -> SharedFrame? {
+        shareLock.lock()
+        defer { shareLock.unlock() }
+        return sharedFrame
+    }
+
+    /// Draws a shared frame into a view's drawable. The caller commits the buffer.
+    func show(_ frame: SharedFrame, renderSessionID: UInt64,
+              toDrawable drawable: CAMetalDrawable) -> MTLCommandBuffer? {
+        shareLock.lock()
+        let active = liveSessionIDs.contains(renderSessionID)
+        shareLock.unlock()
+        guard active, let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
+        render(texture: frame.texture, toDrawable: drawable, commandBuffer: commandBuffer)
+        commandBuffer.present(drawable)
+        return commandBuffer
+    }
+
+    /// Copies the frame into the next slot and publishes it once scheduled.
+    /// Called under the render lock.
+    private func share(_ texture: MTLTexture, commandBuffer: MTLCommandBuffer) {
+        shareLock.lock()
+        nextSharedSerial &+= 1
+        let serial = nextSharedSerial
+        let index = Int(serial % UInt64(Self.sharedSlotCount))
+        if sharedSlots.count != Self.sharedSlotCount
+            || sharedSlots[0].width != texture.width || sharedSlots[0].height != texture.height {
+            sharedSlots = (0..<Self.sharedSlotCount).compactMap { _ in
+                let desc = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .bgra8Unorm, width: texture.width, height: texture.height, mipmapped: false
+                )
+                desc.usage = [.shaderRead]
+                desc.storageMode = .private
+                return device.makeTexture(descriptor: desc)
+            }
+            sharedFrame = nil
+        }
+        let slot = sharedSlots.count == Self.sharedSlotCount ? sharedSlots[index] : nil
+        shareLock.unlock()
+        guard let slot, texture.pixelFormat == slot.pixelFormat,
+              let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0,
+                  sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1),
+                  to: slot, destinationSlice: 0, destinationLevel: 0,
+                  destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        blit.endEncoding()
+        commandBuffer.addScheduledHandler { [weak self] _ in
+            guard let self else { return }
+            self.shareLock.lock()
+            // Slots are replaced on a size change; a frame from the old set is dropped.
+            if self.sharedSlots.contains(where: { $0 === slot }),
+               (self.sharedFrame?.serial ?? 0) < serial {
+                self.sharedFrame = SharedFrame(texture: slot, serial: serial)
+            }
+            self.shareLock.unlock()
+        }
     }
 
     /// Called on the main thread for each Master chain edit. Only an edit that
@@ -246,15 +390,19 @@ final class MasterMixerRenderer {
         fxProcessor.prepareHistory(for: chain)
     }
 
-    /// Starts a new display-link session. The ID prevents callbacks left over
-    /// from an older view lifecycle from rendering into this renderer.
+    /// Starts a display-link session, one per view showing this renderer. The
+    /// ID prevents callbacks left over from an older view lifecycle from
+    /// rendering into this renderer.
     func activate() -> UInt64 {
         renderLock.lock()
         defer { renderLock.unlock() }
 
         nextRenderSessionID &+= 1
-        activeRenderSessionID = nextRenderSessionID
+        activeRenderSessionIDs.insert(nextRenderSessionID)
         clearStillImageResourcesLocked()
+        shareLock.lock()
+        liveSessionIDs.insert(nextRenderSessionID)
+        shareLock.unlock()
         return nextRenderSessionID
     }
 
@@ -264,9 +412,16 @@ final class MasterMixerRenderer {
         renderLock.lock()
         defer { renderLock.unlock() }
 
-        guard activeRenderSessionID == renderSessionID else { return }
-        activeRenderSessionID = nil
+        guard activeRenderSessionIDs.remove(renderSessionID) != nil else { return }
         clearStillImageResourcesLocked()
+        shareLock.lock()
+        liveSessionIDs.remove(renderSessionID)
+        viewers[renderSessionID] = nil
+        if viewers.count < 2 {
+            sharedSlots = []
+            sharedFrame = nil
+        }
+        shareLock.unlock()
     }
 
     private func clearStillImageResourcesLocked() {

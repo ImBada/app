@@ -18,6 +18,8 @@ struct FXParameter: Sendable {
         case finePercent
         /// One decimal, for small per-frame angles.
         case fineDegrees
+        /// Seconds shown as whole milliseconds.
+        case milliseconds
 
         func text(_ value: Float) -> String {
             switch self {
@@ -28,6 +30,7 @@ struct FXParameter: Sendable {
             case .finePercent: return String(format: "%.1f%%", value * 100)
             case .fineDegrees: return String(format: "%.1f°", value)
             case .hertz: return String(format: "%.1f Hz", value)
+            case .milliseconds: return "\(Int((value * 1000).rounded())) ms"
             }
         }
     }
@@ -107,6 +110,26 @@ struct FXPreviewLoop: Sendable {
     let duration: TimeInterval
 }
 
+/// How an effect keeps its past inputs. The processor stores the step's input
+/// in one of `capacity` slices whenever `interval` seconds have passed since
+/// the last one it stored, and the shader picks slices by age (FXFrames,
+/// FXCommon.h), so delays are the same at any refresh rate. Frames larger
+/// than `FXFrameHistory.maxPixels` are stored at a half or smaller size.
+struct FXFrameHistory: Sendable {
+    /// At most FX_FRAME_CAPACITY. The processor allocates them all when the
+    /// effect first runs, so no slider allocates.
+    let capacity: Int
+    /// Seconds between stored frames for the resolved values.
+    let interval: @Sendable (FXParameterValues) -> TimeInterval
+    /// Ages, in seconds, that every pixel reads, at most FX_FRAME_TAPS. The
+    /// processor finds the closest stored frame for each once a frame, into
+    /// FXFrames.taps, which costs far less than a search per pixel.
+    var taps: (@Sendable (FXParameterValues) -> [TimeInterval])? = nil
+
+    /// About 1920 × 1080. A 4K frame is stored at 1920 × 1080, 8.3 MB a slice.
+    static let maxPixels = 1920 * 1088
+}
+
 /// Each scratch fragment reads the preceding result and writes at 1/divisor
 /// resolution, or on a pyramid (see `pyramidTexelWhen`). The final fragment
 /// always writes at full resolution and owns wet/dry blending. E.g. Glow
@@ -116,6 +139,7 @@ struct FXDefinition: Sendable {
     enum Category: String, CaseIterable, Sendable {
         case color = "Color"
         case geometry = "Geometry"
+        case stylize = "Stylize"
         case blurLight = "Blur · Light"
         case glitchMotion = "Glitch · Motion"
     }
@@ -128,6 +152,8 @@ struct FXDefinition: Sendable {
     var divisor = 2
     let fragment: String
     var needsPreviousFrame = false
+    /// Effects that read more than one past input, such as Echo.
+    var frames: FXFrameHistory? = nil
     var animated = false
     /// The shader time of this effect counts seconds from the first frame drawn
     /// after the step appears (added, enabled, or Mix raised from 0), instead of
@@ -166,9 +192,12 @@ struct FXDefinition: Sendable {
     /// Required for, and only for, an `animated` effect (FXLibraryTests).
     var previewLoop: FXPreviewLoop? = nil
 
+    /// A texture the final fragment reads at index 3, such as ASCII Art's
+    /// glyphs. Made once per device with the pipelines, never per frame.
+    var lookup: FXLookup? = nil
     /// For effects that read another deck's picture (Displace): the deck
     /// number, 1–4, for the resolved values. The final fragment gets that
-    /// deck's latest output at texture 3, upright BGRA at its own size, which
+    /// deck's latest output at texture 5, upright BGRA at its own size, which
     /// it samples by frame UV. On its own deck, a step reads its input there.
     /// With no picture from that deck, the step is skipped.
     var sourceDeckWhen: (@Sendable (FXParameterValues) -> Int)? = nil

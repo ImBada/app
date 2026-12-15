@@ -12,7 +12,8 @@ without waiting for the GPU, as the app's display links do. Each cell is the
 median / 95th percentile of 540 frames. Invert is the usual reference for a
 single-pass, one-tap effect. Tile was measured before it skipped its dry read
 (see [Skipping the dry read](#skipping-the-dry-read)), which took about 0.1 ms
-off its 4K median.
+off its 4K median. Categories are as they were then: Pixelate has since moved to
+Stylize.
 
 | Effect | Category | 1920 × 1080 median / p95 (ms) | 3840 × 2160 median / p95 (ms) |
 | --- | --- | ---: | ---: |
@@ -115,6 +116,114 @@ Chroma Key took 1.5 times Luma Key's median and 1.3 times Invert's at both
 sizes: one tap, like them, with more arithmetic. The load average was 31 at
 the start, from the Release build just before, and 8.4 at the end.
 
+### Added later: ASCII Art and Halftone
+
+Measured on 2026-12-15 between 19:03 and 19:10. Other apps kept the GPU 46–85%
+busy all evening (`Device Utilization %` from `ioreg`). Two full 22-effect
+runs at 17:56 and 18:04 drifted by up to 9 times on single rows, so they are
+not used here. Instead, fx-bench timed five effects with `--runs 20 --frames
+30 --warmup 10`, so the cases alternate more often. The Metal library was
+compiled from this branch's shaders. The table keeps the two sets where Invert
+came within 4% of the reference. Their p95 values, 5–13 ms, show the other
+apps' work, so they are left out.
+
+| Effect | 1080p median, two sets (ms) | 4K median, two sets (ms) |
+| --- | ---: | ---: |
+| Invert | 0.290, 0.283 | 1.091, 1.084 |
+| Pixelate | 0.243, 0.243 | 0.910, 0.822 |
+| Tile | 0.583, 0.567 | 2.021, 1.590 |
+| ASCII Art | 0.728, 0.513 | 2.494, 1.878 |
+| Halftone | 0.852, 0.841 | 2.962, 2.693 |
+
+Both effects read a cell's mean from mips of their input, so each frame pays
+for the copy and mip generation as Tile does. That puts them at 0.9–1.7 times
+Tile's median and in the range of Blur, Glow, Edge Detect and VHS in the
+reference table. Halftone's defaults draw the Mono screen. CMYK reads four
+screens.
+
+#### Fixed mip levels
+
+The first version sampled the mean and the glyphs with explicit gradients
+(anisotropic for ASCII Art's mean), and Halftone's circle computed its
+corner caps for every pixel. Removing one piece at a time, in sets alternating
+with the first version, found these costs:
+
+- ASCII Art's glyph read: about 1.2 ms at 4K. A cell has the atlas's shape,
+  so one fixed level fits both axes and gives the same result as the
+  gradients.
+- ASCII Art's anisotropic mean: 0.2–0.4 ms at 1080p. At the level of the
+  cell's width, linear filtering already reaches the cell's height.
+- Halftone's corner caps (`acos` and `sqrt`): about 0.1 ms at 1080p and
+  0.4 ms at 4K. They now run only past the cell's sides, where a dot meets its
+  neighbours.
+
+| Median (ms) | First version, 1080p | Fixed levels, 1080p | First version, 4K | Fixed levels, 4K |
+| --- | ---: | ---: | ---: | ---: |
+| ASCII Art | 0.730–1.061 | 0.513–0.728 | 2.931–3.184 | 1.878–2.494 |
+| Halftone | 0.892–0.903 | 0.841–0.852 | 2.764–3.229 | 2.693–2.962 |
+
+In a separate 1080p-only check with three alternating rounds, reading the
+glyphs and Halftone's mean at a fixed level, with the caps only past the
+sides, took ASCII Art from 1.046–1.061 to 0.891–0.901 ms and Halftone from
+0.879–0.881 to 0.836–0.847 ms. That check kept the anisotropic mean.
+
+### Added later: Time Glitch and Echo
+
+Measured on 2026-12-15 between 21:19 and 21:32 with the same tool and
+defaults (Echo: 4 echoes 100 ms apart, Average; Time Glitch: RGB, 300 ms,
+2 Hz). Other builds and test runs kept the machine busy: the load average was
+4–12 and Invert's median 1.5–4.5 times the reference one. The paced run at
+that load was too noisy to use (Invert 0.52 ms at 1080p), so the table gives
+the three runs that waited for each buffer, each a whole session of all 22
+effects, as median / p95 (ms). Compare the new effects with Feedback in the
+same run, not with the reference table.
+
+| Run (load at start) | Effect | 1920 × 1080 | 3840 × 2160 |
+| --- | --- | ---: | ---: |
+| 21:19 (11.9) | Feedback | 0.292 / 4.34 | 0.894 / 8.33 |
+|  | Time Glitch | 0.314 / 7.03 | 0.727 / 8.25 |
+|  | Echo | 0.649 / 6.77 | 1.867 / 11.03 |
+| 21:20 (6.6) | Feedback | 0.280 / 5.50 | 0.802 / 9.51 |
+|  | Time Glitch | 0.297 / 6.09 | 0.705 / 7.99 |
+|  | Echo | 0.555 / 5.81 | 1.585 / 11.84 |
+| 21:31 (4.1) | Feedback | 0.363 / 5.67 | 0.831 / 9.43 |
+|  | Time Glitch | 0.475 / 5.27 | 0.797 / 8.73 |
+|  | Echo | 0.624 / 6.80 | 1.822 / 13.60 |
+
+Time Glitch took 1.1–1.3 times Feedback's median at 1080p and 0.8–1.0 times
+at 4K: the input and two stored frames. Echo took 1.7–2.2 times Feedback's
+median at either size: the input and four stored frames. Encoding and
+committing took at most 0.022 ms of CPU time (medians), like the other
+effects. Re-measure both on an idle machine with `scripts/fx-bench.sh`.
+
+Both effects store their input in a ring of frames at most 1920 × 1088, so a
+4K source is stored at 1920 × 1080 and every frame they read is a quarter of
+the 4K input's size. A stored frame is written once per interval (Echo 0.1 s,
+Time Glitch 20 ms), on the display frame closest to a grid of that interval,
+so most frames only read. A source halved more than once, such as
+8K, is stored with four taps instead of one.
+
+Picking the stored frame closest to each delay matters. With a linear search
+over the stored frames in every pixel, Echo's default four echoes took
+1.2 ms at 1080p and 5.0 ms at 4K in the same kind of run (Feedback 0.13 and
+0.58 ms). Unrolled into selects it took 0.49 and 2.6 ms, and as a binary
+search 0.52 and 2.2 ms. Delays that are the same
+for the whole frame (`FXFrameHistory.taps`: Echo's echoes, Time Glitch's RGB
+delays) are now resolved once a frame on the CPU, and only Time Glitch's
+Block mode searches per pixel, with a four-step binary search.
+
+Memory per effect, allocated off the render thread when the effect first
+draws, kept while it is bypassed, and freed when it is removed. When the
+source size changes, the old ring keeps the effect drawing until one of the
+new size is ready, the stored frames are copied over (at most 16 draws, once),
+and only one allocation per effect runs at a time. A failed allocation is
+tried again a second later.
+
+| Effect | Stored frames | Up to 1920 × 1088 source | 3840 × 2160 source | 1280 × 720 source |
+| --- | ---: | ---: | ---: | ---: |
+| Echo | 9 | 74.6 MB (1080p) | 74.6 MB | 33.2 MB |
+| Time Glitch | 16 | 132.7 MB (1080p) | 132.7 MB | 59.0 MB |
+
 ## Preset switches
 
 Loading a preset replaces the whole chain in one snapshot. The pipelines are
@@ -178,8 +287,9 @@ stays within budget, the processor does not prepare resources before a switch.
 A mapped knob can publish a chain up to 120 times a second. Each Master edit
 used to take both Master renderers' render locks on the main thread. Now a
 renderer takes its lock only when the edit changes the chain's
-`historySignature`: the Feedback and Strobe steps and the number of Feedback
-effects, which is all `prepareHistory` acts on. The render thread prepares
+`historySignature`: the Feedback, Strobe, Echo and Time Glitch steps, the
+number of Feedback effects and which Echo and Time Glitch effects the chain
+holds, which is all `prepareHistory` acts on. The render thread prepares
 every snapshot it draws, so value edits need nothing on the main thread.
 A deck edit still takes its deck's lock, because the snapshot swap needs it.
 
@@ -417,8 +527,9 @@ Measure a whole chain separately when estimating the live frame budget.
 - The Transform and Tile rows were measured as plain single passes. Both now
   take the mip path below at these settings.
 
-Pixelate is the cheapest Geometry effect because neighbouring pixels in a block
-read the same texel. The 4K p95 values in this table are much lower than in the
+Pixelate (in Geometry until ASCII Art and Halftone joined it in Stylize) is the
+cheapest effect here because neighbouring pixels in a block read the same
+texel. The 4K p95 values in this table are much lower than in the
 Color run, with the same method, which again points to scheduling noise on a
 shared GPU rather than per-effect cost.
 

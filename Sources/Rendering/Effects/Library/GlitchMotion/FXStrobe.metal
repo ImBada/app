@@ -15,6 +15,6 @@ fragment float4 fxStrobe(FXVertex in [[stage_in]],
                          constant FXUniforms &u [[buffer(0)]],
                          constant FXStrobeParameters &params [[buffer(1)]]) {
     float4 dry = input.sample(fxSampler, in.uv);
-    if (fract(u.time * params.speed + 0.01f) >= 0.5f) return dry;
+    if (fract(fxPhase(u.time, params.speed) + 0.01f) >= 0.5f) return dry;
     return fxBlend(dry, fxPremultiply(params.color.rgb, dry.a), u);
 }
