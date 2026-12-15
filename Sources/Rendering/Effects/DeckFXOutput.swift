@@ -148,6 +148,8 @@ final class DeckFXOutput: @unchecked Sendable {
     }
 
     private func forgetFrameLocked() {
+        // Master shows an empty deck every tick: flush once.
+        guard result != nil || pixels != nil else { return }
         result = nil
         pixels = nil
         if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
