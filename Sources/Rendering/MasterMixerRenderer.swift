@@ -211,11 +211,15 @@ final class MasterMixerRenderer {
             }
         }
 
-        // Run after opacity, even on the clear-to-black path. Each Master
-        // renderer owns its own history and uses its display link's timestamp.
-        let output = fxChain.map {
+        // Run after opacity. Each Master renderer owns its own history and
+        // uses its display link's timestamp. Opacity 0 shows black: Invert or
+        // Strobe must not light a blacked-out screen. The chain still runs on
+        // the black, so trails fade out meanwhile instead of returning with
+        // the picture, and clocks keep their phase.
+        let processed = fxChain.map {
             fxProcessor.process(input: composite, chain: $0, targetTimestamp: targetTimestamp, commandBuffer: commandBuffer)
         } ?? composite
+        let output = opacity > 0 ? processed : composite
         render(texture: output, toDrawable: drawable, commandBuffer: commandBuffer)
         commandBuffer.present(drawable)
         handedOff = true

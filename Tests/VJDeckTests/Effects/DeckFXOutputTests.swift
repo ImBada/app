@@ -365,8 +365,8 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(try render(0.5, 1, invert), 179)
         XCTAssertEqual(try render(0.5, 0.5, invert), 217)
         XCTAssertEqual(try render(0, 0.5, invert), 239)
-        XCTAssertEqual(try render(0.5, 0, invert), 255)
-        XCTAssertEqual(master.fxEncoderCount, 6)
+        XCTAssertEqual(try render(0.5, 0, invert), 0, "opacity 0 stays black")
+        XCTAssertEqual(master.fxEncoderCount, 6, "the chain still runs at opacity 0")
         XCTAssertEqual(master.conversionCount, 9)
     }
 
