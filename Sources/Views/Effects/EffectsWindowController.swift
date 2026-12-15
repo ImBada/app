@@ -53,6 +53,17 @@ final class EffectsWindowController: NSWindowController {
 
     func show(for deck: Int?) {
         model.select(deck.map(EffectsViewModel.Target.deck) ?? .master)
+        present()
+    }
+
+    /// Preset files opened from Finder: the window comes up on the tab it had to import them.
+    func importPresets(_ urls: [URL]) {
+        present()
+        NSApp.activate()
+        (window?.contentView as? EffectsWindowView)?.importPresets(urls)
+    }
+
+    private func present() {
         // Mapped values that arrived while the window was hidden.
         (window?.contentView as? EffectsWindowView)?.showChainValues()
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
@@ -177,6 +188,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         model.reload = { [weak self] in self?.reload() }
         model.updateMarkers = { [weak self] in self?.refreshTabs() }
         model.chainDidChange = { [weak self] in self?.refreshPresetTitle() }
+        registerForDraggedTypes([.fileURL])
         reload()
     }
 
@@ -331,6 +343,23 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
                                    #selector(renamePreset(_:)), enabled: current != nil))
         menu.addItem(presetCommand(name.map { "Delete \($0)…" } ?? "Delete Preset…",
                                    #selector(deletePreset(_:)), enabled: current != nil))
+        menu.addItem(.separator())
+        menu.addItem(presetCommand("Import Presets…", #selector(showImportPanel(_:)), enabled: true))
+        let export = NSMenuItem(title: "Export", action: nil, keyEquivalent: "")
+        export.isEnabled = !library.presets.isEmpty
+        if export.isEnabled {
+            let submenu = NSMenu()
+            submenu.autoenablesItems = false
+            for preset in library.presets {
+                let item = presetCommand("\(preset.name)…", #selector(exportPreset(_:)), enabled: true)
+                item.representedObject = preset.id
+                submenu.addItem(item)
+            }
+            submenu.addItem(.separator())
+            submenu.addItem(presetCommand("All Presets…", #selector(exportAllPresets(_:)), enabled: true))
+            export.submenu = submenu
+        }
+        menu.addItem(export)
     }
 
     private func presetCommand(_ title: String, _ action: Selector, enabled: Bool) -> NSMenuItem {
@@ -415,6 +444,136 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
             self.model.engine.deletePreset(preset.id)
             self.refreshPresetTitle()
         }
+    }
+
+    // MARK: - Preset files
+
+    @objc private func showImportPanel(_ sender: Any?) {
+        guard let window else { return }
+        stopWaitingForInput()
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [FXPresetFile.type, .json]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.message = "Choose effect presets to import"
+        panel.prompt = "Import"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK else { return }
+            self?.importPresets(panel.urls)
+        }
+    }
+
+    /// Adds the files' presets, then says what came in and what did not.
+    func importPresets(_ urls: [URL]) {
+        guard let library = model.engine.presets, !urls.isEmpty else { return }
+        FXPresetTransfer.importFiles(urls, into: library) { [weak self] report in
+            self?.showImportReport(report)
+        }
+    }
+
+    /// The alert after an import, kept for tests.
+    private(set) var importAlert: NSAlert?
+
+    private func showImportReport(_ report: FXPresetTransfer.ImportReport) {
+        let alert = NSAlert()
+        alert.messageText = report.title
+        alert.informativeText = report.details
+        alert.alertStyle = report.failures.isEmpty ? .informational : .warning
+        importAlert = alert
+        guard let window else { return }
+        alert.beginSheetModal(for: window) { [weak self] _ in
+            if self?.importAlert === alert { self?.importAlert = nil }
+        }
+    }
+
+    @objc private func exportPreset(_ item: NSMenuItem) {
+        guard let window, let library = model.engine.presets,
+              let id = item.representedObject as? UUID, let preset = library.preset(id: id) else { return }
+        stopWaitingForInput()
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [FXPresetFile.type]
+        panel.nameFieldStringValue = FXPresetFile.fileName(for: preset.name)
+        panel.message = "Export “\(preset.name)”"
+        panel.prompt = "Export"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            FXPresetTransfer.export(id, from: library, to: url) { error in
+                guard let error else { return }
+                self?.showExportFailure("“\(preset.name)” could not be exported.", error.localizedDescription)
+            }
+        }
+    }
+
+    @objc private func exportAllPresets(_ sender: Any?) {
+        guard let window, let library = model.engine.presets else { return }
+        stopWaitingForInput()
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a folder for the presets. Each preset becomes a file of its own."
+        panel.prompt = "Export"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let directory = panel.url else { return }
+            FXPresetTransfer.exportAll(from: library, to: directory) { failed in
+                guard !failed.isEmpty else { return }
+                self?.showExportFailure(failed.count == 1 ? "1 preset could not be exported."
+                                            : "\(failed.count) presets could not be exported.",
+                                        failed.map { "“\($0)”" }.joined(separator: ", "))
+            }
+        }
+    }
+
+    private func showExportFailure(_ message: String, _ details: String) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = details
+        alert.alertStyle = .warning
+        alert.beginSheetModal(for: window)
+    }
+
+    // MARK: - Dropping preset files
+
+    private var isDropTarget = false {
+        didSet {
+            guard isDropTarget != oldValue else { return }
+            layer?.borderWidth = isDropTarget ? 2 : 0
+            layer?.borderColor = NSColor.systemCyan.cgColor
+        }
+    }
+
+    private func droppedPresetFiles(_ info: NSDraggingInfo) -> [URL] {
+        guard model.engine.presets != nil else { return [] }
+        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                                       options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        return (urls ?? []).filter(FXPresetFile.isImportable)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        isDropTarget = !droppedPresetFiles(sender).isEmpty
+        return isDropTarget ? .copy : []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        isDropTarget ? .copy : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        isDropTarget = false
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        isDropTarget = false
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isDropTarget = false
+        let urls = droppedPresetFiles(sender)
+        guard !urls.isEmpty else { return false }
+        importPresets(urls)
+        return true
     }
 
     private func refreshTabs() {

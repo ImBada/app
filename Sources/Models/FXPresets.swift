@@ -197,6 +197,58 @@ final class FXPresetLibrary: ObservableObject {
         directory.appendingPathComponent(id.uuidString).appendingPathExtension("json")
     }
 
+    // MARK: - Files
+
+    /// The preset's file as read or written, for an export: what this build
+    /// does not understand goes along.
+    func fileData(for id: UUID) -> Data? {
+        guard let record = records[id] else { return nil }
+        return try? JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    /// `name`, or the first of "name 2", "name 3"… that no preset has.
+    func availableName(for name: String) -> String {
+        let base = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard problem(with: base) != nil else { return base }
+        var number = 2
+        while problem(with: "\(base) \(number)") != nil { number += 1 }
+        return "\(base) \(number)"
+    }
+
+    enum ImportOutcome {
+        case added(FXPreset)
+        /// A preset with the same ID, name and effects, left as it is.
+        case alreadyPresent(FXPreset)
+    }
+
+    /// Adds a preset read from a file, never replacing one: a taken name gets
+    /// a number, and a taken ID a new one. The file's ID stays otherwise, so
+    /// a mapping that loads it by ID finds it again. The rest of its record is
+    /// kept, as a rename keeps it.
+    func add(_ file: FXPresetFile.Contents) -> ImportOutcome {
+        let name = file.name.isEmpty ? "Imported Preset" : file.name
+        if let id = file.id, let existing = preset(id: id),
+           FXPreset.key(for: existing.name) == FXPreset.key(for: name), existing.chain.hasSameContent(as: file.chain) {
+            return .alreadyPresent(existing)
+        }
+        var id = file.id ?? UUID()
+        let newerFile = url(for: id).lastPathComponent
+        if records[id] != nil || newerPresets.contains(where: { $0.id == newerFile }) { id = UUID() }
+        let preset = FXPreset(id: id, name: availableName(for: name), chain: file.chain)
+        var record = file.record
+        record["formatVersion"] = FXPreset.formatVersion
+        record["id"] = id.uuidString
+        record["name"] = preset.name
+        if let data = try? JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]) {
+            records[id] = record
+            FXStorage.write(data, to: url(for: id))
+        } else {
+            write(preset)
+        }
+        presets = Self.sorted(presets + [preset])
+        return .added(preset)
+    }
+
     private func write(_ preset: FXPreset) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

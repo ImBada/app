@@ -126,21 +126,29 @@ final class FXPresetWindowTests: XCTestCase {
 
         var items = try menu()
         XCTAssertEqual(items.map(\.title), ["Future (newer version)", "", "Save as New Preset…",
-                                            "Overwrite Preset", "Rename Preset…", "Delete Preset…"])
-        XCTAssertEqual(items.map(\.isEnabled), [false, false, true, false, false, false])
+                                            "Overwrite Preset", "Rename Preset…", "Delete Preset…",
+                                            "", "Import Presets…", "Export"])
+        XCTAssertEqual(items.map(\.isEnabled), [false, false, true, false, false, false, false, true, false])
         XCTAssertTrue(items[1].isSeparatorItem)
+        XCTAssertNil(items.last?.submenu, "nothing to export")
 
         model.add(.blur)
         try savePreset("Wash")
         try library.save(named: "Dark", chain: FXChain())
         items = try menu()
         XCTAssertEqual(items.map(\.title), ["Dark", "Wash", "Future (newer version)", "", "Save as New Preset…",
-                                            "Overwrite “Wash”", "Rename “Wash”…", "Delete “Wash”…"])
-        XCTAssertEqual(items.map(\.isEnabled), [true, true, false, false, true, true, true, true])
-        XCTAssertEqual(items.map(\.state), [.off, .on, .off, .off, .off, .off, .off, .off])
+                                            "Overwrite “Wash”", "Rename “Wash”…", "Delete “Wash”…",
+                                            "", "Import Presets…", "Export"])
+        XCTAssertEqual(items.map(\.isEnabled), [true, true, false, false, true, true, true, true, false, true, true])
+        XCTAssertEqual(items.map(\.state), [.off, .on, .off, .off, .off, .off, .off, .off, .off, .off, .off])
+        let export = try XCTUnwrap(items.last?.submenu)
+        XCTAssertEqual(export.items.map(\.title), ["Dark…", "Wash…", "", "All Presets…"],
+                       "a preset from a later build is not exported")
+        XCTAssertEqual(export.items.map(\.isEnabled), [true, true, false, true])
 
         model.select(.master)
-        XCTAssertEqual(try menu().suffix(3).map(\.isEnabled), [false, false, false], "Master has no current preset")
+        XCTAssertEqual(try menu().dropLast(3).suffix(3).map(\.isEnabled), [false, false, false],
+                       "Master has no current preset")
     }
 
     func testChoosingAPresetReplacesTheChain() throws {
@@ -221,7 +229,8 @@ final class FXPresetWindowTests: XCTestCase {
         XCTAssertEqual(model.deleteCurrentPreset(), 0)
         view.refreshPresetTitle()
         XCTAssertEqual(title, "Presets")
-        XCTAssertEqual(try menu().map(\.title), ["Save as New Preset…", "Overwrite Preset", "Rename Preset…", "Delete Preset…"])
+        XCTAssertEqual(try menu().map(\.title), ["Save as New Preset…", "Overwrite Preset", "Rename Preset…",
+                                                 "Delete Preset…", "", "Import Presets…", "Export"])
     }
 
     /// Opens the command's sheet and confirms it after `meanwhile`, typing
@@ -263,6 +272,39 @@ final class FXPresetWindowTests: XCTestCase {
         XCTAssertEqual(library.preset(id: wash.id)?.chain.effects.count, 2)
         XCTAssertFalse(try model.savePreset(named: "Gone", from: .deck(2)), "a closed deck saves nothing")
         XCTAssertNil(library.preset(named: "Gone"))
+    }
+
+    // MARK: - Preset files
+
+    /// Import from the menu, a drop or Finder: the presets join the menu and
+    /// a sheet says what came in.
+    func testImportedPresetsJoinTheMenuAndASheetSaysWhatCameIn() throws {
+        model.add(.blur)
+        try savePreset("Wash")
+        let files = directory.appendingPathComponent("Files", isDirectory: true)
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let wash = files.appendingPathComponent("Wash.vjdeckfx")
+        try Data("""
+            {"formatVersion": 1, "name": "Wash", "chain": {"formatVersion": 1, "effects": [{"kindID": "invert"}]}}
+            """.utf8).write(to: wash)
+        let broken = files.appendingPathComponent("Broken.json")
+        try Data("nope".utf8).write(to: broken)
+
+        let shown = expectation(for: NSPredicate { _, _ in self.window.attachedSheet != nil }, evaluatedWith: nil)
+        view.importPresets([wash, broken])
+        wait(for: [shown], timeout: 5)
+        let alert = try XCTUnwrap(view.importAlert)
+        XCTAssertEqual(alert.messageText, "Imported 1 of 2 Presets")
+        XCTAssertEqual(alert.informativeText, """
+            “Wash” was imported as “Wash 2”: a preset with that name already exists.
+            “Broken.json” could not be read.
+            """)
+        window.endSheet(try XCTUnwrap(window.attachedSheet))
+
+        XCTAssertEqual(try menu().prefix(2).map(\.title), ["Wash", "Wash 2"])
+        XCTAssertEqual(title, "Wash", "the tab keeps its preset")
+        view.choosePreset(try item("Wash 2"))
+        XCTAssertEqual(view.rows.map(\.titleText), ["Invert"])
     }
 
     // MARK: - Name sheet
