@@ -816,7 +816,9 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(try encode(input).revision, result.revision)
         deck2.frame = Frame(pixelBuffer: try bgraPixels(width: 4, height: 4, top: white, bottom: white),
                             renderState: .identity, sourceID: nil, fxOutput: other)
-        XCTAssertEqual(try encode(input).revision, result.revision + 1)
+        // A new picture is read from the next tick on.
+        XCTAssertEqual(try encode(input).revision, result.revision)
+        XCTAssertEqual(try encode(input, at: 2).revision, result.revision + 1)
     }
 
     func testEmptyOrMissingSourceDeckLeavesThePictureAlone() throws {
@@ -829,10 +831,10 @@ final class DeckFXOutputTests: XCTestCase {
         // A deck loaded later is read from then on.
         deck2.frame = Frame(pixelBuffer: try bgraPixels(width: 4, height: 4, top: white, bottom: white),
                             renderState: .identity, sourceID: nil, fxOutput: other)
-        try assertPixel(try encode(input).texture, x: 4, y: 0, equals: bottom)
+        try assertPixel(try encode(input, at: 2).texture, x: 4, y: 0, equals: bottom)
         // Deck 3 is not open.
         output.setChain(displace(from: 3))
-        try assertPixel(try encode(input).texture, x: 4, y: 0, equals: top)
+        try assertPixel(try encode(input, at: 3).texture, x: 4, y: 0, equals: top)
     }
 
     func testChainsThatReadNoDeckNeverTouchOtherDecks() throws {
@@ -901,6 +903,37 @@ final class DeckFXOutputTests: XCTestCase {
         last.commit()
         last.waitUntilCompleted()
         XCTAssertEqual(last.status, .completed)
+    }
+
+    func testDecksReadingEachOtherStepOnceATickHoweverManyWindowsDrawThem() throws {
+        let other = DeckFXOutput(renderer: renderer)
+        _ = source(output, deck: 1, frame: nil)
+        _ = source(other, deck: 2, frame: nil)
+        output.setChain(displace(from: 2))
+        other.setChain(displace(from: 1))
+        let a = frame(try bgraPixels(width: 8, height: 4, top: top, bottom: bottom))
+        let b = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: white, bottom: white),
+                      renderState: .identity, sourceID: nil, fxOutput: other)
+        func encode(_ first: Frame, _ second: Frame, at time: Double) throws -> (UInt64, UInt64) {
+            let cb = try command()
+            let (left, right) = DeckFXOutput.encode(first, second, at: time, into: cb)
+            cb.commit()
+            cb.waitUntilCompleted()
+            return (try XCTUnwrap(left).revision, try XCTUnwrap(right).revision)
+        }
+        _ = try encode(a, b, at: 1)
+        let (deck1, deck2) = try encode(a, b, at: 2)
+        // Deck 2's window, Master and a fullscreen output, in the same tick.
+        let (again2, again1) = try encode(b, a, at: 2 + 1.0 / 240)
+        XCTAssertEqual(again1, deck1)
+        XCTAssertEqual(again2, deck2)
+        let (later1, later2) = try encode(a, b, at: 2 - 1.0 / 240)
+        XCTAssertEqual(later1, deck1)
+        XCTAssertEqual(later2, deck2)
+        // The next tick steps the loop once more.
+        let (next1, next2) = try encode(a, b, at: 3)
+        XCTAssertEqual(next1, deck1 + 1)
+        XCTAssertEqual(next2, deck2 + 1)
     }
 
     func testDeckThatEmptiesInALoopLeavesNoOldPictureBehind() throws {

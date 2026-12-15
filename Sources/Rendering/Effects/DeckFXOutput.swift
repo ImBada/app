@@ -63,6 +63,9 @@ final class DeckFXOutput: @unchecked Sendable {
     var producesAlpha: Bool { keyed.load(ordering: .relaxed) }
 
     private let renderer: MetalRenderer
+    /// Its own: a deck without effects draws its frames through the
+    /// renderer's cache on its display link, while readers convert them here.
+    private let textureCache: CVMetalTextureCache?
     private let processor: FXProcessor
     private let lock = NSLock()
     private var chain = FXChain()
@@ -88,6 +91,7 @@ final class DeckFXOutput: @unchecked Sendable {
     /// pass through without effects, and no result is kept.
     init(renderer: MetalRenderer, pipelines: FXPipelines.Loader? = nil) {
         self.renderer = renderer
+        textureCache = renderer.makeTextureCache()
         processor = FXProcessor(loader: pipelines ?? FXPipelines.loader(device: renderer.device))
         conversionPass.colorAttachments[0].loadAction = .dontCare
         conversionPass.colorAttachments[0].storeAction = .store
@@ -301,13 +305,15 @@ final class DeckFXOutput: @unchecked Sendable {
         let pictureKeys = pictures.mapValues {
             PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
         }
-        let sameInput = syphon == syphonFrameID && still == stillID
+        let sameFrame = syphon == syphonFrameID && still == stillID
             && (syphon != nil || still != nil || pixels === frame.pixelBuffer)
-            && pictureKeys == self.pictureKeys
         // Effects see the upright source. The deck and Master canvases apply
         // the still transform afterwards and key their caches on it, so a
-        // rotating still reuses a static chain's result.
-        if let result, sameInput, !chain.isAnimated || sameTick {
+        // rotating still reuses a static chain's result. Within one tick every
+        // display link gets the same result, even when decks reading each
+        // other hand it newer pictures: the loop steps once a tick, not once
+        // per window.
+        if let result, sameFrame, sameTick || (pictureKeys == self.pictureKeys && !chain.isAnimated) {
             return result
         }
 
@@ -317,11 +323,11 @@ final class DeckFXOutput: @unchecked Sendable {
             input = upright
         } else if let pixels = frame.pixelBuffer {
             if MetalRenderer.isNV12(pixels) {
-                guard let planes = renderer.texturesNV12(from: pixels),
+                guard let planes = renderer.texturesNV12(from: pixels, cache: textureCache),
                       let bgra = convert(planes.y, uv: planes.uv, into: buffer) else { return nil }
                 input = bgra
             } else {
-                guard let bgra = renderer.opaqueTexture(from: pixels) else { return nil }
+                guard let bgra = renderer.opaqueTexture(from: pixels, cache: textureCache) else { return nil }
                 input = bgra
             }
         } else {
