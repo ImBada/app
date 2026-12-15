@@ -42,7 +42,8 @@ fragment float4 fxFeedback(FXVertex in [[stage_in]],
     // the offset, which keeps RGB within alpha, and the margins absorb float
     // error on exact codes.
     uint2 pixel = uint2(in.position.xy);
-    float offset = 0.001f + 0.998f * fxRandom(fxHash(pixel.x, pixel.y, as_type<uint>(u.time)));
+    uint seed = fxHash(u.time.seconds) ^ as_type<uint>(u.time.fraction);
+    float offset = 0.001f + 0.998f * fxRandom(fxHash(pixel.x, pixel.y, seed));
     trail = floor(trail * 255.0f + offset) / 255.0f;
     return fxBlend(dry, max(dry, trail), u);
 }

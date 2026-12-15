@@ -41,6 +41,40 @@ inline float2 fxPyramidUV(texture2d<float> pyramid, float2 uv, constant FXUnifor
          / float2(pyramid.get_width(), pyramid.get_height());
 }
 
+// Clock rates are rounded to 1/65536 Hz, so whole seconds times the rate is an
+// exact integer product. Phases and ticks then keep full precision at any
+// uptime, and every GPU gets the same bits, so a deck preview and Master match.
+// Rates stay within ±32767 Hz.
+struct FXCycles {
+    // Whole cycles since the clock's zero, wrapping at 2^32.
+    uint count;
+    // Position in the current cycle, 0 up to, not including, 1.
+    float phase;
+};
+
+inline FXCycles fxCycles(FXTime time, float rate) {
+    int fixedRate = int(rint(clamp(rate, -32767.0f, 32767.0f) * 65536.0f));
+    // The 64-bit product of seconds and the 16.16 rate.
+    uint low = time.seconds * as_type<uint>(fixedRate);
+    int high = mulhi(as_type<int>(time.seconds), fixedRate);
+    float cycles = float(low & 0xFFFFu) * (1.0f / 65536.0f)
+                 + time.fraction * (float(fixedRate) * (1.0f / 65536.0f));
+    float whole = floor(cycles);
+    uint count = (as_type<uint>(high) << 16 | low >> 16) + as_type<uint>(int(whole));
+    return { count, cycles - whole };
+}
+
+// fract(time × rate). Animated effects build motion on this instead of
+// multiplying time themselves.
+inline float fxPhase(FXTime time, float rate) {
+    return fxCycles(time, rate).phase;
+}
+
+// Whole periods of the clock at the given rate. A rate of 0 holds period 0.
+inline uint fxTick(FXTime time, float rate) {
+    return fxCycles(time, rate).count;
+}
+
 // Parameters: each effect declares a struct with one FX_SLOT field per parameter,
 // in definition order, named by its ID: float for sliders, toggles (0 or 1) and
 // dropdowns (the option's index), float2 for points, float4 for colors. Its

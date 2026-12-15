@@ -18,10 +18,19 @@ typedef simd_float4 FXFloat4;
 // side: one texel of the deepest level, so each level clamps like the frame.
 #define FX_PYRAMID_MARGIN 64
 
+// Shader time, split so a frame interval stays exact at any uptime. A single
+// float would step in 1/16 s after six days. Shaders read it through fxPhase
+// and fxTick (FXCommon.h).
+typedef struct {
+    unsigned int seconds;
+    // 0 up to, not including, 1.
+    float fraction;
+} FXTime;
+
 typedef struct {
     float mix;
     unsigned int blendMode;
-    float time;
+    FXTime time;
     float aspect;
     FXFloat2 resolution;
     // Pyramid level the scratch passes of the current step render at.
