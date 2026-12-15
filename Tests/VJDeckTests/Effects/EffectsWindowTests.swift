@@ -133,6 +133,27 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(window.frame.origin, NSPoint(x: start.x + 35, y: start.y - 20))
     }
 
+    func testColorsSampledFromAScreenKeepItsValues() throws {
+        // Deck previews show texture values unconverted, so a color sampled in
+        // a screen's color space is stored as is. Any other is converted to sRGB.
+        let p3Data = try XCTUnwrap(NSColorSpace.displayP3.iccProfileData)
+        let screen = try XCTUnwrap(NSColorSpace(iccProfileData: p3Data))
+        let sampled = NSColor(colorSpace: screen, components: [0, 0.694, 0.251, 1], count: 4)
+        let kept = try XCTUnwrap(FXParameterView.values(of: sampled, screens: [screen]))
+        XCTAssertEqual(kept.y, 0.694, accuracy: 1e-6)
+        XCTAssertEqual(kept.z, 0.251, accuracy: 1e-6)
+        let converted = try XCTUnwrap(FXParameterView.values(of: sampled, screens: [.sRGB]))
+        XCTAssertEqual(converted.z, 0.159, accuracy: 0.01)
+        let srgb = try XCTUnwrap(FXParameterView.values(of: NSColor(srgbRed: 0.9, green: 0.35, blue: 0.15, alpha: 1),
+                                                        screens: [screen]))
+        XCTAssertEqual(srgb, SIMD4(0.9, 0.35, 0.15, 1))
+        XCTAssertNotNil(FXParameterView.values(of: .controlAccentColor), "a catalog color is converted, not read")
+        if let main = NSScreen.main?.colorSpace {
+            let onScreen = NSColor(colorSpace: main, components: [0.2, 0.6, 0.3, 1], count: 4)
+            XCTAssertEqual(try XCTUnwrap(FXParameterView.values(of: onScreen)).y, 0.6, accuracy: 1e-6)
+        }
+    }
+
     func testControlsEditTheDeckAndClosingKeepsItsChain() throws {
         let previous = PlaylistViewModel.shared.activeDecks
         let first = PlayerViewModel()
