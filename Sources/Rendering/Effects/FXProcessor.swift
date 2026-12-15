@@ -12,8 +12,14 @@ final class FXProcessor {
     // Deck and Master must see the same time for a given display-link tick.
     static let timeEpoch = CACurrentMediaTime()
 
-    static func shaderTime(_ targetTimestamp: TimeInterval, since epoch: TimeInterval = timeEpoch) -> Float {
-        Float(targetTimestamp - epoch)
+    /// Seconds from `epoch`, clamped at 0, as whole seconds and a fraction.
+    static func shaderTime(_ targetTimestamp: TimeInterval, since epoch: TimeInterval = timeEpoch) -> FXTime {
+        let elapsed = min(max(targetTimestamp - epoch, 0), TimeInterval(UInt32.max))
+        let seconds = elapsed.rounded(.down)
+        let fraction = Float(elapsed - seconds)
+        // Just under a whole second rounds up to 1 as a Float.
+        if fraction >= 1 { return FXTime(seconds: UInt32(seconds) + 1, fraction: 0) }
+        return FXTime(seconds: UInt32(seconds), fraction: fraction)
     }
 
     private struct Pair {
@@ -157,10 +163,10 @@ final class FXProcessor {
             if let id = step.clockID {
                 // Another display link may sample slightly before the first frame.
                 if let start = clockStarts[id] {
-                    uniforms.time = Float(max(targetTimestamp - start, 0))
+                    uniforms.time = Self.shaderTime(targetTimestamp, since: start)
                 } else {
                     clockStarts[id] = targetTimestamp
-                    uniforms.time = 0
+                    uniforms.time = FXTime()
                 }
             }
 

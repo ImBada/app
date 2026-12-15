@@ -1,5 +1,9 @@
 #include "../../../Sources/Rendering/Effects/FXCommon.h"
 
+inline float fxTestSeconds(FXTime time) {
+    return float(time.seconds) + time.fraction;
+}
+
 // Each scratch pass adds its output width in byte units. The final pass
 // verifies that scratch, the original and all uniform blocks are distinct.
 fragment float4 fxTestScratch(FXVertex in [[stage_in]],
@@ -24,7 +28,7 @@ fragment float4 fxTestComposite(FXVertex in [[stage_in]],
     float4 wet = scratch.sample(fxSampler, in.uv);
     wet.b += float(scratch.get_width()) / 255.0;
     wet.g = params.amount + params.center.y;
-    wet.r = (u.time + u.aspect + u.resolution.y) / 255.0;
+    wet.r = (fxTestSeconds(u.time) + u.aspect + u.resolution.y) / 255.0;
     return fxBlend(dry, wet, u);
 }
 
@@ -57,8 +61,8 @@ fragment float4 fxTestPyramidFinal(FXVertex in [[stage_in]],
 }
 
 // Red is the history age over 0.2 s, green the step time over 4 s, and blue
-// shows a negative age or time. Shared time is never negative in tests.
+// shows a negative age.
 fragment float4 fxTestClock(FXVertex in [[stage_in]],
                             constant FXUniforms &u [[buffer(0)]]) {
-    return float4(u.historyAge / 0.2f, u.time / 4.0f, -min(u.historyAge, u.time) * 10.0f, 1.0f);
+    return float4(u.historyAge / 0.2f, fxTestSeconds(u.time) / 4.0f, -u.historyAge * 10.0f, 1.0f);
 }

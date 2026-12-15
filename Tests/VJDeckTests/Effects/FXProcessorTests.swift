@@ -2,6 +2,8 @@ import Metal
 import XCTest
 
 final class FXProcessorTests: XCTestCase {
+    /// Whole seconds, so every clock rate used below repeats its phase.
+    private static let week: TimeInterval = 7 * 86_400
     private var device: MTLDevice!
     private var queue: MTLCommandQueue!
     private var processor: FXProcessor!
@@ -15,13 +17,28 @@ final class FXProcessorTests: XCTestCase {
         processor = FXProcessor(device: gpu)
     }
 
-    func testShaderTimePreservesFrameIntervalsAtLargeUptime() {
+    func testShaderTimePreservesFrameIntervalsAfterAWeek() {
         let epoch = 1_200_000.0
-        let first = FXProcessor.shaderTime(epoch + 12, since: epoch)
-        let next = FXProcessor.shaderTime(epoch + 12 + 1.0 / 60, since: epoch)
-        XCTAssertEqual(first, 12)
-        XCTAssertEqual(next - first, 1.0 / 60, accuracy: 0.000001)
-        XCTAssertEqual(MemoryLayout<FXUniforms>.stride, 160)
+        func seconds(_ time: FXTime) -> Double { Double(time.seconds) + Double(time.fraction) }
+        let early = FXProcessor.shaderTime(epoch + 12.25, since: epoch)
+        XCTAssertEqual(early.seconds, 12)
+        XCTAssertEqual(early.fraction, 0.25)
+        for rate in [60.0, 120.0] {
+            for frame in 0..<Int(rate) {
+                let start = epoch + Self.week + Double(frame) / rate
+                let first = FXProcessor.shaderTime(start, since: epoch)
+                let next = FXProcessor.shaderTime(start + 1 / rate, since: epoch)
+                XCTAssertEqual(seconds(next) - seconds(first), 1 / rate, accuracy: 0.000001, "\(rate) Hz frame \(frame)")
+                XCTAssertLessThan(first.fraction, 1)
+            }
+        }
+        // Just under a whole second, and before the epoch.
+        let edge = FXProcessor.shaderTime(epoch + 5 - 1e-9, since: epoch)
+        XCTAssertEqual(edge.seconds, 5)
+        XCTAssertEqual(edge.fraction, 0)
+        XCTAssertEqual(FXProcessor.shaderTime(epoch - 1, since: epoch).seconds, 0)
+        XCTAssertEqual(FXProcessor.shaderTime(epoch - 1, since: epoch).fraction, 0)
+        XCTAssertEqual(MemoryLayout<FXUniforms>.stride, 176)
     }
 
     func testEmptyAndDisabledChainsReturnInputWithoutEncoding() throws {
@@ -1436,6 +1453,45 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertNotEqual(first, try readAllPixels(input))
         let frozen = [FXInstance(.glitch, parameters: ["amount": .slider(1), "speed": .slider(0)])]
         XCTAssertEqual(try readAllPixels(run(input, frozen, time: 12)), try readAllPixels(run(input, frozen, time: 500)))
+    }
+
+    func testAnimatedEffectsKeepMovingSmoothlyAfterAWeek() throws {
+        let input = try glitchInput()
+        let week = Self.week
+        // Speeds whose phase a week of whole seconds brings back to the start.
+        for speed in [1, -2.5] as [Float] {
+            let wave = [FXInstance(.waveWarp, parameters: ["amount": .slider(0.1), "speed": .slider(speed)])]
+            let early = try readAllPixels(run(input, wave, time: 12.3))
+            XCTAssertEqual(try readAllPixels(run(input, wave, time: week + 12.3)), early, "speed \(speed)")
+            for frame in 0..<12 {
+                let time = week + 12 + Double(frame) / 120
+                XCTAssertNotEqual(try readAllPixels(run(input, wave, time: time)),
+                                  try readAllPixels(run(input, wave, time: time + 1.0 / 120)),
+                                  "speed \(speed) frame \(frame)")
+            }
+        }
+        // VHS grain holds within each 1/60 s and changes on the next. Without
+        // wobble nothing else moves.
+        let vhs = [FXInstance(.vhs, parameters: ["wobble": .slider(0)])]
+        for frame in 12..<20 {
+            let start = week + Double(frame) / 60
+            let pixels = try readAllPixels(run(input, vhs, time: start + 0.25 / 60))
+            XCTAssertEqual(try readAllPixels(run(input, vhs, time: start + 0.75 / 60)), pixels, "frame \(frame)")
+            XCTAssertNotEqual(try readAllPixels(run(input, vhs, time: start + 1.25 / 60)), pixels, "frame \(frame)")
+        }
+        // Glitch holds each 8 Hz period, and a second processor, as Master
+        // beside a deck, draws the same pattern at the same moment.
+        let glitch = [FXInstance(.glitch, parameters: ["amount": .slider(1)])]
+        let first = try readAllPixels(run(input, glitch, time: week + 12.01))
+        XCTAssertEqual(try readAllPixels(run(input, glitch, time: week + 12.1)), first)
+        XCTAssertNotEqual(try readAllPixels(run(input, glitch, time: week + 12.13)), first)
+        let other = FXProcessor(device: device)
+        let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+        let shared = other.process(input: input, chain: FXChain(glitch),
+                                   targetTimestamp: FXProcessor.timeEpoch + week + 12.01, commandBuffer: buffer)
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertEqual(try readAllPixels(shared), first)
     }
 
     func testGlitchKeepsOpaqueFramesOpaqueAndSkipsAtZeroAmount() throws {
