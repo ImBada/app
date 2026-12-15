@@ -97,8 +97,9 @@ final class FXFrameHistoryTests: XCTestCase {
     }
 
     /// Bypass, zero Mix and identity settings forget the frames but keep the
-    /// ring. Removal frees it, and a new size allocates a new one.
-    func testBypassKeepsTheRingRemovalFreesItAndResizingReplacesIt() throws {
+    /// ring. Removal frees it. A new size allocates a new ring, one at a time,
+    /// while the old one keeps the effect drawing, and the frames move over.
+    func testBypassKeepsTheRingRemovalFreesItAndResizingMovesTheFrames() throws {
         var effect = probe(age: 1, id: UUID())
         let old = try texture(pixel: [200, 0, 0, 255])
         let new = try texture(pixel: [50, 0, 0, 255])
@@ -123,14 +124,45 @@ final class FXFrameHistoryTests: XCTestCase {
         XCTAssertEqual(processor.ringCount, 2)
         let bytes = processor.ringBytes
         XCTAssertGreaterThan(bytes, 0)
+        let gate = DispatchSemaphore(value: 0)
+        processor.ringGate = gate
         let large = try texture(width: 64, height: 64, pixel: [50, 0, 0, 255])
-        XCTAssertEqual(try pixels(run(large, [effect], at: 40.7))[0..<3], [50, 0, 0],
-                       "skipped while the new size allocates")
-        XCTAssertEqual(processor.ringBytes, 0, "the old size is freed first")
-        processor.waitForFrameRings()
-        _ = try run(large, [effect], at: 40.8)
+        XCTAssertEqual(try pixels(run(large, [effect], at: 40.7))[0..<3], [200, 0, 1],
+                       "the old ring draws while the new size allocates")
         XCTAssertEqual(processor.ringCount, 3)
+        XCTAssertEqual(processor.ringBytes, bytes)
+        // A window being dragged: later sizes wait for this allocation.
+        let larger = try texture(width: 32, height: 32, pixel: [50, 0, 0, 255])
+        _ = try run(try texture(width: 48, height: 48, pixel: [50, 0, 0, 255]), [effect], at: 40.71)
+        _ = try run(larger, [effect], at: 40.72)
+        XCTAssertEqual(processor.ringCount, 3)
+        processor.ringGate = nil
+        gate.signal()
+        processor.waitForFrameRings()
+        _ = try run(larger, [effect], at: 40.73)
+        XCTAssertEqual(processor.ringCount, 4, "the outdated size is dropped for the latest")
+        XCTAssertEqual(processor.ringBytes, bytes)
+        processor.waitForFrameRings()
+        // The new ring has the frame stored at 40.65 and adds this one.
+        XCTAssertEqual(try pixels(run(larger, [effect], at: 40.8))[0..<3], [200, 0, 2])
         XCTAssertGreaterThan(processor.ringBytes, bytes)
+        XCTAssertEqual(processor.ringCount, 4)
+    }
+
+    /// A ring that could not be allocated is tried again a second later.
+    func testAFailedAllocationIsTriedAgainASecondLater() throws {
+        let effect = probe(age: 0, id: UUID())
+        let input = try texture(pixel: [50, 0, 0, 255])
+        processor.ringFailures = 1
+        _ = try run(input, [effect], at: 1)
+        processor.waitForFrameRings()
+        XCTAssertEqual(try pixels(run(input, [effect], at: 1.5))[0..<3], [50, 0, 0])
+        _ = try run(input, [effect], at: 2.4)
+        XCTAssertEqual(processor.ringCount, 1)
+        _ = try run(input, [effect], at: 2.5)
+        XCTAssertEqual(processor.ringCount, 2)
+        processor.waitForFrameRings()
+        XCTAssertEqual(try pixels(run(input, [effect], at: 2.6))[0..<3], [50, 0, 1])
     }
 
     func testChainsListFrameEffectsWithBypassedOnesAndAnimateWithThem() {
@@ -181,6 +213,32 @@ final class FXFrameHistoryTests: XCTestCase {
         XCTAssertEqual(try row(rate: 120), expected)
     }
 
+    /// An interval shorter than two frames still spaces the echoes by it on
+    /// average: at 60 Hz, 20 ms stores frames 17 or 33 ms apart, close to a
+    /// 20 ms grid, rather than every 33 ms, which would show some echoes twice.
+    func testEchoesStayApartWhenTheIntervalIsNotAWholeNumberOfFrames() throws {
+        let effect = FXInstance(.echo, parameters: ["interval": .slider(0.02), "count": .slider(8),
+                                                    "decay": .slider(0), "mode": .dropdown("Lighten")])
+        for rate in [60.0, 120.0] {
+            processor = FXProcessor(pipelines: try FXPipelines(device: device, definitions: [.echo]))
+            try warm([effect], width: 256)
+            var output: [UInt8] = []
+            let last = Int(rate / 2)
+            // The dot moves 300 px a second: 6 px every 20 ms.
+            for n in 0...last {
+                let x = Int((Double(n) / rate * 300).rounded())
+                let input = try texture(width: 256, height: 1) { px, _ in px == x ? [255, 255, 255, 255] : [0, 0, 0, 255] }
+                output = try pixels(run(input, [effect], at: 50 + Double(n) / rate))
+            }
+            let dots = stride(from: 0, to: output.count, by: 4).filter { output[$0 + 1] > 128 }.map { $0 / 4 }
+            XCTAssertEqual(dots.count, 9, "\(rate) Hz: \(dots)")
+            // Each echo is within a frame, 5 px, of k × 20 ms ago.
+            for (k, dot) in dots.reversed().enumerated() {
+                XCTAssertEqual(dot, 150 - 6 * k, accuracy: 5, "\(rate) Hz: \(dots)")
+            }
+        }
+    }
+
     /// Average divides by the total weight, so a still picture is unchanged.
     /// Weights fall by (1 - decay) from echo to echo.
     func testEchoAverageKeepsAStillPictureAndDecayWeighsTheEchoes() throws {
@@ -214,7 +272,7 @@ final class FXFrameHistoryTests: XCTestCase {
             let value = UInt8((time * 100).rounded())
             output = try pixels(run(texture(pixel: [value, value, value, 255]), [effect], at: 80 + time))
         }
-        // Frames are stored every 1/30 s (0.02 s rounds up to two frames),
+        // Frames are stored on a 0.02 s grid, each within half a frame of it,
         // so at 1.5 s the delays land within 1/60 s of 0.15 and 0.3 s.
         XCTAssertEqual(Int(output[2]), 150)
         XCTAssertEqual(Int(output[1]), 135, accuracy: 2)

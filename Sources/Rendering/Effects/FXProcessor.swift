@@ -1,6 +1,7 @@
 import Foundation
 import Metal
 import QuartzCore
+import os
 
 /// One processor per deck or Master. Call serially on one render thread at a
 /// time with an immutable chain snapshot and an external BGRA input. The caller
@@ -68,6 +69,11 @@ final class FXProcessor {
         /// Slices holding frames, counting back from `newest`. Zero after a
         /// bypass, a pause or a new ring, so no earlier picture comes back.
         var count = 0
+        /// When the next frame is due. Due times step by the interval, so
+        /// stored frames stay on that grid whatever the display rate.
+        var due: TimeInterval = 0
+        /// The last time the step ran, to tell how far off the next frame is.
+        var seen: TimeInterval = 0
 
         init(texture: MTLTexture) {
             self.texture = texture
@@ -77,10 +83,18 @@ final class FXProcessor {
 
     /// A ring allocated off the render thread. A 4K ring is over 100 MB.
     private final class PendingRing: @unchecked Sendable {
+        enum State {
+            case allocating
+            case ready(MTLTexture)
+            case failed
+        }
+
         let width: Int
         let height: Int
         private let lock = NSLock()
-        private var texture: MTLTexture?
+        private var value = State.allocating
+        /// When to try again after a failure. Render thread only.
+        var retryAt: TimeInterval?
 
         init(width: Int, height: Int) {
             self.width = width
@@ -89,15 +103,14 @@ final class FXProcessor {
 
         func finish(_ texture: MTLTexture?) {
             lock.lock()
-            self.texture = texture
+            value = texture.map { .ready($0) } ?? .failed
             lock.unlock()
         }
 
-        /// Nil until the allocation finishes, and for good if it failed.
-        var result: MTLTexture? {
+        var state: State {
             lock.lock()
             defer { lock.unlock() }
-            return texture
+            return value
         }
     }
 
@@ -108,6 +121,9 @@ final class FXProcessor {
     /// A frame this much earlier than due is stored anyway, so a 100 ms
     /// interval stores every sixth frame at 60 Hz despite rounding.
     static let frameTolerance: TimeInterval = 0.001
+    /// How long a step whose ring could not be allocated waits to try again.
+    static let ringRetryDelay: TimeInterval = 1
+    private static let logger = Logger(subsystem: "VJDeck", category: "FXProcessor")
 
     #if VJDECK_TESTING
     private(set) var encoderCount = 0
@@ -118,6 +134,10 @@ final class FXProcessor {
     /// Rings allocated, and frames stored into them.
     private(set) var ringCount = 0
     private(set) var captureCount = 0
+    /// Makes this many upcoming ring allocations fail.
+    var ringFailures = 0
+    /// Ring allocations wait for this before they finish.
+    var ringGate: DispatchSemaphore?
     /// Bytes of every ring held now.
     var ringBytes: Int { frameRings.values.reduce(0) { $0 + $1.texture.allocatedSize } }
 
@@ -213,7 +233,8 @@ final class FXProcessor {
             guard let program = pipelines.programs[step.kindID] else { return input }
             var frames: MTLTexture?
             if let history = step.frames {
-                guard let ring = frameRing(history, width: width, height: height) else { continue }
+                guard let ring = frameRing(history, width: width, height: height, at: targetTimestamp,
+                                           pipelines: pipelines, commandBuffer: commandBuffer) else { continue }
                 guard store(source, in: ring, for: history, at: targetTimestamp,
                             pipelines: pipelines, commandBuffer: commandBuffer) else { return input }
                 frames = ring.texture
@@ -337,26 +358,48 @@ final class FXProcessor {
         return size
     }
 
-    /// The step's ring at this frame size, or nil while it is being allocated.
-    private func frameRing(_ history: FXChain.Step.Frames, width: Int, height: Int) -> FrameRing? {
+    /// The step's ring, or nil until its first one is allocated. When the
+    /// frame size changes, the old ring keeps the step drawing until one of
+    /// the new size is ready, and its frames move over. One allocation runs at
+    /// a time, so a window being resized does not pile them up.
+    private func frameRing(_ history: FXChain.Step.Frames, width: Int, height: Int, at time: TimeInterval,
+                           pipelines: FXPipelines, commandBuffer: MTLCommandBuffer) -> FrameRing? {
         let size = Self.frameSize(width: width, height: height)
-        if let ring = frameRings[history.id] {
-            if ring.texture.width == size.width && ring.texture.height == size.height
-                && ring.texture.arrayLength == history.capacity {
-                return ring
-            }
-            // Free the old size before allocating the new one.
-            frameRings.removeValue(forKey: history.id)
-        }
-        if let pending = pendingRings[history.id], pending.width == size.width, pending.height == size.height {
-            guard let texture = pending.result else { return nil }
+        let current = frameRings[history.id]
+        if let current, current.texture.width == size.width, current.texture.height == size.height,
+           current.texture.arrayLength == history.capacity {
+            // The size came back before another finished allocating.
             pendingRings.removeValue(forKey: history.id)
-            let ring = FrameRing(texture: texture)
-            frameRings[history.id] = ring
-            return ring
+            return current
+        }
+        if let pending = pendingRings[history.id] {
+            switch pending.state {
+            case .allocating:
+                return current
+            case .failed:
+                if pending.retryAt == nil {
+                    pending.retryAt = time + Self.ringRetryDelay
+                    Self.logger.error("No memory for \(history.capacity) frames of \(pending.width) × \(pending.height)")
+                }
+                if let retryAt = pending.retryAt, time < retryAt { return current }
+            case .ready(let texture):
+                if pending.width == size.width && pending.height == size.height {
+                    pendingRings.removeValue(forKey: history.id)
+                    let ring = FrameRing(texture: texture)
+                    if let current { move(current, to: ring, pipelines: pipelines, commandBuffer: commandBuffer) }
+                    frameRings[history.id] = ring
+                    return ring
+                }
+                // Outdated: allocate the size wanted now.
+            }
         }
         #if VJDECK_TESTING
         ringCount += 1
+        let fails = ringFailures > 0
+        ringFailures = max(ringFailures - 1, 0)
+        let gate = ringGate
+        #else
+        let fails = false
         #endif
         let pending = PendingRing(width: size.width, height: size.height)
         pendingRings[history.id] = pending
@@ -370,9 +413,33 @@ final class FXProcessor {
             descriptor.arrayLength = capacity
             descriptor.usage = [.renderTarget, .shaderRead]
             descriptor.storageMode = .private
-            pending.finish(loader.device.makeTexture(descriptor: descriptor))
+            #if VJDECK_TESTING
+            gate?.wait()
+            #endif
+            pending.finish(fails ? nil : loader.device.makeTexture(descriptor: descriptor))
         }
-        return nil
+        return current
+    }
+
+    /// Copies a ring's frames into one of another size, which then carries on
+    /// from them. If a copy cannot be encoded, the new ring starts empty.
+    private func move(_ old: FrameRing, to new: FrameRing, pipelines: FXPipelines,
+                      commandBuffer: MTLCommandBuffer) {
+        let capacity = new.times.count
+        guard old.times.count == capacity else { return }
+        for back in 0..<old.count {
+            let slice = (old.newest - back + capacity) % capacity
+            frameUniforms.taps.0 = UInt32(slice)
+            var uniforms = FXUniforms()
+            guard encode(pipelines.frameCopy, from: old.texture, to: new.texture, slice: slice, original: nil,
+                         previous: nil, frames: old.texture, uniforms: &uniforms, commandBuffer: commandBuffer)
+            else { return }
+        }
+        new.times = old.times
+        new.newest = old.newest
+        new.count = old.count
+        new.due = old.due
+        new.seen = old.seen
     }
 
     /// Stores the step input when its interval has passed since the last
@@ -384,14 +451,23 @@ final class FXProcessor {
         let capacity = ring.times.count
         // Like Feedback, a gap of over a second starts again from this frame.
         if ring.count > 0 && time - ring.times[ring.newest] > Self.staleHistoryAge { ring.count = 0 }
-        if ring.count == 0 || time - ring.times[ring.newest] >= interval - Self.frameTolerance {
+        // A frame is stored if it is closer to the due time than the next one
+        // will be, judging by the last gap. An interval that is not a whole
+        // number of frames then still averages out to the interval, instead
+        // of rounding up to the next frame every time.
+        let ahead = min(max(time - ring.seen, 0), interval) / 2
+        ring.seen = time
+        if ring.count == 0 || time + ahead >= ring.due - Self.frameTolerance {
             let slice = ring.count == 0 ? 0 : (ring.newest + 1) % capacity
             #if VJDECK_TESTING
             captureCount += 1
             #endif
             var uniforms = FXUniforms()
+            uniforms.resolution = SIMD2(Float(ring.texture.width), Float(ring.texture.height))
             guard encode(pipelines.frameCapture, from: input, to: ring.texture, slice: slice, original: nil,
                          previous: nil, uniforms: &uniforms, commandBuffer: commandBuffer) else { return false }
+            // A late frame moves the grid rather than storing the next ones in a burst.
+            ring.due = ring.count == 0 ? time + interval : max(ring.due + interval, time + interval / 2)
             ring.newest = slice
             ring.times[slice] = time
             ring.count = min(ring.count + 1, capacity)

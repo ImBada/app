@@ -147,8 +147,9 @@ effects. Re-measure both on an idle machine with `scripts/fx-bench.sh`.
 Both effects store their input in a ring of frames at most 1920 × 1088, so a
 4K source is stored at 1920 × 1080 and every frame they read is a quarter of
 the 4K input's size. A stored frame is written once per interval (Echo 0.1 s,
-Time Glitch 20 ms, rounded up to whole display frames), so most frames only
-read.
+Time Glitch 20 ms), on the display frame closest to a grid of that interval,
+so most frames only read. A source halved more than once, such as
+8K, is stored with four taps instead of one.
 
 Picking the stored frame closest to each delay matters. With a linear search
 over the stored frames in every pixel, Echo's default four echoes took
@@ -160,7 +161,11 @@ delays) are now resolved once a frame on the CPU, and only Time Glitch's
 Block mode searches per pixel, with a four-step binary search.
 
 Memory per effect, allocated off the render thread when the effect first
-draws, kept while it is bypassed, and freed when it is removed:
+draws, kept while it is bypassed, and freed when it is removed. When the
+source size changes, the old ring keeps the effect drawing until one of the
+new size is ready, the stored frames are copied over (at most 16 draws, once),
+and only one allocation per effect runs at a time. A failed allocation is
+tried again a second later.
 
 | Effect | Stored frames | Up to 1920 × 1088 source | 3840 × 2160 source | 1280 × 720 source |
 | --- | ---: | ---: | ---: | ---: |

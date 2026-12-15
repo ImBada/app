@@ -84,6 +84,8 @@ final class FXPipelines {
     let reduce: MTLRenderPipelineState
     /// Stores a step input into a slice of its frame ring.
     let frameCapture: MTLRenderPipelineState
+    /// Copies a frame into a ring of another size.
+    let frameCopy: MTLRenderPipelineState
 
     enum SetupError: Error {
         case missingFunction(String)
@@ -127,5 +129,6 @@ final class FXPipelines {
         self.copy = try pipeline("fxCopy")
         self.reduce = try pipeline("fxPyramidReduce")
         self.frameCapture = try pipeline("fxFrameCapture")
+        self.frameCopy = try pipeline("fxFrameCopy")
     }
 }

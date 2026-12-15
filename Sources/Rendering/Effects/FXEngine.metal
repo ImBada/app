@@ -42,10 +42,27 @@ fragment float4 fxPyramidDown(FXVertex in [[stage_in]],
 }
 
 // Stores a step input in a slice of its frame ring, at the same size or
-// halved (FXProcessor.frameSize). Halving lands each output texel on the
-// corner of a 2×2 block, so one bilinear tap averages it. Level 0 explicitly:
-// a mipmapped input's other levels may be stale.
+// halved (FXProcessor.frameSize); u.resolution is the ring's size. Halving
+// once lands each output texel on the corner of a 2×2 block, so one bilinear
+// tap averages it. Halving more, four taps a quarter texel from the centre
+// sit on the corners of the 2×2 blocks of a 4×4 one. Level 0 explicitly: a
+// mipmapped input's other levels may be stale.
 fragment float4 fxFrameCapture(FXVertex in [[stage_in]],
-                               texture2d<float> input [[texture(0)]]) {
-    return input.sample(fxSampler, in.uv, level(0));
+                               texture2d<float> input [[texture(0)]],
+                               constant FXUniforms &u [[buffer(0)]]) {
+    if (float(input.get_width()) <= 2.0f * u.resolution.x) {
+        return input.sample(fxSampler, in.uv, level(0));
+    }
+    float2 d = 0.25f / u.resolution;
+    return 0.25f * (input.sample(fxSampler, in.uv - d, level(0))
+                    + input.sample(fxSampler, in.uv + float2(d.x, -d.y), level(0))
+                    + input.sample(fxSampler, in.uv + float2(-d.x, d.y), level(0))
+                    + input.sample(fxSampler, in.uv + d, level(0)));
+}
+
+// Copies one stored frame, frames.taps[0], into a ring of another size.
+fragment float4 fxFrameCopy(FXVertex in [[stage_in]],
+                            texture2d_array<float> stored [[texture(3)]],
+                            constant FXFrames &frames [[buffer(2)]]) {
+    return stored.sample(fxSampler, in.uv, frames.taps[0], level(0));
 }
