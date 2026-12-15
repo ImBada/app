@@ -76,3 +76,24 @@ inline float4 fxBlend(float4 dry, float4 wet, constant FXUniforms &u) {
     }
     return mix(dry, wet, u.mix);
 }
+
+// Effects with FXDefinition.frames read their past inputs through these. The
+// stored frames may be smaller than the input, so sample them by UV.
+// The slice stored closest to `age` seconds ago. Ties go to the newer one.
+// Ages ascend, so a binary search with a fixed number of steps finds the
+// newest frame at most `age` old. Ages that every pixel reads are cheaper as
+// FXFrameHistory.taps, found once on the CPU.
+static_assert((FX_FRAME_CAPACITY & (FX_FRAME_CAPACITY - 1)) == 0, "binary search steps");
+inline uint fxFrameSlice(constant FXFrames &frames, float age) {
+    uint i = 0;
+    for (uint step = FX_FRAME_CAPACITY / 2; step > 0; step /= 2) {
+        uint next = i + step;
+        i = next < frames.count && frames.ages[next] <= age ? next : i;
+    }
+    uint older = min(i + 1, frames.count - 1);
+    return age - frames.ages[i] <= frames.ages[older] - age ? frames.slices[i] : frames.slices[older];
+}
+
+inline float4 fxFrame(texture2d_array<float> stored, constant FXFrames &frames, float2 uv, float age) {
+    return stored.sample(fxSampler, uv, fxFrameSlice(frames, age), level(0));
+}

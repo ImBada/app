@@ -58,12 +58,73 @@ final class FXProcessor {
     /// When each `timeFromAppearance` step was first drawn.
     private var clockStarts: [UUID: TimeInterval] = [:]
 
+    /// The stored past inputs of one step with `FXChain.Step.frames`.
+    private final class FrameRing {
+        let texture: MTLTexture
+        /// When each slice was stored.
+        var times: [TimeInterval]
+        /// The slice stored last.
+        var newest = 0
+        /// Slices holding frames, counting back from `newest`. Zero after a
+        /// bypass, a pause or a new ring, so no earlier picture comes back.
+        var count = 0
+
+        init(texture: MTLTexture) {
+            self.texture = texture
+            times = Array(repeating: 0, count: texture.arrayLength)
+        }
+    }
+
+    /// A ring allocated off the render thread. A 4K ring is over 100 MB.
+    private final class PendingRing: @unchecked Sendable {
+        let width: Int
+        let height: Int
+        private let lock = NSLock()
+        private var texture: MTLTexture?
+
+        init(width: Int, height: Int) {
+            self.width = width
+            self.height = height
+        }
+
+        func finish(_ texture: MTLTexture?) {
+            lock.lock()
+            self.texture = texture
+            lock.unlock()
+        }
+
+        /// Nil until the allocation finishes, and for good if it failed.
+        var result: MTLTexture? {
+            lock.lock()
+            defer { lock.unlock() }
+            return texture
+        }
+    }
+
+    private var frameRings: [UUID: FrameRing] = [:]
+    private var pendingRings: [UUID: PendingRing] = [:]
+    private let ringAllocations = DispatchGroup()
+    private var frameUniforms = FXFrames()
+    /// A frame this much earlier than due is stored anyway, so a 100 ms
+    /// interval stores every sixth frame at 60 Hz despite rounding.
+    static let frameTolerance: TimeInterval = 0.001
+
     #if VJDECK_TESTING
     private(set) var encoderCount = 0
     private(set) var textureCount = 0
     private(set) var mipmapCount = 0
     private(set) var reduceCount = 0
     private(set) var copyCount = 0
+    /// Rings allocated, and frames stored into them.
+    private(set) var ringCount = 0
+    private(set) var captureCount = 0
+    /// Bytes of every ring held now.
+    var ringBytes: Int { frameRings.values.reduce(0) { $0 + $1.texture.allocatedSize } }
+
+    /// Waits for the rings being allocated. The next frame uses them.
+    func waitForFrameRings() {
+        ringAllocations.wait()
+    }
     #endif
 
     /// Joins the device's background compile, starting it if needed.
@@ -105,6 +166,11 @@ final class FXProcessor {
         for id in clockStarts.keys where !chain.steps.contains(where: { $0.clockID == id }) {
             clockStarts.removeValue(forKey: id)
         }
+        // Past inputs follow the same rules: removal frees them, and bypass
+        // keeps the storage but forgets the frames.
+        for id in frameRings.keys where !chain.frameIDs.contains(id) { frameRings.removeValue(forKey: id) }
+        for id in pendingRings.keys where !chain.frameIDs.contains(id) { pendingRings.removeValue(forKey: id) }
+        for (id, ring) in frameRings where !chain.steps.contains(where: { $0.frames?.id == id }) { ring.count = 0 }
         historyVersion = chain.version
     }
 
@@ -140,8 +206,18 @@ final class FXProcessor {
         let aspect = resolution.x / resolution.y
         let time = Self.shaderTime(targetTimestamp)
         var source = input
-        for (index, step) in chain.steps.enumerated() {
+        // Steps written so far. A step whose frames are still being allocated
+        // is skipped, so the pair alternates by this count, not the step index.
+        var index = 0
+        for step in chain.steps {
             guard let program = pipelines.programs[step.kindID] else { return input }
+            var frames: MTLTexture?
+            if let history = step.frames {
+                guard let ring = frameRing(history, width: width, height: height) else { continue }
+                guard store(source, in: ring, for: history, at: targetTimestamp,
+                            pipelines: pipelines, commandBuffer: commandBuffer) else { return input }
+                frames = ring.texture
+            }
             var uniforms = step.uniforms
             uniforms.time = time
             uniforms.resolution = resolution
@@ -211,7 +287,8 @@ final class FXProcessor {
                     let target = pair[slot]
                     let targetLevel = pyramidStep && passIndex > 0 ? level : 0
                     guard encode(state, from: current, to: target, level: targetLevel, original: source,
-                                 previous: feedback, uniforms: &uniforms, commandBuffer: commandBuffer)
+                                 previous: feedback, frames: frames, uniforms: &uniforms,
+                                 commandBuffer: commandBuffer)
                     else { return input }
                     current = target
                     if pyramidStep && passIndex == 0 {
@@ -232,7 +309,7 @@ final class FXProcessor {
 
             let target = targets[index]
             guard encode(program.final, from: current, to: target,
-                         original: program.scratch.isEmpty ? nil : source, previous: feedback,
+                         original: program.scratch.isEmpty ? nil : source, previous: feedback, frames: frames,
                          uniforms: &uniforms, commandBuffer: commandBuffer) else { return input }
             if let id = step.historyID {
                 // Save this step before downstream effects run. Its previous
@@ -245,15 +322,118 @@ final class FXProcessor {
                 histories[id] = History(texture: target, time: max(history?.time ?? targetTimestamp, targetTimestamp))
             }
             source = target
+            index += 1
         }
         return source
     }
 
+    /// Frames larger than `FXFrameHistory.maxPixels` are stored halved, as
+    /// often as it takes.
+    static func frameSize(width: Int, height: Int) -> (width: Int, height: Int) {
+        var size = (width: width, height: height)
+        while size.width * size.height > FXFrameHistory.maxPixels {
+            size = ((size.width + 1) / 2, (size.height + 1) / 2)
+        }
+        return size
+    }
+
+    /// The step's ring at this frame size, or nil while it is being allocated.
+    private func frameRing(_ history: FXChain.Step.Frames, width: Int, height: Int) -> FrameRing? {
+        let size = Self.frameSize(width: width, height: height)
+        if let ring = frameRings[history.id] {
+            if ring.texture.width == size.width && ring.texture.height == size.height
+                && ring.texture.arrayLength == history.capacity {
+                return ring
+            }
+            // Free the old size before allocating the new one.
+            frameRings.removeValue(forKey: history.id)
+        }
+        if let pending = pendingRings[history.id], pending.width == size.width, pending.height == size.height {
+            guard let texture = pending.result else { return nil }
+            pendingRings.removeValue(forKey: history.id)
+            let ring = FrameRing(texture: texture)
+            frameRings[history.id] = ring
+            return ring
+        }
+        #if VJDECK_TESTING
+        ringCount += 1
+        #endif
+        let pending = PendingRing(width: size.width, height: size.height)
+        pendingRings[history.id] = pending
+        let loader = loader
+        let capacity = history.capacity
+        DispatchQueue.global(qos: .userInitiated).async(group: ringAllocations) {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: size.width, height: size.height, mipmapped: false
+            )
+            descriptor.textureType = .type2DArray
+            descriptor.arrayLength = capacity
+            descriptor.usage = [.renderTarget, .shaderRead]
+            descriptor.storageMode = .private
+            pending.finish(loader.device.makeTexture(descriptor: descriptor))
+        }
+        return nil
+    }
+
+    /// Stores the step input when its interval has passed since the last
+    /// frame stored, then lists the stored frames for the shader, newest
+    /// first, and the one closest to each tap.
+    private func store(_ input: MTLTexture, in ring: FrameRing, for history: FXChain.Step.Frames,
+                       at time: TimeInterval, pipelines: FXPipelines, commandBuffer: MTLCommandBuffer) -> Bool {
+        let interval = history.interval
+        let capacity = ring.times.count
+        // Like Feedback, a gap of over a second starts again from this frame.
+        if ring.count > 0 && time - ring.times[ring.newest] > Self.staleHistoryAge { ring.count = 0 }
+        if ring.count == 0 || time - ring.times[ring.newest] >= interval - Self.frameTolerance {
+            let slice = ring.count == 0 ? 0 : (ring.newest + 1) % capacity
+            #if VJDECK_TESTING
+            captureCount += 1
+            #endif
+            var uniforms = FXUniforms()
+            guard encode(pipelines.frameCapture, from: input, to: ring.texture, slice: slice, original: nil,
+                         previous: nil, uniforms: &uniforms, commandBuffer: commandBuffer) else { return false }
+            ring.newest = slice
+            ring.times[slice] = time
+            ring.count = min(ring.count + 1, capacity)
+        }
+        let count = ring.count
+        let newest = ring.newest
+        withUnsafeMutableBytes(of: &frameUniforms.slices) { raw in
+            let slices = raw.bindMemory(to: UInt32.self)
+            for back in 0..<count { slices[back] = UInt32((newest - back + capacity) % capacity) }
+        }
+        withUnsafeMutableBytes(of: &frameUniforms.ages) { raw in
+            let ages = raw.bindMemory(to: Float.self)
+            for back in 0..<count {
+                // Another display link may sample slightly before the newest frame.
+                ages[back] = Float(max(time - ring.times[(newest - back + capacity) % capacity], 0))
+            }
+        }
+        frameUniforms.count = UInt32(count)
+        withUnsafeMutableBytes(of: &frameUniforms.taps) { raw in
+            let taps = raw.bindMemory(to: UInt32.self)
+            for (index, age) in history.taps.prefix(taps.count).enumerated() {
+                // Ages ascend: the first closer than the next one is the closest.
+                // Ties go to the newer frame, as in fxFrameSlice.
+                var back = 0
+                while back + 1 < count
+                        && abs(time - ring.times[(newest - back - 1 + capacity) % capacity] - age)
+                        < abs(time - ring.times[(newest - back + capacity) % capacity] - age) {
+                    back += 1
+                }
+                taps[index] = UInt32((newest - back + capacity) % capacity)
+            }
+        }
+        return true
+    }
+
     private func encode(_ state: MTLRenderPipelineState, from input: MTLTexture, to output: MTLTexture,
-                        level: Int = 0, original: MTLTexture?, previous: MTLTexture?,
-                        uniforms: inout FXUniforms, commandBuffer: MTLCommandBuffer) -> Bool {
+                        level: Int = 0, slice: Int = 0, original: MTLTexture?, previous: MTLTexture?,
+                        frames: MTLTexture? = nil, uniforms: inout FXUniforms,
+                        commandBuffer: MTLCommandBuffer) -> Bool {
         pass.colorAttachments[0].texture = output
         pass.colorAttachments[0].level = level
+        pass.colorAttachments[0].slice = slice
         #if VJDECK_TESTING
         encoderCount += 1
         #endif
@@ -262,6 +442,10 @@ final class FXProcessor {
         encoder.setFragmentTexture(input, index: 0)
         if let original { encoder.setFragmentTexture(original, index: 1) }
         if let previous { encoder.setFragmentTexture(previous, index: 2) }
+        if let frames {
+            encoder.setFragmentTexture(frames, index: 3)
+            encoder.setFragmentBytes(&frameUniforms, length: MemoryLayout<FXFrames>.stride, index: 2)
+        }
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FXUniforms>.stride, index: 0)
         // Each effect reads its parameter slots by name from its own struct (FXCommon.h).
         withUnsafeBytes(of: &uniforms.parameters) { slots in

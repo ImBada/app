@@ -192,7 +192,19 @@ struct FXChain: Codable, Sendable {
         /// Smallest pyramid texel, as a fraction of the frame height. Nil when
         /// the effect does not use a pyramid.
         let pyramidTexel: Float?
+        /// Set for effects that read past inputs (`FXDefinition.frames`).
+        let frames: Frames?
         var uniforms: FXUniforms
+
+        struct Frames: Sendable {
+            /// The effect's instance ID, which owns the stored frames.
+            let id: UUID
+            let capacity: Int
+            /// Seconds between stored frames at the current values.
+            let interval: TimeInterval
+            /// `FXFrameHistory.taps` at the current values.
+            let taps: [TimeInterval]
+        }
     }
     /// An effect of a kind this build lacks, such as one a later build added,
     /// kept as read so that saving the chain writes it back. The window and
@@ -220,14 +232,20 @@ struct FXChain: Codable, Sendable {
     private(set) var mipmappedTextures = false
     /// Like `mipmappedTextures`, for effects that blur on a pyramid.
     private(set) var usesPyramid = false
+    /// Effects that keep past inputs, enabled or not, like `historyCount`.
+    /// Bypass keeps their storage. Removal frees it.
+    private(set) var frameIDs: [UUID] = []
 
     /// Everything `FXProcessor.prepareHistory` acts on: the steps that keep a
-    /// previous frame or start their own clock, in order, and how many effects
-    /// keep a frame. A value edit leaves it unchanged.
+    /// previous frame, keep past inputs or start their own clock, in order,
+    /// how many effects keep a frame, and which effects keep past inputs. A
+    /// value edit leaves it unchanged.
     struct HistorySignature: Equatable, Sendable {
         fileprivate(set) var historyIDs: [UUID] = []
+        fileprivate(set) var frameStepIDs: [UUID] = []
         fileprivate(set) var clockIDs: [UUID] = []
         fileprivate(set) var historyCount = 0
+        fileprivate(set) var frameIDs: [UUID] = []
     }
     private(set) var historySignature = HistorySignature()
 
@@ -246,9 +264,12 @@ struct FXChain: Codable, Sendable {
         mipmappedTextures = effects.contains { $0.definition.mipmappedInputWhen != nil }
         usesPyramid = effects.contains { $0.definition.pyramidTexelWhen != nil }
         historyCount = effects.count(where: { $0.definition.needsPreviousFrame })
+        frameIDs = effects.compactMap { $0.definition.frames == nil ? nil : $0.id }
         historySignature.historyIDs.removeAll(keepingCapacity: true)
+        historySignature.frameStepIDs.removeAll(keepingCapacity: true)
         historySignature.clockIDs.removeAll(keepingCapacity: true)
         historySignature.historyCount = historyCount
+        historySignature.frameIDs = frameIDs
         for effect in effects where effect.enabled && effect.mix > 0 {
             let definition = effect.definition
             var uniforms = FXUniforms()
@@ -267,14 +288,20 @@ struct FXChain: Codable, Sendable {
 
             needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
             isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame
+                || definition.frames != nil
             producesAlpha = producesAlpha || definition.producesAlpha(for: values)
             if definition.needsPreviousFrame { historySignature.historyIDs.append(effect.id) }
+            if definition.frames != nil { historySignature.frameStepIDs.append(effect.id) }
             if definition.timeFromAppearance { historySignature.clockIDs.append(effect.id) }
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
                               clockID: definition.timeFromAppearance ? effect.id : nil,
                               mipmappedInput: definition.mipmappedInputWhen?(values) ?? false,
                               pyramidTexel: definition.pyramidTexelWhen?(values),
+                              frames: definition.frames.map {
+                                  Step.Frames(id: effect.id, capacity: $0.capacity, interval: $0.interval(values),
+                                              taps: $0.taps?(values) ?? [])
+                              },
                               uniforms: uniforms))
         }
     }

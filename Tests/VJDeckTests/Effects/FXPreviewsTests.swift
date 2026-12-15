@@ -202,15 +202,22 @@ private final class FXPreviewRenderer {
             // A loop keeps each of its frames, from the still on. Otherwise
             // only the last frame is kept, after any that build up Feedback.
             let motion = definition.previewLoop
-            let offsets = motion.map { motion in
+            let shown = motion.map { motion in
                 (0..<motion.frames).map { Double($0) * motion.duration / Double(motion.frames) }
             } ?? (0..<frames).map { Double($0) / 60 }
+            // Effects that show earlier frames need a moving picture, and
+            // half a second of it before the first frame shown.
+            let moving = definition.frames != nil
+            let offsets = (moving ? (-30..<0).map { Double($0) / 60 } : []) + shown
             var kept: [MTLTexture] = []
             for (index, offset) in offsets.enumerated() {
-                let result = processor.process(input: source, chain: chain,
+                let input = moving ? try movingSource(at: offset, buffer: buffer) : source
+                let result = processor.process(input: input, chain: chain,
                                                targetTimestamp: FXProcessor.timeEpoch + Self.time + offset,
                                                commandBuffer: buffer)
-                guard motion != nil || index == offsets.count - 1 else { continue }
+                // The first frame only starts allocating the stored frames.
+                if index == 0 && moving { processor.waitForFrameRings() }
+                guard (motion != nil && offset >= 0) || index == offsets.count - 1 else { continue }
                 // The next frame reuses the processor's textures, so copy each result out.
                 let copy = try XCTUnwrap(makeTexture(storage: .shared, usage: [.shaderRead]))
                 let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
@@ -244,6 +251,9 @@ private final class FXPreviewRenderer {
             return (FXInstance(definition, parameters: ["keyColor": .color(SIMD4(0.315, 0.325, 0.6, 1))]), 1)
         case FXDefinition.transform.id:
             return (FXInstance(definition, parameters: ["scale": .slider(0.75), "rotation": .slider(12)]), 1)
+        case FXDefinition.echo.id:
+            // A second of the moving sample (`movingSource`) builds the echoes.
+            return (FXInstance(definition, parameters: ["mode": .dropdown("Lighten"), "decay": .slider(0.2)]), 60)
         case FXDefinition.feedback.id:
             return (FXInstance(definition, parameters: ["amount": .slider(0.93), "zoom": .slider(0.06),
                                                         "rotation": .slider(2.5)]), 30)
@@ -256,6 +266,21 @@ private final class FXPreviewRenderer {
         default:
             return (FXInstance(definition), 1)
         }
+    }
+
+    /// The sample circling the frame once a second, a sixteenth of its width
+    /// from the center, so loops of a second have no seam.
+    private func movingSource(at offset: TimeInterval, buffer: MTLCommandBuffer) throws -> MTLTexture {
+        let texture = try XCTUnwrap(makeTexture(storage: .private, usage: [.shaderRead, .shaderWrite, .renderTarget]))
+        let angle = 2 * Double.pi * offset
+        let radius = Double(Self.width) / 16
+        let frame = CGRect(x: 0, y: 0, width: Self.width, height: Self.height)
+        let image = Self.fitted(Self.sample).clampedToExtent()
+            .transformed(by: CGAffineTransform(translationX: radius * cos(angle), y: radius * sin(angle)))
+            .cropped(to: frame)
+        context.render(image, to: texture, commandBuffer: buffer, bounds: frame,
+                       colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        return texture
     }
 
     private func makeTexture(storage: MTLStorageMode, usage: MTLTextureUsage) -> MTLTexture? {

@@ -40,3 +40,12 @@ fragment float4 fxPyramidDown(FXVertex in [[stage_in]],
                               constant FXUniforms &u [[buffer(0)]]) {
     return input.sample(fxSampler, fxPyramidFrameUV(in.position.xy, u));
 }
+
+// Stores a step input in a slice of its frame ring, at the same size or
+// halved (FXProcessor.frameSize). Halving lands each output texel on the
+// corner of a 2×2 block, so one bilinear tap averages it. Level 0 explicitly:
+// a mipmapped input's other levels may be stale.
+fragment float4 fxFrameCapture(FXVertex in [[stage_in]],
+                               texture2d<float> input [[texture(0)]]) {
+    return input.sample(fxSampler, in.uv, level(0));
+}

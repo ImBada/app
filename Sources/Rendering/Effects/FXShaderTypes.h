@@ -14,6 +14,10 @@ typedef simd_float4 FXFloat4;
 // Clamped frame edge around level 0 of a pyramid, in level 0 texels on every
 // side: one texel of the deepest level, so each level clamps like the frame.
 #define FX_PYRAMID_MARGIN 64
+// Most past frames one step can keep (FXDefinition.frames).
+#define FX_FRAME_CAPACITY 16
+// Most ages an effect resolves once per frame (FXFrameHistory.taps).
+#define FX_FRAME_TAPS 8
 
 typedef struct {
     float mix;
@@ -32,3 +36,14 @@ typedef struct {
     FXFloat4 parameters[FX_PARAMETER_COUNT];
 #endif
 } FXUniforms;
+
+// The past inputs an effect with FXDefinition.frames reads at texture 3, a
+// texture2d_array, from buffer 2. Newest first: slices[i] was stored ages[i]
+// seconds before this frame. There is always at least one. taps[i] is the
+// slice closest to the definition's i-th tap age, found on the CPU.
+typedef struct {
+    float ages[FX_FRAME_CAPACITY];
+    unsigned int slices[FX_FRAME_CAPACITY];
+    unsigned int taps[FX_FRAME_TAPS];
+    unsigned int count;
+} FXFrames;
