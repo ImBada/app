@@ -166,6 +166,13 @@ struct FXDefinition: Sendable {
     /// Required for, and only for, an `animated` effect (FXLibraryTests).
     var previewLoop: FXPreviewLoop? = nil
 
+    /// For effects that read another deck's picture (Displace): the deck
+    /// number, 1–4, for the resolved values. The final fragment gets that
+    /// deck's latest output at texture 3, upright BGRA at its own size, which
+    /// it samples by frame UV. On its own deck, a step reads its input there.
+    /// With no picture from that deck, the step is skipped.
+    var sourceDeckWhen: (@Sendable (FXParameterValues) -> Int)? = nil
+
     func producesAlpha(for values: FXParameterValues) -> Bool {
         producesAlphaWhen?(values) ?? producesAlpha
     }

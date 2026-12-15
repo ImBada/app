@@ -29,13 +29,13 @@ final class FXPickerTests: XCTestCase {
     func testEveryEffectShowsByCategoryAndChipsFilter() {
         let picker = makePicker()
         XCTAssertEqual(picker.visible.map(\.id), FXDefinition.all.map(\.id))
-        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 6, 3, 5])
+        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 7, 3, 5])
         XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false])
         XCTAssertEqual(picker.selected?.id, "color-adjust")
 
         picker.chips[2].chip.performClick(nil)
         XCTAssertEqual(picker.filter, .category(.geometry))
-        XCTAssertEqual(picker.visible.map(\.id), ["transform", "mirror", "kaleidoscope", "tile", "wave-warp", "pixelate"])
+        XCTAssertEqual(picker.visible.map(\.id), ["transform", "mirror", "kaleidoscope", "tile", "wave-warp", "displace", "pixelate"])
         XCTAssertEqual(picker.selected?.id, "transform")
         XCTAssertEqual(picker.chips.map(\.chip.isOn), [false, false, true, false, false])
         XCTAssertTrue(picker.tiles["invert"]?.isHidden == true)
@@ -115,19 +115,26 @@ final class FXPickerTests: XCTestCase {
         }
         move(#selector(NSResponder.moveRight(_:)), expect: "duotone")
         move(#selector(NSResponder.moveDown(_:)), expect: "mirror")
-        move(#selector(NSResponder.moveDown(_:)), expect: "glow")
+        move(#selector(NSResponder.moveDown(_:)), expect: "pixelate")
+        move(#selector(NSResponder.moveDown(_:)), expect: "blur")
+        move(#selector(NSResponder.moveRight(_:)), expect: "glow")
         move(#selector(NSResponder.moveRight(_:)), expect: "edge-detect")
         // Right walks on into the next category.
         move(#selector(NSResponder.moveRight(_:)), expect: "rgb-shift")
         move(#selector(NSResponder.moveUp(_:)), expect: "blur")
         move(#selector(NSResponder.moveLeft(_:)), expect: "pixelate")
+        move(#selector(NSResponder.moveLeft(_:)), expect: "displace")
         move(#selector(NSResponder.moveUp(_:)), expect: "chroma-key")
         move(#selector(NSResponder.moveUp(_:)), expect: "chroma-key")
         // From the end of a full row, a shorter row takes the tile closest in x.
+        move(#selector(NSResponder.moveDown(_:)), expect: "displace")
         move(#selector(NSResponder.moveDown(_:)), expect: "pixelate")
-        move(#selector(NSResponder.moveDown(_:)), expect: "edge-detect")
+        move(#selector(NSResponder.moveDown(_:)), expect: "blur")
+        move(#selector(NSResponder.moveRight(_:)), expect: "glow")
+        move(#selector(NSResponder.moveRight(_:)), expect: "edge-detect")
+        move(#selector(NSResponder.moveUp(_:)), expect: "pixelate")
         press(#selector(NSResponder.insertNewline(_:)), in: picker)
-        XCTAssertEqual(chosen, ["edge-detect"])
+        XCTAssertEqual(chosen, ["pixelate"])
     }
 
     func testEscapeClearsTheSearchThenCloses() {

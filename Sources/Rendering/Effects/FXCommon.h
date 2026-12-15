@@ -66,6 +66,7 @@ inline float fxLuma(float3 rgb) {
 
 // Texture 0 is the preceding pass (the effect input for single-pass effects).
 // Multi-pass effects also get the original at 1. Feedback reads history at 2.
+// Displace reads another deck's picture at 3 (FXDefinition.sourceDeckWhen).
 // Only the final fragment calls this helper. Fold wet alpha into the blend
 // equations so only dry RGB needs unpremultiplication, even for a keyer.
 inline float4 fxBlend(float4 dry, float4 wet, constant FXUniforms &u) {

@@ -174,6 +174,8 @@ private final class FXPreviewRenderer {
     /// Effects that move with time draw this moment of the shader clock, and
     /// ones that count from their appearance draw their first frame.
     private static let time: CFTimeInterval = 1
+    /// The deck the sample plays on. Displace reading it bends the sample by itself.
+    private static let deck = 2
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -207,9 +209,10 @@ private final class FXPreviewRenderer {
             } ?? (0..<frames).map { Double($0) / 60 }
             var kept: [MTLTexture] = []
             for (index, offset) in offsets.enumerated() {
+                // An effect that reads a deck reads the sample's own deck.
                 let result = processor.process(input: source, chain: chain,
                                                targetTimestamp: FXProcessor.timeEpoch + Self.time + offset,
-                                               commandBuffer: buffer)
+                                               commandBuffer: buffer, ownDeck: Self.deck)
                 guard motion != nil || index == offsets.count - 1 else { continue }
                 // The next frame reuses the processor's textures, so copy each result out.
                 let copy = try XCTUnwrap(makeTexture(storage: .shared, usage: [.shaderRead]))
@@ -244,6 +247,10 @@ private final class FXPreviewRenderer {
             return (FXInstance(definition, parameters: ["keyColor": .color(SIMD4(0.315, 0.325, 0.6, 1))]), 1)
         case FXDefinition.transform.id:
             return (FXInstance(definition, parameters: ["scale": .slider(0.75), "rotation": .slider(12)]), 1)
+        case FXDefinition.displace.id:
+            // Bent by its own shapes, at the sample's own deck.
+            return (FXInstance(definition, parameters: ["source": .dropdown("Deck \(deck)"), "amount": .slider(0.12),
+                                                        "angle": .slider(45)]), 1)
         case FXDefinition.feedback.id:
             return (FXInstance(definition, parameters: ["amount": .slider(0.93), "zoom": .slider(0.06),
                                                         "rotation": .slider(2.5)]), 30)

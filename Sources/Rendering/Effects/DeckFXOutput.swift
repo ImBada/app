@@ -3,7 +3,8 @@ import Foundation
 import Metal
 import Synchronization
 
-/// One producer per deck, shared by its display link and both Master views.
+/// One producer per deck, shared by its display link, both Master views and
+/// the effects of decks that read its picture (Displace).
 /// The lock protects the value snapshot, Metal resources and last encoded frame.
 final class DeckFXOutput: @unchecked Sendable {
     typealias Frame = PlayerViewModel.MediaFrameSnapshot
@@ -12,6 +13,48 @@ final class DeckFXOutput: @unchecked Sendable {
         let texture: MTLTexture
         let revision: UInt64
         let producesAlpha: Bool
+    }
+
+    /// Which picture of another deck a result was drawn with.
+    private struct PictureKey: Equatable {
+        let texture: ObjectIdentifier
+        let revision: UInt64
+    }
+
+    // MARK: Decks that read other decks
+
+    private struct Entry {
+        weak var output: DeckFXOutput?
+    }
+    /// The open decks by number, for steps that read another deck.
+    private static let decks = Mutex<[Int: Entry]>([:])
+    /// This deck's number among them, 0 when it has none.
+    private let number = Atomic<Int>(0)
+    /// The decks the chain reads, as bits (`FXChain.sourceDecks`). Encoders
+    /// read it before locking, to lock those decks too.
+    private let readDecks = Atomic<UInt64>(0)
+
+    /// The deck's current frame for decks that read it, set once by its deck
+    /// before it registers. Called before any producer lock is taken.
+    var frameSource: (@Sendable (TimeInterval) -> Frame?)?
+
+    /// Lets other decks' effects read this deck as Deck `number`, or no longer
+    /// when nil. A deck that had the number loses it.
+    static func register(_ output: DeckFXOutput, as number: Int?) {
+        decks.withLock { decks in
+            for (key, entry) in decks where entry.output === output || entry.output == nil {
+                decks[key] = nil
+            }
+            if let number {
+                decks[number]?.output?.number.store(0, ordering: .relaxed)
+                decks[number] = Entry(output: output)
+            }
+            output.number.store(number ?? 0, ordering: .relaxed)
+        }
+    }
+
+    private static func deck(_ number: Int) -> DeckFXOutput? {
+        decks.withLock { $0[number]?.output }
     }
 
     // Master can cull the hidden input before taking any producer locks.
@@ -38,6 +81,8 @@ final class DeckFXOutput: @unchecked Sendable {
     private var lastTime: TimeInterval = 0
     private var result: Result?
     private var revision: UInt64 = 0
+    /// The other decks' pictures `result` was drawn with.
+    private var pictureKeys: [Int: PictureKey] = [:]
 
     /// The pipelines compile in the background. Until they are ready, frames
     /// pass through without effects, and no result is kept.
@@ -59,6 +104,7 @@ final class DeckFXOutput: @unchecked Sendable {
     /// to free the last frame and the effects' textures.
     func setChain(_ snapshot: FXChain) {
         keyed.store(snapshot.producesAlpha, ordering: .relaxed)
+        readDecks.store(snapshot.sourceDecks, ordering: .relaxed)
         if !snapshot.steps.isEmpty, snapshot.historySignature == appliedSignature {
             pendingChain.withLock { $0 = snapshot }
             return
@@ -71,6 +117,12 @@ final class DeckFXOutput: @unchecked Sendable {
         #endif
         pendingChain.withLock { $0 = nil }
         applyLocked(snapshot)
+    }
+
+    private func applyPendingLocked() {
+        if let edit = pendingChain.withLock({ pending in defer { pending = nil }; return pending }) {
+            applyLocked(edit)
+        }
     }
 
     private func applyLocked(_ snapshot: FXChain) {
@@ -89,15 +141,30 @@ final class DeckFXOutput: @unchecked Sendable {
     /// Reserve the shared queue position *before* publishing any cache hit or
     /// miss. Even a reader committed first will run after its producer, and
     /// before later reuse of the processor's ping-pong or history textures.
-    /// Callers must commit the buffer even if subsequent presentation fails.
+    /// Callers must commit the buffer even if subsequent presentation fails,
+    /// and whenever it is enqueued: drawing the decks a chain reads enqueues
+    /// it even when no result comes back.
     static func encode(_ a: Frame?, _ b: Frame? = nil, at time: TimeInterval,
                        into buffer: MTLCommandBuffer) -> (Result?, Result?) {
+        let (left, right, _) = encode(a, b, reading: 0, at: time, into: buffer)
+        return (left, right)
+    }
+
+    /// Also returns the pictures of `decks` (bits, as `FXChain.sourceDecks`)
+    /// by number, for Master's chain. Any of them leaves the buffer enqueued.
+    static func encode(_ a: Frame?, _ b: Frame?, reading decks: UInt64, at time: TimeInterval,
+                       into buffer: MTLCommandBuffer) -> (Result?, Result?, [Int: MTLTexture]) {
         var first = a?.fxOutput
         var second = b?.fxOutput
-        guard first != nil || second != nil else { return (nil, nil) }
+        if first === second { second = nil }
+        let reads = decks | (first?.readDecks.load(ordering: .relaxed) ?? 0)
+            | (second?.readDecks.load(ordering: .relaxed) ?? 0)
+        if reads != 0 {
+            return encodeReading(a, b, decks: decks, at: time, into: buffer)
+        }
+        guard first != nil || second != nil else { return (nil, nil, [:]) }
         // Master reserves both decks together. Lock in the same order for A/B
         // and B/A, and only once if the same deck is routed to both sides.
-        if first === second { second = nil }
         if let left = first, let right = second, ObjectIdentifier(left) > ObjectIdentifier(right) {
             swap(&first, &second)
         }
@@ -111,21 +178,125 @@ final class DeckFXOutput: @unchecked Sendable {
         let right = a?.fxOutput === b?.fxOutput ? left
             : b.flatMap { $0.fxOutput?.encodeLocked($0, at: time, into: buffer) }
         if left != nil || right != nil { buffer.enqueue() }
-        return (left, right)
+        return (left, right, [:])
     }
 
-    private func encodeLocked(_ frame: Frame, at time: TimeInterval, into buffer: MTLCommandBuffer) -> Result? {
-        if let edit = pendingChain.withLock({ pending in defer { pending = nil }; return pending }) {
-            applyLocked(edit)
+    /// The decks some chain reads are encoded too, under their locks, taken
+    /// with the others in one order. Each deck is drawn once, after the decks
+    /// it reads, so a reader sees their newest frames. A deck that reads
+    /// itself reads its own input. In a loop (Deck 1 reads Deck 2, which
+    /// reads Deck 1), the deck reached again gives the frame it last finished,
+    /// one frame late, which the same buffer reads before overwriting it.
+    /// A deck that no window or Master draws is drawn here for its readers.
+    private static func encodeReading(_ a: Frame?, _ b: Frame?, decks: UInt64, at time: TimeInterval,
+                                      into buffer: MTLCommandBuffer) -> (Result?, Result?, [Int: MTLTexture]) {
+        var outputs: [DeckFXOutput] = []
+        var frames: [ObjectIdentifier: Frame] = [:]
+        for frame in [a, b] {
+            guard let frame, let output = frame.fxOutput, frames[ObjectIdentifier(output)] == nil else { continue }
+            outputs.append(output)
+            frames[ObjectIdentifier(output)] = frame
         }
-        guard !chain.steps.isEmpty, processor.isReady,
+        let roots = (a?.fxOutput, b?.fxOutput)
+        var numbers: [Int: DeckFXOutput] = [:]
+        var resolved: UInt64 = 0
+        // A chain edited before the locks were taken may read a deck not
+        // locked yet. Then lock again with it, a few times at most.
+        for attempt in 0..<4 {
+            // Gather the decks read, and their frames, before taking any lock.
+            var wanted = outputs.reduce(decks) { $0 | $1.readDecks.load(ordering: .relaxed) }
+            while wanted & ~resolved != 0 {
+                let deck = (wanted & ~resolved).trailingZeroBitCount
+                resolved |= 1 << UInt64(deck)
+                guard let output = Self.deck(deck) else { continue }
+                numbers[deck] = output
+                guard frames[ObjectIdentifier(output)] == nil, !outputs.contains(where: { $0 === output }) else { continue }
+                outputs.append(output)
+                if let frame = output.frameSource?(time) { frames[ObjectIdentifier(output)] = frame }
+                wanted |= output.readDecks.load(ordering: .relaxed)
+            }
+            let locked = outputs.sorted { ObjectIdentifier($0) < ObjectIdentifier($1) }
+            for output in locked { output.lock.lock() }
+            for output in locked { output.applyPendingLocked() }
+            let read = outputs.reduce(decks) { $0 | $1.chain.sourceDecks }
+            if read & ~resolved == 0 || attempt == 3 {
+                defer { for output in locked.reversed() { output.lock.unlock() } }
+                return encodeLocked(outputs, roots: roots, frames: frames, numbers: numbers,
+                                    decks: decks, at: time, into: buffer)
+            }
+            for output in locked.reversed() { output.lock.unlock() }
+        }
+        return (nil, nil, [:])
+    }
+
+    private enum Progress {
+        case drawing
+        case drawn(Result?)
+    }
+
+    private static func encodeLocked(_ outputs: [DeckFXOutput], roots: (DeckFXOutput?, DeckFXOutput?),
+                                     frames: [ObjectIdentifier: Frame],
+                                     numbers: [Int: DeckFXOutput], decks: UInt64, at time: TimeInterval,
+                                     into buffer: MTLCommandBuffer) -> (Result?, Result?, [Int: MTLTexture]) {
+        var progress: [ObjectIdentifier: Progress] = [:]
+        var used = false
+        func draw(_ output: DeckFXOutput, forReaders: Bool) -> Result? {
+            let id = ObjectIdentifier(output)
+            switch progress[id] {
+            case .drawn(let result): return result
+            case .drawing:
+                // Reached again in a loop: its last finished frame.
+                used = used || output.result != nil
+                return output.result
+            case nil: break
+            }
+            progress[id] = .drawing
+            var pictures: [Int: Result] = [:]
+            let own = output.number.load(ordering: .relaxed)
+            for deck in bits(output.chain.sourceDecks) where deck != own {
+                if let source = numbers[deck], let picture = draw(source, forReaders: true) {
+                    pictures[deck] = picture
+                }
+            }
+            let result = frames[id].flatMap {
+                output.encodeLocked($0, at: time, pictures: pictures, forReaders: forReaders, into: buffer)
+            }
+            progress[id] = .drawn(result)
+            used = used || result != nil
+            return result
+        }
+        let left = roots.0.flatMap { draw($0, forReaders: false) }
+        let right = roots.1.flatMap { draw($0, forReaders: false) }
+        var pictures: [Int: MTLTexture] = [:]
+        for deck in bits(decks) {
+            if let source = numbers[deck], let picture = draw(source, forReaders: true) {
+                pictures[deck] = picture.texture
+            }
+        }
+        if used { buffer.enqueue() }
+        return (left, right, pictures)
+    }
+
+    private static func bits(_ set: UInt64) -> [Int] {
+        (0..<64).filter { set & (1 << UInt64($0)) != 0 }
+    }
+
+    private func encodeLocked(_ frame: Frame, at time: TimeInterval, pictures: [Int: Result] = [:],
+                              forReaders: Bool = false, into buffer: MTLCommandBuffer) -> Result? {
+        applyPendingLocked()
+        // Readers get the plain picture of a deck without effects.
+        guard !chain.steps.isEmpty || forReaders, chain.steps.isEmpty || processor.isReady,
               frame.pixelBuffer != nil || frame.syphonTexture != nil else { return nil }
         let state = frame.renderState
         let still = state.isStillImage ? frame.sourceID : nil
         let syphon = frame.syphonTexture == nil ? nil : frame.syphonFrameID
         let sameTick = abs(time - lastTime) < 1.0 / 120
+        let pictureKeys = pictures.mapValues {
+            PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
+        }
         let sameInput = syphon == syphonFrameID && still == stillID
             && (syphon != nil || still != nil || pixels === frame.pixelBuffer)
+            && pictureKeys == self.pictureKeys
         // Effects see the upright source. The deck and Master canvases apply
         // the still transform afterwards and key their caches on it, so a
         // rotating still reuses a static chain's result.
@@ -150,12 +321,15 @@ final class DeckFXOutput: @unchecked Sendable {
             return nil
         }
 
-        let texture = processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer)
+        let own = number.load(ordering: .relaxed)
+        let texture = processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer,
+                                        sources: pictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own)
         revision &+= 1
         result = Result(texture: texture, revision: revision, producesAlpha: chain.producesAlpha)
         pixels = frame.pixelBuffer
         syphonFrameID = syphon
         stillID = still
+        self.pictureKeys = pictureKeys
         lastTime = time
         return result
     }

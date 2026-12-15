@@ -192,6 +192,8 @@ struct FXChain: Codable, Sendable {
         /// Smallest pyramid texel, as a fraction of the frame height. Nil when
         /// the effect does not use a pyramid.
         let pyramidTexel: Float?
+        /// The deck whose picture the step reads (`FXDefinition.sourceDeckWhen`).
+        let sourceDeck: Int?
         var uniforms: FXUniforms
     }
     /// An effect of a kind this build lacks, such as one a later build added,
@@ -220,6 +222,8 @@ struct FXChain: Codable, Sendable {
     private(set) var mipmappedTextures = false
     /// Like `mipmappedTextures`, for effects that blur on a pyramid.
     private(set) var usesPyramid = false
+    /// The decks the steps read, as bits: deck n is `1 << n`.
+    private(set) var sourceDecks: UInt64 = 0
 
     /// Everything `FXProcessor.prepareHistory` acts on: the steps that keep a
     /// previous frame or start their own clock, in order, and how many effects
@@ -249,6 +253,7 @@ struct FXChain: Codable, Sendable {
         historySignature.historyIDs.removeAll(keepingCapacity: true)
         historySignature.clockIDs.removeAll(keepingCapacity: true)
         historySignature.historyCount = historyCount
+        sourceDecks = 0
         for effect in effects where effect.enabled && effect.mix > 0 {
             let definition = effect.definition
             var uniforms = FXUniforms()
@@ -270,11 +275,14 @@ struct FXChain: Codable, Sendable {
             producesAlpha = producesAlpha || definition.producesAlpha(for: values)
             if definition.needsPreviousFrame { historySignature.historyIDs.append(effect.id) }
             if definition.timeFromAppearance { historySignature.clockIDs.append(effect.id) }
+            let sourceDeck = definition.sourceDeckWhen?(values)
+            if let sourceDeck, (0..<64).contains(sourceDeck) { sourceDecks |= 1 << UInt64(sourceDeck) }
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
                               clockID: definition.timeFromAppearance ? effect.id : nil,
                               mipmappedInput: definition.mipmappedInputWhen?(values) ?? false,
                               pyramidTexel: definition.pyramidTexelWhen?(values),
+                              sourceDeck: sourceDeck,
                               uniforms: uniforms))
         }
     }

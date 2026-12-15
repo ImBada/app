@@ -257,7 +257,8 @@ final class PlayerViewModel: ObservableObject {
         self.webVideoDownloadService = webVideoDownloadService
         let renderer = MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue)
         self.renderer = renderer
-        self.deckFX = renderer.map { DeckFXOutput(renderer: $0) }
+        let deckFX = renderer.map { DeckFXOutput(renderer: $0) }
+        self.deckFX = deckFX
         if let device = renderer?.device {
             let service = SyphonOutputService(device: device)
             self.syphonService = service
@@ -265,6 +266,7 @@ final class PlayerViewModel: ObservableObject {
             self.syphonInstanceNumber = service.instanceNumber
         }
         playerService.delegate = self
+        deckFX?.frameSource = { [weak self] time in self?.copySourceFrame(at: time) }
         mediaLoadPreflightObserver = mediaLoadPreflight.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
 
@@ -2348,15 +2350,36 @@ final class PlayerViewModel: ObservableObject {
         syphonInputLock.unlock()
     }
 
+    /// Lets other decks' effects (Displace) read this deck as Deck `number`,
+    /// or no longer when nil.
+    func setFXSourceNumber(_ number: Int?) {
+        guard let deckFX else { return }
+        DeckFXOutput.register(deckFX, as: number)
+    }
+
+    /// The deck's frame for other decks' effects, which draw it with this
+    /// deck's chain, or plain when it has none.
+    nonisolated func copySourceFrame(at targetTimestamp: CFTimeInterval) -> MediaFrameSnapshot? {
+        guard let deckFX else { return nil }
+        return copyDeckFrame(at: targetTimestamp, presentationTime: targetTimestamp, output: deckFX)
+    }
+
     /// Syphon may recycle a live texture or return a different wrapper for
     /// the same surface. Sample hasNewFrame and consume the frame atomically
-    /// for all display links so the cache key follows the server's updates.
+    /// for all display links, and for decks that read this one, so the cache
+    /// key follows the server's updates.
     nonisolated func copyDeckFrame(at targetTimestamp: CFTimeInterval,
                                    presentationTime: CFTimeInterval) -> MediaFrameSnapshot {
+        copyDeckFrame(at: targetTimestamp, presentationTime: presentationTime, output: nil)
+    }
+
+    /// `output` replaces the active chain's.
+    nonisolated private func copyDeckFrame(at targetTimestamp: CFTimeInterval, presentationTime: CFTimeInterval,
+                                           output reader: DeckFXOutput?) -> MediaFrameSnapshot {
         syphonInputLock.lock()
-        let output = activeFX
+        let output = reader ?? activeFX
         if hasSyphonInput, let client = syphonInputClient {
-            if output != nil && client.hasNewFrame { syphonFrameID &+= 1 }
+            if client.hasNewFrame { syphonFrameID &+= 1 }
             let frame = MediaFrameSnapshot(
                 pixelBuffer: nil, renderState: .identity, sourceID: nil,
                 syphonTexture: client.newFrameImage(), syphonFrameID: syphonFrameID, fxOutput: output
@@ -2390,6 +2413,15 @@ final class PlayerViewModel: ObservableObject {
         return hasPixelBuffer
     }
 
+    /// Decks this one reads may be drawn for their other readers even when
+    /// this one draws nothing, which leaves the buffer enqueued to commit.
+    nonisolated private static func encodeFX(_ frame: MediaFrameSnapshot, at time: CFTimeInterval,
+                                             into buffer: MTLCommandBuffer) -> DeckFXOutput.Result? {
+        let result = DeckFXOutput.encode(frame, at: time, into: buffer).0
+        if result == nil && buffer.status == .enqueued { buffer.commit() }
+        return result
+    }
+
     nonisolated func renderToLayer(_ layer: CAMetalLayer, targetTimestamp: CFTimeInterval, stats: FrameStats? = nil) {
         // Publish only while something receives this deck's Syphon output.
         // Without a receiver, the copy and (for NV12) the full-size BGRA
@@ -2408,7 +2440,7 @@ final class PlayerViewModel: ObservableObject {
         stats?.present(drawable)
 
         if frame.fxOutput != nil, let buffer = renderer.commandQueue.makeCommandBuffer(),
-           let result = DeckFXOutput.encode(frame, at: targetTimestamp, into: buffer).0 {
+           let result = Self.encodeFX(frame, at: targetTimestamp, into: buffer) {
             // Process the upright source before presentation. Fill stills can
             // then crop to each viewport without baking in the preview aspect.
             defer {

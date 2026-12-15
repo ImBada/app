@@ -768,6 +768,173 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(master.conversionCount, 1)
     }
 
+    // MARK: - Decks that read other decks
+
+    /// Counts the frames a deck hands to the decks that read it.
+    private final class Source: @unchecked Sendable {
+        var frame: Frame?
+        var calls = 0
+    }
+
+    private func source(_ output: DeckFXOutput, deck: Int, frame: Frame?) -> Source {
+        let source = Source()
+        source.frame = frame
+        output.frameSource = { _ in
+            source.calls += 1
+            return source.frame
+        }
+        DeckFXOutput.register(output, as: deck)
+        addTeardownBlock { DeckFXOutput.register(output, as: nil) }
+        return source
+    }
+
+    /// Moves the picture up by half its height where the source deck is
+    /// white, so the top shows the bottom.
+    private func displace(from deck: Int) -> FXChain {
+        FXChain([FXInstance(.displace, parameters: [
+            "source": .dropdown("Deck \(deck)"), "amount": .slider(0.5), "angle": .slider(90),
+        ])])
+    }
+
+    private let top: [UInt8] = [40, 80, 100, 255]
+    private let bottom: [UInt8] = [180, 200, 150, 255]
+    private let white: [UInt8] = [255, 255, 255, 255]
+
+    func testDeckReadsAnotherDeckThatNothingElseDraws() throws {
+        let other = DeckFXOutput(renderer: renderer)
+        let deck2 = source(other, deck: 2, frame: Frame(
+            pixelBuffer: try bgraPixels(width: 4, height: 4, top: white, bottom: white),
+            renderState: .identity, sourceID: nil, fxOutput: other
+        ))
+        output.setChain(displace(from: 2))
+        let input = frame(try bgraPixels(width: 8, height: 4, top: top, bottom: bottom))
+        let result = try encode(input)
+        // The top shows the bottom, though Deck 2 has no effects and no window drew it.
+        try assertPixel(result.texture, x: 4, y: 0, equals: bottom)
+        XCTAssertEqual(deck2.calls, 1)
+        // Deck 2's picture did not change, so its readers reuse their result.
+        XCTAssertEqual(try encode(input).revision, result.revision)
+        deck2.frame = Frame(pixelBuffer: try bgraPixels(width: 4, height: 4, top: white, bottom: white),
+                            renderState: .identity, sourceID: nil, fxOutput: other)
+        XCTAssertEqual(try encode(input).revision, result.revision + 1)
+    }
+
+    func testEmptyOrMissingSourceDeckLeavesThePictureAlone() throws {
+        let other = DeckFXOutput(renderer: renderer)
+        let deck2 = source(other, deck: 2, frame: nil)
+        output.setChain(displace(from: 2))
+        let input = frame(try bgraPixels(width: 8, height: 4, top: top, bottom: bottom))
+        try assertPixel(try encode(input).texture, x: 4, y: 0, equals: top)
+        XCTAssertEqual(deck2.calls, 1)
+        // A deck loaded later is read from then on.
+        deck2.frame = Frame(pixelBuffer: try bgraPixels(width: 4, height: 4, top: white, bottom: white),
+                            renderState: .identity, sourceID: nil, fxOutput: other)
+        try assertPixel(try encode(input).texture, x: 4, y: 0, equals: bottom)
+        // Deck 3 is not open.
+        output.setChain(displace(from: 3))
+        try assertPixel(try encode(input).texture, x: 4, y: 0, equals: top)
+    }
+
+    func testChainsThatReadNoDeckNeverTouchOtherDecks() throws {
+        let other = DeckFXOutput(renderer: renderer)
+        let deck2 = source(other, deck: 2, frame: Frame(
+            pixelBuffer: try bgraPixels(width: 4, height: 4, top: white, bottom: white),
+            renderState: .identity, sourceID: nil, fxOutput: other
+        ))
+        output.setChain(FXChain([FXInstance(.invert)]))
+        _ = try encode(frame(try pixels()))
+        // Reading Deck 2 at Amount 0 is no step at all.
+        output.setChain(FXChain([FXInstance(.displace, parameters: ["source": .dropdown("Deck 2"), "amount": .slider(0)])]))
+        let cb = try command()
+        XCTAssertNil(DeckFXOutput.encode(frame(try pixels()), at: 2, into: cb).0)
+        XCTAssertEqual(cb.status, .notEnqueued)
+        XCTAssertEqual(deck2.calls, 0)
+    }
+
+    func testDeckReadingItselfReadsItsInput() throws {
+        let deck1 = source(output, deck: 1, frame: nil)
+        output.setChain(FXChain([FXInstance(.displace, parameters: [
+            "source": .dropdown("Deck 1"), "amount": .slider(0.5), "angle": .slider(90),
+        ])]))
+        // Its white top half moves up, which brings the bottom half up into it.
+        let result = try encode(frame(try bgraPixels(width: 8, height: 4, top: white, bottom: bottom)))
+        try assertPixel(result.texture, x: 4, y: 1, equals: bottom)
+        XCTAssertEqual(deck1.calls, 0)
+    }
+
+    func testDecksReadingEachOtherFollowOneFrameLateWithoutDeadlock() throws {
+        let other = DeckFXOutput(renderer: renderer)
+        _ = source(output, deck: 1, frame: nil)
+        _ = source(other, deck: 2, frame: nil)
+        output.setChain(displace(from: 2))
+        other.setChain(displace(from: 1))
+        let a = frame(try bgraPixels(width: 8, height: 4, top: top, bottom: bottom))
+        let b = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: white, bottom: white),
+                      renderState: .identity, sourceID: nil, fxOutput: other)
+
+        // Deck 1 draws Deck 2 first. Deck 2 then reads Deck 1's last frame,
+        // none yet, so only Deck 1 moves.
+        let first = try command()
+        let (deckA, deckB) = DeckFXOutput.encode(a, b, at: 1, into: first)
+        first.commit()
+        first.waitUntilCompleted()
+        XCTAssertEqual(first.status, .completed)
+        try assertPixel(try XCTUnwrap(deckA).texture, x: 4, y: 0, equals: bottom)
+        try assertPixel(try XCTUnwrap(deckB).texture, x: 4, y: 3, equals: white)
+
+        // Each deck's own display link, on its own thread, many times over.
+        let group = DispatchGroup()
+        let queue = renderer.commandQueue
+        for (index, frame) in [a, b].enumerated() {
+            DispatchQueue.global().async(group: group) {
+                for tick in 0..<200 {
+                    guard let buffer = queue.makeCommandBuffer() else { continue }
+                    let time = 2 + Double(tick) / 60 + Double(index) / 240
+                    if DeckFXOutput.encode(frame, at: time, into: buffer).0 != nil || buffer.status == .enqueued {
+                        buffer.commit()
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(group.wait(timeout: .now() + 20), .success)
+        let last = try command()
+        last.commit()
+        last.waitUntilCompleted()
+        XCTAssertEqual(last.status, .completed)
+    }
+
+    func testMasterChainReadsADeck() throws {
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+        let other = DeckFXOutput(renderer: renderer)
+        let deck2 = source(other, deck: 2, frame: Frame(
+            pixelBuffer: try bgraPixels(width: 4, height: 4, top: white, bottom: white),
+            renderState: .identity, sourceID: nil, fxOutput: other
+        ))
+        let a = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: top, bottom: bottom),
+                      renderState: .identity, sourceID: nil)
+        func render(opacity: Float) throws -> MTLTexture {
+            let (cb, composite) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: a, frameB: nil, targetTimestamp: 1, crossfade: 0,
+                opacity: opacity, fxChain: displace(from: 2),
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            cb.waitUntilCompleted()
+            XCTAssertEqual(cb.status, .completed)
+            return composite
+        }
+        try assertPixel(try render(opacity: 1), x: 4, y: 0, equals: bottom)
+        XCTAssertEqual(deck2.calls, 1)
+        // Black Master reads no deck.
+        _ = try render(opacity: 0)
+        XCTAssertEqual(deck2.calls, 1)
+    }
+
     // MARK: - GPU fixtures
 
     private func bgraPixels(width: Int, height: Int, top: [UInt8], bottom: [UInt8]) throws -> CVPixelBuffer {

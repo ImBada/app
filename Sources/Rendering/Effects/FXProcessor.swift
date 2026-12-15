@@ -112,8 +112,12 @@ final class FXProcessor {
     /// failure return the original input. A gap in Feedback starts fresh.
     /// Display links of different rates may call this at any interval, so
     /// Feedback shaders scale by `historyAge` rather than counting calls.
+    /// `sources` holds the decks' pictures that steps read, by deck number. A
+    /// step that reads `ownDeck` reads its own input instead, and one whose
+    /// deck has no picture is skipped.
     func process(input: MTLTexture, chain: FXChain, targetTimestamp: TimeInterval,
-                 commandBuffer: MTLCommandBuffer) -> MTLTexture {
+                 commandBuffer: MTLCommandBuffer, sources: [Int: MTLTexture] = [:],
+                 ownDeck: Int? = nil) -> MTLTexture {
         prepareHistory(for: chain)
         guard !chain.steps.isEmpty, let pipelines = readyPipelines() else { return input }
 
@@ -140,8 +144,16 @@ final class FXProcessor {
         let aspect = resolution.x / resolution.y
         let time = Self.shaderTime(targetTimestamp)
         var source = input
-        for (index, step) in chain.steps.enumerated() {
+        // The pair texture the next step writes. Skipped steps write nothing,
+        // so the next step still reads the texture it does not write.
+        var index = 0
+        for step in chain.steps {
             guard let program = pipelines.programs[step.kindID] else { return input }
+            var picture: MTLTexture?
+            if let deck = step.sourceDeck {
+                guard let texture = deck == ownDeck ? source : sources[deck] else { continue }
+                picture = texture
+            }
             var uniforms = step.uniforms
             uniforms.time = time
             uniforms.resolution = resolution
@@ -232,7 +244,7 @@ final class FXProcessor {
 
             let target = targets[index]
             guard encode(program.final, from: current, to: target,
-                         original: program.scratch.isEmpty ? nil : source, previous: feedback,
+                         original: program.scratch.isEmpty ? nil : source, previous: feedback, picture: picture,
                          uniforms: &uniforms, commandBuffer: commandBuffer) else { return input }
             if let id = step.historyID {
                 // Save this step before downstream effects run. Its previous
@@ -245,12 +257,13 @@ final class FXProcessor {
                 histories[id] = History(texture: target, time: max(history?.time ?? targetTimestamp, targetTimestamp))
             }
             source = target
+            index += 1
         }
         return source
     }
 
     private func encode(_ state: MTLRenderPipelineState, from input: MTLTexture, to output: MTLTexture,
-                        level: Int = 0, original: MTLTexture?, previous: MTLTexture?,
+                        level: Int = 0, original: MTLTexture?, previous: MTLTexture?, picture: MTLTexture? = nil,
                         uniforms: inout FXUniforms, commandBuffer: MTLCommandBuffer) -> Bool {
         pass.colorAttachments[0].texture = output
         pass.colorAttachments[0].level = level
@@ -262,6 +275,7 @@ final class FXProcessor {
         encoder.setFragmentTexture(input, index: 0)
         if let original { encoder.setFragmentTexture(original, index: 1) }
         if let previous { encoder.setFragmentTexture(previous, index: 2) }
+        if let picture { encoder.setFragmentTexture(picture, index: 3) }
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FXUniforms>.stride, index: 0)
         // Each effect reads its parameter slots by name from its own struct (FXCommon.h).
         withUnsafeBytes(of: &uniforms.parameters) { slots in

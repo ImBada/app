@@ -76,6 +76,7 @@ final class DeckController: ObservableObject {
         waveform.cachedPlaybackRangeCallback = { [weak player] in player?.restorePlaybackRange($0) }
 
         PlaylistViewModel.shared.registerDeck(player.syphonInstanceNumber, viewModel: player)
+        player.setFXSourceNumber(player.syphonInstanceNumber)
         midi.onAction = { [weak self] in self?.perform($0) }
         midi.onCCValue = { [weak self] in self?.setValue($1, for: $0) }
         midi.onRelativeCCValue = { [weak self] action, delta, mode in
@@ -129,6 +130,7 @@ final class DeckController: ObservableObject {
         midi.onRelativeCCValue = nil
         midi.onFeedbackSyncRequested = nil
         PlaylistViewModel.shared.unregisterDeck(player.syphonInstanceNumber)
+        player.setFXSourceNumber(nil)
         sync.stopSync()
         player.cleanup()
     }
@@ -235,6 +237,7 @@ final class DeckController: ObservableObject {
         if new.deck != old.deck {
             midi.updateDeck(new.deck)
             PlaylistViewModel.shared.registerDeck(new.deck, viewModel: player)
+            player.setFXSourceNumber(new.deck)
             syncMIDIStateFeedback()
         }
         if new.playbackState != old.playbackState {

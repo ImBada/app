@@ -172,10 +172,13 @@ final class MasterMixerRenderer {
         let showB = opacity > 0 && (crossfade > 0 || frameA?.fxOutput?.producesAlpha == true)
         let frameA = showA ? frameA : nil
         let frameB = showB ? frameB : nil
-        let (fxA, fxB) = DeckFXOutput.encode(frameA, frameB, at: targetTimestamp, into: commandBuffer)
+        // Black at opacity 0 shows no deck that Master's chain reads.
+        let reads = opacity > 0 ? fxChain?.sourceDecks ?? 0 : 0
+        let (fxA, fxB, pictures) = DeckFXOutput.encode(frameA, frameB, reading: reads, at: targetTimestamp,
+                                                       into: commandBuffer)
         // A queue reservation cannot be abandoned on a later allocation failure.
         var handedOff = false
-        defer { if !handedOff && (fxA != nil || fxB != nil) { commandBuffer.commit() } }
+        defer { if !handedOff && commandBuffer.status == .enqueued { commandBuffer.commit() } }
 
         if opacity <= 0 {
             clearStillImageResourcesLocked()
@@ -217,7 +220,8 @@ final class MasterMixerRenderer {
         // the black, so trails fade out meanwhile instead of returning with
         // the picture, and clocks keep their phase.
         let processed = fxChain.map {
-            fxProcessor.process(input: composite, chain: $0, targetTimestamp: targetTimestamp, commandBuffer: commandBuffer)
+            fxProcessor.process(input: composite, chain: $0, targetTimestamp: targetTimestamp,
+                                commandBuffer: commandBuffer, sources: pictures)
         } ?? composite
         let output = opacity > 0 ? processed : composite
         render(texture: output, toDrawable: drawable, commandBuffer: commandBuffer)
