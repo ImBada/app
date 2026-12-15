@@ -9,6 +9,9 @@ struct MasterPreviewView: NSViewRepresentable {
     let renderer: MasterMixerRenderer
     let syphonService: SyphonOutputService
     var publishesSyphon: Bool = true
+    /// Fullscreen output on another monitor: show the deck frames for this
+    /// display's own vsync, not the ones the decks picked for theirs.
+    var picksFramesForOwnDisplay: Bool = false
     @ObservedObject private var settings = AppSettings.shared
 
     func makeNSView(context: Context) -> MetalLayerView {
@@ -40,7 +43,8 @@ struct MasterPreviewView: NSViewRepresentable {
             viewModel: viewModel,
             renderer: renderer,
             syphonService: syphonService,
-            publishesSyphon: publishesSyphon
+            publishesSyphon: publishesSyphon,
+            picksFramesForOwnDisplay: picksFramesForOwnDisplay
         )
     }
 
@@ -53,6 +57,7 @@ struct MasterPreviewView: NSViewRepresentable {
         private let renderer: MasterMixerRenderer
         private let syphonService: SyphonOutputService
         private let publishesSyphon: Bool
+        private let picksFramesForOwnDisplay: Bool
         private var displayLink: AppDisplayLinkDriver?
         private weak var displayView: MetalLayerView?
         private weak var metalLayer: CAMetalLayer?
@@ -69,12 +74,14 @@ struct MasterPreviewView: NSViewRepresentable {
             viewModel: MasterOutputViewModel,
             renderer: MasterMixerRenderer,
             syphonService: SyphonOutputService,
-            publishesSyphon: Bool
+            publishesSyphon: Bool,
+            picksFramesForOwnDisplay: Bool
         ) {
             self.viewModel = viewModel
             self.renderer = renderer
             self.syphonService = syphonService
             self.publishesSyphon = publishesSyphon
+            self.picksFramesForOwnDisplay = picksFramesForOwnDisplay
             // Only the window preview publishes Syphon; fullscreen output does not.
             stats = FrameStats.make(publishesSyphon ? "Master preview" : "Master output")
         }
@@ -170,8 +177,13 @@ struct MasterPreviewView: NSViewRepresentable {
 
                 let snapshot = viewModel.renderSnapshot()
                 let transformTime = CACurrentMediaTime()
-                let frameA = snapshot.playerA?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
-                let frameB = snapshot.playerB?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
+                let ownVsync = picksFramesForOwnDisplay
+                let frameA = snapshot.playerA?.copyDeckFrame(
+                    at: targetTimestamp, presentationTime: transformTime, ownVsync: ownVsync
+                )
+                let frameB = snapshot.playerB?.copyDeckFrame(
+                    at: targetTimestamp, presentationTime: transformTime, ownVsync: ownVsync
+                )
                 if let (commandBuffer, texture) = renderer.renderBlended(
                     renderSessionID: renderSessionID,
                     frameA: frameA, frameB: frameB, targetTimestamp: targetTimestamp,

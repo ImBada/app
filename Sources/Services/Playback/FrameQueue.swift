@@ -108,6 +108,9 @@ final class FrameQueue {
         return frame
     }
 
+    /// A frame this close past the requested PTS is already due.
+    private static let dueTolerance = 0.002
+
     /// Dequeue the frame closest to (but not after) the given PTS.
     /// Drops frames that are too old.
     func dequeueUpTo(pts: Double) -> DecodedFrame? {
@@ -119,7 +122,7 @@ final class FrameQueue {
         while _count > 0 {
             guard let frame = buffer[readIdx] else { break }
 
-            if frame.pts <= pts + 0.002 {  // 2ms tolerance
+            if frame.pts <= pts + Self.dueTolerance {
                 // This frame is ready — take it
                 buffer[readIdx] = nil
                 readIdx = (readIdx + 1) % capacity
@@ -127,7 +130,7 @@ final class FrameQueue {
                 best = frame
 
                 // If next frame is also ready, skip to it (drop late frames)
-                if _count > 0, let next = buffer[readIdx], next.pts <= pts + 0.002 {
+                if _count > 0, let next = buffer[readIdx], next.pts <= pts + Self.dueTolerance {
                     continue
                 }
                 break
@@ -137,6 +140,21 @@ final class FrameQueue {
             }
         }
 
+        return best
+    }
+
+    /// The frame `dequeueUpTo(pts:)` would return, left in the queue.
+    func peekUpTo(pts: Double) -> DecodedFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var best: DecodedFrame?
+        var index = readIdx
+        for _ in 0..<_count {
+            guard let frame = buffer[index], frame.pts <= pts + Self.dueTolerance else { break }
+            best = frame
+            index = (index + 1) % capacity
+        }
         return best
     }
 
