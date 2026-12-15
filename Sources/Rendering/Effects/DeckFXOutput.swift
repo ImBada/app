@@ -83,6 +83,8 @@ final class DeckFXOutput: @unchecked Sendable {
     private var stillID: MediaRenderSourceID?
     private var lastTime: TimeInterval = 0
     private var result: Result?
+    /// The chain version `result` was drawn with.
+    private var resultVersion: UInt64?
     private var revision: UInt64 = 0
     /// The other decks' pictures `result` was drawn with.
     private var pictureKeys: [Int: PictureKey] = [:]
@@ -137,9 +139,18 @@ final class DeckFXOutput: @unchecked Sendable {
             setConversion(width: conversion.width, height: conversion.height, mipmapped: snapshot.mipmappedTextures)
         }
         chain = snapshot
+        // A deck in a loop still hands its last frame to the deck reading it
+        // while its knobs turn. The version keeps it from being reused here.
+        if snapshot.steps.isEmpty {
+            forgetFrameLocked()
+        }
+        processor.prepareHistory(for: snapshot)
+    }
+
+    private func forgetFrameLocked() {
         result = nil
         pixels = nil
-        processor.prepareHistory(for: snapshot)
+        if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
     }
 
     /// Reserve the shared queue position *before* publishing any cache hit or
@@ -174,6 +185,14 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         first?.lock.lock()
         second?.lock.lock()
+        first?.applyPendingLocked()
+        second?.applyPendingLocked()
+        // A value edit since the check may have started reading a deck.
+        if (first?.chain.sourceDecks ?? 0) | (second?.chain.sourceDecks ?? 0) != 0 {
+            second?.lock.unlock()
+            first?.lock.unlock()
+            return encodeReading(a, b, decks: decks, at: time, into: buffer)
+        }
         defer {
             second?.lock.unlock()
             first?.lock.unlock()
@@ -259,7 +278,7 @@ final class DeckFXOutput: @unchecked Sendable {
             // An empty deck reads nothing, and leaves no frame for a loop to
             // read: the picture it had before it emptied is gone.
             guard let frame = frames[id], frame.pixelBuffer != nil || frame.syphonTexture != nil else {
-                output.result = nil
+                output.forgetFrameLocked()
                 progress[id] = .drawn(nil, forReaders: true)
                 return nil
             }
@@ -313,7 +332,8 @@ final class DeckFXOutput: @unchecked Sendable {
         // display link gets the same result, even when decks reading each
         // other hand it newer pictures: the loop steps once a tick, not once
         // per window.
-        if let result, sameFrame, sameTick || (pictureKeys == self.pictureKeys && !chain.isAnimated) {
+        if let result, resultVersion == chain.version, sameFrame,
+           sameTick || (pictureKeys == self.pictureKeys && !chain.isAnimated) {
             return result
         }
 
@@ -339,6 +359,7 @@ final class DeckFXOutput: @unchecked Sendable {
                                         sources: pictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own)
         revision &+= 1
         result = Result(texture: texture, revision: revision, producesAlpha: chain.producesAlpha)
+        resultVersion = chain.version
         pixels = frame.pixelBuffer
         syphonFrameID = syphon
         stillID = still

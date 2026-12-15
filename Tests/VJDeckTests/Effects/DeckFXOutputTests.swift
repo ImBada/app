@@ -936,6 +936,31 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(next2, deck2 + 1)
     }
 
+    func testTurningAKnobInALoopKeepsTheOtherDeckBent() throws {
+        let other = DeckFXOutput(renderer: renderer)
+        _ = source(output, deck: 1, frame: nil)
+        _ = source(other, deck: 2, frame: nil)
+        output.setChain(displace(from: 2))
+        other.setChain(displace(from: 1))
+        let a = frame(try bgraPixels(width: 8, height: 4, top: white, bottom: white))
+        let b = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: top, bottom: bottom),
+                      renderState: .identity, sourceID: nil, fxOutput: other)
+        func encode(at time: Double) throws -> DeckFXOutput.Result {
+            let cb = try command()
+            let (_, deck2) = DeckFXOutput.encode(a, b, at: time, into: cb)
+            cb.commit()
+            cb.waitUntilCompleted()
+            return try XCTUnwrap(deck2)
+        }
+        _ = try encode(at: 1)
+        try assertPixel(try encode(at: 2).texture, x: 4, y: 0, equals: bottom)
+        // Deck 1's Angle moves; Deck 2 still reads Deck 1's last frame.
+        output.setChain(FXChain([FXInstance(.displace, parameters: [
+            "source": .dropdown("Deck 2"), "amount": .slider(0.5), "angle": .slider(80),
+        ])]))
+        try assertPixel(try encode(at: 3).texture, x: 4, y: 0, equals: bottom)
+    }
+
     func testDeckThatEmptiesInALoopLeavesNoOldPictureBehind() throws {
         let other = DeckFXOutput(renderer: renderer)
         _ = source(output, deck: 1, frame: nil)
