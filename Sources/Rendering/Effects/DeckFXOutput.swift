@@ -224,10 +224,12 @@ final class DeckFXOutput: @unchecked Sendable {
         var numbers: [Int: DeckFXOutput] = [:]
         var resolved: UInt64 = 0
         // A chain edited before the locks were taken may read a deck not
-        // locked yet. Then lock again with it, a few times at most.
+        // locked yet, or still read one its edit leaves. Then lock again with
+        // it, a few times at most.
+        var read = decks
         for attempt in 0..<4 {
             // Gather the decks read, and their frames, before taking any lock.
-            var wanted = outputs.reduce(decks) { $0 | $1.readDecks.load(ordering: .relaxed) }
+            var wanted = outputs.reduce(read) { $0 | $1.readDecks.load(ordering: .relaxed) }
             while wanted & ~resolved != 0 {
                 let deck = (wanted & ~resolved).trailingZeroBitCount
                 resolved |= 1 << UInt64(deck)
@@ -241,7 +243,7 @@ final class DeckFXOutput: @unchecked Sendable {
             let locked = outputs.sorted { ObjectIdentifier($0) < ObjectIdentifier($1) }
             for output in locked { output.lock.lock() }
             for output in locked { output.applyPendingLocked() }
-            let read = outputs.reduce(decks) { $0 | $1.chain.sourceDecks }
+            read = outputs.reduce(read) { $0 | $1.chain.sourceDecks }
             if read & ~resolved == 0 || attempt == 3 {
                 defer { for output in locked.reversed() { output.lock.unlock() } }
                 return encodeLocked(outputs, roots: roots, frames: frames, numbers: numbers,
@@ -315,9 +317,12 @@ final class DeckFXOutput: @unchecked Sendable {
                               forReaders: Bool = false, into buffer: MTLCommandBuffer) -> Result? {
         // Callers applied the pending edit before reading the decks the chain
         // reads. One arriving since waits for the next frame, with its decks.
+        guard frame.pixelBuffer != nil || frame.syphonTexture != nil else {
+            forgetFrameLocked()
+            return nil
+        }
         // Readers get the plain picture of a deck without effects.
-        guard !chain.steps.isEmpty || forReaders, chain.steps.isEmpty || processor.isReady,
-              frame.pixelBuffer != nil || frame.syphonTexture != nil else { return nil }
+        guard !chain.steps.isEmpty || forReaders, chain.steps.isEmpty || processor.isReady else { return nil }
         let state = frame.renderState
         let still = state.isStillImage ? frame.sourceID : nil
         let syphon = frame.syphonTexture == nil ? nil : frame.syphonFrameID
