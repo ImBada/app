@@ -357,6 +357,8 @@ final class FXChainTests: XCTestCase {
         XCTAssertFalse(needs(FXInstance(.transform, parameters: ["scale": .slider(3)])))
         XCTAssertTrue(needs(FXInstance(.transform, parameters: ["scale": .slider(0.99)])))
         XCTAssertFalse(needs(FXInstance(.pixelate)))
+        XCTAssertTrue(needs(FXInstance(.asciiArt)))
+        XCTAssertTrue(needs(FXInstance(.halftone)))
 
         XCTAssertFalse(FXChain([FXInstance(.invert), FXInstance(.pixelate)]).mipmappedTextures)
         // Bypassed or silent mip-capable effects keep the allocation, so
