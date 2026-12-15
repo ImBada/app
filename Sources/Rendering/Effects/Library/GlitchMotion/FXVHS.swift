@@ -7,6 +7,8 @@ extension FXDefinition {
             FXParameter(id: "bleed", kind: .slider(range: 0...1, default: 0.5), label: "Color bleed")
         ], fragment: "fxVHS", animated: true, identityWhen: { values in
             ["scanlines", "noise", "wobble", "bleed"].allSatisfy { values.float($0) == 0 }
-        }
+        },
+        // Its noise changes every frame, so a cut cannot show.
+        previewLoop: FXPreviewLoop(frames: 24, duration: 1)
     )
 }

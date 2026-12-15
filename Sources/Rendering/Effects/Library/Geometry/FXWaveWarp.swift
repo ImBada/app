@@ -5,6 +5,8 @@ extension FXDefinition {
             FXParameter(id: "frequency", kind: .slider(range: 0.5...20, default: 4), label: "Frequency"),
             FXParameter(id: "speed", kind: .slider(range: -5...5, default: 1), label: "Speed"),
             FXParameter(id: "direction", kind: .dropdown(options: ["Horizontal", "Vertical"], default: "Horizontal"), label: "Direction")
-        ], fragment: "fxWaveWarp", animated: true
+        ], fragment: "fxWaveWarp", animated: true,
+        // Speed 1 is one cycle a second.
+        previewLoop: FXPreviewLoop(frames: 24, duration: 1)
     )
 }

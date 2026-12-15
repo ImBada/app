@@ -60,6 +60,18 @@ final class FXLibraryTests: XCTestCase {
         }
     }
 
+    /// The picker plays a loop for every animated effect, and only for them.
+    func testAnimatedEffectsAndOnlyThemHavePreviewLoops() {
+        for definition in FXDefinition.all {
+            XCTAssertEqual(definition.previewLoop != nil, definition.animated,
+                           "\(definition.id): an animated effect sets previewLoop, then redraws its previews (FXLibrary.swift)")
+            if let loop = definition.previewLoop {
+                XCTAssertGreaterThan(loop.frames, 1, definition.id)
+                XCTAssertGreaterThan(loop.duration, 0, definition.id)
+            }
+        }
+    }
+
     private static func dataType(_ kind: FXParameter.Kind) -> MTLDataType {
         switch kind {
         case .slider, .toggle, .dropdown: return .float

@@ -22,7 +22,7 @@ final class FXPreviewsTests: XCTestCase {
     /// One image the picker reads: an effect's still, or the strip of its loop.
     private struct Asset {
         let definition: FXDefinition
-        let motion: FXPicker.Motion?
+        let motion: FXPreviewLoop?
         var name: String { motion == nil ? FXPicker.previewName(of: definition) : FXPicker.motionName(of: definition) }
         var url: URL {
             FXPreviewsTests.folder.appendingPathComponent(name + ".imageset")
@@ -42,7 +42,7 @@ final class FXPreviewsTests: XCTestCase {
 
     private static let assets: [Asset] = FXDefinition.all.flatMap { definition in
         [Asset(definition: definition, motion: nil)]
-            + (FXPicker.motions[definition.id].map { [Asset(definition: definition, motion: $0)] } ?? [])
+            + (definition.previewLoop.map { [Asset(definition: definition, motion: $0)] } ?? [])
     }
 
     /// Every effect has its images, and no removed effect keeps any.
@@ -63,9 +63,11 @@ final class FXPreviewsTests: XCTestCase {
         let drawn = try FXPreviewRenderer(device: queue.device).render(FXDefinition.all)
         XCTAssertEqual(Set(drawn.keys), Set(FXDefinition.all.map(\.id)))
         try assertUpright(try XCTUnwrap(drawn["invert"]?.first))
-        for (id, motion) in FXPicker.motions {
+        for definition in FXDefinition.all {
+            guard let loop = definition.previewLoop else { continue }
+            let id = definition.id
             let frames = try XCTUnwrap(drawn[id], id)
-            XCTAssertEqual(frames.count, motion.frames, id)
+            XCTAssertEqual(frames.count, loop.frames, id)
             XCTAssertGreaterThan(try Self.changedShare(frames[0], frames[frames.count / 2]), 0.01, "\(id) moves")
         }
         if Self.redrawing { return try write(drawn) }
@@ -199,7 +201,7 @@ private final class FXPreviewRenderer {
             let chain = FXChain([instance])
             // A loop keeps each of its frames, from the still on. Otherwise
             // only the last frame is kept, after any that build up Feedback.
-            let motion = FXPicker.motions[definition.id]
+            let motion = definition.previewLoop
             let offsets = motion.map { motion in
                 (0..<motion.frames).map { Double($0) * motion.duration / Double(motion.frames) }
             } ?? (0..<frames).map { Double($0) / 60 }
@@ -244,7 +246,7 @@ private final class FXPreviewRenderer {
             // Its first frame is the flash, full white at the defaults. Under
             // a lower mix, the frame shows through it. Its loop flashes at
             // 2 Hz, within the three flashes a second that photosensitivity
-            // guidelines allow, so FXPicker.motions holds a flash and a gap.
+            // guidelines allow, so its previewLoop holds a flash and a gap.
             return (FXInstance(definition, mix: 0.6, parameters: ["speed": .slider(2)]), 1)
         default:
             return (FXInstance(definition), 1)

@@ -65,7 +65,7 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
         footerLine.layer?.backgroundColor = FXLook.hairline.cgColor
         footer.font = .systemFont(ofSize: 10)
         footer.textColor = .white.withAlphaComponent(0.45)
-        footer.stringValue = "←→↑↓ Move     ↩ Add     ⌘1–⌘5 Filter     ×1 Already in this chain"
+        footer.stringValue = "←→↑↓ Move     ↩ Add     ⌘1–⌘\(FXDefinition.Category.allCases.count + 1) Filter     ×1 Already in this chain"
         [search, body, footerLine, footer].forEach { root.addSubview($0) }
         body.addSubview(empty)
 
@@ -107,23 +107,7 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
     /// The asset catalog's name for an effect's preview. FXPreviewsTests draws them.
     nonisolated static func previewName(of definition: FXDefinition) -> String { "FXPreview-\(definition.id)" }
 
-    /// A preview loop: how many frames, over how many seconds.
-    struct Motion: Sendable {
-        let frames: Int
-        let duration: TimeInterval
-    }
-
-    /// The effects that move, by ID. Each loop repeats where the effect does:
-    /// Wave Warp's default speed is one cycle a second, and Glitch and VHS
-    /// change every few frames anyway. Strobe's preview flashes at 2 Hz.
-    nonisolated static let motions: [String: Motion] = [
-        FXDefinition.strobe.id: Motion(frames: 2, duration: 0.5),
-        FXDefinition.waveWarp.id: Motion(frames: 24, duration: 1),
-        FXDefinition.glitch.id: Motion(frames: 24, duration: 1),
-        FXDefinition.vhs.id: Motion(frames: 24, duration: 1),
-    ]
-
-    /// The asset catalog's name for a moving effect's loop, its frames side by
+    /// The asset catalog's name for an animated effect's `previewLoop`, its frames side by
     /// side from the left. FXPreviewsTests draws them.
     nonisolated static func motionName(of definition: FXDefinition) -> String { "FXPreviewMotion-\(definition.id)" }
 
@@ -135,8 +119,8 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
 
     private func playMotions() {
         for (id, frames) in motionFrames {
-            guard let motion = Self.motions[id] else { continue }
-            tiles[id]?.playMotion(frames, duration: motion.duration)
+            guard let loop = FXDefinition.byID[id]?.previewLoop else { continue }
+            tiles[id]?.playMotion(frames, duration: loop.duration)
         }
     }
 
@@ -612,14 +596,14 @@ enum FXPreviewMotions {
     nonisolated private static func decode() -> [String: [CGImage]] {
         var loaded: [String: [CGImage]] = [:]
         for definition in FXDefinition.all {
-            guard let motion = FXPicker.motions[definition.id],
+            guard let loop = definition.previewLoop,
                   let strip = NSImage(named: FXPicker.motionName(of: definition))?
                       .cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
-            let width = strip.width / motion.frames
-            let frames = (0..<motion.frames).compactMap { index in
+            let width = strip.width / loop.frames
+            let frames = (0..<loop.frames).compactMap { index in
                 strip.cropping(to: CGRect(x: index * width, y: 0, width: width, height: strip.height)).flatMap(decoded)
             }
-            if frames.count == motion.frames { loaded[definition.id] = frames }
+            if frames.count == loop.frames { loaded[definition.id] = frames }
         }
         return loaded
     }

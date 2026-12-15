@@ -99,6 +99,14 @@ struct FXParameterValues: Sendable {
     }
 }
 
+/// How the picker shows an animated effect: `frames` drawn over `duration`
+/// seconds, looped. The loop has no seam when the effect repeats in that time
+/// at its preview values. FXPreviewsTests draws it.
+struct FXPreviewLoop: Sendable {
+    let frames: Int
+    let duration: TimeInterval
+}
+
 /// Each scratch fragment reads the preceding result and writes at 1/divisor
 /// resolution, or on a pyramid (see `pyramidTexelWhen`). The final fragment
 /// always writes at full resolution and owns wet/dry blending. E.g. Glow
@@ -154,6 +162,9 @@ struct FXDefinition: Sendable {
     /// allocate the pyramid when the chain is set, so a slider never allocates,
     /// even across levels.
     var pyramidTexelWhen: (@Sendable (FXParameterValues) -> Float)? = nil
+
+    /// Required for, and only for, an `animated` effect (FXLibraryTests).
+    var previewLoop: FXPreviewLoop? = nil
 
     func producesAlpha(for values: FXParameterValues) -> Bool {
         producesAlphaWhen?(values) ?? producesAlpha
