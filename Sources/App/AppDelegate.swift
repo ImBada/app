@@ -52,13 +52,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             PlaylistWindowController.shared.restoreIfNeeded()
             MasterOutputWindowController.shared.restoreIfNeeded()
             WebBrowserWindowController.shared.restoreIfNeeded()
+            self.hasRestoredWindows = true
+            self.importPresetFiles([])
         }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
+        let presets = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == FXPresetFile.pathExtension }
+        for url in urls where !presets.contains(url) {
             PlaylistViewModel.shared.handleDeepLink(url)
         }
+        importPresetFiles(presets)
+    }
+
+    /// Files opened at launch arrive before `applicationDidFinishLaunching(_:)`,
+    /// so they wait for the windows to be restored.
+    private var hasRestoredWindows = false
+    private var pendingPresetFiles: [URL] = []
+
+    /// Preset files opened from Finder go into the Effects window's library.
+    private func importPresetFiles(_ urls: [URL]) {
+        pendingPresetFiles += urls
+        guard hasRestoredWindows, !pendingPresetFiles.isEmpty else { return }
+        let files = pendingPresetFiles
+        pendingPresetFiles = []
+        EffectsWindowController.shared.importPresets(files)
     }
 
     /// Clicking the Dock icon after every deck window was closed opens a new deck.
