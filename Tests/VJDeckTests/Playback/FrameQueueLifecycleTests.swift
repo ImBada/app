@@ -46,6 +46,27 @@ final class FrameQueueLifecycleTests: XCTestCase {
         XCTAssertTrue(queue.isEmpty)
     }
 
+    func testPeekUpToFindsTheFrameDequeueWouldTakeWithoutRemovingIt() throws {
+        let queue = FrameQueue(capacity: 4)
+        // Start past the ring's end so the peek wraps.
+        for pts in [0.0, 0.5] { XCTAssertTrue(queue.enqueue(try frame(pts))) }
+        _ = queue.dequeue()
+        _ = queue.dequeue()
+        for pts in [1.0, 1.01, 1.02, 1.03] { XCTAssertTrue(queue.enqueue(try frame(pts))) }
+
+        XCTAssertNil(queue.peekUpTo(pts: 0.997))
+        XCTAssertEqual(queue.peekUpTo(pts: 0.998)?.pts, 1.0)
+        XCTAssertEqual(queue.peekUpTo(pts: 1.018)?.pts, 1.02)
+        XCTAssertEqual(queue.peekUpTo(pts: 5)?.pts, 1.03)
+        XCTAssertEqual(queue.count, 4)
+
+        let peeked = try XCTUnwrap(queue.peekUpTo(pts: 1.018))
+        let taken = try XCTUnwrap(queue.dequeueUpTo(pts: 1.018))
+        XCTAssertTrue(peeked.pixelBuffer === taken.pixelBuffer)
+        XCTAssertEqual(queue.peekUpTo(pts: 1.018)?.pts, nil)
+        XCTAssertEqual(queue.peekUpTo(pts: 1.03)?.pts, 1.03)
+    }
+
     func testSortedCacheRejectsDuplicatesAndEvictsFarthestFromPlayback() {
         let cache = BidirectionalFrameCache()
         cache.resize(byteBudget: 4 * 1024 * 1024)

@@ -132,7 +132,8 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
                 viewModel: viewModel,
                 renderer: fullscreenRenderer,
                 syphonService: syphonService,
-                publishesSyphon: false
+                publishesSyphon: false,
+                picksFramesForOwnDisplay: true
             )
             .ignoresSafeArea()
             .background(Color.black)
