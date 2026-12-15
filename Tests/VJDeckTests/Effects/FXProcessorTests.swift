@@ -250,6 +250,21 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(processor.textureCount, 7)
     }
 
+    /// A history left by a pause, such as a closed output window or an
+    /// unloaded deck, never shows: Feedback starts again from its input.
+    func testFeedbackStartsFreshAfterAPause() throws {
+        let feedback = FXInstance(try feedbackProcessor())
+        let input = try texture()
+        let other: [UInt8] = [80, 90, 100, 255]
+        let changed = try texture(pixel: other)
+        try check(input, [feedback], expected: bgra, at: 10)
+        try check(changed, [feedback], expected: bgra, at: 10.5)
+        let allocated = processor.textureCount
+        try check(changed, [feedback], expected: other, at: 12)
+        try check(input, [feedback], expected: other, at: 12 + 1.0 / 60)
+        XCTAssertEqual(processor.textureCount, allocated, "the old history is reused as storage")
+    }
+
     func testFeedbackTrailsFollowInstanceIDsThroughReordering() throws {
         let definition = try feedbackProcessor()
         let a = FXInstance(definition)
@@ -338,7 +353,9 @@ final class FXProcessorTests: XCTestCase {
         // frame ages from the latest time written.
         XCTAssertEqual(try age(at: 10 + 1.0 / 60), 0)
         XCTAssertEqual(try age(at: 10 + 2.0 / 60), 1.0 / 120, accuracy: 0.0005)
-        XCTAssertEqual(try age(at: 12), 0.1, accuracy: 0.0005)
+        XCTAssertEqual(try age(at: 10.5), 0.1, accuracy: 0.0005, "a hitch bridges at most 0.1 s")
+        XCTAssertEqual(try age(at: 12), 0, "a pause starts fresh")
+        XCTAssertEqual(try age(at: 12 + 1.0 / 60), 1.0 / 60, accuracy: 0.0005)
         // Steps without history, and a Feedback coming back from bypass, read 0.
         XCTAssertEqual(try age(at: 13, [FXInstance(definitions.clock)]), 0)
         XCTAssertEqual(try age(at: 14), 0)

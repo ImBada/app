@@ -51,6 +51,10 @@ final class FXProcessor {
     private var historyVersion: UInt64 = 0
     /// Longest gap a Feedback step bridges in one frame.
     static let maxHistoryAge: TimeInterval = 0.1
+    /// A history older than this was left by a pause: a closed output window,
+    /// or a deck that drew nothing while unloaded or faded out. Feedback
+    /// starts fresh instead of bringing the old picture back.
+    static let staleHistoryAge: TimeInterval = 1
     /// When each `timeFromAppearance` step was first drawn.
     private var clockStarts: [UUID: TimeInterval] = [:]
 
@@ -186,11 +190,13 @@ final class FXProcessor {
             // blending and for effects that composite against the original.
             var current = source
             let history = step.historyID.flatMap { histories[$0] }
+            // Its texture is still storage below.
             let previous = history?.texture
-            // Without a history yet, the step reads its own input at age 0.
-            let feedback = step.historyID == nil ? nil : (previous ?? source)
-            if let history {
-                uniforms.historyAge = Float(min(max(targetTimestamp - history.time, 0), Self.maxHistoryAge))
+            let recent = history.flatMap { targetTimestamp - $0.time <= Self.staleHistoryAge ? $0 : nil }
+            // Without a recent history, the step reads its own input at age 0.
+            let feedback = step.historyID == nil ? nil : (recent?.texture ?? source)
+            if let recent {
+                uniforms.historyAge = Float(min(max(targetTimestamp - recent.time, 0), Self.maxHistoryAge))
             }
             if !program.scratch.isEmpty {
                 let pyramidStep = step.pyramidTexel != nil
