@@ -313,7 +313,8 @@ final class DeckFXOutput: @unchecked Sendable {
 
     private func encodeLocked(_ frame: Frame, at time: TimeInterval, pictures: [Int: Result] = [:],
                               forReaders: Bool = false, into buffer: MTLCommandBuffer) -> Result? {
-        applyPendingLocked()
+        // Callers applied the pending edit before reading the decks the chain
+        // reads. One arriving since waits for the next frame, with its decks.
         // Readers get the plain picture of a deck without effects.
         guard !chain.steps.isEmpty || forReaders, chain.steps.isEmpty || processor.isReady,
               frame.pixelBuffer != nil || frame.syphonTexture != nil else { return nil }
