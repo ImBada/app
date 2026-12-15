@@ -29,7 +29,9 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 && -n "$2" ]] || { usage >&2; exit 64; }
       case "$1" in
         --derived-data) derived_data="$2" ;;
-        --size) size="$2"; bench_args+=("$1" "$2") ;;
+        --size)
+          [[ $2 == 1080p || $2 == 4k || $2 == both ]] || { usage >&2; exit 64; }
+          size="$2"; bench_args+=("$1" "$2") ;;
         *) bench_args+=("$1" "$2") ;;
       esac
       shift 2 ;;
