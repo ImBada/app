@@ -64,7 +64,8 @@ final class DeckFXOutput: @unchecked Sendable {
 
     /// The Master frame the chain's input covers, as `width << 32 | height`.
     /// A larger source shrinks to it first: effects scale with the frame, so
-    /// only sharpness that Master would not show is lost. 0 keeps the source size.
+    /// only sharpness that Master would not show is lost. 0 keeps the source
+    /// size, and so does a chain that can zoom in (`FXChain.magnifies`).
     private let coverSize = Atomic<UInt64>(0)
     /// While the deck's Syphon output has a receiver, the chain runs at the
     /// source size, which that output sends.
@@ -368,7 +369,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let pictureKeys = pictures.mapValues {
             PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
         }
-        let limit = sizeLimit
+        let limit = chain.magnifies ? 0 : sizeLimit
         let sameFrame = syphon == syphonFrameID && still == stillID && limit == resultLimit
             && (syphon != nil || still != nil || pixels === frame.pixelBuffer)
         // Effects see the upright source. The deck and Master canvases apply

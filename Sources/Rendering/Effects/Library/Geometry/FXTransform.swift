@@ -12,6 +12,6 @@ extension FXDefinition {
             return values.float("rotation") != 0
                 || position.x < 1 - half || position.x > half
                 || position.y < 1 - half || position.y > half
-        }, mipmappedInputWhen: { values in values.float("scale") < 1 }
+        }, mipmappedInputWhen: { values in values.float("scale") < 1 }, magnifies: true
     )
 }

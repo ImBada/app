@@ -249,6 +249,8 @@ final class DeckFXOutputTests: XCTestCase {
         // Portrait covers the frame's width, as Fill draws it.
         XCTAssertTrue(DeckFXOutput.inputSize(width: 2160, height: 3840, limit: hd) == (1920, 3413))
         XCTAssertTrue(DeckFXOutput.inputSize(width: 1280, height: 720, limit: hd) == (1280, 720))
+        // Larger on one axis only: shrinking would leave the other short of Master.
+        XCTAssertTrue(DeckFXOutput.inputSize(width: 3840, height: 1000, limit: hd) == (3840, 1000))
         XCTAssertTrue(DeckFXOutput.inputSize(width: 3840, height: 2160, limit: 0) == (3840, 2160))
     }
 
@@ -279,6 +281,27 @@ final class DeckFXOutputTests: XCTestCase {
         output.setKeepsSourceSize(false)
         output.setCoverSize(width: 16, height: 8)
         XCTAssertEqual(try encode(bgra, at: 3).texture.width, 8)
+    }
+
+    func testRoundedShrinkLeavesNoUndefinedEdge() throws {
+        // 10 × 6 covering 4 × 2 rounds to 4 × 2, an aspect off by 1/6 of a row.
+        output.setChain(FXChain([FXInstance(.invert)]))
+        output.setCoverSize(width: 4, height: 2)
+        let color: [UInt8] = [32, 96, 192, 255]
+        let result = try encode(frame(bgraPixels(width: 10, height: 6, top: color, bottom: color)))
+        XCTAssertEqual(result.texture.width, 4)
+        XCTAssertEqual(result.texture.height, 2)
+        for y in 0..<2 {
+            for x in 0..<4 { try assertPixel(result.texture, x: x, y: y, equals: [223, 159, 63, 255]) }
+        }
+    }
+
+    func testChainThatCanZoomInKeepsTheSourceSize() throws {
+        output.setCoverSize(width: 4, height: 2)
+        output.setChain(FXChain([FXInstance(.invert), FXInstance(.transform, enabled: false)]))
+        XCTAssertEqual(try encode(frame(pixels())).texture.width, 8)
+        output.setChain(FXChain([FXInstance(.invert)]))
+        XCTAssertEqual(try encode(frame(pixels()), at: 2).texture.width, 4)
     }
 
     func testStillRedrawsWhenMasterResolutionChanges() throws {

@@ -234,6 +234,8 @@ struct FXChain: Codable, Sendable {
     private(set) var mipmappedTextures = false
     /// Like `mipmappedTextures`, for effects that blur on a pyramid.
     private(set) var usesPyramid = false
+    /// Like `mipmappedTextures`, for effects that can enlarge their input.
+    private(set) var magnifies = false
     /// The decks the steps read, as bits: deck n is `1 << n`.
     private(set) var sourceDecks: UInt64 = 0
     /// Effects that keep past inputs, enabled or not, like `historyCount`.
@@ -267,6 +269,7 @@ struct FXChain: Codable, Sendable {
         producesAlpha = false
         mipmappedTextures = effects.contains { $0.definition.mipmappedInputWhen != nil }
         usesPyramid = effects.contains { $0.definition.pyramidTexelWhen != nil }
+        magnifies = effects.contains { $0.definition.magnifies }
         historyCount = effects.count(where: { $0.definition.needsPreviousFrame })
         frameIDs = effects.compactMap { $0.definition.frames == nil ? nil : $0.id }
         historySignature.historyIDs.removeAll(keepingCapacity: true)

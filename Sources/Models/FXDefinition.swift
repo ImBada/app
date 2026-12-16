@@ -172,6 +172,12 @@ struct FXDefinition: Sendable {
     /// work. Shaders pick an explicit level that is 0 whenever this returns false.
     var mipmappedInputWhen: (@Sendable (FXParameterValues) -> Bool)? = nil
 
+    /// For effects that can enlarge their input, such as Transform's zoom. A
+    /// deck chain with one, enabled or not, runs at the source size instead
+    /// of Master's (`DeckFXOutput.inputSize`), so a zoom keeps the source's
+    /// detail and a slider never changes the input size.
+    var magnifies = false
+
     /// Settings whose wet output is the input itself. With Normal blend the
     /// chain then skips the step. Other blend modes still run it, because they
     /// combine the input with that copy.

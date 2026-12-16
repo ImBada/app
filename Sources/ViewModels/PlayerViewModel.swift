@@ -1272,6 +1272,8 @@ final class PlayerViewModel: ObservableObject {
         syphonNameObserver = nil
         frameCacheObserver?.cancel()
         frameCacheObserver = nil
+        masterResolutionObserver?.cancel()
+        masterResolutionObserver = nil
         playbackRateRangeObserver?.cancel()
         playbackRateRangeObserver = nil
         hotCueCacheObserver?.cancel()
