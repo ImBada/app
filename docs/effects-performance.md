@@ -482,7 +482,7 @@ in 40-second samples.
   when drops with effects clearly exceed those without and utilization stays
   above about 70% at the faster clock, when chains with two or more adjacent
   color effects at 4K become common, or for a 4K Master output at 60 Hz, which
-  this setup could not show.
+  this setup could not show (see [4K Master at 60 Hz](#4k-master-at-60-hz)).
 - **`max_anisotropy` stays 16.** Tile is not the bottleneck: Master's Tile
   added about 5 points of utilization against 38.5% in all, and its 1080p
   median in the reference table is 0.6 ms against 3.6 ms for 4K VHS.
@@ -503,6 +503,145 @@ in 40-second samples.
   Kaleidoscope, Glow, VHS; Master Duotone, Tile 2 × 2. They started bypassed,
   and the fixed OSC addresses (`/deck1/fx/blur/on 1` and so on) turned them on
   between the runs, so both runs share one app session.
+
+### 4K Master at 60 Hz
+
+The same two decks, with Master at 3840 × 2160 and the Master output
+fullscreen on a 60 Hz display. Settings offers Master resolutions up to 1080p
+only, so these runs set `masterResolution` to 2160 in the app's defaults before
+launch. The Master preview and the Master output then both render at
+3840 × 2160. The last three runs switched Master back to 1080p in Settings,
+in the same app session, as a control.
+
+| Master | Master chain | Syphon receiver | Frames/s: deck 1 / deck 2 / Master preview / Master output | Master output present p50 / worst p95 (ms) | Master output drops | GPU span p50: Master preview / output (ms) | GPU utilization |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4K | Off | No | 60.05 / 60.06 / 60.05 / 60.07 | 16.67 / 16.67 | 6 | 12.02 / 12.38 | 88% |
+| 4K | Off | Yes | 59.95 / 59.94 / 59.90 / 59.82 | 16.67 / 16.67 | 52 | 11.45 / 12.61 | 89% |
+| 4K | Duotone, Tile | No | 23.82 / 23.88 / 23.84 / 23.89 | 33.33 / 100.00 | 4618 | 33.88 / 32.63 | 100% |
+| 4K | Glow, Blur, VHS, Feedback | No | 17.43 / 17.64 / 17.34 / 16.74 | 50.00 / 200.00 | 3138 | 39.81 / 37.02 | 100% |
+| 4K | Glow, Blur, VHS, Feedback | Yes | 18.03 / 18.49 / 17.90 / 17.51 | 50.00 / 150.00 | 3270 | 38.96 / 36.31 | 100% |
+| 1080p | Off | No | 59.99 / 59.98 / 59.64 / 59.98 | 16.67 / 16.67 | 26 | 1.85 / 3.14 | 89% |
+| 1080p | Duotone, Tile | No | 35.07 / 34.98 / 37.33 / 33.43 | 33.33 / 83.33 | 4249 | 28.29 / 23.91 | 100% |
+| 1080p | Glow, Blur, VHS, Feedback | No | 27.43 / 27.59 / 27.85 / 25.39 | 33.33 / 83.33 | 4339 | 26.97 / 22.03 | 100% |
+
+Each run is 3.5 minutes. "Off" bypasses every chain, decks included; in the
+other runs the deck chains of the first measurement are on as well. GPU
+utilization is the median of `ioreg`'s `Device Utilization %`, sampled every
+10 s during the run, and covers the whole system. With effects on, a 60 Hz
+renderer at 24 fps has nearly every interval over 1.5 periods, so drops come
+close to the frame count. Thermal state stayed fair in every window. CPU encode
+stayed under 1.4 ms at p50 and 2.8 ms at worst p95 for every renderer.
+
+**60 fps fails with effects, at 4K and at 1080p.** With effects off, 4K Master
+held 60 fps on every renderer (6 drops in 3.5 minutes). With the first
+measurement's chains on, the whole app fell to 24 fps at 4K, and the heavy
+Master chain took it to 17 fps. The decks' previews slowed with Master: all
+four renderers share one GPU, and the decoders delivered as many frames as the
+renderers drew, so decoding was not the limit. The GPU was 100% busy in every
+window with effects on. At 1080p in the same session the same chains gave 35
+and 27 fps, so 4K cost about a third of the frame rate, but 1080p failed too.
+
+**Why 1080p failed here but held 60 fps in the first measurement.** Two things
+differ. The Master output ran at 60 Hz instead of 30 Hz, and each Master
+renderer composites and runs the Master chain on its own (see
+`renderBlended` in `MasterMixerRenderer`), so Master's work per second
+doubled on the output side. And WindowServer took much more of the GPU: over
+10 s of `accumulatedGPUTime` from `ioreg`'s `AGXDeviceUserClient` entries after
+the 1080p effects-off run, WindowServer used 70.1% of GPU time and VJDeck
+15.5%; with VJDeck quit, WindowServer still used 27.5%. Both 5K displays now
+refresh at 60 Hz, and the Master output's 3840 × 2160 or 1920 × 1080 drawable
+is scaled to a 5120 × 2880 panel, so WindowServer composites it every
+refresh. A native 4K display may let the output skip that composite; this
+setup could not show it.
+
+**Syphon costs little.** A receiver that took every frame and copied it into
+its own texture changed the frame rates by under 1 fps. With effects off, the
+Master output dropped 52 frames with it against 6 without, 27 of them in the
+first minute; the receiver got 59.9 frames a second at 3840 × 2160. With the
+heavy chain it got 10–21, the Master preview's rate.
+
+The first effects-off run is left out: a CPU load from outside the app raised
+the load average to 26, and every renderer dropped to about 46 fps. The later
+effects-off runs, at load 3–6, held 60 fps.
+
+### Follow-up for 4K and 60 Hz Master
+
+Superseded: the bar holds after #153 and #159 (see [4K Master at 60 Hz after #153 and #159](#4k-master-at-60-hz-after-153-and-159)). As
+written at the time:
+
+The issue's bar (59.9 fps with effects on at 4K) fails, so effects at 4K Master
+are not ready to offer as a setting. In order of expected gain:
+
+- **Render Master once per refresh.** The preview and the output each
+  composite both decks and run the whole Master chain at the full Master
+  resolution, even for a preview window 689 × 385 points wide. Sharing one
+  composite when both display links run at the same rate, or rendering the
+  preview at its window size, would take most of one Master pass off the GPU.
+- **Run Master effects at a lower resolution** and scale the result to the
+  output, as an option for 4K.
+- **Scale heavy effects down internally** (Glow, Blur, VHS, Feedback), since the
+  heavy chain cost the most.
+- The merged color pass still would not help: no chain here has two color
+  effects in a row.
+
+### Setup
+
+- 2026-12-15 21:16–21:53, Release build of `main` at 22650a2, the user away from
+  the machine throughout, other apps open (browser, Notion, Discord, Music,
+  BetterDisplay) but no virtual machine.
+- MacBook Air (Mac17,4), Apple M5 with a 10-core GPU, 24 GB, macOS 27.2.1,
+  lid closed.
+- Displays: two HP Z32k G3 at 5120 × 2880 (2560 × 1440 points), both at 60 Hz.
+  The main held both deck windows and the Master Output window; the Master
+  output ran fullscreen on the other. No 120 Hz display was available, so the
+  deck preview at 120 Hz was not measured.
+- Master frame rate 60, crossfader at 0.5 in Crossfade mode with deck 1 on A
+  and deck 2 on B. Clips and deck chains as in the first measurement.
+- Master's chain held Duotone, Tile 2 × 2, Glow, Blur, VHS and Feedback at
+  defaults, all bypassed at launch; the fixed OSC addresses turned on Duotone
+  and Tile, or Glow, Blur, VHS and Feedback, between runs.
+- Syphon receiver: a small command-line client using `SyphonMetalClient` that
+  blits each new frame into a private texture of the same size.
+- FrameStats lines were read with `log show` for each run's time range; each
+  run started 20 s after its chain change.
+
+### 4K Master at 60 Hz after #153 and #159
+
+The same setup measured again on `main` at 0cd0915, which renders Master once
+per refresh (#153) and runs deck chains at no more than the Master size (#159).
+No remote desktop session was connected, and no input reached the machine
+during any sample. All runs share one app session, 4K Master, the Master output
+fullscreen, both decks playing.
+
+| Run | Frames/s: deck 1 / deck 2 / Master output | Master output drops | GPU span p50 / p95 / worst p99 (ms): Master output | GPU time: WindowServer / VJDeck |
+| --- | ---: | ---: | ---: | ---: |
+| VJDeck quit | – | – | – | 4–10% / – |
+| Off | 60.10 / 60.10 / 60.06 | 0 | 5.22 / 6.84 / 8.47 | 51–57% / 32–33% |
+| Deck chains, Duotone, Tile | 60.08 / 60.08 / 60.07 | 0 | 8.18 / 9.32 / 12.76 | 26% / 53–54% |
+| Deck chains, Glow, Blur, VHS, Feedback | 60.10 / 60.09 / 60.07 | 0 | 9.66 / 12.89 / 13.54 | 21% / 57–59% |
+| Off again | 60.06 / 60.07 / 60.07 | 1 | 5.25 / 6.41 / 8.54 | 46–56% / 31–34% |
+| VJDeck quit | – | – | – | 2–3% / – |
+
+Each run is 90 s, started 15 s after its chain change. GPU time is the share of
+10 s of `accumulatedGPUTime`, sampled six times per run.
+
+**4K Master holds 60 fps with the heavy chain.** Every renderer stayed at
+60 fps in every run. The heavy chain's worst p99 of 13.5 ms leaves about 3 ms
+of a 16.7 ms period.
+
+**GPU-time shares do not show saturation.** WindowServer's share fell from
+about 55% to 21% as VJDeck's work grew, and the two together stayed at 80–88%.
+`accumulatedGPUTime` counts the time work sits on the GPU, which grows when the
+GPU runs at a low clock under a light load. A fixed cost could not shrink as
+VJDeck's work grew. So the reading above, that WindowServer took 70% of the GPU
+and pushed the effects runs over the limit, does not hold. Judge saturation by
+frame rate and GPU span instead.
+
+**Why the first 4K runs failed.** The build before #153 rendered Master twice
+per refresh and ran deck chains at the source size. A remote desktop session
+also makes WindowServer capture and composite the screen continuously; it
+added 4–80% of GPU time with VJDeck quit in a later session, and the first runs
+did not check for one.
 
 ## Earlier per-effect measurements
 
