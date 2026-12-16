@@ -255,6 +255,10 @@ struct FXChain: Codable, Sendable {
     }
     private(set) var historySignature = HistorySignature()
 
+    /// Some running step feeds on earlier frames, its own previous output or
+    /// past inputs, so it must get frames in playback order.
+    var keepsHistory: Bool { needsPreviousFrame || !historySignature.frameStepIDs.isEmpty }
+
     init(_ effects: [FXInstance] = []) {
         self.effects = effects
         structureVersion = Self.versions.wrappingAdd(1, ordering: .relaxed).newValue

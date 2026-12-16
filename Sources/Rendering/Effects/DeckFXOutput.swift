@@ -370,11 +370,18 @@ final class DeckFXOutput: @unchecked Sendable {
         // Readers get the plain picture of a deck without effects.
         guard !chain.steps.isEmpty || forReaders, chain.steps.isEmpty || processor.isReady else { return nil }
         // Each view brings the frame due at its own vsync (`copyDeckFrame`),
-        // so views on displays of different phases take turns. One asking for
-        // an earlier vsync than the last result gets that newer result:
-        // drawing its older frame after it would feed history effects their
-        // input out of order, and draw twice per frame.
-        if let result, time < lastTime { return result }
+        // so views on displays of different phases or refresh rates take
+        // turns. Effects that keep earlier frames must get them in playback
+        // order: a view asking for an earlier vsync than the last result gets
+        // that newer result instead of drawing its older frame after it. It
+        // can show that frame early, by up to how much further ahead the
+        // other view asks (8.3 ms for a 60 Hz output beside a 120 Hz deck
+        // screen). Other chains draw each view its own frame.
+        let limit = chain.magnifies ? 0 : sizeLimit
+        if let result, time < lastTime, chain.keepsHistory,
+           resultVersion == chain.version, limit == resultLimit {
+            return result
+        }
         let state = frame.renderState
         let still = state.isStillImage ? frame.sourceID : nil
         let syphon = frame.syphonTexture == nil ? nil : frame.syphonFrameID
@@ -382,7 +389,6 @@ final class DeckFXOutput: @unchecked Sendable {
         let pictureKeys = pictures.mapValues {
             PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
         }
-        let limit = chain.magnifies ? 0 : sizeLimit
         let sameFrame = syphon == syphonFrameID && still == stillID && limit == resultLimit
             && (syphon != nil || still != nil || pixels === frame.pixelBuffer)
         // Effects see the upright source. The deck and Master canvases apply

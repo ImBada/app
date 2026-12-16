@@ -2414,12 +2414,12 @@ final class PlayerViewModel: ObservableObject {
         }
         syphonInputLock.unlock()
 
-        // Deck FX run once per frame for every view of the deck. Each view of
-        // an FX deck, its own included, takes the frame due at its vsync, so
-        // later vsyncs bring frames no older, and `DeckFXOutput` draws only
-        // for the latest vsync asked: views on displays of different phases
-        // share one result per frame, in playback order. The deck's display
-        // link may not have presented that frame yet when its view draws.
+        // Each view of an FX deck, its own included, takes the frame due at
+        // its vsync, so later vsyncs bring frames no older. `DeckFXOutput`
+        // shares one result per frame between views; for effects that keep
+        // earlier frames it draws only for the latest vsync asked, in playback
+        // order. The deck's display link may not have presented that frame
+        // yet when its view draws.
         var frame = output == nil
             ? copyMediaFrameSnapshot(at: presentationTime, vsync: ownVsync ? targetTimestamp : nil)
             : copyMediaFrameSnapshot(at: targetTimestamp, vsync: targetTimestamp)
