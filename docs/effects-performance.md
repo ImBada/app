@@ -566,6 +566,9 @@ effects-off runs, at load 3–6, held 60 fps.
 
 ### Follow-up for 4K and 60 Hz Master
 
+Superseded: the bar holds after #153 and #159 (see [4K Master at 60 Hz after #153 and #159](#4k-master-at-60-hz-after-153-and-159)). As
+written at the time:
+
 The issue's bar (59.9 fps with effects on at 4K) fails, so effects at 4K Master
 are not ready to offer as a setting. In order of expected gain:
 
@@ -601,6 +604,44 @@ are not ready to offer as a setting. In order of expected gain:
   blits each new frame into a private texture of the same size.
 - FrameStats lines were read with `log show` for each run's time range; each
   run started 20 s after its chain change.
+
+### 4K Master at 60 Hz after #153 and #159
+
+The same setup measured again on `main` at 0cd0915, which renders Master once
+per refresh (#153) and runs deck chains at no more than the Master size (#159).
+No remote desktop session was connected, and no input reached the machine
+during any sample. All runs share one app session, 4K Master, the Master output
+fullscreen, both decks playing.
+
+| Run | Frames/s: deck 1 / deck 2 / Master output | Master output drops | GPU span p50 / p95 / worst p99 (ms): Master output | GPU time: WindowServer / VJDeck |
+| --- | ---: | ---: | ---: | ---: |
+| VJDeck quit | – | – | – | 4–10% / – |
+| Off | 60.10 / 60.10 / 60.06 | 0 | 5.22 / 6.84 / 8.47 | 51–57% / 32–33% |
+| Deck chains, Duotone, Tile | 60.08 / 60.08 / 60.07 | 0 | 8.18 / 9.32 / 12.76 | 26% / 53–54% |
+| Deck chains, Glow, Blur, VHS, Feedback | 60.10 / 60.09 / 60.07 | 0 | 9.66 / 12.89 / 13.54 | 21% / 57–59% |
+| Off again | 60.06 / 60.07 / 60.07 | 1 | 5.25 / 6.41 / 8.54 | 46–56% / 31–34% |
+| VJDeck quit | – | – | – | 2–3% / – |
+
+Each run is 90 s, started 15 s after its chain change. GPU time is the share of
+10 s of `accumulatedGPUTime`, sampled six times per run.
+
+**4K Master holds 60 fps with the heavy chain.** Every renderer stayed at
+60 fps in every run. The heavy chain's worst p99 of 13.5 ms leaves about 3 ms
+of a 16.7 ms period.
+
+**GPU-time shares do not show saturation.** WindowServer's share fell from
+about 55% to 21% as VJDeck's work grew, and the two together stayed at 80–88%.
+`accumulatedGPUTime` counts the time work sits on the GPU, which grows when the
+GPU runs at a low clock under a light load. A fixed cost could not shrink as
+VJDeck's work grew. So the reading above, that WindowServer took 70% of the GPU
+and pushed the effects runs over the limit, does not hold. Judge saturation by
+frame rate and GPU span instead.
+
+**Why the first 4K runs failed.** The build before #153 rendered Master twice
+per refresh and ran deck chains at the source size. A remote desktop session
+also makes WindowServer capture and composite the screen continuously; it
+added 4–80% of GPU time with VJDeck quit in a later session, and the first runs
+did not check for one.
 
 ## Earlier per-effect measurements
 
