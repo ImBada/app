@@ -92,15 +92,81 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(output.lockedChainCount, 3, "a new history")
     }
 
-    func testAnimatedChainReusesHalfFrameWithoutSlidingTheWindow() throws {
-        var animated = FXDefinition.invert
-        animated.animated = true
-        output.setChain(FXChain([FXInstance(animated)]))
+    func testAnimatedChainReusesWithinATickWithoutSlidingTheWindow() throws {
+        output.setChain(FXChain([FXInstance(animatedInvert)]))
         let input = frame(try pixels())
         let first = try encode(input)
-        XCTAssertEqual(try encode(input, at: 1.007).revision, first.revision)
-        XCTAssertEqual(try encode(input, at: 1.010).revision, first.revision + 1)
-        XCTAssertEqual(try encode(input, at: 1.009).revision, first.revision + 1)
+        XCTAssertEqual(try encode(input, at: 1.012).revision, first.revision)
+        XCTAssertEqual(try encode(input, at: 1.013).revision, first.revision + 1, "measured from the draw")
+        XCTAssertEqual(try encode(input, at: 1.024).revision, first.revision + 1)
+        XCTAssertEqual(try encode(input, at: 1.009).revision, first.revision + 1, "an earlier vsync")
+        XCTAssertEqual(try encode(input, at: 1.013 + 1.0 / 60).revision, first.revision + 2, "one view at 60 Hz")
+    }
+
+    /// The fullscreen output on another display asks for the frame due at its
+    /// vsync, which can be one the deck shows only at its next vsync. A view
+    /// drawing an earlier vsync afterwards gets that newer result instead of
+    /// drawing its older frame over it, so history effects never see the
+    /// frames out of order; the deck's next vsync brings the same frame.
+    func testEarlierVsyncGetsTheNewerResultInsteadOfDrawingItsOlderFrame() throws {
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let older = frame(try pixels(top: 32))
+        let newer = frame(try pixels(top: 120))
+        let deck = try encode(older, at: 1)
+        let ahead = try encode(newer, at: 1.010)
+        XCTAssertEqual(ahead.revision, deck.revision + 1)
+        let late = try encode(older, at: 1.005)
+        XCTAssertEqual(late.revision, ahead.revision)
+        XCTAssertEqual(try topBlue(late.texture), 255 - 120)
+        XCTAssertEqual(try encode(newer, at: 1 + 1.0 / 60).revision, ahead.revision)
+        XCTAssertEqual(try encode(older, at: 2).revision, ahead.revision + 1, "a pause shows the deck's frame")
+    }
+
+    /// A Syphon frame taken by a view of an earlier vsync is not drawn then,
+    /// but the next later request still finds a new frame ID and draws it.
+    func testSyphonFrameTakenForAnEarlierVsyncIsDrawnNext() throws {
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let source = try XCTUnwrap(renderer.texture(from: try pixels()))
+        var input = Frame(pixelBuffer: nil, renderState: .identity, sourceID: nil,
+                          syphonTexture: source, syphonFrameID: 1, fxOutput: output)
+        let first = try encode(input, at: 1.010)
+        input.syphonFrameID = 2
+        XCTAssertEqual(try encode(input, at: 1.005).revision, first.revision)
+        XCTAssertEqual(try encode(input, at: 1 + 1.0 / 60).revision, first.revision + 1)
+    }
+
+    /// The deck's view and a fullscreen output on two 60 Hz displays whose
+    /// vsyncs differ in phase each ask for the frame due at their own vsync.
+    /// A moving chain with a 60 fps clip, wherever its frames change against
+    /// either vsync, still draws once per refresh, never an older frame than
+    /// the last one drawn, and each view gets a frame no older than its own.
+    func testTwoDisplaysOfDifferentPhaseDrawOncePerRefreshInPlaybackOrder() throws {
+        let frames = try (0..<12).map { frame(try pixels(top: UInt8(10 + 20 * $0))) }
+        for phase in [0.005, 0.008, 0.010, 0.012] {
+            for change in [0.001, 0.004, 0.009, 0.011, 0.015] {
+                output = DeckFXOutput(renderer: renderer)
+                output.setChain(FXChain([FXInstance(animatedInvert)]))
+                let clip = frames.map {
+                    Frame(pixelBuffer: $0.pixelBuffer, renderState: .identity, sourceID: nil, fxOutput: output)
+                }
+                // Frame k is due from `change` after the deck's vsync k.
+                func due(at time: Double) -> Int { max(0, Int(((time - 1 - change) * 60).rounded(.down))) }
+                var revisions: Set<UInt64> = []
+                var drawn = 0
+                for refresh in 0..<10 {
+                    for time in [1 + Double(refresh) / 60, 1 + Double(refresh) / 60 + phase] {
+                        let asked = due(at: time)
+                        let result = try encode(clip[asked], at: time)
+                        let shown = Int((Double(245 - Int(try topBlue(result.texture))) / 20).rounded())
+                        XCTAssertGreaterThanOrEqual(shown, drawn, "phase \(phase), change \(change)")
+                        XCTAssertGreaterThanOrEqual(shown, asked, "phase \(phase), change \(change)")
+                        drawn = shown
+                        revisions.insert(result.revision)
+                    }
+                }
+                XCTAssertLessThanOrEqual(revisions.count, 11, "phase \(phase), change \(change)")
+            }
+        }
     }
 
     func testMasterReservesTwoActiveDecksAndHandlesDuplicateRouting() throws {
@@ -844,6 +910,12 @@ final class DeckFXOutputTests: XCTestCase {
         try assertPixel(shrunkOut, x: 0, y: 0, equals: colorB)
         try assertPixel(shrunkOut, x: 4, y: 2, equals: colorA)
         XCTAssertEqual(master.conversionCount, 1)
+    }
+
+    private var animatedInvert: FXDefinition {
+        var animated = FXDefinition.invert
+        animated.animated = true
+        return animated
     }
 
     // MARK: - Decks that read other decks
