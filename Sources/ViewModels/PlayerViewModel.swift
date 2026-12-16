@@ -106,6 +106,7 @@ final class PlayerViewModel: ObservableObject {
     @Published var syphonInstanceNumber: Int = 1
     private var syphonNameObserver: AnyCancellable?
     private var frameCacheObserver: AnyCancellable?
+    private var masterResolutionObserver: AnyCancellable?
     private var playbackRateRangeObserver: AnyCancellable?
     private var timelinePreviewCacheObserver: AnyCancellable?
     private var hotCueCacheObserver: AnyCancellable?
@@ -304,6 +305,12 @@ final class PlayerViewModel: ObservableObject {
                 if DeckPlaybackRate.clamped(base, in: range) != base {
                     self.setBasePlaybackRate(base, in: range)
                 }
+            }
+        // Effects need no more of a picture than Master shows. `@Published`
+        // delivers before `AppSettings` stores the value, so pass the new one on.
+        masterResolutionObserver = AppSettings.shared.$masterResolution
+            .sink { [weak deckFX] height in
+                deckFX?.setCoverSize(width: height * 16 / 9, height: height)
             }
         frameCacheObserver = AppSettings.shared.$frameCacheMB
             .dropFirst()
@@ -1265,6 +1272,8 @@ final class PlayerViewModel: ObservableObject {
         syphonNameObserver = nil
         frameCacheObserver?.cancel()
         frameCacheObserver = nil
+        masterResolutionObserver?.cancel()
+        masterResolutionObserver = nil
         playbackRateRangeObserver?.cancel()
         playbackRateRangeObserver = nil
         hotCueCacheObserver?.cancel()
@@ -2447,6 +2456,7 @@ final class PlayerViewModel: ObservableObject {
         // frame it needs are wasted work.
         let syphonService = self.syphonService
         let syphon = syphonService?.hasClients == true ? syphonService : nil
+        deckFX?.setKeepsSourceSize(syphon != nil)
 
         let frame = copyDeckFrame(at: targetTimestamp, presentationTime: CACurrentMediaTime())
         stats?.source(frame.pixelBuffer)

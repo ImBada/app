@@ -301,11 +301,12 @@ final class MetalRenderer {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
     }
 
-    func encodeYUVRender(encoder: MTLRenderCommandEncoder, yTexture: MTLTexture, uvTexture: MTLTexture, viewSize: CGSize) {
+    func encodeYUVRender(encoder: MTLRenderCommandEncoder, yTexture: MTLTexture, uvTexture: MTLTexture, viewSize: CGSize,
+                         contentMode: MediaContentMode = .fit) {
         let scale = Self.presentationScale(
             textureSize: SIMD2<Float>(Float(yTexture.width), Float(yTexture.height)),
             viewSize: SIMD2<Float>(Float(viewSize.width), Float(viewSize.height)),
-            contentMode: .fit
+            contentMode: contentMode
         )
         var uniforms = VideoVertexUniforms(
             transform: SIMD4<Float>(scale.x, scale.y, 0, 1),
