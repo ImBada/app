@@ -2388,8 +2388,8 @@ final class PlayerViewModel: ObservableObject {
     /// the same surface. Sample hasNewFrame and consume the frame atomically
     /// for all display links, and for decks that read this one, so the cache
     /// key follows the server's updates.
-    /// `ownVsync`: the frame is for a display other than the deck's (Master's
-    /// fullscreen output), shown at `targetTimestamp`. See
+    /// `ownVsync`: the frame is for a view other than the deck's (the Master
+    /// views), shown at `targetTimestamp`. See
     /// `copyMediaFrameSnapshot(at:vsync:)`. A deck with effects always picks
     /// the frame for `targetTimestamp`.
     nonisolated func copyDeckFrame(at targetTimestamp: CFTimeInterval,

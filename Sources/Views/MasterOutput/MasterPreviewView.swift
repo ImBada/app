@@ -9,9 +9,9 @@ struct MasterPreviewView: NSViewRepresentable {
         /// The Master Output window. Its display link keeps running while the
         /// window is minimized or on an inactive Space, so Syphon keeps going.
         case preview
-        /// Fullscreen output on another monitor. When it renders, it shows the
-        /// deck frames for this display's own vsync, not the ones the decks
-        /// picked for theirs.
+        /// Fullscreen output on another monitor. On a display slower than the
+        /// preview's, it renders its own frames instead of showing the
+        /// preview's, which were picked for earlier vsyncs.
         case output
     }
 
@@ -177,23 +177,23 @@ struct MasterPreviewView: NSViewRepresentable {
                 guard size.width > 0, size.height > 0 else { return }
                 let period = max(currentFrameInterval(), refreshPeriod)
                 let role = renderer.role(for: renderSessionID, period: period, isOutput: kind == .output)
-                guard case .render(let sharing) = role else {
+                guard case .render(let sharing, let publishing) = role else {
                     show(renderSessionID: renderSessionID, layer: layer, period: period)
                     return
                 }
-                shownSerial = nil
                 guard let drawable = layer.nextDrawable() else { return }
                 stats?.begin(period: period)
                 stats?.present(drawable)
 
                 let snapshot = viewModel.renderSnapshot()
                 let transformTime = CACurrentMediaTime()
-                let ownVsync = kind == .output
+                // Both views pick the deck frames due at their own vsync, so
+                // a view that also draws the other's frames shows them in order.
                 let frameA = snapshot.playerA?.copyDeckFrame(
-                    at: targetTimestamp, presentationTime: transformTime, ownVsync: ownVsync
+                    at: targetTimestamp, presentationTime: transformTime, ownVsync: true
                 )
                 let frameB = snapshot.playerB?.copyDeckFrame(
-                    at: targetTimestamp, presentationTime: transformTime, ownVsync: ownVsync
+                    at: targetTimestamp, presentationTime: transformTime, ownVsync: true
                 )
                 if let (commandBuffer, texture) = renderer.renderBlended(
                     renderSessionID: renderSessionID,
@@ -208,10 +208,18 @@ struct MasterPreviewView: NSViewRepresentable {
                     viewSize: size,
                     sharing: sharing
                 ) {
-                    // Whichever view renders publishes, so Syphon gets each frame once.
-                    syphonService.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
+                    shownSerial = nil
+                    // Only the leader publishes, so Syphon gets its frames once, in order.
+                    if publishing {
+                        syphonService.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
+                    }
                     stats?.commit(commandBuffer)
                     commandBuffer.commit()
+                } else if let frame = renderer.latestSharedFrame(), frame.target > targetTimestamp,
+                          frame.serial != shownSerial {
+                    // The chain keeps history and the other view already
+                    // rendered a later vsync: show that frame instead.
+                    draw(frame, renderSessionID: renderSessionID, drawable: drawable, publishing: publishing)
                 }
             }
         }
@@ -222,9 +230,17 @@ struct MasterPreviewView: NSViewRepresentable {
                   let drawable = layer.nextDrawable() else { return }
             stats?.begin(period: period)
             stats?.present(drawable)
+            draw(frame, renderSessionID: renderSessionID, drawable: drawable, publishing: false)
+        }
+
+        private func draw(_ frame: MasterMixerRenderer.SharedFrame, renderSessionID: UInt64,
+                          drawable: CAMetalDrawable, publishing: Bool) {
             guard let commandBuffer = renderer.show(frame, renderSessionID: renderSessionID,
                                                     toDrawable: drawable) else { return }
             shownSerial = frame.serial
+            if publishing {
+                syphonService.publishFrame(texture: frame.texture, commandBuffer: commandBuffer, flipped: true)
+            }
             stats?.commit(commandBuffer)
             commandBuffer.commit()
         }

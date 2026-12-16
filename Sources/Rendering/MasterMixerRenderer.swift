@@ -10,12 +10,14 @@ import simd
 /// The Master preview and the fullscreen output share one renderer. Each
 /// display tick asks `role(for:...)`: one view renders the mix and runs the
 /// Master chain, and the others draw its newest result, so Master is rendered
-/// once per refresh however many views show it.
+/// once per refresh however many views show it. A fullscreen output slower
+/// than that view renders its own frames too, for its own vsync.
 final class MasterMixerRenderer {
     /// What a view does on a display tick.
     enum Role: Equatable {
-        /// Render the mix. `sharing` copies the result for the other views.
-        case render(sharing: Bool)
+        /// Render the mix. `sharing` copies the result for the other views,
+        /// and `publishing` sends it to Syphon.
+        case render(sharing: Bool, publishing: Bool)
         /// Draw the newest frame another view rendered.
         case show
     }
@@ -31,6 +33,8 @@ final class MasterMixerRenderer {
     struct SharedFrame {
         let texture: MTLTexture
         let serial: UInt64
+        /// The vsync it was rendered for.
+        let target: CFTimeInterval
     }
 
     /// Ticks this close in period count as the same rate.
@@ -106,9 +110,11 @@ final class MasterMixerRenderer {
     private var viewers: [UInt64: Viewer] = [:]
     private var sharedSlots: [MTLTexture] = []
     private var nextSharedSerial: UInt64 = 0
-    /// Published once its command buffer is scheduled, so a view drawing it
-    /// always runs after the frame was written.
+    /// Published once its command buffer holds its place in the queue, so a
+    /// view drawing it, on the same queue, always runs after it was written.
     private var sharedFrame: SharedFrame?
+    /// The latest vsync a frame was rendered for. Render lock.
+    private var renderedTarget = -CFTimeInterval.infinity
 
     /// Composite output texture for Syphon publishing
     private var compositeTexture: MTLTexture?
@@ -180,6 +186,9 @@ final class MasterMixerRenderer {
 
     /// Display and Syphon consume the same final texture. The caller must
     /// commit the returned buffer, which already has a queue reservation.
+    /// A chain that keeps history renders in vsync order: nil when another
+    /// view already rendered a later vsync, whose frame `latestSharedFrame()`
+    /// then holds if that view shares.
     func renderBlended(
         renderSessionID: UInt64,
         frameA: PlayerViewModel.MediaFrameSnapshot?,
@@ -199,6 +208,12 @@ final class MasterMixerRenderer {
         defer { renderLock.unlock() }
 
         guard activeRenderSessionIDs.contains(renderSessionID) else { return nil }
+        // A slower output renders a vsync further ahead than a faster view,
+        // which can draw an earlier one after it. Effects that keep earlier
+        // frames must get them in order, so that view shows the later frame,
+        // early by less than its period, like `DeckFXOutput` does for decks.
+        // Other chains draw each view its own frame.
+        if fxChain?.keepsHistory == true && targetTimestamp < renderedTarget { return nil }
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
 
@@ -271,12 +286,14 @@ final class MasterMixerRenderer {
         } ?? composite
         let output = opacity > 0 ? processed : composite
         render(texture: output, toDrawable: drawable, commandBuffer: commandBuffer)
-        if sharing { share(output, commandBuffer: commandBuffer) }
+        let shared = sharing ? share(output, commandBuffer: commandBuffer) : nil
         commandBuffer.present(drawable)
         // Reserve the queue position under the lock: both views render with
         // this renderer's history and caches, so their buffers must run in
         // the order they were encoded even if the later one commits first.
         if commandBuffer.status == .notEnqueued { commandBuffer.enqueue() }
+        renderedTarget = max(renderedTarget, targetTimestamp)
+        if let shared { publish(shared, target: targetTimestamp) }
         handedOff = true
         return (commandBuffer, output)
     }
@@ -285,27 +302,35 @@ final class MasterMixerRenderer {
 
     /// Called on each display tick that passed the view's frame-rate limit.
     /// Among the views that ticked recently, the one with the shortest period
-    /// renders, and the fullscreen output wins a tie, so no view shows fewer
-    /// frames than it did when each rendered its own. Between two views of the
-    /// same kind, the newer session wins. A view whose display link stops is
-    /// passed over after three of its periods (at least 0.1 s); a leader whose
-    /// `nextDrawable` blocks that long is passed over the same way, and both
-    /// then render until it ticks again.
+    /// leads: it renders and publishes to Syphon, and the fullscreen output
+    /// wins a tie, so no view shows fewer frames than it did when each
+    /// rendered its own. Between two views of the same kind, the newer
+    /// session wins. The other views draw the leader's frames, except a
+    /// fullscreen output with a longer period: the leader picks frames for
+    /// its own vsyncs, which come before the output's, so the output renders
+    /// for its own. A view whose display link stops is passed over after
+    /// three of its periods (at least 0.1 s); a leader whose `nextDrawable`
+    /// blocks that long is passed over the same way, and both then render
+    /// until it ticks again.
     func role(for renderSessionID: UInt64, period: CFTimeInterval, isOutput: Bool,
               now: CFTimeInterval = CACurrentMediaTime()) -> Role {
         shareLock.lock()
         defer { shareLock.unlock() }
         // An ended session renders, and `renderBlended` turns it away.
-        guard liveSessionIDs.contains(renderSessionID) else { return .render(sharing: false) }
+        guard liveSessionIDs.contains(renderSessionID) else { return .render(sharing: false, publishing: false) }
         viewers[renderSessionID] = Viewer(period: period, isOutput: isOutput, lastTick: now)
         var leader = renderSessionID
         var others = 0
-        for (id, viewer) in viewers where id != renderSessionID {
-            guard now - viewer.lastTick < max(0.1, 3 * viewer.period) else { continue }
+        for (id, other) in viewers where id != renderSessionID {
+            guard now - other.lastTick < max(0.1, 3 * other.period) else { continue }
             others += 1
-            if Self.leads(viewer, id, over: viewers[leader]!, leader) { leader = id }
+            if Self.leads(other, id, over: viewers[leader]!, leader) { leader = id }
         }
-        return leader == renderSessionID ? .render(sharing: others > 0) : .show
+        if leader == renderSessionID { return .render(sharing: others > 0, publishing: true) }
+        if isOutput && period - viewers[leader]!.period > Self.periodTolerance {
+            return .render(sharing: true, publishing: false)
+        }
+        return .show
     }
 
     private static func leads(_ a: Viewer, _ aID: UInt64, over b: Viewer, _ bID: UInt64) -> Bool {
@@ -333,9 +358,9 @@ final class MasterMixerRenderer {
         return commandBuffer
     }
 
-    /// Copies the frame into the next slot and publishes it once scheduled.
-    /// Called under the render lock.
-    private func share(_ texture: MTLTexture, commandBuffer: MTLCommandBuffer) {
+    /// Copies the frame into the next slot, for `publish` once the buffer is
+    /// enqueued. Called under the render lock.
+    private func share(_ texture: MTLTexture, commandBuffer: MTLCommandBuffer) -> (MTLTexture, UInt64)? {
         shareLock.lock()
         nextSharedSerial &+= 1
         let serial = nextSharedSerial
@@ -355,23 +380,27 @@ final class MasterMixerRenderer {
         let slot = sharedSlots.count == Self.sharedSlotCount ? sharedSlots[index] : nil
         shareLock.unlock()
         guard let slot, texture.pixelFormat == slot.pixelFormat,
-              let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+              let blit = commandBuffer.makeBlitCommandEncoder() else { return nil }
         blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0,
                   sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
                   sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1),
                   to: slot, destinationSlice: 0, destinationLevel: 0,
                   destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
         blit.endEncoding()
-        commandBuffer.addScheduledHandler { [weak self] _ in
-            guard let self else { return }
-            self.shareLock.lock()
-            // Slots are replaced on a size change; a frame from the old set is dropped.
-            if self.sharedSlots.contains(where: { $0 === slot }),
-               (self.sharedFrame?.serial ?? 0) < serial {
-                self.sharedFrame = SharedFrame(texture: slot, serial: serial)
-            }
-            self.shareLock.unlock()
+        return (slot, serial)
+    }
+
+    /// Makes a shared frame the newest. Called under the render lock once its
+    /// buffer is enqueued: a view that draws it commits later on the same
+    /// queue, so it runs after the copy, and a view that falls back to it
+    /// finds it as soon as the vsync it was rendered for counts.
+    private func publish(_ shared: (slot: MTLTexture, serial: UInt64), target: CFTimeInterval) {
+        shareLock.lock()
+        // Slots are replaced on a size change; a frame from the old set is dropped.
+        if sharedSlots.contains(where: { $0 === shared.slot }), (sharedFrame?.serial ?? 0) < shared.serial {
+            sharedFrame = SharedFrame(texture: shared.slot, serial: shared.serial, target: target)
         }
+        shareLock.unlock()
     }
 
     /// Called on the main thread for each Master chain edit. Only an edit that
