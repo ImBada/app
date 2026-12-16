@@ -243,6 +243,59 @@ final class DeckFXOutputTests: XCTestCase {
         }
     }
 
+    func testInputSizeCoversTheLimitAndNeverGrows() {
+        let hd = UInt64(1920) << 32 | 1080
+        XCTAssertTrue(DeckFXOutput.inputSize(width: 3840, height: 2160, limit: hd) == (1920, 1080))
+        // Portrait covers the frame's width, as Fill draws it.
+        XCTAssertTrue(DeckFXOutput.inputSize(width: 2160, height: 3840, limit: hd) == (1920, 3413))
+        XCTAssertTrue(DeckFXOutput.inputSize(width: 1280, height: 720, limit: hd) == (1280, 720))
+        XCTAssertTrue(DeckFXOutput.inputSize(width: 3840, height: 2160, limit: 0) == (3840, 2160))
+    }
+
+    func testLargerSourcesShrinkToMasterUnlessSyphonReceivesTheDeck() throws {
+        output.setChain(FXChain([FXInstance(.invert)]))
+        output.setCoverSize(width: 4, height: 2)
+        let bgraPixels = try pixels()
+        let bgra = frame(bgraPixels)
+        let nv12 = frame(try pixels(format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange))
+        let syphon = Frame(pixelBuffer: nil, renderState: .identity, sourceID: nil,
+                           syphonTexture: try XCTUnwrap(renderer.texture(from: bgraPixels)),
+                           syphonFrameID: 1, fxOutput: output)
+        for (input, top) in [(bgra, 223), (nv12, 223), (syphon, 63)] {
+            let result = try encode(input)
+            XCTAssertEqual(result.texture.width, 4)
+            XCTAssertEqual(result.texture.height, 2)
+            XCTAssertEqual(Int(try topBlue(result.texture)), top, accuracy: 2)
+        }
+
+        // A receiver gets the source size; the same frame is drawn again.
+        let shrunk = try encode(syphon, at: 2)
+        output.setKeepsSourceSize(true)
+        let full = try encode(syphon, at: 2)
+        XCTAssertEqual(full.revision, shrunk.revision + 1)
+        XCTAssertEqual(full.texture.width, 8)
+        XCTAssertEqual(full.texture.height, 4)
+
+        output.setKeepsSourceSize(false)
+        output.setCoverSize(width: 16, height: 8)
+        XCTAssertEqual(try encode(bgra, at: 3).texture.width, 8)
+    }
+
+    func testStillRedrawsWhenMasterResolutionChanges() throws {
+        let id = MediaRenderSourceID(owner: ObjectIdentifier(self), loadID: 1, revision: 1)
+        let still = Frame(pixelBuffer: try pixels(),
+                          renderState: MediaRenderState(transform: .identity, isStillImage: true, contentMode: .fill),
+                          sourceID: id, fxOutput: output)
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let first = try encode(still)
+        XCTAssertEqual(first.texture.width, 8)
+        output.setCoverSize(width: 4, height: 2)
+        let smaller = try encode(still, at: 10)
+        XCTAssertEqual(smaller.revision, first.revision + 1)
+        XCTAssertEqual(smaller.texture.width, 4)
+        XCTAssertEqual(try encode(still, at: 11).revision, smaller.revision)
+    }
+
     func testStillFXIgnoresTheTransformAndTracksSourceRevision() throws {
         let id = MediaRenderSourceID(owner: ObjectIdentifier(self), loadID: 1, revision: 1)
         let pb = try pixels()

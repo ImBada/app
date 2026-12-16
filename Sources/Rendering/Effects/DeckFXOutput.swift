@@ -62,6 +62,14 @@ final class DeckFXOutput: @unchecked Sendable {
     private let keyed = Atomic<Bool>(false)
     var producesAlpha: Bool { keyed.load(ordering: .relaxed) }
 
+    /// The Master frame the chain's input covers, as `width << 32 | height`.
+    /// A larger source shrinks to it first: effects scale with the frame, so
+    /// only sharpness that Master would not show is lost. 0 keeps the source size.
+    private let coverSize = Atomic<UInt64>(0)
+    /// While the deck's Syphon output has a receiver, the chain runs at the
+    /// source size, which that output sends.
+    private let keepsSourceSize = Atomic<Bool>(false)
+
     private let renderer: MetalRenderer
     /// Its own: a deck without effects draws its frames through the
     /// renderer's cache on its display link, while readers convert them here.
@@ -85,6 +93,8 @@ final class DeckFXOutput: @unchecked Sendable {
     private var result: Result?
     /// The chain version `result` was drawn with.
     private var resultVersion: UInt64?
+    /// The input size limit `result` was drawn with, as `sizeLimit`.
+    private var resultLimit: UInt64 = 0
     private var revision: UInt64 = 0
     /// The other decks' pictures `result` was drawn with.
     private var pictureKeys: [Int: PictureKey] = [:]
@@ -97,6 +107,32 @@ final class DeckFXOutput: @unchecked Sendable {
         processor = FXProcessor(loader: pipelines ?? FXPipelines.loader(device: renderer.device))
         conversionPass.colorAttachments[0].loadAction = .dontCare
         conversionPass.colorAttachments[0].storeAction = .store
+    }
+
+    /// Called when Master's resolution changes.
+    func setCoverSize(width: Int, height: Int) {
+        let packed = width > 0 && height > 0 ? UInt64(width) << 32 | UInt64(height) : 0
+        coverSize.store(packed, ordering: .relaxed)
+    }
+
+    /// Called by the deck's display link with whether its Syphon output has a receiver.
+    func setKeepsSourceSize(_ keeps: Bool) {
+        keepsSourceSize.store(keeps, ordering: .relaxed)
+    }
+
+    private var sizeLimit: UInt64 {
+        keepsSourceSize.load(ordering: .relaxed) ? 0 : coverSize.load(ordering: .relaxed)
+    }
+
+    /// The size a `width` × `height` source enters the chain at: the smallest
+    /// one with its aspect that still covers the limit, so Master's Fill mode
+    /// draws it at no less than one texel per pixel. A smaller source keeps its size.
+    static func inputSize(width: Int, height: Int, limit: UInt64) -> (width: Int, height: Int) {
+        let coverWidth = Int(limit >> 32), coverHeight = Int(limit & 0xffff_ffff)
+        guard limit != 0, width > 0, height > 0 else { return (width, height) }
+        let scale = max(Double(coverWidth) / Double(width), Double(coverHeight) / Double(height))
+        guard scale < 1 else { return (width, height) }
+        return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
     }
 
     #if VJDECK_TESTING
@@ -332,7 +368,8 @@ final class DeckFXOutput: @unchecked Sendable {
         let pictureKeys = pictures.mapValues {
             PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
         }
-        let sameFrame = syphon == syphonFrameID && still == stillID
+        let limit = sizeLimit
+        let sameFrame = syphon == syphonFrameID && still == stillID && limit == resultLimit
             && (syphon != nil || still != nil || pixels === frame.pixelBuffer)
         // Effects see the upright source. The deck and Master canvases apply
         // the still transform afterwards and key their caches on it, so a
@@ -347,16 +384,22 @@ final class DeckFXOutput: @unchecked Sendable {
 
         let input: MTLTexture
         if let texture = frame.syphonTexture {
-            guard let upright = convert(texture, uv: nil, into: buffer) else { return nil }
+            guard let upright = convert(texture, uv: nil, flipped: true, limit: limit, into: buffer) else { return nil }
             input = upright
         } else if let pixels = frame.pixelBuffer {
             if MetalRenderer.isNV12(pixels) {
                 guard let planes = renderer.texturesNV12(from: pixels, cache: textureCache),
-                      let bgra = convert(planes.y, uv: planes.uv, into: buffer) else { return nil }
+                      let bgra = convert(planes.y, uv: planes.uv, limit: limit, into: buffer) else { return nil }
                 input = bgra
             } else {
                 guard let bgra = renderer.opaqueTexture(from: pixels, cache: textureCache) else { return nil }
-                input = bgra
+                let size = Self.inputSize(width: bgra.width, height: bgra.height, limit: limit)
+                if size == (bgra.width, bgra.height) {
+                    input = bgra
+                } else {
+                    guard let smaller = convert(bgra, uv: nil, limit: limit, into: buffer) else { return nil }
+                    input = smaller
+                }
             }
         } else {
             return nil
@@ -368,6 +411,7 @@ final class DeckFXOutput: @unchecked Sendable {
         revision &+= 1
         result = Result(texture: texture, revision: revision, producesAlpha: chain.producesAlpha)
         resultVersion = chain.version
+        resultLimit = limit
         pixels = frame.pixelBuffer
         syphonFrameID = syphon
         stillID = still
@@ -376,21 +420,26 @@ final class DeckFXOutput: @unchecked Sendable {
         return result
     }
 
-    /// Only YUV and upside-down Syphon frames need a normalization pass.
-    private func convert(_ source: MTLTexture, uv: MTLTexture?, into buffer: MTLCommandBuffer) -> MTLTexture? {
-        let width = source.width
-        let height = source.height
+    /// YUV and upside-down Syphon frames need a normalization pass, and so
+    /// does a BGRA frame larger than the limit. The pass also shrinks to it.
+    private func convert(_ source: MTLTexture, uv: MTLTexture?, flipped: Bool = false, limit: UInt64,
+                         into buffer: MTLCommandBuffer) -> MTLTexture? {
+        let (width, height) = Self.inputSize(width: source.width, height: source.height, limit: limit)
         if conversion?.width != width || conversion?.height != height {
             setConversion(width: width, height: height, mipmapped: chain.mipmappedTextures)
         }
         guard let conversion, let encoder = buffer.makeRenderCommandEncoder(descriptor: conversionPass) else {
             return nil
         }
+        // Fill: a rounded size can differ from the source aspect by a
+        // fraction of a texel, and the pass leaves uncovered texels undefined.
         let size = CGSize(width: width, height: height)
         if let uv {
-            renderer.encodeYUVRender(encoder: encoder, yTexture: source, uvTexture: uv, viewSize: size)
+            renderer.encodeYUVRender(encoder: encoder, yTexture: source, uvTexture: uv, viewSize: size,
+                                     contentMode: .fill)
         } else {
-            renderer.encodeRender(encoder: encoder, texture: source, viewSize: size, flipped: true, opaque: true)
+            renderer.encodeRender(encoder: encoder, texture: source, viewSize: size, flipped: flipped,
+                                  contentMode: .fill, opaque: true)
         }
         encoder.endEncoding()
         return conversion
