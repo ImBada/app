@@ -502,9 +502,9 @@ final class PlayerViewModel: ObservableObject {
 
     /// Atomically captures the current frame and every still-image value needed
     /// to render it. Master Output uses the same snapshot as the deck preview.
-    /// `vsync`: the time a display other than the deck's shows this frame.
-    /// Playing video then shows the frame queued for that time instead of the
-    /// one last presented for the deck's display.
+    /// `vsync`: the time a display shows this frame. Playing video then shows
+    /// the frame queued for that time, if one is due, instead of the one last
+    /// presented for the deck's display.
     nonisolated func copyMediaFrameSnapshot(
         at time: CFTimeInterval = CACurrentMediaTime(),
         vsync: CFTimeInterval? = nil
@@ -2390,7 +2390,8 @@ final class PlayerViewModel: ObservableObject {
     /// key follows the server's updates.
     /// `ownVsync`: the frame is for a display other than the deck's (Master's
     /// fullscreen output), shown at `targetTimestamp`. See
-    /// `copyMediaFrameSnapshot(at:vsync:)`.
+    /// `copyMediaFrameSnapshot(at:vsync:)`. A deck with effects always picks
+    /// the frame for `targetTimestamp`.
     nonisolated func copyDeckFrame(at targetTimestamp: CFTimeInterval,
                                    presentationTime: CFTimeInterval,
                                    ownVsync: Bool = false) -> MediaFrameSnapshot {
@@ -2413,11 +2414,15 @@ final class PlayerViewModel: ObservableObject {
         }
         syphonInputLock.unlock()
 
-        // Deck FX run once per frame for every view of the deck, so an FX deck
-        // keeps the frame its own display link presented.
+        // Each view of an FX deck, its own included, takes the frame due at
+        // its vsync, so later vsyncs bring frames no older. `DeckFXOutput`
+        // shares one result per frame between views; for effects that keep
+        // earlier frames it draws only for the latest vsync asked, in playback
+        // order. The deck's display link may not have presented that frame
+        // yet when its view draws.
         var frame = output == nil
             ? copyMediaFrameSnapshot(at: presentationTime, vsync: ownVsync ? targetTimestamp : nil)
-            : copyMediaFrameSnapshot(at: targetTimestamp)
+            : copyMediaFrameSnapshot(at: targetTimestamp, vsync: targetTimestamp)
         frame.fxOutput = output
         return frame
     }

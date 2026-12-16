@@ -92,15 +92,148 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(output.lockedChainCount, 3, "a new history")
     }
 
-    func testAnimatedChainReusesHalfFrameWithoutSlidingTheWindow() throws {
-        var animated = FXDefinition.invert
-        animated.animated = true
-        output.setChain(FXChain([FXInstance(animated)]))
+    func testAnimatedChainReusesWithinATickWithoutSlidingTheWindow() throws {
+        output.setChain(FXChain([FXInstance(animatedInvert)]))
         let input = frame(try pixels())
         let first = try encode(input)
-        XCTAssertEqual(try encode(input, at: 1.007).revision, first.revision)
-        XCTAssertEqual(try encode(input, at: 1.010).revision, first.revision + 1)
-        XCTAssertEqual(try encode(input, at: 1.009).revision, first.revision + 1)
+        XCTAssertEqual(try encode(input, at: 1.012).revision, first.revision)
+        XCTAssertEqual(try encode(input, at: 1.013).revision, first.revision + 1, "measured from the draw")
+        XCTAssertEqual(try encode(input, at: 1.024).revision, first.revision + 1)
+        XCTAssertEqual(try encode(input, at: 1.009).revision, first.revision + 1, "an earlier vsync")
+        XCTAssertEqual(try encode(input, at: 1.013 + 1.0 / 60).revision, first.revision + 2, "one view at 60 Hz")
+    }
+
+    /// The fullscreen output on another display asks for the frame due at its
+    /// vsync, which can be one the deck shows only at its next vsync. With an
+    /// effect that keeps earlier frames, a view drawing an earlier vsync
+    /// afterwards gets that newer result instead of drawing its older frame
+    /// over it, so the effect never sees frames out of order; the deck's next
+    /// vsync brings the same frame.
+    func testEarlierVsyncGetsTheNewerResultInsteadOfDrawingItsOlderFrame() throws {
+        output.setChain(FXChain([FXInstance(historyInvert)]))
+        let older = frame(try pixels(top: 32))
+        let newer = frame(try pixels(top: 120))
+        let deck = try encode(older, at: 1)
+        let ahead = try encode(newer, at: 1.010)
+        XCTAssertEqual(ahead.revision, deck.revision + 1)
+        let late = try encode(older, at: 1.005)
+        XCTAssertEqual(late.revision, ahead.revision)
+        XCTAssertEqual(try topBlue(late.texture), 255 - 120)
+        XCTAssertEqual(try encode(newer, at: 1 + 1.0 / 60).revision, ahead.revision)
+        XCTAssertEqual(try encode(older, at: 2).revision, ahead.revision + 1, "a pause shows the deck's frame")
+    }
+
+    /// Without such an effect, order does not matter: a view drawing an
+    /// earlier vsync gets its own frame, as on a display that asks less far
+    /// ahead (a 120 Hz deck screen beside a 60 Hz output).
+    func testWithoutHistoryAnEarlierVsyncDrawsItsOwnFrame() throws {
+        output.setChain(FXChain([FXInstance(animatedInvert)]))
+        let older = frame(try pixels(top: 32))
+        let newer = frame(try pixels(top: 120))
+        let deck = try encode(older, at: 1)
+        XCTAssertEqual(try encode(newer, at: 1.010).revision, deck.revision + 1)
+        let own = try encode(older, at: 1.005)
+        XCTAssertEqual(own.revision, deck.revision + 2)
+        XCTAssertEqual(try topBlue(own.texture), 255 - 32)
+    }
+
+    /// A result drawn before a chain edit or a new size limit is not handed to
+    /// an earlier vsync: that view draws with the chain as it is now.
+    func testEarlierVsyncAfterAnEditDrawsWithTheNewChain() throws {
+        output.setChain(FXChain([FXInstance(historyInvert)]))
+        let older = frame(try pixels(top: 32))
+        let newer = frame(try pixels(top: 120))
+        let ahead = try encode(newer, at: 1.010)
+        output.setChain(FXChain([FXInstance(historyInvert)]))
+        XCTAssertEqual(try encode(older, at: 1.005).revision, ahead.revision + 1)
+    }
+
+    /// A Syphon frame taken by a view of an earlier vsync is not drawn then,
+    /// but the next later request still finds a new frame ID and draws it.
+    func testSyphonFrameTakenForAnEarlierVsyncIsDrawnNext() throws {
+        output.setChain(FXChain([FXInstance(historyInvert)]))
+        let source = try XCTUnwrap(renderer.texture(from: try pixels()))
+        var input = Frame(pixelBuffer: nil, renderState: .identity, sourceID: nil,
+                          syphonTexture: source, syphonFrameID: 1, fxOutput: output)
+        let first = try encode(input, at: 1.010)
+        input.syphonFrameID = 2
+        XCTAssertEqual(try encode(input, at: 1.005).revision, first.revision)
+        XCTAssertEqual(try encode(input, at: 1 + 1.0 / 60).revision, first.revision + 1)
+    }
+
+    /// The deck's view and a fullscreen output on two 60 Hz displays whose
+    /// vsyncs differ in phase each ask for the frame due at their own vsync.
+    /// A chain that keeps earlier frames, with a 60 fps clip, wherever its
+    /// frames change against either vsync, still draws once per refresh,
+    /// never an older frame than the last one drawn, and each view gets a
+    /// frame no older than its own.
+    func testTwoDisplaysOfDifferentPhaseDrawOncePerRefreshInPlaybackOrder() throws {
+        let frames = try (0..<12).map { frame(try pixels(top: UInt8(10 + 20 * $0))) }
+        for phase in [0.005, 0.008, 0.010, 0.012] {
+            for change in [0.001, 0.004, 0.009, 0.011, 0.015] {
+                output = DeckFXOutput(renderer: renderer)
+                output.setChain(FXChain([FXInstance(historyInvert)]))
+                let clip = frames.map {
+                    Frame(pixelBuffer: $0.pixelBuffer, renderState: .identity, sourceID: nil, fxOutput: output)
+                }
+                // Frame k is due from `change` after the deck's vsync k.
+                func due(at time: Double) -> Int { max(0, Int(((time - 1 - change) * 60).rounded(.down))) }
+                var revisions: Set<UInt64> = []
+                var drawn = 0
+                for refresh in 0..<10 {
+                    for time in [1 + Double(refresh) / 60, 1 + Double(refresh) / 60 + phase] {
+                        let asked = due(at: time)
+                        let result = try encode(clip[asked], at: time)
+                        let shown = Int((Double(245 - Int(try topBlue(result.texture))) / 20).rounded())
+                        XCTAssertGreaterThanOrEqual(shown, drawn, "phase \(phase), change \(change)")
+                        XCTAssertGreaterThanOrEqual(shown, asked, "phase \(phase), change \(change)")
+                        drawn = shown
+                        revisions.insert(result.revision)
+                    }
+                }
+                XCTAssertLessThanOrEqual(revisions.count, 11, "phase \(phase), change \(change)")
+            }
+        }
+    }
+
+    /// A deck screen at 120 Hz asks half a 60 Hz refresh ahead and a 60 Hz
+    /// output a whole one, both 60 times a second, the output first. Without
+    /// history each view gets exactly its own frame. With it, frames are drawn
+    /// in playback order and the deck's view is at most one frame early.
+    func testDisplaysOfDifferentRefreshRatesShareFramesByHistory() throws {
+        let frames = try (0..<12).map { frame(try pixels(top: UInt8(10 + 20 * $0))) }
+        for keeps in [false, true] {
+            for change in [0.001, 0.004, 0.009, 0.013] {
+                output = DeckFXOutput(renderer: renderer)
+                output.setChain(FXChain([FXInstance(keeps ? historyInvert : animatedInvert)]))
+                let clip = frames.map {
+                    Frame(pixelBuffer: $0.pixelBuffer, renderState: .identity, sourceID: nil, fxOutput: output)
+                }
+                func due(at time: Double) -> Int { max(0, Int(((time - 1 - change) * 60).rounded(.down))) }
+                var drawn = 0
+                var lastRevision: UInt64 = 0
+                for tick in 0..<10 {
+                    let now = 1 + Double(tick) / 60
+                    for time in [now + 1.0 / 60, now + 1.0 / 120] {
+                        let asked = due(at: time)
+                        let result = try encode(clip[asked], at: time)
+                        let shown = Int((Double(245 - Int(try topBlue(result.texture))) / 20).rounded())
+                        let label = "history \(keeps), change \(change), time \(time)"
+                        if keeps {
+                            XCTAssertGreaterThanOrEqual(shown, asked, label)
+                            XCTAssertLessThanOrEqual(shown, asked + 1, label)
+                            if result.revision != lastRevision {
+                                XCTAssertGreaterThanOrEqual(shown, drawn, label)
+                                drawn = shown
+                            }
+                        } else {
+                            XCTAssertEqual(shown, asked, label)
+                        }
+                        lastRevision = result.revision
+                    }
+                }
+            }
+        }
     }
 
     func testMasterReservesTwoActiveDecksAndHandlesDuplicateRouting() throws {
@@ -844,6 +977,19 @@ final class DeckFXOutputTests: XCTestCase {
         try assertPixel(shrunkOut, x: 0, y: 0, equals: colorB)
         try assertPixel(shrunkOut, x: 4, y: 2, equals: colorA)
         XCTAssertEqual(master.conversionCount, 1)
+    }
+
+    private var animatedInvert: FXDefinition {
+        var animated = FXDefinition.invert
+        animated.animated = true
+        return animated
+    }
+
+    /// Invert keeping its previous output, like Feedback, without blending it in.
+    private var historyInvert: FXDefinition {
+        var keeping = FXDefinition.invert
+        keeping.needsPreviousFrame = true
+        return keeping
     }
 
     // MARK: - Decks that read other decks

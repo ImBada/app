@@ -100,6 +100,13 @@ final class DeckFXOutput: @unchecked Sendable {
     /// The other decks' pictures `result` was drawn with.
     private var pictureKeys: [Int: PictureKey] = [:]
 
+    /// How long after `lastTime` a request still gets `result` when its frame
+    /// is the same, even from a chain that moves. Views draw at most 60 times
+    /// a second, 1/60 s apart on 60 and 120 Hz displays, so one view alone
+    /// gets a new result each time, while views on two displays whose vsyncs
+    /// differ in phase get one between them.
+    private static let tick: TimeInterval = 0.75 / 60
+
     /// The pipelines compile in the background. Until they are ready, frames
     /// pass through without effects, and no result is kept.
     init(renderer: MetalRenderer, pipelines: FXPipelines.Loader? = nil) {
@@ -362,22 +369,34 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         // Readers get the plain picture of a deck without effects.
         guard !chain.steps.isEmpty || forReaders, chain.steps.isEmpty || processor.isReady else { return nil }
+        // Each view brings the frame due at its own vsync (`copyDeckFrame`),
+        // so views on displays of different phases or refresh rates take
+        // turns. Effects that keep earlier frames must get them in playback
+        // order: a view asking for an earlier vsync than the last result gets
+        // that newer result instead of drawing its older frame after it. It
+        // can show that frame early, by up to how much further ahead the
+        // other view asks (8.3 ms for a 60 Hz output beside a 120 Hz deck
+        // screen). Other chains draw each view its own frame.
+        let limit = chain.magnifies ? 0 : sizeLimit
+        if let result, time < lastTime, chain.keepsHistory,
+           resultVersion == chain.version, limit == resultLimit {
+            return result
+        }
         let state = frame.renderState
         let still = state.isStillImage ? frame.sourceID : nil
         let syphon = frame.syphonTexture == nil ? nil : frame.syphonFrameID
-        let sameTick = abs(time - lastTime) < 1.0 / 120
+        let sameTick = time - lastTime < Self.tick
         let pictureKeys = pictures.mapValues {
             PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
         }
-        let limit = chain.magnifies ? 0 : sizeLimit
         let sameFrame = syphon == syphonFrameID && still == stillID && limit == resultLimit
             && (syphon != nil || still != nil || pixels === frame.pixelBuffer)
         // Effects see the upright source. The deck and Master canvases apply
         // the still transform afterwards and key their caches on it, so a
         // rotating still reuses a static chain's result. Within one tick every
-        // display link gets the same result, even when decks reading each
-        // other hand it newer pictures: the loop steps once a tick, not once
-        // per window.
+        // display link gets the same result, even for a chain that moves or
+        // when decks reading each other hand it newer pictures: the loop
+        // steps once a tick, not once per window.
         if let result, resultVersion == chain.version, sameFrame,
            sameTick || (pictureKeys == self.pictureKeys && !chain.isAnimated) {
             return result
