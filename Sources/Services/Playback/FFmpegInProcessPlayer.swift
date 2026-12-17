@@ -2814,6 +2814,23 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         displayLink = nil
         displayLinkLock.unlock()
         driver?.stop(waitForRender: true)
+        presentPeekedFrame()
+    }
+
+    /// A view may already show a queued frame the display link had not
+    /// presented yet (`queuedFrame(for:)`). Once the display link stops, as
+    /// on pause, every view falls back to the last presented frame, so that
+    /// frame is presented now: otherwise they would step back one frame.
+    private func presentPeekedFrame() {
+        // After the display link is cleared under its lock: no peek is in
+        // progress, and none follows.
+        guard !isTearingDown, let frame = frameQueue.takePeeked() else { return }
+        #if DEBUG
+        delegate?.playerDidOutputPixelBuffer(frame.pixelBuffer, at: currentTime, source: frame.source, loadID: loadID)
+        #else
+        delegate?.playerDidOutputPixelBuffer(frame.pixelBuffer, at: currentTime, loadID: loadID)
+        #endif
+        recentFrameCache.add(frame)
     }
 
     private func installDisplayLink(
@@ -2991,9 +3008,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         let bounds = playbackBounds
         if let end = bounds.end, !isLooping, currentPlaybackTime() >= end { return nil }
         if let end = bounds.earlyEnd, playbackTime >= end { return nil }
-        guard let frame = frameQueue.peekUpTo(pts: playbackTime),
-              playbackTime - frame.pts <= stalePlaybackFrameTolerance else { return nil }
-        return frame.pixelBuffer
+        let frame = frameQueue.peekUpTo(pts: playbackTime, oldest: playbackTime - stalePlaybackFrameTolerance)
+        return frame?.pixelBuffer
     }
 
     #if VJDECK_TESTING

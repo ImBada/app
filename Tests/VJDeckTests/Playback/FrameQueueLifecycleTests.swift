@@ -67,6 +67,45 @@ final class FrameQueueLifecycleTests: XCTestCase {
         XCTAssertEqual(queue.peekUpTo(pts: 1.03)?.pts, 1.03)
     }
 
+    /// A view may show a queued frame before the display link presents it;
+    /// when the display link stops, that frame can still be taken.
+    func testTakePeekedTakesTheNewestFrameAViewWasHandedWhileStillQueued() throws {
+        let queue = FrameQueue(capacity: 4)
+        for pts in [0.0, 0.5] { XCTAssertTrue(queue.enqueue(try frame(pts))) }
+        _ = queue.dequeue()
+        _ = queue.dequeue()
+        for pts in [1.0, 1.01, 1.02, 1.03] { XCTAssertTrue(queue.enqueue(try frame(pts))) }
+        XCTAssertNil(queue.takePeeked())
+
+        // Two views were handed different frames: the newer one is taken,
+        // with the frames before it, across the ring's end.
+        XCTAssertEqual(queue.peekUpTo(pts: 1.018)?.pts, 1.02)
+        XCTAssertEqual(queue.peekUpTo(pts: 0.998)?.pts, 1.0)
+        XCTAssertEqual(queue.takePeeked()?.pts, 1.02)
+        XCTAssertEqual(queue.count, 1)
+        XCTAssertNil(queue.takePeeked())
+
+        // A frame too old to show is not handed out, so it is not taken.
+        XCTAssertNil(queue.peekUpTo(pts: 5, oldest: 4))
+        XCTAssertNil(queue.takePeeked())
+        XCTAssertEqual(queue.count, 1)
+
+        // The display link already presented it.
+        XCTAssertEqual(queue.peekUpTo(pts: 1.03)?.pts, 1.03)
+        XCTAssertEqual(queue.dequeueUpTo(pts: 1.03)?.pts, 1.03)
+        XCTAssertTrue(queue.enqueue(try frame(1.04)))
+        XCTAssertNil(queue.takePeeked())
+        XCTAssertEqual(queue.count, 1)
+
+        // A peek from before a flush (a seek or a loop) never takes the
+        // frames queued after it.
+        XCTAssertEqual(queue.peekUpTo(pts: 1.04)?.pts, 1.04)
+        queue.flush()
+        for pts in [0.0, 0.01] { XCTAssertTrue(queue.enqueue(try frame(pts))) }
+        XCTAssertNil(queue.takePeeked())
+        XCTAssertEqual(queue.count, 2)
+    }
+
     func testSortedCacheRejectsDuplicatesAndEvictsFarthestFromPlayback() {
         let cache = BidirectionalFrameCache()
         cache.resize(byteBudget: 4 * 1024 * 1024)

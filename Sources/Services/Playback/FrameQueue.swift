@@ -54,6 +54,12 @@ final class FrameQueue {
     private var _count = 0
     private(set) var capacity: Int
     private let lock = NSLock()
+    /// Frames removed so far, taken or flushed: the position of the oldest
+    /// queued frame among all frames ever enqueued.
+    private var removed: UInt64 = 0
+    /// Frames before this position were handed out by `peekUpTo`, so a view
+    /// may already show them.
+    private var peekedEnd: UInt64 = 0
 
     init(capacity: Int = 8) {
         self.capacity = capacity
@@ -64,6 +70,7 @@ final class FrameQueue {
     func resize(capacity newCap: Int) {
         lock.lock()
         defer { lock.unlock() }
+        removed &+= UInt64(_count)
         capacity = max(4, newCap)
         buffer = [DecodedFrame?](repeating: nil, count: capacity)
         readIdx = 0
@@ -105,6 +112,7 @@ final class FrameQueue {
         buffer[readIdx] = nil
         readIdx = (readIdx + 1) % capacity
         _count -= 1
+        removed &+= 1
         return frame
     }
 
@@ -127,6 +135,7 @@ final class FrameQueue {
                 buffer[readIdx] = nil
                 readIdx = (readIdx + 1) % capacity
                 _count -= 1
+                removed &+= 1
                 best = frame
 
                 // If next frame is also ready, skip to it (drop late frames)
@@ -143,17 +152,40 @@ final class FrameQueue {
         return best
     }
 
-    /// The frame `dequeueUpTo(pts:)` would return, left in the queue.
-    func peekUpTo(pts: Double) -> DecodedFrame? {
+    /// The frame `dequeueUpTo(pts:)` would return, left in the queue; nil
+    /// when it is older than `oldest`. A frame returned counts as shown:
+    /// `takePeeked()` takes it.
+    func peekUpTo(pts: Double, oldest: Double = -.infinity) -> DecodedFrame? {
         lock.lock()
         defer { lock.unlock() }
 
         var best: DecodedFrame?
+        var bestEnd = removed
         var index = readIdx
-        for _ in 0..<_count {
+        for offset in 0..<_count {
             guard let frame = buffer[index], frame.pts <= pts + Self.dueTolerance else { break }
             best = frame
+            bestEnd = removed &+ UInt64(offset + 1)
             index = (index + 1) % capacity
+        }
+        guard let best, best.pts >= oldest else { return nil }
+        peekedEnd = max(peekedEnd, bestEnd)
+        return best
+    }
+
+    /// Takes the newest frame `peekUpTo` returned, with the frames before
+    /// it, if it is still queued.
+    func takePeeked() -> DecodedFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var best: DecodedFrame?
+        while removed < peekedEnd, _count > 0 {
+            best = buffer[readIdx]
+            buffer[readIdx] = nil
+            readIdx = (readIdx + 1) % capacity
+            _count -= 1
+            removed &+= 1
         }
         return best
     }
@@ -172,6 +204,7 @@ final class FrameQueue {
         for i in 0..<capacity {
             buffer[i] = nil
         }
+        removed &+= UInt64(_count)
         readIdx = 0
         writeIdx = 0
         _count = 0
