@@ -294,8 +294,9 @@ final class RealPlayerLifecycleTests: XCTestCase {
         var shown = 0
         var missing = 0
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(4))
-        while player.completedLoopCountForTesting < 3 && clock.now < deadline {
+        let deadline = clock.now.advanced(by: .seconds(6))
+        // A slow sleep can miss a seam's window: run on until one is seen.
+        while (player.completedLoopCountForTesting < 3 || shown == 0) && clock.now < deadline {
             let target = CACurrentMediaTime() + 1.0 / 60
             // Both sides: the decoder did not restart the pass in between.
             if player.showsNextPassForTesting(at: target) {
@@ -304,7 +305,7 @@ final class RealPlayerLifecycleTests: XCTestCase {
                     if frame == nil { missing += 1 } else { shown += 1 }
                 }
             }
-            try await Task.sleep(for: .milliseconds(2))
+            try await Task.sleep(for: .milliseconds(1))
         }
         XCTAssertGreaterThanOrEqual(player.completedLoopCountForTesting, 3)
         XCTAssertGreaterThan(shown, 0)

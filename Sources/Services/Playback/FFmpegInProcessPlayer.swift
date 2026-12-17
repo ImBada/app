@@ -2945,8 +2945,14 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // comes from the cache. The queued frames end the pass that is ending
         // and would hold up the loop: at the file's end the decoder waits for
         // the queue to empty, and a full queue keeps it from an out point.
-        if frameTime.nextPass {
-            frameQueue.flush()
+        // Checked again under the lock the decoder restarts the loop under: a
+        // restart since the check above has queued the new pass. One under way
+        // flushes the queue itself.
+        if frameTime.nextPass, playbackSeekLock.try() {
+            if framePlaybackTime(at: target).nextPass {
+                frameQueue.flush()
+            }
+            playbackSeekLock.unlock()
         }
 
         if let frame = frameQueue.dequeueUpTo(pts: playbackTime) {
