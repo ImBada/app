@@ -9,7 +9,7 @@ enum SyncState: Equatable {
     case idle
     case listening(Double)
     case synced(Double)
-    /// Matched outside the playback range, or at or past the end of a video
+    /// Matched outside the playback range, or near or past the end of a video
     /// with no range. The video plays on at its own rate until the external
     /// audio comes back into it.
     case outsideRange(Double)
@@ -338,7 +338,9 @@ final class SyncViewModel: ObservableObject {
                 // bracket, and a jump into the range's last moments would show
                 // a few frames before the loop. Let the range loop instead.
                 // Without a range, a seek past the end would land on the last
-                // frame and loop back to the start, again on every match.
+                // frame and loop back to the start, again on every match; with
+                // loop off it would stop the Deck, and a later seek back into
+                // the video would leave it stopped.
                 let lastSeekTarget = max(range.lowerBound, range.upperBound - softSyncThreshold)
                 if !range.contains(target) || (needsHardSeek && target > lastSeekTarget) {
                     matchedTempo = nil
