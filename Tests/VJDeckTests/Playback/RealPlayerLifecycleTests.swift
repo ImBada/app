@@ -8,15 +8,22 @@ final class RealPlayerLifecycleTests: XCTestCase {
         private var loadedIDs: [Int] = []
         private var outputIDs: [Int] = []
         private var extractedAudioURLs: [URL] = []
+        private var mainThreadTime: Double?
 
         var loads: [Int] { lock.withLock { loadedIDs } }
         var outputs: [Int] { lock.withLock { outputIDs } }
         var audioURLs: [URL] { lock.withLock { extractedAudioURLs } }
+        /// The last time a frame a test presented on the main thread reported;
+        /// the display link reports from its own thread.
+        var timeReportedOnMain: Double? { lock.withLock { mainThreadTime } }
 
         func playerDidLoadVideo(_ item: VideoItem, loadID: Int) {
             lock.withLock { loadedIDs.append(loadID) }
         }
-        func playerDidUpdateTime(_ time: CMTime, loadID: Int) {}
+        func playerDidUpdateTime(_ time: CMTime, loadID: Int) {
+            guard Thread.isMainThread else { return }
+            lock.withLock { mainThreadTime = CMTimeGetSeconds(time) }
+        }
         func playerDidChangeState(_ state: PlaybackState, loadID: Int) {}
         #if DEBUG
         func playerDidOutputPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime, source: VideoFrameSource, loadID: Int) {
@@ -232,6 +239,49 @@ final class RealPlayerLifecycleTests: XCTestCase {
         try await waitForPlayback(player) { player.completedLoopCountForTesting >= 1 }
         guard case .playing = player.state else { return XCTFail("Expected playing after loop") }
         XCTAssertGreaterThanOrEqual(player.completedLoopCountForTesting, 1)
+    }
+
+    /// Without audio a frame is picked by the clock at the vsync it is shown
+    /// at, not when the display link calls, about a refresh earlier.
+    @MainActor
+    func testSilentVideoPicksFramesForTheVsyncTheyAreShownAt() async throws {
+        let player = FFmpegInProcessPlayer(loadID: 36, settingsSnapshot: settings)
+        let delegate = Delegate()
+        player.delegate = delegate
+        defer { player.cleanup() }
+        try await player.loadVideo(url: fixture("core-long-silent.mp4"))
+        player.play()
+        let refresh = 1.0 / 60
+        for _ in 0..<20 {
+            let now = player.playbackTimeForTesting()
+            player.presentFrameForTesting(at: CACurrentMediaTime() + refresh)
+            // The reported time is on a 1/600 s grid.
+            XCTAssertEqual(try XCTUnwrap(delegate.timeReportedOnMain), now + refresh, accuracy: 0.003)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// A vsync just past a silent loop's out point comes before the decoder
+    /// sees the clock there and restarts the loop. It shows the next pass.
+    @MainActor
+    func testSilentLoopShowsTheNextPassAtAVsyncPastTheOutPoint() async throws {
+        let player = FFmpegInProcessPlayer(loadID: 37, settingsSnapshot: settings)
+        defer { player.cleanup() }
+        player.isLooping = true
+        try await player.loadVideo(url: fixture("core-blue-silent.mp4"))
+        let duration = CMTimeGetSeconds(player.duration)
+        player.play()
+        var latest = 0.0
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(4))
+        while player.completedLoopCountForTesting < 3 && clock.now < deadline {
+            player.presentFrameForTesting(at: CACurrentMediaTime() + 1.0 / 60)
+            latest = max(latest, CMTimeGetSeconds(player.currentTime))
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertGreaterThanOrEqual(player.completedLoopCountForTesting, 3)
+        // On the reported time's 1/600 s grid, a time just before the end rounds to it.
+        XCTAssertLessThanOrEqual(latest, duration)
     }
 
     @MainActor
