@@ -151,7 +151,8 @@ final class DeckOverviewBarView: NSView {
         if let waveform, !waveform.isEmpty { next.samples = waveform.samples }
         let duration = player.durationSeconds
         if let seconds = sync.syncedPositionSeconds, duration > 0 {
-            let position = seconds / duration
+            // Audio past the end shows at the end of the bar.
+            let position = min(1, seconds / duration)
             let width = 10.0 / duration
             let kind: Content.SyncKind = sync.isListening || sync.isResyncing ? .listening
                 : sync.isOutsideRange ? .outsideRange : .locked
