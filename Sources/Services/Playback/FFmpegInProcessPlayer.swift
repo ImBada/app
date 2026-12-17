@@ -2817,14 +2817,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         presentPeekedFrame()
     }
 
-    /// A view may already show a queued frame the display link had not
-    /// presented yet (`queuedFrame(for:)`). Once views get no queued frame,
-    /// when the display link stops (pause) or the deck reaches its out point,
-    /// they fall back to the last presented frame, so that frame is presented
-    /// now: otherwise they would step back one frame. With views on displays
-    /// of different phases or rates, it is the newest frame any of them took,
-    /// so the one less far ahead may step forward instead. The position stays
-    /// where the display link last reported it.
+    /// The deck's own view draws for the display link's vsync, and may show
+    /// the frame due there before the display link presents it
+    /// (`queuedFrame(for:marksShown:)`). If the display link then stops (pause)
+    /// or the deck reaches its out point, that vsync is never presented and
+    /// the view would step back to the frame before, so it is presented now.
+    /// The position stays where the display link last reported it.
     private func presentPeekedFrame() {
         guard !isTearingDown, let frame = frameQueue.takePeeked() else { return }
         #if DEBUG
@@ -2947,8 +2945,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // by it would cut that audio off; until then the out point below
         // holds the last frame.
         if let end = bounds.end, !isLooping, currentPlaybackTime() >= end {
-            // Views get no queued frame from now on; one may already show
-            // the frame it took for this vsync.
+            // Views get no queued frame from now on; the deck's own may
+            // already show the one due at this vsync.
             presentPeekedFrame()
             DispatchQueue.main.async { [weak self] in self?.stopIfPastOutPoint() }
             return
@@ -2998,11 +2996,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// vsync comes later (another monitor's phase, or a longer refresh) would
     /// show the frame picked for that earlier vsync: up to a refresh late, or
     /// more on a slower display. The deck's own view also asks for its vsync,
-    /// which the display link may not have reached yet.
+    /// which the display link may not have reached yet; it passes
+    /// `marksShown`, so the frame is presented if the display link stops first.
     /// Nil whenever the display link would not show a queued frame (a stale
     /// one gives way to the frame caches); the caller then shows the last
     /// presented one.
-    func queuedFrame(for target: CFTimeInterval) -> CVPixelBuffer? {
+    func queuedFrame(for target: CFTimeInterval, marksShown: Bool = false) -> CVPixelBuffer? {
         // Only while the display link runs: a pause keeps the queue but holds
         // the deck on its last frame. Held across the read, since teardown
         // stops the display link before it releases `pcmAudio`.
@@ -3013,7 +3012,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         let bounds = playbackBounds
         if let end = bounds.end, !isLooping, currentPlaybackTime() >= end { return nil }
         if let end = bounds.earlyEnd, playbackTime >= end { return nil }
-        let frame = frameQueue.peekUpTo(pts: playbackTime, oldest: playbackTime - stalePlaybackFrameTolerance)
+        let frame = frameQueue.peekUpTo(pts: playbackTime, oldest: playbackTime - stalePlaybackFrameTolerance,
+                                        marksShown: marksShown)
         return frame?.pixelBuffer
     }
 

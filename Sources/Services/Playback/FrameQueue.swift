@@ -57,8 +57,8 @@ final class FrameQueue {
     /// Frames removed so far, taken or flushed: the position of the oldest
     /// queued frame among all frames ever enqueued.
     private var removed: UInt64 = 0
-    /// Frames before this position were handed out by `peekUpTo`, so a view
-    /// may already show them.
+    /// Frames before this position were handed out by `peekUpTo` with
+    /// `marksShown`, so the deck's own view may already show them.
     private var peekedEnd: UInt64 = 0
 
     init(capacity: Int = 8) {
@@ -153,9 +153,9 @@ final class FrameQueue {
     }
 
     /// The frame `dequeueUpTo(pts:)` would return, left in the queue; nil
-    /// when it is older than `oldest`. A frame returned counts as shown:
-    /// `takePeeked()` takes it.
-    func peekUpTo(pts: Double, oldest: Double = -.infinity) -> DecodedFrame? {
+    /// when it is older than `oldest`. With `marksShown`, a frame returned
+    /// counts as shown: `takePeeked()` takes it.
+    func peekUpTo(pts: Double, oldest: Double = -.infinity, marksShown: Bool = false) -> DecodedFrame? {
         lock.lock()
         defer { lock.unlock() }
 
@@ -169,12 +169,12 @@ final class FrameQueue {
             index = (index + 1) % capacity
         }
         guard let best, best.pts >= oldest else { return nil }
-        peekedEnd = max(peekedEnd, bestEnd)
+        if marksShown { peekedEnd = max(peekedEnd, bestEnd) }
         return best
     }
 
-    /// Takes the newest frame `peekUpTo` returned, with the frames before
-    /// it, if it is still queued.
+    /// Takes the newest frame `peekUpTo` returned with `marksShown`, with the
+    /// frames before it, if it is still queued.
     func takePeeked() -> DecodedFrame? {
         lock.lock()
         defer { lock.unlock() }
