@@ -335,8 +335,11 @@ final class VideoPlayerService: @unchecked Sendable {
 
     /// The queued video frame for a vsync at `target` that the player's
     /// display link has not presented, with the load it belongs to.
-    func queuedFrame(for target: CFTimeInterval) -> (pixelBuffer: CVPixelBuffer, loadID: Int)? {
-        guard let player = libPlayer, let pixelBuffer = player.queuedFrame(for: target) else { return nil }
+    /// `marksShown`: for the deck's own view. See `FFmpegInProcessPlayer.queuedFrame(for:marksShown:)`.
+    func queuedFrame(for target: CFTimeInterval,
+                     marksShown: Bool = false) -> (pixelBuffer: CVPixelBuffer, loadID: Int)? {
+        guard let player = libPlayer,
+              let pixelBuffer = player.queuedFrame(for: target, marksShown: marksShown) else { return nil }
         return (pixelBuffer, player.loadID)
     }
 
