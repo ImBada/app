@@ -9,8 +9,9 @@ enum SyncState: Equatable {
     case idle
     case listening(Double)
     case synced(Double)
-    /// Matched outside the playback range. The video keeps looping its range
-    /// until the external audio comes back into it.
+    /// Matched outside the playback range, or at or past the end of a video
+    /// with no range. The video plays on at its own rate until the external
+    /// audio comes back into it.
     case outsideRange(Double)
     case resyncing
     case failed(String)
@@ -159,9 +160,13 @@ final class SyncViewModel: ObservableObject {
 
     /// `playbackRange` returns the section the video is limited to, in
     /// seconds; nil follows the external audio through the whole file.
+    /// `duration` returns the video's length in seconds. With no range, the
+    /// whole file is the range; a length that is nil, zero or not finite
+    /// leaves the position unchecked.
     func startSync(
         currentTime: @escaping () -> Double,
         playbackRange: @escaping () -> ClosedRange<Double>? = { nil },
+        duration: @escaping () -> Double? = { nil },
         onSeek: @escaping (CMTime) -> Bool,
         onRateAdjust: @escaping (Float) -> Void
     ) {
@@ -253,6 +258,7 @@ final class SyncViewModel: ObservableObject {
                             result,
                             currentTime: currentTime,
                             playbackRange: playbackRange,
+                            duration: duration,
                             onSeek: onSeek,
                             onRateAdjust: onRateAdjust
                         )
@@ -305,6 +311,7 @@ final class SyncViewModel: ObservableObject {
         _ result: SyncResult,
         currentTime: () -> Double,
         playbackRange: () -> ClosedRange<Double>?,
+        duration: () -> Double?,
         onSeek: (CMTime) -> Bool,
         onRateAdjust: (Float) -> Void
     ) -> Bool {
@@ -326,10 +333,12 @@ final class SyncViewModel: ObservableObject {
             let drift = target - currentTime()
             let needsHardSeek = estimate.confirmedJump || abs(drift) > softSyncThreshold
 
-            if let range = playbackRange() {
+            if let range = playbackRange() ?? Self.wholeFile(duration: duration()) {
                 // Audio outside the range would only drag the video to a
                 // bracket, and a jump into the range's last moments would show
                 // a few frames before the loop. Let the range loop instead.
+                // Without a range, a seek past the end would land on the last
+                // frame and loop back to the start, again on every match.
                 let lastSeekTarget = max(range.lowerBound, range.upperBound - softSyncThreshold)
                 if !range.contains(target) || (needsHardSeek && target > lastSeekTarget) {
                     matchedTempo = nil
@@ -387,6 +396,12 @@ final class SyncViewModel: ObservableObject {
             )
             return true
         }
+    }
+
+    /// The whole file as a range, when its length is known.
+    private static func wholeFile(duration: Double?) -> ClosedRange<Double>? {
+        guard let duration, duration.isFinite, duration > 0 else { return nil }
+        return 0...duration
     }
 
     private func handleUnusableObservation(

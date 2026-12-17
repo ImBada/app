@@ -208,6 +208,9 @@ enum DeckAutoSync {
 
     static func help(player: PlayerViewModel, sync: SyncViewModel) -> String {
         if sync.isOutsideRange {
+            guard player.playbackRange != nil else {
+                return "Auto Sync: the audio is at or past the end of the video; syncing resumes when the audio returns"
+            }
             return "Auto Sync: the audio is outside the playback range, which keeps looping until the audio returns"
         }
         guard !canToggle(player: player, sync: sync) else { return "Auto Sync" }
@@ -231,6 +234,7 @@ enum DeckAutoSync {
         sync.startSync(
             currentTime: { [weak player] in player?.autoSyncPlaybackTime ?? 0 },
             playbackRange: { [weak player] in player?.playbackRangeSeconds },
+            duration: { [weak player] in player?.durationSeconds },
             onSeek: { [weak player] time in player?.autoSyncSeek(to: time) ?? false },
             onRateAdjust: { [weak player, weak sync] rate in
                 player?.setSyncPlaybackRate(rate, tempo: sync?.matchedTempo)
