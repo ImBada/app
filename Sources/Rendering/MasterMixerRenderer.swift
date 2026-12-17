@@ -476,7 +476,7 @@ final class MasterMixerRenderer {
     private func scheduleFXReleaseLocked(after wait: TimeInterval) {
         guard !fxReleaseScheduled else { return }
         fxReleaseScheduled = true
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait) { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [weak self] in
             self?.releaseIdleFX()
         }
     }

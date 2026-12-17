@@ -157,7 +157,9 @@ final class FXProcessor {
             self.height = height
             mipmapped = chain.mipmappedTextures
             pyramid = chain.usesPyramid
-            histories = chain.historyCount
+            // Only running steps: `process` makes storage for a bypassed
+            // Feedback when it first runs.
+            histories = Set(chain.steps.compactMap(\.historyID)).count
         }
 
         /// The textures in order: the pair, the pyramid pair, then the histories.
@@ -451,9 +453,11 @@ final class FXProcessor {
     }
 
     /// Releases every texture once no step has run for `idleRelease`
-    /// seconds before `time`. Otherwise returns how long until then, or nil
-    /// when nothing is held. The owner calls it under its lock while its
-    /// chain has no steps, and `process` calls it for such a chain.
+    /// seconds before `time`, Feedback trails and stored frames included.
+    /// Otherwise returns how long until then, or nil when nothing is held.
+    /// `process` calls it for a chain without steps, a deck under its lock
+    /// while its chain has none, and Master once no view renders it,
+    /// whatever its chain.
     @discardableResult
     func releaseIdleTextures(at time: TimeInterval) -> TimeInterval? {
         guard full != nil || pyramid != nil || !scratch.isEmpty || !histories.isEmpty || !spareHistories.isEmpty

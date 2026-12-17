@@ -486,6 +486,24 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(prepared, new)
     }
 
+    /// A bypassed Feedback gets its storage when it first runs, after a
+    /// release as before it.
+    func testPreparingLeavesOutBypassedFeedback() throws {
+        let input = try texture()
+        let inverted: [UInt8] = [223, 159, 63, 255]
+        let effects = [FXInstance(.feedback, enabled: false), FXInstance(.invert)]
+        let off = effects.map { var effect = $0; effect.enabled = false; return effect }
+        try check(input, effects, expected: inverted, at: 12)
+        let held = processor.heldBytes
+        try check(input, off, expected: bgra, at: 13)
+        try check(input, off, expected: bgra, at: 13 + FXProcessor.idleRelease)
+        XCTAssertTrue(processor.isReleased)
+        try check(input, effects, expected: bgra, at: 100)
+        processor.waitForPreparedTextures()
+        try check(input, effects, expected: inverted, at: 100 + 1.0 / 60)
+        XCTAssertEqual(processor.heldBytes, held)
+    }
+
     func testAFailedPreparationMakesTheTexturesOnTheRenderThread() throws {
         let input = try texture()
         try check(input, [FXInstance(.invert)], expected: [223, 159, 63, 255], at: 12)

@@ -202,7 +202,7 @@ final class DeckFXOutput: @unchecked Sendable {
     private func scheduleReleaseLocked(after delay: TimeInterval) {
         guard !releaseScheduled else { return }
         releaseScheduled = true
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.releaseIdleTextures()
         }
     }
