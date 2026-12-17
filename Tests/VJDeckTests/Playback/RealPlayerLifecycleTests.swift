@@ -291,9 +291,15 @@ final class RealPlayerLifecycleTests: XCTestCase {
         player.isLooping = true
         try await player.loadVideo(url: fixture("core-blue-silent.mp4"))
         player.play()
+        let clock = ContinuousClock()
+        // Outputs take frames only while the display link runs, which needs a screen.
+        let linkDeadline = clock.now.advanced(by: .seconds(1))
+        while !player.hasDisplayLinkForTesting && clock.now < linkDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try XCTSkipUnless(player.hasDisplayLinkForTesting, "No screen for the display link")
         var shown = 0
         var missing = 0
-        let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(6))
         // A slow sleep can miss a seam's window: run on until one is seen.
         while (player.completedLoopCountForTesting < 3 || shown == 0) && clock.now < deadline {
