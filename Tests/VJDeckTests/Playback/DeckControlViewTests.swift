@@ -147,6 +147,23 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(row.syncButton.toolTip, "Auto Sync: no audio to match against")
     }
 
+    func testAutoSyncHelpOutsideTheRangeFollowsWhetherARangeIsSet() {
+        let player = makePlayer()
+        let sync = makeSync()
+        let row = DeckControlsRowView(player: player, midi: makeMIDI(), sync: sync,
+                                      revealProgress: Just(0).eraseToAnyPublisher())
+        player.durationSeconds = 100
+        sync.state = .outsideRange(130)
+        nextTurn()
+        XCTAssertEqual(row.syncButton.toolTip, "Auto Sync: the audio is near or past the end of the media")
+
+        player.restorePlaybackRange(PlaybackRange(start: 0.1, end: 0.2))
+        nextTurn()
+        XCTAssertEqual(row.syncButton.toolTip,
+                       "Auto Sync: the audio is outside the playback range, which keeps looping until the audio returns",
+                       "setting a range updates the help without waiting for the next match")
+    }
+
     func testCueHoldsWhilePressedAndPicksTheActionInMappingMode() {
         let player = makePlayer()
         let midi = makeMIDI()

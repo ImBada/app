@@ -92,6 +92,8 @@ final class DeckControlsRowView: DeckModelView {
         observe(player.$isMediaLoadLocked)
         observe(player.$isVideoLoaded)
         observe(player.$durationSeconds)
+        // Only whether a range is set changes the Auto Sync help, not each drag of its brackets.
+        observe(player.$playbackRange.map { $0 != nil }.removeDuplicates())
         observe(player.$syphonInputActive)
         observe(player.$browserInputActive)
         observe(player.$browserVideoLinked)
@@ -208,6 +210,9 @@ enum DeckAutoSync {
 
     static func help(player: PlayerViewModel, sync: SyncViewModel) -> String {
         if sync.isOutsideRange {
+            guard player.playbackRangeSeconds != nil else {
+                return "Auto Sync: the audio is near or past the end of the media"
+            }
             return "Auto Sync: the audio is outside the playback range, which keeps looping until the audio returns"
         }
         guard !canToggle(player: player, sync: sync) else { return "Auto Sync" }
@@ -231,6 +236,7 @@ enum DeckAutoSync {
         sync.startSync(
             currentTime: { [weak player] in player?.autoSyncPlaybackTime ?? 0 },
             playbackRange: { [weak player] in player?.playbackRangeSeconds },
+            duration: { [weak player] in player?.durationSeconds },
             onSeek: { [weak player] time in player?.autoSyncSeek(to: time) ?? false },
             onRateAdjust: { [weak player, weak sync] rate in
                 player?.setSyncPlaybackRate(rate, tempo: sync?.matchedTempo)

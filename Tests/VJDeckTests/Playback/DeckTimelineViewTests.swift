@@ -106,6 +106,14 @@ final class DeckTimelineViewTests: XCTestCase {
         XCTAssertEqual(window?.right ?? 0, 0.6, accuracy: 1e-9)
         XCTAssertEqual(window?.kind, .listening)
 
+        sync.syncedPositionSeconds = 130
+        sync.state = .outsideRange(130)
+        nextTurn()
+        let pastEnd = try? XCTUnwrap(bar.content.syncWindow)
+        XCTAssertEqual(pastEnd?.left ?? 0, 0.9, accuracy: 1e-9, "audio past the end shows at the end of the bar")
+        XCTAssertEqual(pastEnd?.right ?? 0, 1, accuracy: 1e-9)
+        XCTAssertEqual(pastEnd?.kind, .outsideRange)
+
         sync.syncedPositionSeconds = nil
         nextTurn()
         XCTAssertNil(bar.content.syncWindow)

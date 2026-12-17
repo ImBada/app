@@ -204,6 +204,7 @@ final class SyncSessionLifecycleTests: XCTestCase {
         at position: Double,
         playhead: Double,
         range: ClosedRange<Double>?,
+        duration: Double? = nil,
         commands: Commands
     ) async throws -> (state: SyncState, syncedPosition: Double?) {
         let fake = FakeOrchestrator()
@@ -211,6 +212,7 @@ final class SyncSessionLifecycleTests: XCTestCase {
         viewModel.startSync(
             currentTime: { playhead },
             playbackRange: { range },
+            duration: { duration },
             onSeek: { commands.seeks.append(CMTimeGetSeconds($0)); return true },
             onRateAdjust: { commands.rates.append($0) }
         )
@@ -252,7 +254,34 @@ final class SyncSessionLifecycleTests: XCTestCase {
 
         let whole = Commands()
         let noRange = try await stateAfterMatch(at: 30, playhead: 0, range: nil, commands: whole)
-        XCTAssertEqual(noRange.state, .synced(30))
+        XCTAssertEqual(noRange.state, .synced(30), "A video of unknown length follows the audio anywhere")
         XCTAssertEqual(whole.seeks, [30])
+    }
+
+    @MainActor
+    func testWithoutARangeMatchesPastTheEndOfTheVideoDoNotSeek() async throws {
+        let past = Commands()
+        let beyond = try await stateAfterMatch(at: 30, playhead: 5, range: nil, duration: 20, commands: past)
+        XCTAssertEqual(beyond.state, .outsideRange(30), "The whole file is the range")
+        XCTAssertEqual(beyond.syncedPosition, 30)
+        XCTAssertEqual(past.seeks, [])
+        XCTAssertEqual(past.rates.first, 1.0)
+
+        let tail = Commands()
+        let lateJump = try await stateAfterMatch(at: 19.8, playhead: 5, range: nil, duration: 20, commands: tail)
+        XCTAssertEqual(lateJump.state, .outsideRange(19.8), "No jump into the video's last moments")
+        XCTAssertEqual(tail.seeks, [])
+
+        let inside = Commands()
+        let entered = try await stateAfterMatch(at: 15, playhead: 5, range: nil, duration: 20, commands: inside)
+        XCTAssertEqual(entered.state, .synced(15))
+        XCTAssertEqual(inside.seeks, [15])
+
+        for unknown in [0, -1, .nan, .infinity] as [Double] {
+            let commands = Commands()
+            let result = try await stateAfterMatch(at: 30, playhead: 5, range: nil, duration: unknown, commands: commands)
+            XCTAssertEqual(result.state, .synced(30), "A length of \(unknown) is not known")
+            XCTAssertEqual(commands.seeks, [30])
+        }
     }
 }
