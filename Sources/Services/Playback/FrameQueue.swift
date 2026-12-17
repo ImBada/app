@@ -592,7 +592,11 @@ final class BidirectionalFrameCache {
 
     // MARK: - Private
 
+    /// Locked: the display link and the outputs that take a deck's frame for
+    /// their own vsync look up cached frames on their own threads.
     private func ensurePool(width: Int, height: Int) -> CVPixelBufferPool? {
+        lock.lock()
+        defer { lock.unlock() }
         if let pool = _pool, _poolWidth == width, _poolHeight == height { return pool }
         _poolWidth = width
         _poolHeight = height
