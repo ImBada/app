@@ -492,7 +492,13 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         // After an idle release, the effects' textures are made on other
         // threads, and the deck shows its frames plain until they are ready.
-        guard processor.prepareTextures(width: input.width, height: input.height, chain: chain) else { return nil }
+        // Readers keep getting its plain picture, as they did while the
+        // chain had no steps. Nothing is kept for reuse.
+        guard processor.prepareTextures(width: input.width, height: input.height, chain: chain) else {
+            guard forReaders else { return nil }
+            revision &+= 1
+            return Result(texture: input, revision: revision, producesAlpha: false)
+        }
 
         let own = number.load(ordering: .relaxed)
         let texture = processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer,

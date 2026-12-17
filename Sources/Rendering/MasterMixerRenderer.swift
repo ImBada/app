@@ -70,6 +70,17 @@ final class MasterMixerRenderer {
     private(set) var fxPrepareCount = 0
     var fxCopyCount: Int { fxProcessor.copyCount }
     var fxMipmapCount: Int { fxProcessor.mipmapCount }
+    var fxHeldBytes: Int {
+        renderLock.lock()
+        defer { renderLock.unlock() }
+        return fxProcessor.heldBytes
+    }
+    var isFXReleaseScheduled: Bool {
+        renderLock.lock()
+        defer { renderLock.unlock() }
+        return fxReleaseScheduled
+    }
+    func waitForPreparedFX() { fxProcessor.waitForPreparedTextures() }
     var compositeForTesting: MTLTexture? { compositeTexture }
     #endif
     private let bgraPipelineState: MTLRenderPipelineState
@@ -100,6 +111,8 @@ final class MasterMixerRenderer {
     private var preparedSignature: FXChain.HistorySignature?
     private var nextRenderSessionID: UInt64 = 0
     private var activeRenderSessionIDs: Set<UInt64> = []
+    /// A timer will call `releaseIdleFX`. Render lock.
+    private var fxReleaseScheduled = false
 
     /// Guards the sessions below, the shared slots and `sharedFrame`, apart
     /// from the render lock so a view that only draws never waits for a mix
@@ -451,6 +464,29 @@ final class MasterMixerRenderer {
             sharedFrame = nil
         }
         shareLock.unlock()
+        if activeRenderSessionIDs.isEmpty { scheduleFXReleaseLocked(after: FXProcessor.idleRelease) }
+    }
+
+    /// The window controller keeps this renderer after the Master window
+    /// closes. With no view rendering, nothing reaches `process`, which
+    /// releases the effects' textures for an empty chain, so they are
+    /// released here once no frame has run a step for `idleRelease`,
+    /// whatever the chain. A reopened window makes them again off the render
+    /// thread, as after any idle release. Render lock.
+    private func scheduleFXReleaseLocked(after wait: TimeInterval) {
+        guard !fxReleaseScheduled else { return }
+        fxReleaseScheduled = true
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait) { [weak self] in
+            self?.releaseIdleFX()
+        }
+    }
+
+    func releaseIdleFX(at now: TimeInterval = CACurrentMediaTime()) {
+        renderLock.lock()
+        defer { renderLock.unlock() }
+        fxReleaseScheduled = false
+        guard activeRenderSessionIDs.isEmpty, let wait = fxProcessor.releaseIdleTextures(at: now) else { return }
+        scheduleFXReleaseLocked(after: wait)
     }
 
     private func clearStillImageResourcesLocked() {

@@ -436,6 +436,36 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(output.heldBytes, held)
     }
 
+    /// While an idle deck's textures are made again, decks reading it keep
+    /// getting its plain picture, as they did while its chain had no steps.
+    func testReadersKeepThePlainPictureWhileTexturesArePrepared() throws {
+        let bgra = frame(try pixels())
+        _ = source(output, deck: 1, frame: bgra)
+        func read(at time: TimeInterval) throws -> (own: DeckFXOutput.Result?, picture: MTLTexture?) {
+            let cb = try command()
+            let (own, _, pictures) = DeckFXOutput.encode(bgra, nil, reading: 1 << 1, at: time, into: cb)
+            cb.commit()
+            cb.waitUntilCompleted()
+            return (own, pictures[1])
+        }
+        let start = CACurrentMediaTime()
+        output.setChain(FXChain([FXInstance(.invert)]))
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(read(at: start).picture))), 223, accuracy: 2)
+        output.setChain(FXChain())
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(read(at: start + 1).picture))), 32, accuracy: 2)
+        output.releaseIdleTextures(at: start + FXProcessor.idleRelease)
+        XCTAssertEqual(output.heldBytes, 0)
+
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let preparing = try read(at: start + 40)
+        XCTAssertNil(preparing.own, "the deck shows its frames plain")
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(preparing.picture))), 32, accuracy: 2)
+        output.waitForPreparedTextures()
+        let ready = try read(at: start + 40 + 1.0 / 60)
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(ready.own).texture)), 223, accuracy: 2)
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(ready.picture))), 223, accuracy: 2)
+    }
+
     func testInputSizeCoversTheLimitAndNeverGrows() {
         let hd = UInt64(1920) << 32 | 1080
         XCTAssertTrue(DeckFXOutput.inputSize(width: 3840, height: 2160, limit: hd) == (1920, 1080))

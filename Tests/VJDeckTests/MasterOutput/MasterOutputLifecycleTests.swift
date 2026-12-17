@@ -283,6 +283,64 @@ final class MasterOutputLifecycleTests: XCTestCase {
         XCTAssertEqual(renderer.latestSharedFrame()?.target, 10 + 3.0 / 60)
     }
 
+    /// The Master window controller keeps its renderer after the window
+    /// closes. With no view rendering, a timer releases the effects'
+    /// textures, and a reopened view makes them again off the render thread
+    /// (#140). Times are real, so the timers race nothing here.
+    func testClosedMasterReleasesItsEffectTextures() throws {
+        let renderer = try renderer()
+        _ = try FXPipelines.loader(device: renderer.device).wait()
+        let invert = FXChain([FXInstance(.invert)])
+        let red = try texture([0, 0, 255, 255], on: renderer.device)
+        func render(_ session: UInt64, at target: CFTimeInterval) throws -> [UInt8] {
+            let layer = CAMetalLayer()
+            layer.device = renderer.device
+            layer.pixelFormat = .bgra8Unorm
+            layer.drawableSize = CGSize(width: 2, height: 2)
+            guard let drawable = layer.nextDrawable() else {
+                throw XCTSkip("Offscreen CAMetalLayer drawable is unavailable")
+            }
+            let rendered = try XCTUnwrap(renderer.renderBlended(
+                renderSessionID: session,
+                frameA: .init(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: red),
+                frameB: nil, targetTimestamp: target, crossfade: 0, fxChain: invert,
+                toDrawable: drawable, viewSize: CGSize(width: 2, height: 2)
+            ))
+            rendered.0.commit()
+            rendered.0.waitUntilCompleted()
+            var pixel = [UInt8](repeating: 0, count: 4)
+            rendered.1.getBytes(&pixel, bytesPerRow: 8, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+            return pixel
+        }
+        func isInverted(_ pixel: [UInt8]) -> Bool { pixel[0] > 245 && pixel[2] < 10 }
+
+        let first = renderer.activate()
+        let start = CACurrentMediaTime()
+        XCTAssertTrue(isInverted(try render(first, at: start)))
+        let held = renderer.fxHeldBytes
+        XCTAssertGreaterThan(held, 0)
+        XCTAssertFalse(renderer.isFXReleaseScheduled)
+        renderer.releaseIdleFX(at: start + 100)
+        XCTAssertEqual(renderer.fxHeldBytes, held, "a view still renders")
+
+        renderer.deactivate(renderSessionID: first)
+        XCTAssertTrue(renderer.isFXReleaseScheduled)
+        renderer.releaseIdleFX(at: start + FXProcessor.idleRelease - 1)
+        XCTAssertEqual(renderer.fxHeldBytes, held)
+        XCTAssertTrue(renderer.isFXReleaseScheduled, "checks again once the wait is over")
+        renderer.releaseIdleFX(at: start + FXProcessor.idleRelease)
+        XCTAssertEqual(renderer.fxHeldBytes, 0)
+        XCTAssertFalse(renderer.isFXReleaseScheduled)
+
+        let second = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: second) }
+        let plain = try render(second, at: CACurrentMediaTime())
+        XCTAssertTrue(plain[2] > 245 && plain[0] < 10, "plain until the textures are ready: \(plain)")
+        renderer.waitForPreparedFX()
+        XCTAssertTrue(isInverted(try render(second, at: CACurrentMediaTime())))
+        XCTAssertEqual(renderer.fxHeldBytes, held)
+    }
+
     func testSharedFrameIsPublishedOnceEnqueued() throws {
         let renderer = try renderer()
         let output = renderer.activate()
