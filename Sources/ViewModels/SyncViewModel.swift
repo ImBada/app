@@ -10,8 +10,8 @@ enum SyncState: Equatable {
     case listening(Double)
     case synced(Double)
     /// Matched outside the playback range, or near or past the end of the
-    /// media with no range. The media plays on at its own rate until the
-    /// external audio comes back into it.
+    /// media with no range. The media plays on at rate 1.0 until the external
+    /// audio comes back into it.
     case outsideRange(Double)
     case resyncing
     case failed(String)
