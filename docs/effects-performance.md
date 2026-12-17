@@ -379,7 +379,7 @@ ran at source size. OSC turned Blur and Glow on and off.
 
 - The footprint rose by 124–143 MB with the effects. 40–42 s after turning
   them off it was back to where it was before them, or lower, in all eight
-  release cycles of two app sessions: 298 → 422 → 286–287 MB in the first,
+  release cycles of two app sessions: 298 → 411–431 → 286–287 MB in the first,
   348 → 444–491 → 304–348 MB in the second.
 - A receiver logging every gap over 31 ms between the deck's Syphon frames
   saw, in the 2 s after turning the effects back on, 0, 1, 0, 0 and 0 gaps
