@@ -2818,12 +2818,14 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     }
 
     /// A view may already show a queued frame the display link had not
-    /// presented yet (`queuedFrame(for:)`). Once the display link stops, as
-    /// on pause, every view falls back to the last presented frame, so that
-    /// frame is presented now: otherwise they would step back one frame.
+    /// presented yet (`queuedFrame(for:)`). Once views get no queued frame,
+    /// when the display link stops (pause) or the deck reaches its out point,
+    /// they fall back to the last presented frame, so that frame is presented
+    /// now: otherwise they would step back one frame. With views on displays
+    /// of different phases or rates, it is the newest frame any of them took,
+    /// so the one less far ahead may step forward instead. The position stays
+    /// where the display link last reported it.
     private func presentPeekedFrame() {
-        // After the display link is cleared under its lock: no peek is in
-        // progress, and none follows.
         guard !isTearingDown, let frame = frameQueue.takePeeked() else { return }
         #if DEBUG
         delegate?.playerDidOutputPixelBuffer(frame.pixelBuffer, at: currentTime, source: frame.source, loadID: loadID)
@@ -2945,6 +2947,9 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // by it would cut that audio off; until then the out point below
         // holds the last frame.
         if let end = bounds.end, !isLooping, currentPlaybackTime() >= end {
+            // Views get no queued frame from now on; one may already show
+            // the frame it took for this vsync.
+            presentPeekedFrame()
             DispatchQueue.main.async { [weak self] in self?.stopIfPastOutPoint() }
             return
         }
