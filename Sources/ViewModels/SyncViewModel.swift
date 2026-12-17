@@ -10,8 +10,8 @@ enum SyncState: Equatable {
     case listening(Double)
     case synced(Double)
     /// Matched outside the playback range, or near or past the end of the
-    /// media with no range. The media plays on at rate 1.0 until the external
-    /// audio comes back into it.
+    /// media with no range. Auto Sync does not seek and holds rate 1.0 until
+    /// the external audio comes back into it.
     case outsideRange(Double)
     case resyncing
     case failed(String)
@@ -333,7 +333,8 @@ final class SyncViewModel: ObservableObject {
             let drift = target - currentTime()
             let needsHardSeek = estimate.confirmedJump || abs(drift) > softSyncThreshold
 
-            if let range = playbackRange() ?? Self.wholeFile(duration: duration()) {
+            let userRange = playbackRange()
+            if let range = userRange ?? Self.wholeFile(duration: duration()) {
                 // Audio outside the range would only drag the video to a
                 // bracket, and a jump into the range's last moments would show
                 // a few frames before the loop. Let the range loop instead.
@@ -349,7 +350,8 @@ final class SyncViewModel: ObservableObject {
                     }
                     syncedPositionSeconds = target
                     state = .outsideRange(target)
-                    Self.logger.info("\(target, format: .fixed(precision: 3), privacy: .public)s is outside the playback range")
+                    let place = userRange == nil ? "near or past the end of the media" : "outside the playback range"
+                    Self.logger.info("\(target, format: .fixed(precision: 3), privacy: .public)s is \(place, privacy: .public)")
                     return true
                 }
             }
