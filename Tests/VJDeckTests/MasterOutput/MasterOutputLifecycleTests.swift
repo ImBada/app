@@ -142,24 +142,46 @@ final class MasterOutputLifecycleTests: XCTestCase {
             renderer.deactivate(renderSessionID: output)
         }
         let period = 1.0 / 60
-        XCTAssertEqual(renderer.role(for: preview, period: period, isOutput: false, now: 10), .render(sharing: false))
+        XCTAssertEqual(renderer.role(for: preview, period: period, isOutput: false, now: 10),
+                       .render(sharing: false, publishing: true))
         // Same rate: the output renders, and the preview draws its frames.
         XCTAssertEqual(renderer.role(for: output, period: period + 0.0001, isOutput: true, now: 10.001),
-                       .render(sharing: true))
+                       .render(sharing: true, publishing: true))
         XCTAssertEqual(renderer.role(for: preview, period: period, isOutput: false, now: 10.005), .show)
-        // A faster preview renders, so it keeps its rate.
-        XCTAssertEqual(renderer.role(for: output, period: 1.0 / 30, isOutput: true, now: 10.02), .show)
+        // A faster preview leads, so it keeps its rate, and a slower output
+        // renders for its own vsync instead of showing the preview's frames.
+        XCTAssertEqual(renderer.role(for: output, period: 1.0 / 30, isOutput: true, now: 10.02),
+                       .render(sharing: true, publishing: false))
         XCTAssertEqual(renderer.role(for: preview, period: period, isOutput: false, now: 10.021),
-                       .render(sharing: true))
+                       .render(sharing: true, publishing: true))
         // An output whose display link stopped is passed over.
-        XCTAssertEqual(renderer.role(for: output, period: period, isOutput: true, now: 10.03), .render(sharing: true))
+        XCTAssertEqual(renderer.role(for: output, period: period, isOutput: true, now: 10.03),
+                       .render(sharing: true, publishing: true))
         XCTAssertEqual(renderer.role(for: preview, period: period, isOutput: false, now: 10.25),
-                       .render(sharing: false))
+                       .render(sharing: false, publishing: true))
         // A closed output no longer counts at all, even if a late tick arrives.
         renderer.deactivate(renderSessionID: output)
         _ = renderer.role(for: output, period: period, isOutput: true, now: 10.255)
         XCTAssertEqual(renderer.role(for: preview, period: period, isOutput: false, now: 10.26),
-                       .render(sharing: false))
+                       .render(sharing: false, publishing: true))
+    }
+
+    func testOnlyASlowerOutputRendersBesideTheLeader() throws {
+        let renderer = try renderer()
+        let preview = renderer.activate()
+        let output = renderer.activate()
+        defer {
+            renderer.deactivate(renderSessionID: preview)
+            renderer.deactivate(renderSessionID: output)
+        }
+        // A 50 Hz output beside a 60 Hz preview renders for its own vsync.
+        _ = renderer.role(for: preview, period: 1.0 / 60, isOutput: false, now: 30)
+        XCTAssertEqual(renderer.role(for: output, period: 1.0 / 50, isOutput: true, now: 30.001),
+                       .render(sharing: true, publishing: false))
+        // A preview slower than the output, at 30 Hz, still shows the output's frames.
+        XCTAssertEqual(renderer.role(for: preview, period: 1.0 / 30, isOutput: false, now: 30.002), .show)
+        XCTAssertEqual(renderer.role(for: output, period: 1.0 / 50, isOutput: true, now: 30.003),
+                       .render(sharing: true, publishing: true))
     }
 
     func testSharedFrameShowsWhatTheRenderingViewRendered() throws {
@@ -213,6 +235,92 @@ final class MasterOutputLifecycleTests: XCTestCase {
         XCTAssertNil(renderer.show(frame, renderSessionID: preview, toDrawable: shown))
     }
 
+    func testHistoryChainRendersInVsyncOrder() throws {
+        let renderer = try renderer()
+        let output = renderer.activate()
+        let preview = renderer.activate()
+        defer {
+            renderer.deactivate(renderSessionID: output)
+            renderer.deactivate(renderSessionID: preview)
+        }
+        let feedback = FXChain([FXInstance(.feedback)])
+        XCTAssertTrue(feedback.keepsHistory)
+        let red = try texture([0, 0, 255, 255], on: renderer.device)
+        func render(_ session: UInt64, at target: CFTimeInterval,
+                    chain: FXChain?) throws -> (MTLCommandBuffer, MTLTexture)? {
+            let layer = CAMetalLayer()
+            layer.device = renderer.device
+            layer.pixelFormat = .bgra8Unorm
+            layer.drawableSize = CGSize(width: 2, height: 2)
+            guard let drawable = layer.nextDrawable() else {
+                throw XCTSkip("Offscreen CAMetalLayer drawable is unavailable")
+            }
+            let rendered = renderer.renderBlended(
+                renderSessionID: session,
+                frameA: .init(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: red),
+                frameB: nil, targetTimestamp: target, crossfade: 0, fxChain: chain,
+                toDrawable: drawable, viewSize: CGSize(width: 2, height: 2), sharing: true
+            )
+            rendered?.0.commit()
+            rendered?.0.waitUntilCompleted()
+            return rendered
+        }
+
+        // A 30 Hz output renders the vsync after next before the 60 Hz preview
+        // draws the one between. Its frame is shared as soon as it is encoded.
+        XCTAssertNotNil(try render(output, at: 10 + 2.0 / 60, chain: feedback))
+        XCTAssertEqual(renderer.latestSharedFrame()?.target, 10 + 2.0 / 60)
+        // The preview cannot feed the chain an earlier frame after a later
+        // one; it shows the output's frame instead.
+        XCTAssertNil(try render(preview, at: 10 + 1.0 / 60, chain: feedback))
+        XCTAssertEqual(renderer.latestSharedFrame()?.serial, 1)
+        // Without history, each view draws its own vsync.
+        XCTAssertNotNil(try render(preview, at: 10 + 1.0 / 60, chain: nil))
+        XCTAssertNotNil(try render(preview, at: 10 + 1.0 / 60, chain: FXChain([FXInstance(.invert)])))
+        // Later vsyncs render again, and the same vsync twice is not out of order.
+        XCTAssertNotNil(try render(preview, at: 10 + 3.0 / 60, chain: feedback))
+        XCTAssertNotNil(try render(output, at: 10 + 3.0 / 60, chain: feedback))
+        XCTAssertEqual(renderer.latestSharedFrame()?.target, 10 + 3.0 / 60)
+    }
+
+    func testSharedFrameIsPublishedOnceEnqueued() throws {
+        let renderer = try renderer()
+        let output = renderer.activate()
+        let preview = renderer.activate()
+        defer {
+            renderer.deactivate(renderSessionID: output)
+            renderer.deactivate(renderSessionID: preview)
+        }
+        let red = try texture([0, 0, 255, 255], on: renderer.device)
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.pixelFormat = .bgra8Unorm
+        layer.framebufferOnly = false
+        layer.drawableSize = CGSize(width: 2, height: 2)
+        guard let drawable = layer.nextDrawable(), let shown = layer.nextDrawable() else {
+            throw XCTSkip("Offscreen CAMetalLayer drawable is unavailable")
+        }
+        let rendered = try XCTUnwrap(renderer.renderBlended(
+            renderSessionID: output,
+            frameA: .init(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: red),
+            frameB: nil, targetTimestamp: 5, crossfade: 0,
+            toDrawable: drawable, viewSize: CGSize(width: 2, height: 2), sharing: true
+        ))
+        // Before the rendering view commits: a view drawing it now runs later on the queue.
+        XCTAssertEqual(rendered.0.status, .enqueued)
+        let frame = try XCTUnwrap(renderer.latestSharedFrame())
+        XCTAssertEqual(frame.target, 5)
+        let buffer = try XCTUnwrap(renderer.show(frame, renderSessionID: preview, toDrawable: shown))
+        buffer.commit()
+        rendered.0.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertEqual(rendered.0.status, .completed)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        shown.texture.getBytes(&pixel, bytesPerRow: 8, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+        XCTAssertGreaterThan(pixel[2], 245)
+        XCTAssertLessThan(pixel[0], 10)
+    }
+
     func testNewerOutputWinsOverOneStillEnding() throws {
         let renderer = try renderer()
         let preview = renderer.activate()
@@ -221,7 +329,8 @@ final class MasterOutputLifecycleTests: XCTestCase {
         defer { [preview, old, new].forEach { renderer.deactivate(renderSessionID: $0) } }
         let period = 1.0 / 60
         _ = renderer.role(for: old, period: period, isOutput: true, now: 20)
-        XCTAssertEqual(renderer.role(for: new, period: period, isOutput: true, now: 20.005), .render(sharing: true))
+        XCTAssertEqual(renderer.role(for: new, period: period, isOutput: true, now: 20.005),
+                       .render(sharing: true, publishing: true))
         XCTAssertEqual(renderer.role(for: old, period: period, isOutput: true, now: 20.01), .show)
         XCTAssertEqual(renderer.role(for: preview, period: period, isOutput: false, now: 20.012), .show)
     }

@@ -11,7 +11,8 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
     let midiViewModel = MIDIViewModel(deck: 5)
     private var midiFeedbackCancellable: AnyCancellable?
     /// Shared by the preview and the fullscreen output, which take turns
-    /// rendering so Master runs once per refresh.
+    /// rendering so Master runs once per refresh. An output on a slower
+    /// display renders its own frames too.
     private var renderer: MasterMixerRenderer?
     private var syphonService: SyphonOutputService?
 
