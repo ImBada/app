@@ -323,6 +323,56 @@ At 4K, the frame after it took 0.74 ms more GPU time than the steady median.
 These measurements do not show why. Because the cold switch
 stays within budget, the processor does not prepare resources before a switch.
 
+## Idle release
+
+A chain with no steps, because it is empty or every effect is off, keeps the
+processor's textures for `FXProcessor.idleRelease` (30 s) and then releases
+them: the pair, the pyramid, Feedback's storage, frame rings and, on a deck,
+the conversion texture (#140). An effect turned back on within that time finds
+them. Measured on 2026-12-17:
+
+- `makeTexture` for a private 3840 × 2160 texture took 0.012 ms median on the
+  CPU, 0.07 ms at most. The memory is not mapped yet: the process footprint
+  grew only when the GPU first drew into the texture.
+- That first use is what costs. A frame drawing into a new set of three 4K and
+  two 1080p textures took 11.1 ms from commit to completion (median, p90
+  17.2 ms), against 2.5 ms for the next frame into the same set.
+- Marking textures volatile or empty instead of releasing them left the
+  footprint unchanged, and an emptied texture paid the same first-use cost
+  (11.7 ms for three 4K textures). Dropping the textures took 0.03 ms.
+
+So the textures that replace released ones are made on a background queue and
+cleared once on a command queue of their own (`FXTexturePreparation`), and the
+chain shows its input until they are ready. The first textures, and those for
+a new frame size, are still made on the render thread.
+
+| Blur + Glow added back at 4K after a release | First frame with effects, median / p90 | Over 16.7 ms | Frames before the effects show |
+| --- | ---: | ---: | ---: |
+| Made on the render thread | 11.1 / 17.8 ms, 10.3 / 27.7 ms | 10 of 28 | 0 |
+| Prepared | 6.5 / 7.7 ms, 6.0 / 10.9 ms | 1 of 30 | 1–4 |
+| Later frames, either way | 4.1–5.5 / 11.6–14.1 ms | 2–5% | |
+
+Metal's allocated size was 67.3 MB before the effects, 191.1 MB with them
+(91.4 MB in the processor and 33.2 MB of conversion texture) and 67.3 MB again
+after the release, in every cycle. The process footprint was 271 MB with the
+effects and 147 MB after the release (medians), against 127–159 MB before them
+in different runs.
+
+- A temporary harness, compiled with `-O` and `VJDECK_TESTING`, used
+  `FXChain`, `FXDefinition`, `FXPipelines` and `FXProcessor` with the Debug
+  build's Metal library. A failed preparation forced the render-thread path,
+  which then showed the effects one frame late as well; the table counts what
+  a release without preparation would show.
+- Each frame drew one 3840 × 2160 `testsrc2` frame into a stand-in for the
+  deck's conversion texture, ran Blur and Glow at their defaults and drew the
+  result into a 4K target, at 60 Hz, waiting for each command buffer. Each
+  cycle drew 120 frames with the effects and 30 without, moved the shader
+  clock 30 s ahead, then drew 90 more frames without, so Metal had 1.5 s to
+  free the memory. The modes alternated, 15 cycles each, in two runs.
+- The load average was 4.7–6, except in the last cycles of the first run,
+  when other builds raised it to 52. The frame times in the table are from
+  both runs.
+
 ## Chain edits and render locks
 
 A mapped knob can publish a chain up to 120 times a second. Each Master edit
