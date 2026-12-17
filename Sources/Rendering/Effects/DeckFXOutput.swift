@@ -493,7 +493,8 @@ final class DeckFXOutput: @unchecked Sendable {
         // After an idle release, the effects' textures are made on other
         // threads, and the deck shows its frames plain until they are ready.
         // Readers keep getting its plain picture, as they did while the
-        // chain had no steps. Nothing is kept for reuse.
+        // chain had no steps, unless the conversion is being made too.
+        // Nothing is kept for reuse.
         guard processor.prepareTextures(width: input.width, height: input.height, chain: chain) else {
             guard forReaders else { return nil }
             revision &+= 1
@@ -535,7 +536,10 @@ final class DeckFXOutput: @unchecked Sendable {
         if chain.steps.isEmpty { scheduleReleaseLocked(after: FXProcessor.idleRelease) }
         if conversion?.width != width || conversion?.height != height {
             if conversionReleased {
-                // The effects' textures, for an input of this size, are made alongside.
+                // The effects' textures, for an input of this size, are made
+                // alongside. Until they are ready the deck and its readers
+                // get no picture, which only happens after 30 s unused: the
+                // read comes in 1–4 frames late, like an effect added back.
                 processor.prepareTextures(width: width, height: height, chain: chain)
                 guard takePreparedConversion(width: width, height: height) else { return nil }
             } else {
