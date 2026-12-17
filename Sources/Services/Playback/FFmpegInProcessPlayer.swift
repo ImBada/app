@@ -2975,8 +2975,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// The display link runs on the deck window's display, so a display whose
     /// vsync comes later (another monitor's phase, or a longer refresh) would
     /// show the frame picked for that earlier vsync: up to a refresh late, or
-    /// more on a slower display. A deck with effects also asks for its own
-    /// display's vsync, which the display link may not have reached yet.
+    /// more on a slower display. The deck's own view also asks for its vsync,
+    /// which the display link may not have reached yet.
     /// Nil whenever the display link would not show a queued frame (a stale
     /// one gives way to the frame caches); the caller then shows the last
     /// presented one.

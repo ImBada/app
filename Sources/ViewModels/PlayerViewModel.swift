@@ -2381,26 +2381,24 @@ final class PlayerViewModel: ObservableObject {
     /// deck's chain, or plain when it has none.
     nonisolated func copySourceFrame(at targetTimestamp: CFTimeInterval) -> MediaFrameSnapshot? {
         guard let deckFX else { return nil }
-        return copyDeckFrame(at: targetTimestamp, presentationTime: targetTimestamp, ownVsync: false, output: deckFX)
+        return copyDeckFrame(at: targetTimestamp, presentationTime: targetTimestamp, output: deckFX)
     }
 
     /// Syphon may recycle a live texture or return a different wrapper for
     /// the same surface. Sample hasNewFrame and consume the frame atomically
     /// for all display links, and for decks that read this one, so the cache
     /// key follows the server's updates.
-    /// `ownVsync`: the frame is for a view other than the deck's (the Master
-    /// views), shown at `targetTimestamp`. See
-    /// `copyMediaFrameSnapshot(at:vsync:)`. A deck with effects always picks
-    /// the frame for `targetTimestamp`.
+    /// Playing video shows the frame due at `targetTimestamp`, the vsync of
+    /// the view asking: the deck's own view, the Master views, or a deck
+    /// reading this one. See `copyMediaFrameSnapshot(at:vsync:)`.
     nonisolated func copyDeckFrame(at targetTimestamp: CFTimeInterval,
-                                   presentationTime: CFTimeInterval,
-                                   ownVsync: Bool = false) -> MediaFrameSnapshot {
-        copyDeckFrame(at: targetTimestamp, presentationTime: presentationTime, ownVsync: ownVsync, output: nil)
+                                   presentationTime: CFTimeInterval) -> MediaFrameSnapshot {
+        copyDeckFrame(at: targetTimestamp, presentationTime: presentationTime, output: nil)
     }
 
     /// `output` replaces the active chain's.
     nonisolated private func copyDeckFrame(at targetTimestamp: CFTimeInterval, presentationTime: CFTimeInterval,
-                                           ownVsync: Bool, output reader: DeckFXOutput?) -> MediaFrameSnapshot {
+                                           output reader: DeckFXOutput?) -> MediaFrameSnapshot {
         syphonInputLock.lock()
         let output = reader ?? activeFX
         if hasSyphonInput, let client = syphonInputClient {
@@ -2414,15 +2412,15 @@ final class PlayerViewModel: ObservableObject {
         }
         syphonInputLock.unlock()
 
-        // Each view of an FX deck, its own included, takes the frame due at
-        // its vsync, so later vsyncs bring frames no older. `DeckFXOutput`
-        // shares one result per frame between views; for effects that keep
-        // earlier frames it draws only for the latest vsync asked, in playback
-        // order. The deck's display link may not have presented that frame
-        // yet when its view draws.
-        var frame = output == nil
-            ? copyMediaFrameSnapshot(at: presentationTime, vsync: ownVsync ? targetTimestamp : nil)
-            : copyMediaFrameSnapshot(at: targetTimestamp, vsync: targetTimestamp)
+        // Every view, the deck's own included, takes the frame due at its
+        // vsync, so later vsyncs bring frames no older. The deck's display
+        // link fires for the same vsync as its view, in either order, and may
+        // not have presented that frame yet when the view draws. For an FX
+        // deck `DeckFXOutput` shares one result per frame between views; for
+        // effects that keep earlier frames it draws only for the latest vsync
+        // asked, in playback order.
+        var frame = copyMediaFrameSnapshot(at: output == nil ? presentationTime : targetTimestamp,
+                                           vsync: targetTimestamp)
         frame.fxOutput = output
         return frame
     }
