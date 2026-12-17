@@ -85,6 +85,20 @@ final class DeckFXOutput: @unchecked Sendable {
     private var appliedSignature: FXChain.HistorySignature?
     private var conversion: MTLTexture?
     private let conversionPass = MTLRenderPassDescriptor()
+    /// The latest time a frame needed `conversion`.
+    private var conversionUsed = -TimeInterval.infinity
+    /// Set when `conversion` was released: like the processor's textures,
+    /// the next one comes ready from `preparedConversion`.
+    private var conversionReleased = false
+    private var preparedConversion: (size: ConversionSize, texture: FXTexturePreparation)?
+    private struct ConversionSize: Equatable {
+        let width: Int
+        let height: Int
+        let mipmapped: Bool
+    }
+    /// Whether `releaseIdleTextures` is due to run.
+    private var releaseScheduled = false
+    private let preparations = DispatchGroup()
 
     // Keep the pixel buffer alive so a pool cannot recycle its identity.
     private var pixels: CVPixelBuffer?
@@ -146,12 +160,27 @@ final class DeckFXOutput: @unchecked Sendable {
     #if VJDECK_TESTING
     /// Edits that waited for the lock.
     private(set) var lockedChainCount = 0
+    var isReleaseScheduled: Bool { lock.withLock { releaseScheduled } }
+    /// Bytes of the effects' textures and the conversion texture held now.
+    var heldBytes: Int {
+        lock.withLock {
+            var bytes = processor.heldBytes + (conversion?.allocatedSize ?? 0)
+            if case .ready(let textures) = preparedConversion?.texture.state { bytes += textures[0].allocatedSize }
+            return bytes
+        }
+    }
+    /// Waits for the textures being prepared. The next frame uses them.
+    func waitForPreparedTextures() {
+        processor.waitForPreparedTextures()
+        preparations.wait()
+    }
     #endif
 
     /// Called on the main thread for each edit. Like Master's `prepareFX`, only
     /// an edit that changes the history layout waits for a frame being
     /// encoded. So does one that leaves no steps, since no encode would follow
-    /// to free the last frame and the effects' textures.
+    /// to free the last frame, or to release the effects' textures once they
+    /// have been idle for `FXProcessor.idleRelease`.
     func setChain(_ snapshot: FXChain) {
         keyed.store(snapshot.producesAlpha, ordering: .relaxed)
         readDecks.store(snapshot.sourceDecks, ordering: .relaxed)
@@ -167,6 +196,43 @@ final class DeckFXOutput: @unchecked Sendable {
         #endif
         pendingChain.withLock { $0 = nil }
         applyLocked(snapshot)
+        if snapshot.steps.isEmpty { scheduleReleaseLocked(after: FXProcessor.idleRelease) }
+    }
+
+    private func scheduleReleaseLocked(after delay: TimeInterval) {
+        guard !releaseScheduled else { return }
+        releaseScheduled = true
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.releaseIdleTextures()
+        }
+    }
+
+    /// While the chain has no steps, releases the effects' textures, and the
+    /// conversion texture once other decks' effects stopped reading it too,
+    /// after `FXProcessor.idleRelease` seconds without use. Checks again
+    /// until then.
+    func releaseIdleTextures(at now: TimeInterval = CACurrentMediaTime()) {
+        lock.lock()
+        defer { lock.unlock() }
+        releaseScheduled = false
+        applyPendingLocked()
+        // An edit that leaves no steps schedules the next check.
+        guard chain.steps.isEmpty else { return }
+        var wait = processor.releaseIdleTextures(at: now)
+        if conversion != nil || preparedConversion != nil {
+            let left = conversionUsed + FXProcessor.idleRelease - now
+            if left > 0 {
+                wait = min(wait ?? left, left)
+            } else {
+                conversion = nil
+                conversionPass.colorAttachments[0].texture = nil
+                preparedConversion = nil
+                conversionReleased = true
+                // The frame kept for readers may be the conversion texture.
+                forgetFrameLocked()
+            }
+        }
+        if let wait { scheduleReleaseLocked(after: wait) }
     }
 
     private func applyPendingLocked() {
@@ -380,7 +446,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let limit = chain.magnifies ? 0 : sizeLimit
         if let result, time < lastTime, chain.keepsHistory,
            resultVersion == chain.version, limit == resultLimit {
-            return result
+            return reuseLocked(result, at: time)
         }
         let state = frame.renderState
         let still = state.isStillImage ? frame.sourceID : nil
@@ -399,17 +465,17 @@ final class DeckFXOutput: @unchecked Sendable {
         // steps once a tick, not once per window.
         if let result, resultVersion == chain.version, sameFrame,
            sameTick || (pictureKeys == self.pictureKeys && !chain.isAnimated) {
-            return result
+            return reuseLocked(result, at: time)
         }
 
         let input: MTLTexture
         if let texture = frame.syphonTexture {
-            guard let upright = convert(texture, uv: nil, flipped: true, limit: limit, into: buffer) else { return nil }
+            guard let upright = convert(texture, uv: nil, flipped: true, limit: limit, at: time, into: buffer) else { return nil }
             input = upright
         } else if let pixels = frame.pixelBuffer {
             if MetalRenderer.isNV12(pixels) {
                 guard let planes = renderer.texturesNV12(from: pixels, cache: textureCache),
-                      let bgra = convert(planes.y, uv: planes.uv, limit: limit, into: buffer) else { return nil }
+                      let bgra = convert(planes.y, uv: planes.uv, limit: limit, at: time, into: buffer) else { return nil }
                 input = bgra
             } else {
                 guard let bgra = renderer.opaqueTexture(from: pixels, cache: textureCache) else { return nil }
@@ -417,12 +483,22 @@ final class DeckFXOutput: @unchecked Sendable {
                 if size == (bgra.width, bgra.height) {
                     input = bgra
                 } else {
-                    guard let smaller = convert(bgra, uv: nil, limit: limit, into: buffer) else { return nil }
+                    guard let smaller = convert(bgra, uv: nil, limit: limit, at: time, into: buffer) else { return nil }
                     input = smaller
                 }
             }
         } else {
             return nil
+        }
+        // After an idle release, the effects' textures are made on other
+        // threads, and the deck shows its frames plain until they are ready.
+        // Readers keep getting its plain picture, as they did while the
+        // chain had no steps, unless the conversion is being made too.
+        // Nothing is kept for reuse.
+        guard processor.prepareTextures(width: input.width, height: input.height, chain: chain) else {
+            guard forReaders else { return nil }
+            revision &+= 1
+            return Result(texture: input, revision: revision, producesAlpha: false)
         }
 
         let own = number.load(ordering: .relaxed)
@@ -440,13 +516,35 @@ final class DeckFXOutput: @unchecked Sendable {
         return result
     }
 
+    /// A paused clip or a still reuses its result for as long as it shows,
+    /// so the textures that made it count as used, or an idle release would
+    /// take them from under it.
+    private func reuseLocked(_ result: Result, at time: TimeInterval) -> Result {
+        if !chain.steps.isEmpty { processor.noteActive(at: time) }
+        // Without steps, the result is the input, converted or not.
+        if result.texture === conversion { conversionUsed = max(conversionUsed, time) }
+        return result
+    }
+
     /// YUV and upside-down Syphon frames need a normalization pass, and so
     /// does a BGRA frame larger than the limit. The pass also shrinks to it.
     private func convert(_ source: MTLTexture, uv: MTLTexture?, flipped: Bool = false, limit: UInt64,
-                         into buffer: MTLCommandBuffer) -> MTLTexture? {
+                         at time: TimeInterval, into buffer: MTLCommandBuffer) -> MTLTexture? {
         let (width, height) = Self.inputSize(width: source.width, height: source.height, limit: limit)
+        conversionUsed = max(conversionUsed, time)
+        // Kept for decks that read this one, it is released once they stop.
+        if chain.steps.isEmpty { scheduleReleaseLocked(after: FXProcessor.idleRelease) }
         if conversion?.width != width || conversion?.height != height {
-            setConversion(width: width, height: height, mipmapped: chain.mipmappedTextures)
+            if conversionReleased {
+                // The effects' textures, for an input of this size, are made
+                // alongside. Until they are ready the deck and its readers
+                // get no picture, which only happens after 30 s unused: the
+                // read comes in 1–4 frames late, like an effect added back.
+                processor.prepareTextures(width: width, height: height, chain: chain)
+                guard takePreparedConversion(width: width, height: height) else { return nil }
+            } else {
+                setConversion(width: width, height: height, mipmapped: chain.mipmappedTextures)
+            }
         }
         guard let conversion, let encoder = buffer.makeRenderCommandEncoder(descriptor: conversionPass) else {
             return nil
@@ -465,14 +563,43 @@ final class DeckFXOutput: @unchecked Sendable {
         return conversion
     }
 
-    private func setConversion(width: Int, height: Int, mipmapped: Bool) {
+    private static func conversionDescriptor(width: Int, height: Int, mipmapped: Bool) -> MTLTextureDescriptor {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: mipmapped
         )
         descriptor.storageMode = .private
         descriptor.usage = [.shaderRead, .renderTarget]
-        conversion = renderer.device.makeTexture(descriptor: descriptor)
+        return descriptor
+    }
+
+    private func setConversion(width: Int, height: Int, mipmapped: Bool) {
+        conversion = renderer.device.makeTexture(
+            descriptor: Self.conversionDescriptor(width: width, height: height, mipmapped: mipmapped)
+        )
         conversionPass.colorAttachments[0].texture = conversion
+    }
+
+    /// After a release, starts making the conversion texture off the render
+    /// thread, and takes it once it is ready. True when `conversion` is set.
+    private func takePreparedConversion(width: Int, height: Int) -> Bool {
+        let size = ConversionSize(width: width, height: height, mipmapped: chain.mipmappedTextures)
+        guard let prepared = preparedConversion, prepared.size == size else {
+            let descriptor = Self.conversionDescriptor(width: width, height: height, mipmapped: size.mipmapped)
+            preparedConversion = (size, FXTexturePreparation([descriptor], device: renderer.device, group: preparations))
+            return false
+        }
+        switch prepared.texture.state {
+        case .preparing:
+            return false
+        case .failed:
+            setConversion(width: width, height: height, mipmapped: size.mipmapped)
+        case .ready(let textures):
+            conversion = textures[0]
+            conversionPass.colorAttachments[0].texture = conversion
+        }
+        preparedConversion = nil
+        conversionReleased = false
+        return true
     }
 
     #if VJDECK_TESTING

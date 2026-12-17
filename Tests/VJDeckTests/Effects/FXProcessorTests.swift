@@ -431,6 +431,124 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(processor.textureCount, 6)
     }
 
+    // MARK: - Idle release (#140)
+
+    /// Turning the only effect off and on again within `idleRelease` keeps
+    /// the textures. Once no step has run for that long they are released,
+    /// and the next ones are made off the render thread while the chain
+    /// passes its input through.
+    func testIdleTexturesAreReleasedAndTheNextOnesPreparedOffTheRenderThread() throws {
+        let input = try texture()
+        let inverted: [UInt8] = [223, 159, 63, 255]
+        try check(input, [FXInstance(.invert)], expected: inverted, at: 12)
+        let held = processor.heldBytes
+        XCTAssertGreaterThan(held, 0)
+        try check(input, [FXInstance(.invert, enabled: false)], expected: bgra, at: 41)
+        try check(input, [FXInstance(.invert)], expected: inverted, at: 41.5)
+        XCTAssertEqual(processor.textureCount, 2, "back on within the delay")
+        let idle = 41.5 + FXProcessor.idleRelease
+        try check(input, [], expected: bgra, at: idle - 0.01)
+        XCTAssertEqual(processor.heldBytes, held)
+        XCTAssertFalse(processor.isReleased)
+        try check(input, [], expected: bgra, at: idle)
+        XCTAssertEqual(processor.heldBytes, 0)
+        XCTAssertTrue(processor.isReleased)
+
+        XCTAssertTrue(try check(input, [FXInstance(.invert)], expected: bgra, at: 100) === input)
+        XCTAssertEqual(processor.preparationCount, 1)
+        processor.waitForPreparedTextures()
+        try check(input, [FXInstance(.invert)], expected: inverted, at: 100 + 1.0 / 60)
+        XCTAssertEqual(processor.textureCount, 2, "none made on the render thread")
+        XCTAssertEqual(processor.preparationCount, 1)
+        XCTAssertFalse(processor.isReleased)
+        XCTAssertEqual(processor.heldBytes, held)
+    }
+
+    /// The prepared pair, pyramid and Feedback storage, with the mip levels
+    /// Tile needs, draw what new textures draw.
+    func testPreparedTexturesDrawLikeNewOnes() throws {
+        let input = try customTexture(width: 16, height: 8) { x, y in [UInt8(x * 16), UInt8(y * 32), 128, 255] }
+        let effects = [FXInstance(.feedback), FXInstance(.blur, parameters: ["radius": .slider(0.1)]),
+                       FXInstance(.tile, parameters: ["columns": .slider(3)])]
+        _ = try run(input, effects, time: 12)
+        let made = processor.textureCount
+        XCTAssertEqual(made, 5, "the pair, the pyramid and one history")
+        _ = try run(input, [], time: 12 + FXProcessor.idleRelease)
+        XCTAssertTrue(processor.isReleased)
+        XCTAssertTrue(try run(input, effects, time: 100) === input)
+        processor.waitForPreparedTextures()
+        let prepared = try readAllPixels(run(input, effects, time: 100 + 1.0 / 60))
+        XCTAssertEqual(processor.textureCount, made)
+
+        processor = FXProcessor(device: device)
+        let new = try readAllPixels(run(input, effects, time: 100 + 1.0 / 60))
+        XCTAssertEqual(processor.textureCount, made)
+        XCTAssertEqual(prepared, new)
+    }
+
+    /// A bypassed Feedback gets its storage when it first runs, after a
+    /// release as before it.
+    func testPreparingLeavesOutBypassedFeedback() throws {
+        let input = try texture()
+        let inverted: [UInt8] = [223, 159, 63, 255]
+        let effects = [FXInstance(.feedback, enabled: false), FXInstance(.invert)]
+        let off = effects.map { var effect = $0; effect.enabled = false; return effect }
+        try check(input, effects, expected: inverted, at: 12)
+        let held = processor.heldBytes
+        try check(input, off, expected: bgra, at: 13)
+        try check(input, off, expected: bgra, at: 13 + FXProcessor.idleRelease)
+        XCTAssertTrue(processor.isReleased)
+        try check(input, effects, expected: bgra, at: 100)
+        processor.waitForPreparedTextures()
+        try check(input, effects, expected: inverted, at: 100 + 1.0 / 60)
+        XCTAssertEqual(processor.heldBytes, held)
+    }
+
+    func testAFailedPreparationMakesTheTexturesOnTheRenderThread() throws {
+        let input = try texture()
+        try check(input, [FXInstance(.invert)], expected: [223, 159, 63, 255], at: 12)
+        try check(input, [], expected: bgra, at: 12 + FXProcessor.idleRelease)
+        processor.preparationFailures = 1
+        try check(input, [FXInstance(.invert)], expected: bgra, at: 100)
+        processor.waitForPreparedTextures()
+        try check(input, [FXInstance(.invert)], expected: [223, 159, 63, 255], at: 100 + 1.0 / 60)
+        XCTAssertEqual(processor.textureCount, 4)
+        XCTAssertEqual(processor.preparationCount, 1)
+    }
+
+    /// A frame of another size while the textures are being made starts
+    /// again at that size.
+    func testANewSizeWhilePreparingPreparesThatSize() throws {
+        let input = try texture()
+        let wide = try texture(width: 7)
+        try check(input, [FXInstance(.invert)], expected: [223, 159, 63, 255], at: 12)
+        try check(input, [], expected: bgra, at: 12 + FXProcessor.idleRelease)
+        try check(input, [FXInstance(.invert)], expected: bgra, at: 100)
+        XCTAssertTrue(try check(wide, [FXInstance(.invert)], expected: bgra, at: 100 + 1.0 / 60) === wide)
+        XCTAssertEqual(processor.preparationCount, 2)
+        processor.waitForPreparedTextures()
+        let result = try check(wide, [FXInstance(.invert)], expected: [223, 159, 63, 255], at: 100 + 2.0 / 60)
+        XCTAssertEqual(result.width, 7)
+        XCTAssertEqual(processor.textureCount, 2)
+    }
+
+    /// Bypassed Echo keeps its ring like Feedback keeps its storage, until
+    /// the chain has been idle long enough.
+    func testAnIdleChainReleasesBypassedRingsToo() throws {
+        let input = try texture()
+        var echo = FXInstance(.echo)
+        try check(input, [echo], expected: bgra, at: 12)
+        processor.waitForFrameRings()
+        try check(input, [echo], expected: bgra, at: 12 + 1.0 / 60)
+        XCTAssertGreaterThan(processor.ringBytes, 0)
+        echo.enabled = false
+        try check(input, [echo], expected: bgra, at: 20)
+        XCTAssertGreaterThan(processor.ringBytes, 0)
+        try check(input, [echo], expected: bgra, at: 12 + 1.0 / 60 + FXProcessor.idleRelease)
+        XCTAssertEqual(processor.ringBytes, 0)
+        XCTAssertEqual(processor.heldBytes, 0)
+    }
+
     private func clockDefinitions() throws -> (age: FXDefinition, clock: FXDefinition) {
         let age = FXDefinition(id: "test-age", fragment: "fxTestClock", needsPreviousFrame: true)
         let clock = FXDefinition(id: "test-clock", fragment: "fxTestClock", timeFromAppearance: true)

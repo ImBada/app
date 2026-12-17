@@ -376,6 +376,128 @@ final class DeckFXOutputTests: XCTestCase {
         }
     }
 
+    /// An emptied chain releases the effects' textures and the conversion
+    /// texture once they have been idle for `FXProcessor.idleRelease`. The
+    /// next effect gets them made off the render thread, and the deck shows
+    /// its frames plain meanwhile. Times are real, like the timer's.
+    func testIdleDeckReleasesItsTexturesAndPreparesTheNextOnes() throws {
+        let nv12 = frame(try pixels(format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange))
+        let start = CACurrentMediaTime()
+        output.setChain(FXChain([FXInstance(.invert)]))
+        XCTAssertEqual(Int(try topBlue(encode(nv12, at: start).texture)), 223, accuracy: 2)
+        XCTAssertFalse(output.isReleaseScheduled)
+        let held = output.heldBytes
+        output.setChain(FXChain())
+        XCTAssertTrue(output.isReleaseScheduled)
+        output.releaseIdleTextures(at: start + FXProcessor.idleRelease - 0.01)
+        XCTAssertEqual(output.heldBytes, held)
+        XCTAssertTrue(output.isReleaseScheduled, "checks again when the time is up")
+        output.releaseIdleTextures(at: start + FXProcessor.idleRelease)
+        XCTAssertEqual(output.heldBytes, 0)
+
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let cb = try command()
+        XCTAssertNil(DeckFXOutput.encode(nv12, at: start + 1, into: cb).0, "plain until the textures are ready")
+        XCTAssertEqual(cb.status, .notEnqueued)
+        output.waitForPreparedTextures()
+        XCTAssertEqual(Int(try topBlue(encode(nv12, at: start + 1 + 1.0 / 60).texture)), 223, accuracy: 2)
+        XCTAssertEqual(output.heldBytes, held)
+        XCTAssertEqual(output.conversionLevels, 1)
+    }
+
+    /// A deck without effects keeps its conversion texture while another
+    /// deck's effects read it, and releases it once they stop.
+    func testConversionForReadersIsReleasedOnceTheyStop() throws {
+        _ = source(output, deck: 1, frame: nil)
+        let bgra = frame(try bgraPixels(width: 8, height: 4, top: white, bottom: white))
+        let yuv = frame(try pixels(format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange))
+        func read(_ frame: Frame, at time: TimeInterval) throws -> MTLTexture? {
+            let cb = try command()
+            let pictures = DeckFXOutput.encode(frame, nil, reading: 1 << 1, at: time, into: cb).2
+            cb.commit()
+            cb.waitUntilCompleted()
+            return pictures[1]
+        }
+        let start = CACurrentMediaTime()
+        XCTAssertNotNil(try read(bgra, at: start))
+        XCTAssertEqual(output.heldBytes, 0, "a BGRA frame needs no conversion")
+        XCTAssertNotNil(try read(yuv, at: start + 1))
+        let held = output.heldBytes
+        XCTAssertGreaterThan(held, 0)
+        XCTAssertTrue(output.isReleaseScheduled)
+        output.releaseIdleTextures(at: start + 1 + FXProcessor.idleRelease - 0.01)
+        XCTAssertEqual(output.heldBytes, held)
+        output.releaseIdleTextures(at: start + 1 + FXProcessor.idleRelease)
+        XCTAssertEqual(output.heldBytes, 0)
+        XCTAssertNil(try read(yuv, at: start + 40), "no picture until the texture is ready")
+        output.waitForPreparedTextures()
+        let picture = try XCTUnwrap(read(yuv, at: start + 40 + 1.0 / 60))
+        XCTAssertEqual(Int(try topBlue(picture)), 32, accuracy: 2)
+        XCTAssertEqual(output.heldBytes, held)
+    }
+
+    /// While an idle deck's textures are made again, decks reading it keep
+    /// getting its plain picture, as they did while its chain had no steps.
+    func testReadersKeepThePlainPictureWhileTexturesArePrepared() throws {
+        let bgra = frame(try pixels())
+        _ = source(output, deck: 1, frame: bgra)
+        func read(at time: TimeInterval) throws -> (own: DeckFXOutput.Result?, picture: MTLTexture?) {
+            let cb = try command()
+            let (own, _, pictures) = DeckFXOutput.encode(bgra, nil, reading: 1 << 1, at: time, into: cb)
+            cb.commit()
+            cb.waitUntilCompleted()
+            return (own, pictures[1])
+        }
+        let start = CACurrentMediaTime()
+        output.setChain(FXChain([FXInstance(.invert)]))
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(read(at: start).picture))), 223, accuracy: 2)
+        output.setChain(FXChain())
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(read(at: start + 1).picture))), 32, accuracy: 2)
+        output.releaseIdleTextures(at: start + FXProcessor.idleRelease)
+        XCTAssertEqual(output.heldBytes, 0)
+
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let preparing = try read(at: start + 40)
+        XCTAssertNil(preparing.own, "the deck shows its frames plain")
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(preparing.picture))), 32, accuracy: 2)
+        output.waitForPreparedTextures()
+        let ready = try read(at: start + 40 + 1.0 / 60)
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(ready.own).texture)), 223, accuracy: 2)
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(ready.picture))), 223, accuracy: 2)
+    }
+
+    /// A paused clip reuses its result without converting or running its
+    /// chain again. What made the result still counts as used.
+    func testReusedResultsKeepTheirTexturesInUse() throws {
+        let yuv = frame(try pixels(format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange))
+        _ = source(output, deck: 1, frame: yuv)
+        func read(at time: TimeInterval) throws -> (own: DeckFXOutput.Result?, picture: MTLTexture?) {
+            let cb = try command()
+            let (own, _, pictures) = DeckFXOutput.encode(yuv, nil, reading: 1 << 1, at: time, into: cb)
+            cb.commit()
+            cb.waitUntilCompleted()
+            return (own, pictures[1])
+        }
+        let start = CACurrentMediaTime()
+        // Without effects, the reused result is the conversion.
+        let first = try XCTUnwrap(read(at: start).picture)
+        let held = output.heldBytes
+        XCTAssertTrue(try XCTUnwrap(read(at: start + 20).picture) === first)
+        output.releaseIdleTextures(at: start + FXProcessor.idleRelease + 1)
+        XCTAssertEqual(output.heldBytes, held, "a deck reading it still uses it")
+
+        // With effects, turning them off releases nothing for a while.
+        output.setChain(FXChain([FXInstance(.invert)]))
+        let processed = try XCTUnwrap(read(at: start + 21).own)
+        let withEffects = output.heldBytes
+        XCTAssertTrue(try XCTUnwrap(read(at: start + 50).own).texture === processed.texture)
+        output.setChain(FXChain())
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(read(at: start + 55).picture))), 32, accuracy: 2)
+        XCTAssertEqual(output.heldBytes, withEffects)
+        output.setChain(FXChain([FXInstance(.invert)]))
+        XCTAssertEqual(Int(try topBlue(XCTUnwrap(read(at: start + 56).own).texture)), 223, accuracy: 2)
+    }
+
     func testInputSizeCoversTheLimitAndNeverGrows() {
         let hd = UInt64(1920) << 32 | 1080
         XCTAssertTrue(DeckFXOutput.inputSize(width: 3840, height: 2160, limit: hd) == (1920, 1080))

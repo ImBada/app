@@ -6,7 +6,9 @@ import os
 /// One processor per deck or Master. Call serially on one render thread at a
 /// time with an immutable chain snapshot and an external BGRA input. The caller
 /// commits in order and must order any cross-queue reads before the next reuse
-/// of the returned texture. The processor never submits or waits for GPU work.
+/// of the returned texture. The processor never submits or waits for GPU work
+/// on the caller's queue. Only textures made again after an idle release are
+/// cleared on a queue of their own, and taken once that work has completed.
 /// If the input has mip levels, a first step that needs mips regenerates them
 /// in place, so pass a mipmapped input only when its owner allows that.
 final class FXProcessor {
@@ -125,6 +127,58 @@ final class FXProcessor {
     private var frameRings: [UUID: FrameRing] = [:]
     private var pendingRings: [UUID: PendingRing] = [:]
     private let ringAllocations = DispatchGroup()
+
+    /// How long the textures stay after the steps stop running: an empty
+    /// chain, or one whose effects are all off. An effect turned back on
+    /// within this time finds them. After it they are released (#140).
+    static let idleRelease: TimeInterval = 30
+    /// The latest `targetTimestamp` a step ran at, or its result was reused.
+    private var lastActive = -TimeInterval.infinity
+    /// Set when the textures were released. The GPU maps a new texture's
+    /// memory on its first use, which takes several milliseconds for a 4K
+    /// chain, so the next ones come from `prepared`, made and written once
+    /// off the render thread, and the chain passes its input through
+    /// meanwhile. The first textures and those for a new size are made in
+    /// `process` as before.
+    private var released = false
+    private var prepared: (layout: Layout, textures: FXTexturePreparation)?
+
+    /// The full-size textures, the pyramid and the Feedback storage a chain
+    /// needs. Only adding or removing effects changes it, like the flags it
+    /// is made from. The library has no effect that uses `scratch`, which
+    /// `process` still makes when needed.
+    private struct Layout: Equatable {
+        let width: Int
+        let height: Int
+        let mipmapped: Bool
+        let pyramid: Bool
+        let histories: Int
+
+        init(width: Int, height: Int, chain: FXChain) {
+            self.width = width
+            self.height = height
+            mipmapped = chain.mipmappedTextures
+            pyramid = chain.usesPyramid
+            // Only running steps: `process` makes storage for a bypassed
+            // Feedback when it first runs.
+            histories = Set(chain.steps.compactMap(\.historyID)).count
+        }
+
+        /// The textures in order: the pair, the pyramid pair, then the histories.
+        var descriptors: [MTLTextureDescriptor] {
+            let full = FXProcessor.descriptor(width: width, height: height, mipmapped: mipmapped)
+            var list = [full, full]
+            if pyramid {
+                let size = FXProcessor.pyramidSize(width: width, height: height)
+                let level = FXProcessor.descriptor(width: size.width, height: size.height, mipmapped: true,
+                                                   levels: FXProcessor.pyramidLevels)
+                list += [level, level]
+            }
+            return list + Array(repeating: full, count: histories)
+        }
+    }
+
+    private let preparations = DispatchGroup()
     private var frameUniforms = FXFrames()
     /// A frame this much earlier than due is stored anyway, so a 100 ms
     /// interval stores every sixth frame at 60 Hz despite rounding.
@@ -152,6 +206,27 @@ final class FXProcessor {
     /// Waits for the rings being allocated. The next frame uses them.
     func waitForFrameRings() {
         ringAllocations.wait()
+    }
+
+    /// Makes this many upcoming preparations fail.
+    var preparationFailures = 0
+    /// Preparations started.
+    private(set) var preparationCount = 0
+    var isReleased: Bool { released }
+    /// Bytes of every texture held now, prepared ones included.
+    var heldBytes: Int {
+        var textures: [MTLTexture] = []
+        if let full { textures += [full.first, full.second] }
+        if let pyramid { textures += [pyramid.first, pyramid.second] }
+        textures += scratch.values.flatMap { [$0.first, $0.second] }
+        textures += histories.values.map(\.texture) + spareHistories + frameRings.values.map(\.texture)
+        if case .ready(let ready) = prepared?.textures.state { textures += ready }
+        return textures.reduce(0) { $0 + $1.allocatedSize }
+    }
+
+    /// Waits for the textures being prepared. The next frame uses them.
+    func waitForPreparedTextures() {
+        preparations.wait()
     }
     #endif
 
@@ -213,10 +288,16 @@ final class FXProcessor {
                  commandBuffer: MTLCommandBuffer, sources: [Int: MTLTexture] = [:],
                  ownDeck: Int? = nil) -> MTLTexture {
         prepareHistory(for: chain)
-        guard !chain.steps.isEmpty, let pipelines = readyPipelines() else { return input }
+        guard !chain.steps.isEmpty else {
+            releaseIdleTextures(at: targetTimestamp)
+            return input
+        }
+        guard let pipelines = readyPipelines() else { return input }
 
         let width = input.width
         let height = input.height
+        lastActive = max(lastActive, targetTimestamp)
+        guard prepareTextures(width: width, height: height, chain: chain) else { return input }
         let resized = full?.first.width != width || full?.first.height != height
         if resized || mipmapped != chain.mipmappedTextures {
             // Adding or removing the only mip-capable effect also restarts
@@ -366,6 +447,76 @@ final class FXProcessor {
             index += 1
         }
         return source
+    }
+
+    /// An owner that reuses a result of this chain without running it again.
+    func noteActive(at time: TimeInterval) {
+        lastActive = max(lastActive, time)
+    }
+
+    /// Releases every texture once no step has run for `idleRelease`
+    /// seconds before `time`, Feedback trails and stored frames included.
+    /// Otherwise returns how long until then, or nil when nothing is held.
+    /// `process` calls it for a chain without steps, a deck under its lock
+    /// while its chain has none, and Master once no view renders it,
+    /// whatever its chain.
+    @discardableResult
+    func releaseIdleTextures(at time: TimeInterval) -> TimeInterval? {
+        guard full != nil || pyramid != nil || !scratch.isEmpty || !histories.isEmpty || !spareHistories.isEmpty
+                || !frameRings.isEmpty || !pendingRings.isEmpty || prepared != nil else { return nil }
+        let wait = lastActive + Self.idleRelease - time
+        guard wait <= 0 else { return wait }
+        // Metal frees them once the GPU work that uses them completes. The
+        // pass still holds the last texture drawn.
+        pass.colorAttachments[0].texture = nil
+        full = nil
+        pyramid = nil
+        scratch.removeAll()
+        histories.removeAll()
+        spareHistories.removeAll()
+        frameRings.removeAll()
+        pendingRings.removeAll()
+        prepared = nil
+        released = true
+        return nil
+    }
+
+    /// After a release, starts making the textures `chain` needs for a
+    /// `width` × `height` input, off the render thread, and takes them once
+    /// they are ready. True when `process` can run the chain now. An owner
+    /// that is still preparing the input itself calls this to start both.
+    @discardableResult
+    func prepareTextures(width: Int, height: Int, chain: FXChain) -> Bool {
+        guard released, !chain.steps.isEmpty else { return true }
+        let layout = Layout(width: width, height: height, chain: chain)
+        if let prepared, prepared.layout == layout {
+            switch prepared.textures.state {
+            case .preparing:
+                return false
+            case .failed:
+                // `process` tries itself, as for the first textures.
+                Self.logger.error("Could not prepare effect textures of \(width) × \(height)")
+            case .ready(let textures):
+                full = Pair(first: textures[0], second: textures[1])
+                mipmapped = layout.mipmapped
+                pyramid = layout.pyramid ? Pair(first: textures[2], second: textures[3]) : nil
+                spareHistories = Array(textures.suffix(layout.histories))
+            }
+            self.prepared = nil
+            released = false
+            return true
+        }
+        #if VJDECK_TESTING
+        preparationCount += 1
+        let fails = preparationFailures > 0
+        preparationFailures = max(preparationFailures - 1, 0)
+        #else
+        let fails = false
+        #endif
+        // A new size or chain replaces one still being made.
+        prepared = (layout, FXTexturePreparation(layout.descriptors, device: loader.device, group: preparations,
+                                                 fails: fails))
+        return false
     }
 
     /// Frames larger than `FXFrameHistory.maxPixels` are stored halved, as
@@ -570,10 +721,15 @@ final class FXProcessor {
         return pair
     }
 
-    private func makePyramid(width: Int, height: Int) -> Pair? {
+    private static func pyramidSize(width: Int, height: Int) -> (width: Int, height: Int) {
         let margin = Int(FX_PYRAMID_MARGIN)
         func padded(_ size: Int) -> Int { ((size + 1) / 2 + 2 * margin + margin - 1) / margin * margin }
-        return makePair(width: padded(width), height: padded(height), mipmapped: true, levels: Self.pyramidLevels)
+        return (padded(width), padded(height))
+    }
+
+    private func makePyramid(width: Int, height: Int) -> Pair? {
+        let size = Self.pyramidSize(width: width, height: height)
+        return makePair(width: size.width, height: size.height, mipmapped: true, levels: Self.pyramidLevels)
     }
 
     private func makePair(width: Int, height: Int, mipmapped: Bool, levels: Int? = nil) -> Pair? {
@@ -583,16 +739,81 @@ final class FXProcessor {
         return Pair(first: first, second: second)
     }
 
-    private func makeTexture(width: Int, height: Int, mipmapped: Bool, levels: Int? = nil) -> MTLTexture? {
-        #if VJDECK_TESTING
-        textureCount += 1
-        #endif
+    private static func descriptor(width: Int, height: Int, mipmapped: Bool,
+                                   levels: Int? = nil) -> MTLTextureDescriptor {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: mipmapped
         )
         if let levels { descriptor.mipmapLevelCount = levels }
         descriptor.usage = [.renderTarget, .shaderRead]
         descriptor.storageMode = .private
-        return loader.device.makeTexture(descriptor: descriptor)
+        return descriptor
+    }
+
+    private func makeTexture(width: Int, height: Int, mipmapped: Bool, levels: Int? = nil) -> MTLTexture? {
+        #if VJDECK_TESTING
+        textureCount += 1
+        #endif
+        return loader.device.makeTexture(
+            descriptor: Self.descriptor(width: width, height: height, mipmapped: mipmapped, levels: levels)
+        )
+    }
+}
+
+/// Textures made off the render thread and cleared once on a queue of their
+/// own, then handed over when that has completed. The GPU maps a texture's
+/// memory on its first use: for a 4K chain that adds several milliseconds to
+/// the first frame that draws into new textures (#140).
+final class FXTexturePreparation: @unchecked Sendable {
+    enum State {
+        case preparing
+        case ready([MTLTexture])
+        case failed
+    }
+
+    private let lock = NSLock()
+    private var value = State.preparing
+    private static let queue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
+
+    /// Starts at once. `group`, if any, is left when the textures are ready or have failed.
+    init(_ descriptors: [MTLTextureDescriptor], device: MTLDevice, group: DispatchGroup? = nil, fails: Bool = false) {
+        group?.enter()
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let textures = descriptors.compactMap { device.makeTexture(descriptor: $0) }
+            let queue = Self.queue?.device === device ? Self.queue : device.makeCommandQueue()
+            guard !fails, textures.count == descriptors.count, let buffer = queue?.makeCommandBuffer() else {
+                return finish(nil, group: group)
+            }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            for texture in textures {
+                pass.colorAttachments[0].texture = texture
+                for level in 0..<texture.mipmapLevelCount {
+                    pass.colorAttachments[0].level = level
+                    guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else {
+                        return finish(nil, group: group)
+                    }
+                    encoder.endEncoding()
+                }
+            }
+            buffer.addCompletedHandler { [self] buffer in
+                finish(buffer.status == .completed ? textures : nil, group: group)
+            }
+            buffer.commit()
+        }
+    }
+
+    private func finish(_ textures: [MTLTexture]?, group: DispatchGroup?) {
+        lock.lock()
+        value = textures.map { .ready($0) } ?? .failed
+        lock.unlock()
+        group?.leave()
+    }
+
+    var state: State {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }
