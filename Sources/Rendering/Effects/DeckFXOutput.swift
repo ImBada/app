@@ -446,7 +446,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let limit = chain.magnifies ? 0 : sizeLimit
         if let result, time < lastTime, chain.keepsHistory,
            resultVersion == chain.version, limit == resultLimit {
-            return result
+            return reuseLocked(result, at: time)
         }
         let state = frame.renderState
         let still = state.isStillImage ? frame.sourceID : nil
@@ -465,7 +465,7 @@ final class DeckFXOutput: @unchecked Sendable {
         // steps once a tick, not once per window.
         if let result, resultVersion == chain.version, sameFrame,
            sameTick || (pictureKeys == self.pictureKeys && !chain.isAnimated) {
-            return result
+            return reuseLocked(result, at: time)
         }
 
         let input: MTLTexture
@@ -512,6 +512,16 @@ final class DeckFXOutput: @unchecked Sendable {
         stillID = still
         self.pictureKeys = pictureKeys
         lastTime = time
+        return result
+    }
+
+    /// A paused clip or a still reuses its result for as long as it shows,
+    /// so the textures that made it count as used, or an idle release would
+    /// take them from under it.
+    private func reuseLocked(_ result: Result, at time: TimeInterval) -> Result {
+        if !chain.steps.isEmpty { processor.noteActive(at: time) }
+        // Without steps, the result is the input, converted or not.
+        if result.texture === conversion { conversionUsed = max(conversionUsed, time) }
         return result
     }
 

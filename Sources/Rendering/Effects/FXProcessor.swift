@@ -130,7 +130,7 @@ final class FXProcessor {
     /// chain, or one whose effects are all off. An effect turned back on
     /// within this time finds them. After it they are released (#140).
     static let idleRelease: TimeInterval = 30
-    /// The latest `targetTimestamp` a step ran at.
+    /// The latest `targetTimestamp` a step ran at, or its result was reused.
     private var lastActive = -TimeInterval.infinity
     /// Set when the textures were released. The GPU maps a new texture's
     /// memory on its first use, which takes several milliseconds for a 4K
@@ -443,6 +443,11 @@ final class FXProcessor {
             index += 1
         }
         return source
+    }
+
+    /// An owner that reuses a result of this chain without running it again.
+    func noteActive(at time: TimeInterval) {
+        lastActive = max(lastActive, time)
     }
 
     /// Releases every texture once no step has run for `idleRelease`
