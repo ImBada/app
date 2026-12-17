@@ -6,7 +6,9 @@ import os
 /// One processor per deck or Master. Call serially on one render thread at a
 /// time with an immutable chain snapshot and an external BGRA input. The caller
 /// commits in order and must order any cross-queue reads before the next reuse
-/// of the returned texture. The processor never submits or waits for GPU work.
+/// of the returned texture. The processor never submits or waits for GPU work
+/// on the caller's queue. Only textures made again after an idle release are
+/// cleared on a queue of their own, and taken once that work has completed.
 /// If the input has mip levels, a first step that needs mips regenerates them
 /// in place, so pass a mipmapped input only when its owner allows that.
 final class FXProcessor {
