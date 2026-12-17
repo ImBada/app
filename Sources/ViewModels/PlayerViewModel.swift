@@ -2414,11 +2414,12 @@ final class PlayerViewModel: ObservableObject {
 
         // Every view, the deck's own included, takes the frame due at its
         // vsync, so later vsyncs bring frames no older. The deck's display
-        // link fires for the same vsync as its view, in either order, and may
-        // not have presented that frame yet when the view draws. For an FX
-        // deck `DeckFXOutput` shares one result per frame between views; for
-        // effects that keep earlier frames it draws only for the latest vsync
-        // asked, in playback order.
+        // link fires for the same vsync as its view and may not have
+        // presented that frame yet when the view draws. Between taking the
+        // frame from the queue and presenting it, a view still gets the
+        // previous one. For an FX deck `DeckFXOutput` shares one result per
+        // frame between views; for effects that keep earlier frames it draws
+        // only for the latest vsync asked, in playback order.
         var frame = copyMediaFrameSnapshot(at: output == nil ? presentationTime : targetTimestamp,
                                            vsync: targetTimestamp)
         frame.fxOutput = output
