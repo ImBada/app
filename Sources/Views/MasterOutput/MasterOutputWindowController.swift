@@ -203,6 +203,11 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
         viewModel.deactivate()
         syphonService?.stop()
         syphonService = nil
+        // Drop the content, as a deck window does, so dismantleNSView ends the
+        // preview's render session. The closed window is kept, and its display
+        // link would otherwise keep rendering into it, holding Master's effect
+        // textures. `showWindow` makes a new window and view.
+        (notification.object as? NSWindow)?.contentView = nil
     }
 
     // MARK: - MIDI

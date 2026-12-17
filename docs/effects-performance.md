@@ -373,6 +373,27 @@ in different runs.
   when other builds raised it to 52. The frame times in the table are from
   both runs.
 
+In the app (Release build, `VJDECK_FRAME_STATS=1`, 2026-12-17), deck 1 played
+a silent 3840 × 2160 60 fps clip with a Syphon receiver attached, so its chain
+ran at source size. OSC turned Blur and Glow on and off.
+
+- The footprint rose by 124–143 MB with the effects. 40–42 s after turning
+  them off it was back to where it was before them, or lower, in all eight
+  release cycles of two app sessions: 298 → 422 → 286–287 MB in the first,
+  348 → 444–491 → 304–348 MB in the second.
+- A receiver logging every gap over 31 ms between the deck's Syphon frames
+  saw, in the 2 s after turning the effects back on, 0, 1, 0, 0 and 0 gaps
+  after a release. That matches the rate away from any edit (0.20 per 2 s).
+  Turning them back on within 30 s, with the textures kept, gave one gap each
+  time (5 of 5), and the very first time, with textures made on the render
+  thread, one 45 ms gap. FrameStats' 10 s windows held 0–2 drops around the
+  edits and 0–4 away from them.
+- Closing the Master window used to leave its preview rendering into the
+  closed window, so Master kept its effect textures. It now drops the
+  window's content, as a deck window does. With Blur and Glow on Master at
+  1080p, the footprint fell from 340 to 306 MB on closing and to 276 MB 30 s
+  later.
+
 ## Chain edits and render locks
 
 A mapped knob can publish a chain up to 120 times a second. Each Master edit
