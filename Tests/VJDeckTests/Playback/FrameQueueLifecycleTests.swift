@@ -67,6 +67,50 @@ final class FrameQueueLifecycleTests: XCTestCase {
         XCTAssertEqual(queue.peekUpTo(pts: 1.03)?.pts, 1.03)
     }
 
+    /// The deck's own view may show a queued frame before the display link
+    /// presents it; when the display link stops, that frame can still be taken.
+    func testTakePeekedTakesTheNewestFrameTheDeckViewWasHandedWhileStillQueued() throws {
+        let queue = FrameQueue(capacity: 4)
+        for pts in [0.0, 0.5] { XCTAssertTrue(queue.enqueue(try frame(pts))) }
+        _ = queue.dequeue()
+        _ = queue.dequeue()
+        for pts in [1.0, 1.01, 1.02, 1.03] { XCTAssertTrue(queue.enqueue(try frame(pts))) }
+        XCTAssertNil(queue.takePeeked())
+
+        // Other views' peeks (Master, other displays) do not count.
+        XCTAssertEqual(queue.peekUpTo(pts: 1.03)?.pts, 1.03)
+        XCTAssertNil(queue.takePeeked())
+        XCTAssertEqual(queue.count, 4)
+
+        // The newest frame the deck's view was handed is taken, with the
+        // frames before it, across the ring's end.
+        XCTAssertEqual(queue.peekUpTo(pts: 1.018, marksShown: true)?.pts, 1.02)
+        XCTAssertEqual(queue.peekUpTo(pts: 0.998, marksShown: true)?.pts, 1.0)
+        XCTAssertEqual(queue.takePeeked()?.pts, 1.02)
+        XCTAssertEqual(queue.count, 1)
+        XCTAssertNil(queue.takePeeked())
+
+        // A frame too old to show is not handed out, so it is not taken.
+        XCTAssertNil(queue.peekUpTo(pts: 5, oldest: 4, marksShown: true))
+        XCTAssertNil(queue.takePeeked())
+        XCTAssertEqual(queue.count, 1)
+
+        // The display link already presented it.
+        XCTAssertEqual(queue.peekUpTo(pts: 1.03, marksShown: true)?.pts, 1.03)
+        XCTAssertEqual(queue.dequeueUpTo(pts: 1.03)?.pts, 1.03)
+        XCTAssertTrue(queue.enqueue(try frame(1.04)))
+        XCTAssertNil(queue.takePeeked())
+        XCTAssertEqual(queue.count, 1)
+
+        // A peek from before a flush (a seek or a loop) never takes the
+        // frames queued after it.
+        XCTAssertEqual(queue.peekUpTo(pts: 1.04, marksShown: true)?.pts, 1.04)
+        queue.flush()
+        for pts in [0.0, 0.01] { XCTAssertTrue(queue.enqueue(try frame(pts))) }
+        XCTAssertNil(queue.takePeeked())
+        XCTAssertEqual(queue.count, 2)
+    }
+
     func testSortedCacheRejectsDuplicatesAndEvictsFarthestFromPlayback() {
         let cache = BidirectionalFrameCache()
         cache.resize(byteBudget: 4 * 1024 * 1024)

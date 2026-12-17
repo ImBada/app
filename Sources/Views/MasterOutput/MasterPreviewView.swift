@@ -189,12 +189,8 @@ struct MasterPreviewView: NSViewRepresentable {
                 let transformTime = CACurrentMediaTime()
                 // Both views pick the deck frames due at their own vsync, so
                 // a view that also draws the other's frames shows them in order.
-                let frameA = snapshot.playerA?.copyDeckFrame(
-                    at: targetTimestamp, presentationTime: transformTime, ownVsync: true
-                )
-                let frameB = snapshot.playerB?.copyDeckFrame(
-                    at: targetTimestamp, presentationTime: transformTime, ownVsync: true
-                )
+                let frameA = snapshot.playerA?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
+                let frameB = snapshot.playerB?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
                 if let (commandBuffer, texture) = renderer.renderBlended(
                     renderSessionID: renderSessionID,
                     frameA: frameA, frameB: frameB, targetTimestamp: targetTimestamp,
