@@ -3094,14 +3094,17 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         }
     }
 
+    /// The state is read first: play and pause write the clock before the
+    /// state, so a change in between still gives a consistent time.
     private var wallClock: WallClock {
+        let isPlaying = state == .playing
         stateLock.lock()
         let offset = _seekOffset
         let start = _startTime
         let paused = _pausedTime
         let rate = _currentRate
         stateLock.unlock()
-        return WallClock(offset: offset, start: start, paused: paused, rate: Double(rate), isPlaying: state == .playing)
+        return WallClock(offset: offset, start: start, paused: paused, rate: Double(rate), isPlaying: isPlaying)
     }
 
     // MARK: - Keyframe Index

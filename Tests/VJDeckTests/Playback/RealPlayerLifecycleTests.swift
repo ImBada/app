@@ -251,12 +251,18 @@ final class RealPlayerLifecycleTests: XCTestCase {
         defer { player.cleanup() }
         try await player.loadVideo(url: fixture("core-long-silent.mp4"))
         player.play()
-        let refresh = 1.0 / 60
         for _ in 0..<20 {
-            let now = player.playbackTimeForTesting()
-            player.presentFrameForTesting(at: CACurrentMediaTime() + refresh)
-            // The reported time is on a 1/600 s grid.
-            XCTAssertEqual(try XCTUnwrap(delegate.timeReportedOnMain), now + refresh, accuracy: 0.003)
+            // The clock was read between `before` and `after`.
+            let before = CACurrentMediaTime()
+            let position = player.playbackTimeForTesting()
+            let after = CACurrentMediaTime()
+            let target = after + 1.0 / 60
+            player.presentFrameForTesting(at: target)
+            let reported = try XCTUnwrap(delegate.timeReportedOnMain)
+            // The reported time is on a 1/600 s grid, here rounded down.
+            let grid = 1.0 / 600
+            XCTAssertGreaterThanOrEqual(reported, position + (target - after) - grid)
+            XCTAssertLessThanOrEqual(reported, position + (target - before) + grid / 2)
             try await Task.sleep(for: .milliseconds(10))
         }
     }
