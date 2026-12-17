@@ -285,6 +285,33 @@ final class RealPlayerLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testOutputsTakeASilentLoopsNextPassFromTheCache() async throws {
+        let player = FFmpegInProcessPlayer(loadID: 38, settingsSnapshot: settings)
+        defer { player.cleanup() }
+        player.isLooping = true
+        try await player.loadVideo(url: fixture("core-blue-silent.mp4"))
+        player.play()
+        var shown = 0
+        var missing = 0
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(4))
+        while player.completedLoopCountForTesting < 3 && clock.now < deadline {
+            let target = CACurrentMediaTime() + 1.0 / 60
+            // Both sides: the decoder did not restart the pass in between.
+            if player.showsNextPassForTesting(at: target) {
+                let frame = player.queuedFrame(for: target)
+                if player.showsNextPassForTesting(at: target) {
+                    if frame == nil { missing += 1 } else { shown += 1 }
+                }
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertGreaterThanOrEqual(player.completedLoopCountForTesting, 3)
+        XCTAssertGreaterThan(shown, 0)
+        XCTAssertEqual(missing, 0)
+    }
+
+    @MainActor
     func testTornDownPlayerIgnoresScrubPauseAndReverseRestarts() async throws {
         let player = FFmpegInProcessPlayer(loadID: 41, settingsSnapshot: settings)
         try await player.loadVideo(url: fixture("core-red-silent.mp4"))

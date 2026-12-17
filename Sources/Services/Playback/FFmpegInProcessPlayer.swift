@@ -2987,24 +2987,36 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// display's vsync, which the display link may not have reached yet.
     /// Nil whenever the display link would not show a queued frame (a stale
     /// one gives way to the frame caches); the caller then shows the last
-    /// presented one.
+    /// presented one. A silent loop's next pass before the decoder restarts
+    /// it comes from the cache, as the display link shows it: it begins at
+    /// every loop seam.
     func queuedFrame(for target: CFTimeInterval) -> CVPixelBuffer? {
-        // Only while the display link runs: a pause keeps the queue but holds
-        // the deck on its last frame. Held across the read, since teardown
-        // stops the display link before it releases `pcmAudio`.
-        displayLinkLock.lock()
-        defer { displayLinkLock.unlock() }
-        guard displayLink != nil, !isTearingDown, !isSeekPreviewing, !isReversing else { return nil }
-        let frameTime = framePlaybackTime(at: target)
-        // The display link shows a silent loop's next pass from the cache.
-        guard !frameTime.nextPass else { return nil }
-        let playbackTime = frameTime.seconds
-        let bounds = playbackBounds
-        if let end = bounds.end, !isLooping, currentPlaybackTime() >= end { return nil }
-        if let end = bounds.earlyEnd, playbackTime >= end { return nil }
-        guard let frame = frameQueue.peekUpTo(pts: playbackTime),
-              playbackTime - frame.pts <= stalePlaybackFrameTolerance else { return nil }
-        return frame.pixelBuffer
+        var nextPassTime: Double?
+        let queued: CVPixelBuffer? = {
+            // Only while the display link runs: a pause keeps the queue but
+            // holds the deck on its last frame. Held across the read, since
+            // teardown stops the display link before it releases `pcmAudio`.
+            displayLinkLock.lock()
+            defer { displayLinkLock.unlock() }
+            guard displayLink != nil, !isTearingDown, !isSeekPreviewing, !isReversing else { return nil }
+            let frameTime = framePlaybackTime(at: target)
+            if frameTime.nextPass {
+                nextPassTime = frameTime.seconds
+                return nil
+            }
+            let playbackTime = frameTime.seconds
+            let bounds = playbackBounds
+            if let end = bounds.end, !isLooping, currentPlaybackTime() >= end { return nil }
+            if let end = bounds.earlyEnd, playbackTime >= end { return nil }
+            guard let frame = frameQueue.peekUpTo(pts: playbackTime),
+                  playbackTime - frame.pts <= stalePlaybackFrameTolerance else { return nil }
+            return frame.pixelBuffer
+        }()
+        // Outside the lock: a cached frame may be copied into a new buffer.
+        if let nextPassTime {
+            return bidirectionalCache.pixelBuffer(nearPTS: nextPassTime, tolerance: playbackCacheLookupTolerance)
+        }
+        return queued
     }
 
     #if VJDECK_TESTING
@@ -3013,6 +3025,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         onDisplayLink(target: target)
     }
     func playbackTimeForTesting() -> Double { currentPlaybackTime() }
+    func showsNextPassForTesting(at target: CFTimeInterval) -> Bool { framePlaybackTime(at: target).nextPass }
     #endif
 
     /// The playback time of the video frame shown at `target`. The audio clock
