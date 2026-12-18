@@ -173,6 +173,9 @@ final class MasterOutputViewModel: ObservableObject {
         case finished
     }
     private var initialDeckRestore: InitialDeckRestore = .automatic
+    /// The layer list changed while the initial deck restore held its save back; it is saved
+    /// when the restore finishes even if that last sync changes nothing more.
+    private var layerStackChangedDuringInitialDeckRestore = false
 
     var isAwaitingInitialDeckRestore: Bool { initialDeckRestore != .finished }
     private struct WeakRenderer { weak var value: MasterMixerRenderer? }
@@ -192,11 +195,8 @@ final class MasterOutputViewModel: ObservableObject {
 
     init() {
         // Read saved values — store as pending until decks actually register
-        let savedA = UserDefaults.standard.integer(forKey: Self.deckAKey)
-        let savedB = UserDefaults.standard.integer(forKey: Self.deckBKey)
-        // Deck numbers start at 1. A pre-release build saved its removed Browser source as -1.
-        pendingDeckA = savedA > 0 ? savedA : 1
-        pendingDeckB = savedB > 0 ? savedB : 2
+        pendingDeckA = Self.savedDeck(forKey: Self.deckAKey, default: 1)
+        pendingDeckB = Self.savedDeck(forKey: Self.deckBKey, default: 2)
 
         let savedCrossfade = UserDefaults.standard.object(forKey: Self.crossfadeKey) != nil
             ? UserDefaults.standard.float(forKey: Self.crossfadeKey)
@@ -262,6 +262,17 @@ final class MasterOutputViewModel: ObservableObject {
                 self.applyDeckChange(decks)
             }
             .store(in: &cancellables)
+    }
+
+    /// The deck saved for A or B: `defaultDeck` when nothing was saved yet, nil for a saved `None`
+    /// (0). A pre-release build saved its removed Browser source as -1, which also falls back to
+    /// `defaultDeck`; deck numbers start at 1.
+    private static func savedDeck(forKey key: String, default defaultDeck: Int) -> Int? {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: key) != nil else { return defaultDeck }
+        let saved = defaults.integer(forKey: key)
+        if saved > 0 { return saved }
+        return saved == 0 ? nil : defaultDeck
     }
 
     /// Call before the app reopens last session's decks: layers of decks that have not reopened
@@ -509,7 +520,9 @@ final class MasterOutputViewModel: ObservableObject {
             layerStack = updated
         }
         publishDeckRenderState(stack: updated, decks: decks)
-        if changed && !isAwaitingInitialDeckRestore {
+        if isAwaitingInitialDeckRestore {
+            if changed { layerStackChangedDuringInitialDeckRestore = true }
+        } else if changed || layerStackChangedDuringInitialDeckRestore {
             saveLayerStackNow()
         }
     }
@@ -661,6 +674,7 @@ final class MasterOutputViewModel: ObservableObject {
     private func saveLayerStackNow() {
         layerStackSaveWork?.cancel()
         layerStackSaveWork = nil
+        layerStackChangedDuringInitialDeckRestore = false
         if let data = try? JSONEncoder().encode(layerStack) {
             UserDefaults.standard.set(data, forKey: Self.layerStackKey)
         }

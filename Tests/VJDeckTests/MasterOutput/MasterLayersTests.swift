@@ -1681,3 +1681,222 @@ extension MasterLayersTests {
         assertPixel(recovered[1, 1], Self.blueBGRA)
     }
 }
+
+// MARK: - Round 2 Track A Regression Tests
+
+extension MasterLayersTests {
+    private static func permutations(_ items: [Int]) -> [[Int]] {
+        guard items.count > 1 else { return [items] }
+        return items.indices.flatMap { idx -> [[Int]] in
+            var rest = items
+            let head = rest.remove(at: idx)
+            return permutations(rest).map { [head] + $0 }
+        }
+    }
+
+    /// Ids of the deck layers in `list`, top to bottom.
+    private func deckLayerOrder(in list: [MasterLayerNode]) -> [UUID] {
+        list.compactMap { node in
+            if case .regular(let layer) = node, layer.source.deckNumber != nil { return layer.id }
+            return nil
+        }
+    }
+
+    // H-R1: A and B saved as None stay None after a relaunch; nothing saved yet still means decks 1 and 2.
+    @MainActor
+    func testRound2ABSavedAsNoneStaysNoneAcrossRelaunch() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let decks = makeDecks(2)
+        defer { cleanup(decks) }
+        PlaylistViewModel.shared.activeDecks = decks
+        let vm = MasterOutputViewModel()
+        vm.setLayersModeEnabled(true)
+        vm.setDeckA(nil)
+        vm.setDeckB(nil)
+        XCTAssertEqual(vm.layerStack.nodes.map(\.displayName), ["A-B Mix", "Deck 1", "Deck 2"])
+        vm.savePersistentState()
+
+        // Relaunch: decks reopen one by one inside the initial restore.
+        PlaylistViewModel.shared.activeDecks = [:]
+        let relaunched = MasterOutputViewModel()
+        relaunched.beginInitialDeckRestore()
+        PlaylistViewModel.shared.activeDecks = decks.filter { $0.key == 1 }
+        PlaylistViewModel.shared.activeDecks = decks
+        relaunched.finishInitialDeckRestore()
+        XCTAssertNil(relaunched.deckA)
+        XCTAssertNil(relaunched.deckB)
+        XCTAssertEqual(relaunched.layerStack.nodes.map(\.displayName), ["A-B Mix", "Deck 1", "Deck 2"])
+        XCTAssertEqual(try loadSavedStack().nodes.map(\.displayName), ["A-B Mix", "Deck 1", "Deck 2"])
+
+        // Nothing saved yet: the defaults, decks 1 and 2.
+        UserDefaults.standard.removeObject(forKey: "masterOutputDeckA")
+        UserDefaults.standard.removeObject(forKey: "masterOutputDeckB")
+        PlaylistViewModel.shared.activeDecks = [:]
+        let fresh = MasterOutputViewModel()
+        PlaylistViewModel.shared.activeDecks = decks
+        XCTAssertEqual(fresh.deckA, 1)
+        XCTAssertEqual(fresh.deckB, 2)
+    }
+
+    // H-R2: two adjacent layers entering A/B one after the other come back in their order,
+    // whichever returns first, and across a relaunch.
+    @MainActor
+    func testRound2SequentialABRoundTripKeepsAdjacentLayerOrder() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let decks = makeDecks(4)
+        defer { cleanup(decks) }
+        PlaylistViewModel.shared.activeDecks = decks
+        let vm = MasterOutputViewModel()
+        vm.setLayersModeEnabled(true)
+        let ab = vm.layerStack.nodes.first(where: \.isABMixer)!.id
+        let d3 = try XCTUnwrap(deckLayerID(3, in: vm.layerStack))
+        let d4 = try XCTUnwrap(deckLayerID(4, in: vm.layerStack))
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [ab, d3, d4])
+        // Decks 1 and 2 get layers of their own while they are out of A/B; only AB, 3 and 4 matter.
+        func order(_ stack: MasterLayerStack) -> [UUID] {
+            stack.nodes.map(\.id).filter { [ab, d3, d4].contains($0) }
+        }
+
+        // In order.
+        vm.setDeckA(3)
+        vm.setDeckB(4)
+        XCTAssertEqual(order(vm.layerStack), [ab])
+        vm.setDeckA(1)
+        XCTAssertEqual(order(vm.layerStack), [ab, d3])
+        vm.setDeckB(2)
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [ab, d3, d4])
+
+        // Reverse return: B first.
+        vm.setDeckA(3)
+        vm.setDeckB(4)
+        vm.setDeckB(2)
+        XCTAssertEqual(order(vm.layerStack), [ab, d4])
+        vm.setDeckA(1)
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [ab, d3, d4])
+
+        // Reverse removal, then a relaunch while both are out.
+        vm.setDeckB(4)
+        vm.setDeckA(3)
+        let relaunched = MasterOutputViewModel()
+        XCTAssertEqual(order(relaunched.layerStack), [ab])
+        relaunched.setDeckA(1)
+        relaunched.setDeckB(2)
+        XCTAssertEqual(relaunched.layerStack.nodes.map(\.id), [ab, d3, d4])
+        XCTAssertEqual(try loadSavedStack().nodes.map(\.id), [ab, d3, d4])
+    }
+
+    // H-R2: three adjacent layers, at the top level or in a group, with or without a layer below
+    // them and with or without a save/load while they are out, keep their order for every
+    // removal order and every return order (one by one or all at once).
+    func testRound2AdjacentLayersKeepOrderForEveryRemovalAndReturnOrder() throws {
+        let decks = [3, 4, 5]
+        let returnOrders = Self.permutations(decks).map { $0.map { [$0] } } + [[decks]]
+        for grouped in [false, true] {
+            for trailing in [false, true] {
+                for codable in [false, true] {
+                    for removal in Self.permutations(decks) {
+                        for returns in returnOrders {
+                            let context = "grouped \(grouped) trailing \(trailing) codable \(codable) "
+                                + "removal \(removal) returns \(returns)"
+                            try checkAdjacentRoundTrip(
+                                grouped: grouped, trailing: trailing, codable: codable,
+                                removal: removal, returns: returns, context: context
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func checkAdjacentRoundTrip(
+        grouped: Bool,
+        trailing: Bool,
+        codable: Bool,
+        removal: [Int],
+        returns: [[Int]],
+        context: String
+    ) throws {
+        var stack = MasterLayerStack(isEnabled: true)
+        let ab = stack.nodes[0].id
+        let groupID = grouped ? stack.addGroupLayer(name: "Group") : nil
+        var ids: [Int: UUID] = [:]
+        for deck in [3, 4, 5] + (trailing ? [6] : []) {
+            ids[deck] = stack.addRegularLayer(name: "Deck \(deck)", source: .deck(deck), intoGroup: groupID)
+        }
+        let open = [3, 4, 5] + (trailing ? [6] : [])
+        let expected = open.map { ids[$0]! }
+
+        func layerList() -> [MasterLayerNode] {
+            guard let groupID else { return stack.nodes }
+            return group(groupID, in: stack)?.children ?? []
+        }
+        XCTAssertEqual(deckLayerOrder(in: layerList()), expected, context)
+
+        var inAB = Set<Int>()
+        for deck in removal {
+            inAB.insert(deck)
+            stack.syncDecks(openDecks: open, abDecks: inAB)
+        }
+        XCTAssertEqual(deckLayerOrder(in: layerList()), trailing ? [ids[6]!] : [], context)
+        if codable {
+            stack = try JSONDecoder().decode(MasterLayerStack.self, from: JSONEncoder().encode(stack))
+        }
+
+        for step in returns {
+            inAB.subtract(step)
+            stack.syncDecks(openDecks: open, abDecks: inAB)
+            // Whatever is back already sits in the original relative order.
+            let back = expected.filter { id in stack.node(for: id) != nil }
+            XCTAssertEqual(deckLayerOrder(in: layerList()), back, "\(context) after \(step)")
+        }
+        XCTAssertEqual(deckLayerOrder(in: layerList()), expected, context)
+        if grouped {
+            XCTAssertEqual(stack.nodes.map(\.id), [ab, groupID!], context)
+        } else {
+            XCTAssertEqual(stack.nodes.map(\.id), [ab] + expected, context)
+        }
+        XCTAssertTrue(stack.rememberedDeckLayers.isEmpty, context)
+    }
+
+    // H-R2: a layer moved away while its neighbour is out does not get pulled back next to it.
+    func testRound2MovedLayerDoesNotAnchorToRememberedNeighbour() {
+        var stack = MasterLayerStack(isEnabled: true)
+        let ab = stack.nodes[0].id
+        let d3 = stack.addRegularLayer(name: "Deck 3", source: .deck(3))
+        let d4 = stack.addRegularLayer(name: "Deck 4", source: .deck(4))
+        let d5 = stack.addRegularLayer(name: "Deck 5", source: .deck(5))
+        stack.syncDecks(openDecks: [3, 4, 5], abDecks: [3])
+        // Deck 4 moves to the top, away from where Deck 3 left; then it leaves too.
+        XCTAssertTrue(stack.move(id: d4, destination: .before(ab)))
+        stack.syncDecks(openDecks: [3, 4, 5], abDecks: [3, 4])
+        stack.syncDecks(openDecks: [3, 4, 5], abDecks: [4])
+        XCTAssertEqual(stack.nodes.map(\.id), [ab, d3, d5])
+        stack.syncDecks(openDecks: [3, 4, 5], abDecks: [])
+        XCTAssertEqual(stack.nodes.map(\.id), [d4, ab, d3, d5])
+    }
+
+    // L-R1: a layer added while the initial restore held the save back is saved when it finishes,
+    // even though the last sync changes nothing more.
+    @MainActor
+    func testRound2LayerAddedDuringInitialRestoreIsSavedWhenItFinishes() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        try saveStack(MasterLayerStack(isEnabled: true))
+        let decks = makeDecks(3)
+        defer { cleanup(decks) }
+
+        let vm = MasterOutputViewModel()
+        vm.beginInitialDeckRestore()
+        for count in 1...3 {
+            PlaylistViewModel.shared.activeDecks = decks.filter { $0.key <= count }
+        }
+        XCTAssertEqual(vm.layerStack.nodes.map(\.displayName), ["A-B Mix", "Deck 3"])
+        XCTAssertEqual(try loadSavedStack().nodes.map(\.displayName), ["A-B Mix"], "held back during the restore")
+        vm.finishInitialDeckRestore()
+        XCTAssertEqual(try loadSavedStack().nodes.map(\.displayName), ["A-B Mix", "Deck 3"])
+        XCTAssertEqual(try loadSavedStack(), vm.layerStack)
+    }
+}
