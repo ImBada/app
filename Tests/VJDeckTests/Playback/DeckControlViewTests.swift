@@ -537,6 +537,16 @@ final class DeckControlViewTests: XCTestCase {
 
     // MARK: Title row
 
+    /// The close button's × follows the pointer through private AppKit names: if a macOS drops
+    /// them, this fails rather than the × silently staying off.
+    func testCloseButtonIsTheSystemOneWithItsHoverHooks() {
+        let close = DeckWindowCloseButton()
+        XCTAssertEqual(close.button.frame.size, DeckWindowCloseButton.size)
+        XCTAssertTrue(close.button.responds(to: DeckWindowCloseButton.mouseEnteredOrExited))
+        XCTAssertTrue(NSStringFromClass(type(of: close.button)).contains("ThemeCloseWidget"))
+        XCTAssertTrue(close.responds(to: NSSelectorFromString("_mouseInGroup:")))
+    }
+
     func testTitleRowNamesTheInputAndEjectsOnlyWhatIsLoaded() async throws {
         let player = makePlayer()
         let servers = CurrentValueSubject<[SyphonServerInfo], Never>([])
@@ -549,6 +559,11 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(shape(row.closeButton).maxX, 300 - 3)
         XCTAssertEqual(shape(row.closeButton).size, NSSize(width: 14, height: 14))
         XCTAssertEqual(shape(row.ejectButton).maxX, 300 - 3 - 14 - 6 - 4 * (28 + 2))
+
+        var closed = 0
+        row.actions.closeWindow = { closed += 1 }
+        row.closeButton.button.performClick(nil)
+        XCTAssertEqual(closed, 1)
 
         try await loadFixture(player)
         await nextTurn()

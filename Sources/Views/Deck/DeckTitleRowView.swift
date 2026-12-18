@@ -59,7 +59,8 @@ final class DeckTitleRowView: DeckModelView {
         effectsButton.onPress = { [weak self] in self?.actions.showEffects() }
         moreButton.updater = updater
         moreButton.actions = { [weak self] in self?.actions ?? Actions() }
-        closeButton.onPress = { [weak self] in self?.actions.closeWindow() }
+        closeButton.button.target = self
+        closeButton.button.action = #selector(closeWindow)
 
         for view in [titleLabel, ejectButton, inputButton, webBrowserButton, effectsButton, moreButton, closeButton] as [NSView] {
             addSubview(view)
@@ -86,6 +87,8 @@ final class DeckTitleRowView: DeckModelView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func closeWindow() { actions.closeWindow() }
 
     override func reconcile() {
         super.reconcile()
@@ -471,26 +474,52 @@ final class DeckClosureMenuItem: NSMenuItem {
     @objc private func run() { perform() }
 }
 
-/// Closes the deck's window: a red dot that shows an × under the pointer.
-final class DeckWindowCloseButton: RoundedControlButton {
+/// The system's close button, in the row's trailing corner: it looks and dims as the title
+/// bar's does. The button shows its × only while the pointer is over its group. It asks the
+/// nearest superview that answers AppKit's private `_mouseInGroup:`, which otherwise is the
+/// title bar's frame, and rereads it on the private `mouseEnteredOrExited`; this view holds
+/// the button and does both for it alone. Without them the × never changes.
+final class DeckWindowCloseButton: NSView {
     static let size = NSSize(width: 14, height: 14)
+    static let mouseEnteredOrExited = NSSelectorFromString("mouseEnteredOrExited")
 
-    override init(frame frameRect: NSRect) {
+    let button = NSWindow.standardWindowButton(.closeButton, for: [.titled, .closable]) ?? {
+        // Only if AppKit ever stops making one: a plain red × in its place.
+        let button = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: nil) ?? NSImage(),
+                              target: nil, action: nil)
+        button.isBordered = false
+        button.contentTintColor = .systemRed
+        return button
+    }()
+
+    init() {
         super.init(frame: NSRect(origin: .zero, size: Self.size))
+        button.frame = bounds
+        button.autoresizingMask = [.width, .height]
+        addSubview(button)
+        // As over the title bar's buttons, in an inactive window too.
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var intrinsicContentSize: NSSize { Self.size }
+    override func mouseEntered(with event: NSEvent) { pointerMoved() }
+    override func mouseExited(with event: NSEvent) { pointerMoved() }
 
-    override func hoverDidChange() { needsDisplay = true }
+    private func pointerMoved() {
+        if button.responds(to: Self.mouseEnteredOrExited) {
+            button.perform(Self.mouseEnteredOrExited)
+        } else {
+            button.needsDisplay = true
+        }
+    }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let circle = NSBezierPath(ovalIn: shapeRect)
-        (isHovering ? NSColor(srgbRed: 1, green: 0.4, blue: 0.4, alpha: 1) : NSColor.systemRed.withAlphaComponent(0.5)).setFill()
-        circle.fill()
-        guard isHovering else { return }
-        SymbolImageCache.draw("xmark", pointSize: 7, weight: .bold, color: .black.withAlphaComponent(0.7),
-                              centeredIn: shapeRect, scale: window?.backingScaleFactor ?? 2)
+    /// Read from the pointer itself, not from entered and exited events, which a window
+    /// minimized or moved under a still pointer never gets: the button asks again whenever
+    /// it redraws, as it does when the window's key state changes.
+    @objc(_mouseInGroup:) func mouseInGroup(_ button: NSButton) -> Bool {
+        guard let window else { return false }
+        return bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 }
