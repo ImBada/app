@@ -1,8 +1,33 @@
 import XCTest
 
 final class MasterOutputViewModelLifecycleTests: XCTestCase {
+    /// Every key the Master Output view model writes: registering or removing decks saves the
+    /// layer list, so each test puts all of them (and the registered decks) back afterwards.
+    static let persistedKeys = [
+        "masterOutputDeckA", "masterOutputDeckB", "masterOutputCrossfade",
+        "masterOutputBlendMode", "masterOutputLayerStack",
+    ]
+
+    /// Snapshots the persisted keys and registered decks, starts from no saved layer list, and
+    /// returns a closure that restores both (removing keys that were absent).
+    @MainActor
+    static func isolateMasterOutputState() -> () -> Void {
+        let defaults = UserDefaults.standard
+        let saved = persistedKeys.map { ($0, defaults.object(forKey: $0)) }
+        let previousDecks = PlaylistViewModel.shared.activeDecks
+        defaults.removeObject(forKey: "masterOutputLayerStack")
+        return {
+            PlaylistViewModel.shared.activeDecks = previousDecks
+            for (key, value) in saved {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+    }
+
     @MainActor
     func testMasterFXSnapshotIsIndependentOfLaterEdits() {
+        let restoreState = Self.isolateMasterOutputState()
+        defer { restoreState() }
         let master = MasterOutputViewModel()
         XCTAssertTrue(master.renderSnapshot().fxChain.steps.isEmpty)
         var chain = FXChain([FXInstance(.invert)])
@@ -17,22 +42,8 @@ final class MasterOutputViewModelLifecycleTests: XCTestCase {
 
     @MainActor
     func testDeckRegistrationRemovalAndRenderStateSession() {
-        let defaults = UserDefaults.standard
-        let savedA = defaults.object(forKey: "masterOutputDeckA")
-        let savedB = defaults.object(forKey: "masterOutputDeckB")
-        let savedCrossfade = defaults.object(forKey: "masterOutputCrossfade")
-        let previousDecks = PlaylistViewModel.shared.activeDecks
-        defer {
-            PlaylistViewModel.shared.activeDecks = previousDecks
-            for (key, value) in [
-                ("masterOutputDeckA", savedA),
-                ("masterOutputDeckB", savedB),
-                ("masterOutputCrossfade", savedCrossfade)
-            ] {
-                if let value { defaults.set(value, forKey: key) }
-                else { defaults.removeObject(forKey: key) }
-            }
-        }
+        let restoreState = Self.isolateMasterOutputState()
+        defer { restoreState() }
 
         PlaylistViewModel.shared.activeDecks = [:]
         let deck1 = PlayerViewModel()
@@ -67,17 +78,9 @@ final class MasterOutputViewModelLifecycleTests: XCTestCase {
     /// default decks instead of waiting forever for a deck that cannot exist.
     @MainActor
     func testSavedRemovedBrowserSourceFallsBackToDefaultDecks() {
+        let restoreState = Self.isolateMasterOutputState()
+        defer { restoreState() }
         let defaults = UserDefaults.standard
-        let savedA = defaults.object(forKey: "masterOutputDeckA")
-        let savedB = defaults.object(forKey: "masterOutputDeckB")
-        let previousDecks = PlaylistViewModel.shared.activeDecks
-        defer {
-            PlaylistViewModel.shared.activeDecks = previousDecks
-            for (key, value) in [("masterOutputDeckA", savedA), ("masterOutputDeckB", savedB)] {
-                if let value { defaults.set(value, forKey: key) }
-                else { defaults.removeObject(forKey: key) }
-            }
-        }
 
         defaults.set(-1, forKey: "masterOutputDeckA")
         defaults.set(-1, forKey: "masterOutputDeckB")
@@ -93,5 +96,47 @@ final class MasterOutputViewModelLifecycleTests: XCTestCase {
         XCTAssertEqual(output.deckA, 1)
         XCTAssertEqual(output.deckB, 2)
         output.deactivate()
+    }
+
+    // L-R2: registering and removing decks saves the layer list; the test must leave every key
+    // Master Output writes (and the registered decks) as it found them.
+    @MainActor
+    func testDeckRegistrationLeavesPersistedMasterStateUntouched() throws {
+        let defaults = UserDefaults.standard
+        let sentinelStack = try JSONEncoder().encode(MasterLayerStack(isEnabled: true))
+        let sentinels: [String: Any] = [
+            "masterOutputDeckA": 3, "masterOutputDeckB": 4, "masterOutputCrossfade": Float(0.25),
+            "masterOutputBlendMode": MasterBlendMode.wipe.rawValue, "masterOutputLayerStack": sentinelStack,
+        ]
+        let outer = Self.isolateMasterOutputState()
+        defer { outer() }
+        for (key, value) in sentinels { defaults.set(value, forKey: key) }
+        let sentinelDecks = PlaylistViewModel.shared.activeDecks
+
+        do {
+            let restoreState = Self.isolateMasterOutputState()
+            PlaylistViewModel.shared.activeDecks = [:]
+            let deck1 = PlayerViewModel()
+            let deck2 = PlayerViewModel()
+            let deck3 = PlayerViewModel()
+            defer { [deck1, deck2, deck3].forEach { $0.cleanup() } }
+            let output = MasterOutputViewModel()
+            output.setLayersModeEnabled(true)
+            PlaylistViewModel.shared.activeDecks = [1: deck1, 2: deck2, 3: deck3]
+            output.setDeckA(nil)
+            output.blendMode = .cut
+            PlaylistViewModel.shared.activeDecks = [2: deck2]
+            output.savePersistentState()
+            XCTAssertNotEqual(defaults.data(forKey: "masterOutputLayerStack"), sentinelStack)
+            output.deactivate()
+            restoreState()
+        }
+
+        XCTAssertEqual(defaults.data(forKey: "masterOutputLayerStack"), sentinelStack)
+        XCTAssertEqual(defaults.object(forKey: "masterOutputDeckA") as? Int, 3)
+        XCTAssertEqual(defaults.object(forKey: "masterOutputDeckB") as? Int, 4)
+        XCTAssertEqual(defaults.object(forKey: "masterOutputCrossfade") as? Float, 0.25)
+        XCTAssertEqual(defaults.object(forKey: "masterOutputBlendMode") as? Int32, MasterBlendMode.wipe.rawValue)
+        XCTAssertEqual(Set(PlaylistViewModel.shared.activeDecks.keys), Set(sentinelDecks.keys))
     }
 }

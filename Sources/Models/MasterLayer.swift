@@ -864,10 +864,14 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
         let openSet = Set(openDecks)
 
         var keptDecks = Set<Int>()
+        // Layers already out of the tree: a layer leaving next to one of them anchors to it, so
+        // layers leaving one after another still come back in their original order.
+        let ghosts = rememberedDeckLayers.values.filter { node(for: $0.id) == nil }
         Self.pruneDeckLayers(
             in: &nodes,
             parentGroupID: nil,
             shouldKeep: { deck in eligibleSet.contains(deck) || (keepUnopenedDecks && !openSet.contains(deck)) },
+            ghosts: ghosts,
             keptDecks: &keptDecks,
             remembered: &rememberedDeckLayers
         )
@@ -915,23 +919,40 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
     }
 
     /// A neighbour the layer can go back next to: in its own parent when that still exists,
-    /// anywhere in the tree when the parent is gone.
+    /// anywhere in the tree when the parent is gone. A neighbour that is itself still out of the
+    /// tree is passed over to its own neighbour on the same side, so layers that left one after
+    /// another keep their order whichever comes back first.
     private func anchorPlacement(for entry: MasterRememberedDeckLayer) -> AnchorPlacement? {
-        let candidates: [(UUID?, (UUID) -> AnchorPlacement)] = [
-            (entry.previousSiblingID, AnchorPlacement.after),
-            (entry.nextSiblingID, AnchorPlacement.before),
-        ]
-        if isParentAvailable(entry) {
-            let list = siblings(inGroup: entry.parentGroupID) ?? []
-            for (anchor, placement) in candidates {
-                if let anchor, list.contains(where: { $0.id == anchor }) { return placement(anchor) }
-            }
-            return nil
+        let parentAvailable = isParentAvailable(entry)
+        let list = parentAvailable ? (siblings(inGroup: entry.parentGroupID) ?? []) : []
+        let isPlaceable: (UUID) -> Bool = { anchor in
+            parentAvailable ? list.contains { $0.id == anchor } : self.node(for: anchor) != nil
         }
-        for (anchor, placement) in candidates {
-            if let anchor, node(for: anchor) != nil { return placement(anchor) }
+        let sides: [(UUID?, KeyPath<MasterRememberedDeckLayer, UUID?>, (UUID) -> AnchorPlacement)] = [
+            (entry.previousSiblingID, \.previousSiblingID, AnchorPlacement.after),
+            (entry.nextSiblingID, \.nextSiblingID, AnchorPlacement.before),
+        ]
+        // Direct neighbours first, then through neighbours that are still out of the tree.
+        for (anchor, _, placement) in sides {
+            if let anchor, isPlaceable(anchor) { return placement(anchor) }
+        }
+        for (anchor, side, placement) in sides {
+            var current = anchor
+            var visited: Set<UUID> = [entry.id]
+            while let id = current, visited.insert(id).inserted {
+                if isPlaceable(id) { return placement(id) }
+                guard let ghost = rememberedGhost(id: id),
+                      !parentAvailable || ghost.parentGroupID == entry.parentGroupID else { break }
+                current = ghost[keyPath: side]
+            }
         }
         return nil
+    }
+
+    /// A remembered layer that is still out of the tree.
+    private func rememberedGhost(id: UUID) -> MasterRememberedDeckLayer? {
+        guard node(for: id) == nil else { return nil }
+        return rememberedDeckLayers.values.first { $0.id == id }
     }
 
     private mutating func restoreRememberedLayer(_ entry: MasterRememberedDeckLayer) {
@@ -987,12 +1008,14 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
         in list: inout [MasterLayerNode],
         parentGroupID: UUID?,
         shouldKeep: (Int) -> Bool,
+        ghosts: [MasterRememberedDeckLayer],
         keptDecks: inout Set<Int>,
         remembered: inout [Int: MasterRememberedDeckLayer]
     ) {
         // Neighbours are read from the list as it was, so layers leaving together can anchor
         // to each other and come back in their original order.
         let original = list
+        let siblingGhosts = ghosts.filter { $0.parentGroupID == parentGroupID }
         var removeIndices = IndexSet()
         for idx in original.indices {
             switch original[idx] {
@@ -1007,6 +1030,9 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
                 if keptDecks.contains(deck) {
                     removeIndices.insert(idx)
                 } else if !shouldKeep(deck) {
+                    let others = siblingGhosts.filter { $0.deck != deck && $0.id != layer.id }
+                    let previous = idx > 0 ? original[idx - 1].id : nil
+                    let next = idx + 1 < original.count ? original[idx + 1].id : nil
                     remembered[deck] = MasterRememberedDeckLayer(
                         deck: deck,
                         id: layer.id,
@@ -1014,8 +1040,14 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
                         style: layer.style,
                         parentGroupID: parentGroupID,
                         index: idx,
-                        previousSiblingID: idx > 0 ? original[idx - 1].id : nil,
-                        nextSiblingID: idx + 1 < original.count ? original[idx + 1].id : nil
+                        previousSiblingID: adjacentGhost(
+                            of: layer.id, treeNeighbour: previous, among: others,
+                            towards: \.nextSiblingID, away: \.previousSiblingID
+                        ) ?? previous,
+                        nextSiblingID: adjacentGhost(
+                            of: layer.id, treeNeighbour: next, among: others,
+                            towards: \.previousSiblingID, away: \.nextSiblingID
+                        ) ?? next
                     )
                     removeIndices.insert(idx)
                 } else {
@@ -1026,6 +1058,7 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
                     in: &group.children,
                     parentGroupID: group.id,
                     shouldKeep: shouldKeep,
+                    ghosts: ghosts,
                     keptDecks: &keptDecks,
                     remembered: &remembered
                 )
@@ -1035,6 +1068,35 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
         for idx in removeIndices.reversed() {
             list.remove(at: idx)
         }
+    }
+
+    /// The remembered layer that sat directly between a leaving layer and its neighbour in the tree
+    /// on one side: it names the leaving layer as its neighbour (`towards`), and following its
+    /// other side (`away`) through layers still out of the tree reaches that same tree neighbour.
+    /// Of several, the one closest to the leaving layer: no other one names it on the `away` side.
+    private static func adjacentGhost(
+        of layerID: UUID,
+        treeNeighbour: UUID?,
+        among ghosts: [MasterRememberedDeckLayer],
+        towards: KeyPath<MasterRememberedDeckLayer, UUID?>,
+        away: KeyPath<MasterRememberedDeckLayer, UUID?>
+    ) -> UUID? {
+        let byID = Dictionary(ghosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func reachesTreeNeighbour(_ ghost: MasterRememberedDeckLayer) -> Bool {
+            var current = ghost[keyPath: away]
+            var visited: Set<UUID> = [layerID, ghost.id]
+            while let id = current, let next = byID[id], visited.insert(id).inserted {
+                current = next[keyPath: away]
+            }
+            return current == treeNeighbour
+        }
+        let candidates = ghosts
+            .filter { $0[keyPath: towards] == layerID && reachesTreeNeighbour($0) }
+            .sorted { $0.deck < $1.deck }
+        let closest = candidates.first { candidate in
+            !candidates.contains { $0.id != candidate.id && $0[keyPath: away] == candidate.id }
+        }
+        return (closest ?? candidates.first)?.id
     }
 
     private static func removeNode(id: UUID, deleteChildren: Bool, from list: inout [MasterLayerNode]) -> Bool {
