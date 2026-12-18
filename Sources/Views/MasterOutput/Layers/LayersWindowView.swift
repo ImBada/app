@@ -54,11 +54,15 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
     )
     private let headerSeparator = NSView()
 
-    private let bypassBanner = NSView()
+    private final class FlippedBarView: NSView {
+        override var isFlipped: Bool { true }
+    }
+
+    private let bypassBanner = FlippedBarView()
     private let bypassLabel = NSTextField(labelWithString: "Layers OFF — Master Output renders A-B Mix directly.")
     private let bypassSeparator = NSView()
 
-    private let colHeaderBar = NSView()
+    private let colHeaderBar = FlippedBarView()
     private let colLayerLabel = NSTextField(labelWithString: "LAYER")
     private let colStateLabel = NSTextField(labelWithString: "VIS")
     private let colOpacityLabel = NSTextField(labelWithString: "OPACITY")
@@ -390,14 +394,14 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
         if !bypassBanner.isHidden {
             bypassBanner.frame = NSRect(x: 0, y: y, width: width, height: Self.bypassHeight)
             let lblH = ceil(bypassLabel.intrinsicContentSize.height)
-            bypassLabel.frame = NSRect(x: 10, y: round((Self.bypassHeight - lblH) / 2), width: max(0, width - 20), height: lblH)
+            bypassLabel.frame = NSRect(x: 10, y: round((Self.bypassHeight - 1 - lblH) / 2), width: max(0, width - 20), height: lblH)
             bypassSeparator.frame = NSRect(x: 0, y: Self.bypassHeight - 1, width: width, height: 1)
             y += Self.bypassHeight
         }
 
         colHeaderBar.frame = NSRect(x: 0, y: y, width: width, height: Self.colHeaderHeight)
         let colTextH = ceil(colLayerLabel.intrinsicContentSize.height)
-        let colTextY = round((Self.colHeaderHeight - colTextH) / 2)
+        let colTextY = round((Self.colHeaderHeight - 1 - colTextH) / 2)
         var right = width - MasterLayerRowView.trailingPadding
         colAlphaLabel.frame = NSRect(x: right - MasterLayerRowView.alphaWidth, y: colTextY, width: MasterLayerRowView.alphaWidth, height: colTextH)
         right -= MasterLayerRowView.alphaWidth + MasterLayerRowView.controlsGap
