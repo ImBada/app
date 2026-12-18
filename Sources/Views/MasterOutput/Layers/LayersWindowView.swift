@@ -30,14 +30,8 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private static let bypassHeight: CGFloat = 24
     private static let colHeaderHeight: CGFloat = 22
 
-    private var titlebarHeight: CGFloat {
-        guard let window, window.styleMask.contains(.fullSizeContentView) else { return 28 }
-        return max(24, window.frame.height - window.contentLayoutRect.height)
-    }
-
-    private var headerHeight: CGFloat {
-        titlebarHeight + 2
-    }
+    /// The header row and the hairline under it, as in the Playlist and Master Output windows.
+    private static let headerHeight = WindowChrome.headerHeight + 1
 
     let viewModel: MasterOutputViewModel
     private let maxDecks: Int
@@ -48,10 +42,10 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private let titleLabel = NSTextField(labelWithString: "Layers")
     private let modeSwitch = LayersModeSwitch()
     private let addGroupButton = ToolbarControlButton(
-        symbol: "folder.badge.plus", pointSize: 11, weight: .medium, size: NSSize(width: 24, height: 22)
+        symbol: "folder.badge.plus", pointSize: 11, weight: .medium, size: NSSize(width: 24, height: WindowChrome.headerControlHeight)
     )
     private let addDeckButton = ToolbarControlButton(
-        symbol: "plus", pointSize: 12, weight: .medium, size: NSSize(width: 24, height: 22)
+        symbol: "plus", pointSize: 12, weight: .medium, size: NSSize(width: 24, height: WindowChrome.headerControlHeight)
     )
     private let headerSeparator = NSView()
 
@@ -317,13 +311,8 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     // MARK: - Window Dragging from Header
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        needsLayout = true
-    }
-
     private func isInHeader(_ point: NSPoint) -> Bool {
-        point.y < headerHeight
+        point.y < Self.headerHeight
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -363,7 +352,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
         let width = bounds.width
         let height = bounds.height
 
-        let barMidY = titlebarHeight / 2
+        let barMidY = WindowChrome.headerHeight / 2
         let titleSize = titleLabel.intrinsicContentSize
         titleLabel.frame = NSRect(
             x: Self.trafficLightInset,
@@ -371,7 +360,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
             width: ceil(titleSize.width) + 2,
             height: ceil(titleSize.height)
         )
-        let switchH: CGFloat = 22
+        let switchH = WindowChrome.headerControlHeight
         modeSwitch.frame = NSRect(
             x: titleLabel.frame.maxX + 6,
             y: round(barMidY - switchH / 2),
@@ -386,7 +375,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
             origin: NSPoint(x: addDeckButton.frame.minX - ToolbarButtonLook.spacing - addGroupButton.size.width, y: addDeckButton.frame.minY),
             size: addGroupButton.size
         )
-        let top = headerHeight
+        let top = Self.headerHeight
         headerSeparator.frame = NSRect(x: 0, y: top - 1, width: width, height: 1)
 
         var y = top

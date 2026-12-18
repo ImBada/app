@@ -6,27 +6,22 @@ struct MasterOutputView: View {
     let syphonService: SyphonOutputService
     @ObservedObject var midi: MIDIViewModel
 
-    /// Leading space the traffic lights take, as in the Layers window. Kept in native full
-    /// screen too, where the title bar slides down over the row when the menu bar shows.
+    /// Leading space the traffic lights take, as in the Layers window.
     private static let trafficLightInset = WindowChrome.trafficLightInset
-    /// Title bar height in native full screen, where the title bar hides with the menu bar.
-    private static let fullScreenTitlebarHeight: CGFloat = 28
+    private static let controlHeight = WindowChrome.headerControlHeight
 
     var body: some View {
         // The window has a full-size content view: the title row fills the title bar beside the
-        // traffic lights, as in the Layers window. It reads the title bar height, which is 0 in
-        // native full screen.
-        GeometryReader { proxy in
-            content(titlebarHeight: proxy.safeAreaInsets.top)
-                .ignoresSafeArea(.container, edges: .top)
-        }
-        .background(Color.black)
-        .preferredColorScheme(.dark)
+        // traffic lights, as in the Layers and Playlist windows.
+        content
+            .ignoresSafeArea(.container, edges: .top)
+            .background(Color.black)
+            .preferredColorScheme(.dark)
     }
 
-    private func content(titlebarHeight: CGFloat) -> some View {
+    private var content: some View {
         VStack(spacing: 0) {
-            titleRow(titlebarHeight: titlebarHeight)
+            titleRow
 
             // Video + fader side by side
             HStack(spacing: 0) {
@@ -129,9 +124,8 @@ struct MasterOutputView: View {
     /// Title, blend mode and Layers, then fullscreen output and input mapping at the trailing
     /// edge. None of them can be mapped, so they are borderless toolbar buttons. Free space
     /// moves the window, and a double-click there runs the system's title-bar action.
-    private func titleRow(titlebarHeight: CGFloat) -> some View {
-        let barHeight = titlebarHeight > 0 ? titlebarHeight : Self.fullScreenTitlebarHeight
-        return HStack(spacing: ToolbarButtonLook.spacing) {
+    private var titleRow: some View {
+        HStack(spacing: ToolbarButtonLook.spacing) {
             Text(MasterOutputWindowController.windowTitle)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(.white.opacity(0.88))
@@ -141,7 +135,8 @@ struct MasterOutputView: View {
                 .allowsHitTesting(false)
                 .padding(.trailing, 6 - ToolbarButtonLook.spacing)
 
-            BlendModePillButton(modes: MasterBlendMode.allCases, title: \.label, selection: viewModel.blendMode) {
+            BlendModePillButton(modes: MasterBlendMode.allCases, title: \.label, selection: viewModel.blendMode,
+                                height: Self.controlHeight) {
                 viewModel.blendMode = $0
             }
 
@@ -154,7 +149,7 @@ struct MasterOutputView: View {
             Spacer(minLength: 0)
 
             ToolbarMenuButton(
-                style: WebBrowserToolbarButtonStyle(isActive: viewModel.isFullscreen, height: 24),
+                style: WebBrowserToolbarButtonStyle(isActive: viewModel.isFullscreen, height: Self.controlHeight),
                 alignment: .trailing,
                 makeMenu: fullscreenMenu
             ) {
@@ -168,7 +163,7 @@ struct MasterOutputView: View {
                 iconSize: 13,
                 isActive: midi.isMappingMode,
                 activeColor: .orange,
-                height: 24,
+                height: Self.controlHeight,
                 help: "Input Mapping"
             ) {
                 midi.toggleMappingMode()
@@ -176,10 +171,9 @@ struct MasterOutputView: View {
         }
         .padding(.leading, Self.trafficLightInset)
         .padding(.trailing, 6)
-        // Centered on the title bar's midline, like the traffic lights; the row runs 2 pt
-        // below the title bar to its hairline, as the Layers header does.
-        .frame(height: barHeight)
-        .padding(.bottom, 2)
+        // The same header as the Layers and Playlist windows: the row, then the hairline under it.
+        .frame(height: WindowChrome.headerHeight)
+        .padding(.bottom, 1)
         .background(WindowDragBackground())
         .background(Color(nsColor: FXLook.background))
         .overlay(alignment: .bottom) {
@@ -244,7 +238,7 @@ private struct MasterLayersButton: View {
             }
             .foregroundColor(isActive ? .cyan : .white.opacity(0.82))
             .padding(.horizontal, 9)
-            .frame(height: 24)
+            .frame(height: WindowChrome.headerControlHeight)
             .background(
                 WebBrowserChromePalette.shape
                     .fill(fillColor)

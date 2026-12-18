@@ -20,7 +20,8 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
     private let sidebarButton = ToolbarControlButton(symbol: "sidebar.left", pointSize: 12, weight: .medium,
                                                      size: PlaylistWindowLayout.toolbarButtonSize)
     private let titleLabel = NSTextField(labelWithString: "FastFind")
-    private let dividers = (0..<4).map { _ in PlaylistDivider() }
+    /// The first, under the toolbar, only keeps its place: the window draws the header's hairline.
+    private let dividers = [PlaylistDivider.headerPlaceholder()] + (1..<4).map { _ in PlaylistDivider() }
     private let depthLabel = NSTextField(labelWithString: "Search in")
     let depthPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     let fullWidthCheckbox = NSButton(checkboxWithTitle: "Full-width → ASCII", target: nil, action: nil)
@@ -83,7 +84,7 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
     private func buildViews() {
         sidebarButton.onPress = { [weak self] in self?.toggleSidebar() }
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        titleLabel.textColor = .white.withAlphaComponent(0.7)
+        titleLabel.textColor = .white.withAlphaComponent(0.88)
 
         searchBar.onTextChange = { [weak self] text in
             guard let self else { return }

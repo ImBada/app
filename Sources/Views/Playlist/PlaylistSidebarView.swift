@@ -94,8 +94,8 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
             headerButtons.append(button)
         }
 
-        // The pane beside the sidebar draws the same divider at the same height.
-        let divider = PlaylistDivider()
+        // Keeps the header's hairline row; the window draws the hairline across all panes.
+        let divider = PlaylistDivider.headerPlaceholder()
 
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
