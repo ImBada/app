@@ -152,6 +152,7 @@ extension DeckTitleRowView {
     /// it as every window's header does, and a double-click runs the title-bar action.
     /// Like the title bar, the row takes the first click on an inactive window.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
 
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
@@ -181,6 +182,7 @@ final class DeckWindowDragLabel: NSTextField {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
 
     override func mouseDown(with event: NSEvent) {
         nextResponder?.mouseDown(with: event)

@@ -219,7 +219,7 @@ struct WebBrowserView: View {
         .padding(.leading, leadingInset)
         .padding(.trailing, Self.chromeInset)
         .frame(height: height)
-        .background(WebBrowserTitlebarDragArea())
+        .background(WindowDragBackground())
     }
 
     /// Unfocused, shows the loaded page's address without scheme or "www."; focused, the editable
@@ -460,7 +460,7 @@ struct WebBrowserView: View {
         .frame(height: Self.tabHeight)
         .padding(.horizontal, Self.chromeInset)
         .padding(.bottom, Self.chromeInset)
-        .background(WebBrowserTitlebarDragArea())
+        .background(WindowDragBackground())
     }
 
     private func deckRoutingButton(for deckNum: Int) -> some View {

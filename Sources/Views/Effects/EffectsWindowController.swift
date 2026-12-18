@@ -88,6 +88,7 @@ private final class FXTabGroup: NSView {
     override var isFlipped: Bool { true }
     /// Its edge passes presses up to the header, which moves the window from the first click.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
     override func draw(_ dirtyRect: NSRect) {
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
         NSColor.white.withAlphaComponent(0.04).setFill()
@@ -615,6 +616,9 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         guard let event else { return false }
         return isInHeader(convert(event.locationInWindow, from: nil))
     }
+
+    /// A Command-press moves the window without bringing it forward, as the title bar does.
+    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
 
     private var headerDrag = WindowHeaderDrag()
 

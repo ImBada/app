@@ -244,37 +244,3 @@ private final class MenuActionTarget: NSObject {
         action()
     }
 }
-
-// MARK: - Titlebar Drag Area
-
-/// Background for empty toolbar, tab strip and routing row space: drags the window, and a double-click runs the
-/// system titlebar action (zoom or minimize), as the native titlebar would. `WindowHeaderDrag` moves the window and
-/// snaps it, as in every window.
-struct WebBrowserTitlebarDragArea: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        TitlebarDragView()
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
-private final class TitlebarDragView: NSView {
-    private var drag = WindowHeaderDrag()
-
-    override var mouseDownCanMoveWindow: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let window else { return }
-        drag.mouseDown(with: event, in: window)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let window else { return }
-        _ = drag.mouseDragged(with: event, in: window)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        _ = drag.mouseUp()
-    }
-}

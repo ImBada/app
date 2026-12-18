@@ -76,7 +76,7 @@ struct WebBrowserTabStrip: View {
             .padding(.trailing, inset)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
             // Empty strip space drags the window.
-            .background(WebBrowserTitlebarDragArea())
+            .background(WindowDragBackground())
         }
         .frame(height: tabHeight)
         .onAppear { slots = viewModel.tabs.map(TabSlot.init(openTab:)) }
