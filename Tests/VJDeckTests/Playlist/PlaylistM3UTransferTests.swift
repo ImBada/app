@@ -18,9 +18,15 @@ final class PlaylistM3UTransferTests: XCTestCase {
             .write(to: source, atomically: true, encoding: .utf8)
 
         let before = Set(vm.library.playlists.keys)
+        let previousSelection = vm.selectedPlaylistID
         vm.importPlaylist(from: source)
         let importedID = try XCTUnwrap(Set(vm.library.playlists.keys).subtracting(before).first)
-        defer { vm.deletePlaylist(id: importedID) }
+        // The import selects the new playlist and deleting it selects the first one; put back
+        // what other tests on the shared model had.
+        defer {
+            vm.deletePlaylist(id: importedID)
+            vm.selectedPlaylistID = previousSelection
+        }
         let imported = try XCTUnwrap(vm.library.playlists[importedID])
         XCTAssertEqual(imported.name, source.deletingPathExtension().lastPathComponent)
         XCTAssertEqual(imported.items.count, 3, "a missing file stays as a missing entry")
