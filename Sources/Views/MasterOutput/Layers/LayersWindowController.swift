@@ -38,13 +38,30 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         UserDefaults.standard.set([f.origin.x, f.origin.y, f.size.width, f.size.height], forKey: Self.stateKey)
     }
 
+    /// The content view, kept with the window across close/reopen (suspended while closed).
+    var layersView: LayersWindowView? { window?.contentView as? LayersWindowView }
+    var isWindowOpen: Bool { window.map { $0.isVisible || $0.isMiniaturized } ?? false }
+    /// Frame the window had when it last closed, restored on the next `showWindow()`.
+    private(set) var lastClosedFrame: NSRect?
+
     func showWindow() {
-        if let window = window, window.isVisible || window.isMiniaturized {
+        if let window, window.isVisible || window.isMiniaturized {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
             return
         }
 
+        // Reopening reuses the closed window: its view only needs to resume and catch up.
+        let target = window ?? makeWindow()
+        window = target
+        layersView?.setUpdatesActive(true)
+        if let frame = lastClosedFrame, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+            target.setFrame(frame, display: false)
+        }
+        target.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeWindow() -> NSWindow {
         let newWindow = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 380, height: 320),
             styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
@@ -64,12 +81,14 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         newWindow.contentView = LayersWindowView(viewModel: viewModel, maxDecks: maxDecks, onNewDeck: onNewDeck)
         newWindow.delegate = self
         newWindow.center()
-        newWindow.makeKeyAndOrderFront(nil)
-        self.window = newWindow
+        return newWindow
     }
 
     func windowWillClose(_ notification: Notification) {
         saveState()
+        lastClosedFrame = window?.frame
+        // A closed window must not keep reconciling the table on every view-model change.
+        layersView?.setUpdatesActive(false)
         viewModel.savePersistentState()
     }
 }

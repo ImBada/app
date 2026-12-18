@@ -16,6 +16,11 @@ struct MasterLayerRowDisplayState: Equatable {
 final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
     static let rowHeight: CGFloat = 28
     static let indentStep: CGFloat = 14
+    /// Deeper rows indent no further, so the name keeps room before the VIS column at the 310pt minimum width.
+    static let maxIndentDepth = 4
+    /// Narrowest name worth showing; trailing accessories drop out before the name shrinks below it.
+    static let minimumNameWidth: CGFloat = 24
+    private static let identityGap: CGFloat = 6
     static let controlsGap: CGFloat = 4
     static let onOffWidth: CGFloat = 20
     static let sliderWidth: CGFloat = 44
@@ -26,6 +31,23 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
     private(set) var state: MasterLayerRowDisplayState?
     var editedName: String { renameField.stringValue }
     var isShowingRenameField: Bool { !renameBox.isHidden }
+
+    static func indentDepth(for depth: Int) -> Int {
+        min(max(depth, 0), maxIndentDepth)
+    }
+
+    /// Frames of the identity column's visible parts (icons, name or rename box, badge, ungroup, media),
+    /// for layout checks against `enabledButton`.
+    var visibleIdentityFrames: [NSRect] {
+        [chevronButton, folderIcon, abBadge, colorDot, nameLabel, renameBox, subBadgeView, removeButton, mediaLabel]
+            .filter { !$0.isHidden && $0.frame.width > 0 }
+            .map(\.frame)
+    }
+
+    var renameBoxFrame: NSRect { renameBox.frame }
+    var isShowingSubBadge: Bool { !subBadgeView.isHidden && subBadgeView.frame.width > 0 }
+    var isShowingRemoveButton: Bool { !removeButton.isHidden && removeButton.frame.width > 0 }
+    var insertLineFrame: NSRect? { insertLine.isHidden ? nil : insertLine.frame }
 
     var onToggleExpanded: (UUID) -> Void = { _ in }
     var onToggleEnabled: (UUID) -> Void = { _ in }
@@ -242,6 +264,13 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
             nameLabel.stringValue = node.displayName
         }
 
+        if newState.isEditing {
+            // The rename box takes the whole identity column; secondary badges would sit under it.
+            subBadgeView.isHidden = true
+            removeButton.isHidden = true
+            mediaLabel.isHidden = true
+        }
+
         nameLabel.textColor = .white.withAlphaComponent(effective ? (node.isGroup ? 0.86 : 0.92) : 0.38)
 
         let isOn = node.enabled
@@ -264,7 +293,7 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
         alphaButton.isDimmed = !effective
 
         dropBorderView.isHidden = newState.dropHighlight != .intoGroup
-        insertLine.isHidden = newState.dropHighlight != .before && newState.dropHighlight != .after
+        insertLine.isHidden = ![.before, .after, .firstChild].contains(newState.dropHighlight)
 
         let wasEditing = old?.isEditing == true && old?.row.id == row.id
         if newState.isEditing && !wasEditing {
@@ -402,9 +431,9 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
         right -= Self.sliderWidth + Self.controlsGap
 
         enabledButton.frame = NSRect(x: right - Self.onOffWidth, y: controlY, width: Self.onOffWidth, height: controlH)
-        let identityMaxX = enabledButton.frame.minX - 6
+        let identityMaxX = enabledButton.frame.minX - Self.identityGap
 
-        let depth = state?.row.depth ?? 0
+        let depth = Self.indentDepth(for: state?.row.depth ?? 0)
         var x: CGFloat = 17 + CGFloat(depth) * Self.indentStep
 
         if !chevronButton.isHidden {
@@ -426,27 +455,40 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
 
         let availableIdentity = max(0, identityMaxX - x)
         let unbounded = NSRect(x: 0, y: 0, width: 10_000, height: height)
-        let badgeWidth: CGFloat = subBadgeView.isHidden ? 0 : min(subBadgeView.preferredWidth, availableIdentity)
-        let ungroupReserve: CGFloat = removeButton.isHidden ? 0 : 20
+        let editing = isShowingRenameField
+
+        // Trailing accessories drop out (ungroup first, then the badge) rather than overlap the VIS column.
+        let badgeGap: CGFloat = 4
+        let removeSlot: CGFloat = 3 + 18
+        var badgeWidth: CGFloat = (subBadgeView.isHidden || editing) ? 0 : subBadgeView.preferredWidth
+        var showsRemove = !removeButton.isHidden && !editing
+        let badgeSlot = { badgeWidth > 0 ? badgeGap + badgeWidth : 0 }
+        if showsRemove && Self.minimumNameWidth + badgeSlot() + removeSlot > availableIdentity {
+            showsRemove = false
+        }
+        if badgeWidth > 0 && Self.minimumNameWidth + badgeSlot() > availableIdentity {
+            badgeWidth = 0
+        }
+        let reserved = badgeSlot() + (showsRemove ? removeSlot : 0)
 
         let nameCellSize = nameLabel.cell?.cellSize(forBounds: unbounded) ?? nameLabel.intrinsicContentSize
         let nameTextWidth = ceil(nameCellSize.width)
-        let gapAfterName: CGFloat = badgeWidth > 0 ? 4 : 0
-        let maxNameWidth = max(0, availableIdentity - badgeWidth - gapAfterName - ungroupReserve)
-        let hasTrailing = !subBadgeView.isHidden || !mediaLabel.isHidden || !removeButton.isHidden
-        let shownNameWidth = (isShowingRenameField || !hasTrailing) ? maxNameWidth : min(nameTextWidth + 4, maxNameWidth)
+        let maxNameWidth = max(0, availableIdentity - reserved)
+        let hasTrailing = badgeWidth > 0 || showsRemove || (!mediaLabel.isHidden && !editing)
+        let shownNameWidth = (editing || !hasTrailing) ? maxNameWidth : min(nameTextWidth + 4, maxNameWidth)
         let visibleTextWidth = min(nameTextWidth, maxNameWidth)
 
         let labelH = ceil(nameCellSize.height)
         nameLabel.frame = NSRect(x: x - 2, y: round((height - labelH) / 2), width: shownNameWidth, height: labelH)
 
+        // The rename box spans the identity column and always ends before the VIS button.
         let fieldH = ceil(renameField.intrinsicContentSize.height) + 4
-        renameBox.frame = NSRect(x: x - 2, y: round((height - fieldH) / 2), width: max(40, maxNameWidth + 2), height: fieldH)
+        renameBox.frame = NSRect(x: x - 2, y: round((height - fieldH) / 2), width: max(0, identityMaxX - (x - 2)), height: fieldH)
         renameField.frame = renameBox.bounds.insetBy(dx: 4, dy: 2)
 
         var cursorX = x + visibleTextWidth
-        if !subBadgeView.isHidden {
-            cursorX += 4
+        if badgeWidth > 0 {
+            cursorX += badgeGap
             let badgeH: CGFloat = 14
             subBadgeView.frame = NSRect(x: cursorX, y: round((height - badgeH) / 2), width: badgeWidth, height: badgeH)
             cursorX += badgeWidth
@@ -454,7 +496,7 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
             subBadgeView.frame = .zero
         }
 
-        if !removeButton.isHidden && !isShowingRenameField {
+        if showsRemove {
             cursorX += 3
             removeButton.frame = NSRect(x: cursorX, y: controlY, width: 18, height: controlH)
             cursorX += 18
@@ -462,7 +504,7 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
             removeButton.frame = .zero
         }
 
-        if !mediaLabel.isHidden && !isShowingRenameField {
+        if !mediaLabel.isHidden && !editing && identityMaxX - cursorX > 6 {
             cursorX += 6
             let mediaW = max(0, identityMaxX - cursorX)
             let mediaH = ceil((mediaLabel.cell?.cellSize(forBounds: unbounded) ?? mediaLabel.intrinsicContentSize).height)
@@ -472,15 +514,22 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
         }
 
         let lineInset = max(6, CGFloat(depth) * Self.indentStep + 6)
-        if state?.dropHighlight == .before {
+        switch state?.dropHighlight {
+        case .before:
             insertLine.frame = NSRect(x: lineInset, y: 0, width: max(0, width - lineInset - 6), height: 2)
-        } else if state?.dropHighlight == .after {
+        case .after:
             insertLine.frame = NSRect(x: lineInset, y: height - 2, width: max(0, width - lineInset - 6), height: 2)
+        case .firstChild:
+            // One level deeper than the group header: the drop lands inside, above its current first child.
+            let childInset = lineInset + Self.indentStep
+            insertLine.frame = NSRect(x: childInset, y: height - 2, width: max(0, width - childInset - 6), height: 2)
+        default:
+            break
         }
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let depth = state?.row.depth ?? 0
+        let depth = Self.indentDepth(for: state?.row.depth ?? 0)
         let striped = state?.isStriped == true
 
         if isHovering {

@@ -4,6 +4,23 @@ import XCTest
 
 final class MasterLayersTests: XCTestCase {
 
+    /// UserDefaults keys the Master Output view model and the Layers window write.
+    private static let persistedKeys = [
+        "masterOutputLayerStack", "masterOutputDeckA", "masterOutputDeckB",
+        "masterOutputCrossfade", "masterOutputBlendMode", LayersWindowController.stateKey,
+    ]
+
+    /// Snapshots `keys` and returns a closure that puts them back (removing keys that were absent).
+    private func preserveDefaults(_ keys: [String] = MasterLayersTests.persistedKeys) -> () -> Void {
+        let defaults = UserDefaults.standard
+        let saved = keys.map { ($0, defaults.object(forKey: $0)) }
+        return {
+            for (key, value) in saved {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+    }
+
     // MARK: - Model Tests
 
     func testDefaultStackIsDisabledWithABLayerAtTop() {
@@ -195,7 +212,7 @@ final class MasterLayersTests: XCTestCase {
             destination: .after(d3ID), highlightedRowID: d3ID, highlight: .after, atBottom: false
         ))
 
-        // Group top 25% -> before, middle 50% -> intoGroup, bottom 25% -> after
+        // Group top 25% -> before, middle 50% -> intoGroup, bottom 25% -> first child (expanded, non-empty)
         let beforeGroup = MasterLayerDropResolver.resolve(
             sourceID: d3ID, in: stack, rows: rows, rowIndex: 2, relativeY: 0.1, isBelowLastRow: false
         )
@@ -211,8 +228,8 @@ final class MasterLayersTests: XCTestCase {
         let afterGroup = MasterLayerDropResolver.resolve(
             sourceID: d3ID, in: stack, rows: rows, rowIndex: 2, relativeY: 0.9, isBelowLastRow: false
         )
-        XCTAssertEqual(afterGroup?.highlight, .after)
-        XCTAssertEqual(afterGroup?.destination, .after(groupID))
+        XCTAssertEqual(afterGroup?.highlight, .firstChild)
+        XCTAssertEqual(afterGroup?.destination, .intoGroup(groupID, at: 0))
 
         // Below last row -> top-level append
         let bottom = MasterLayerDropResolver.resolve(
@@ -347,10 +364,27 @@ final class MasterLayersTests: XCTestCase {
     // MARK: - Metal Compositing Tests
 
     private func renderer() throws -> MasterMixerRenderer {
-        guard let renderer = MasterMixerRenderer() else {
-            throw XCTSkip("Metal device or shader library unavailable")
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw XCTSkip("No Metal device")
         }
-        return renderer
+        // With a device present, a nil renderer means a pipeline or shader library failure: fail, don't skip.
+        return try XCTUnwrap(MasterMixerRenderer(), "MasterMixerRenderer failed to build its pipelines")
+    }
+
+    /// Encodes a copy of `texture`'s top-left pixel into a shared staging texture on `commandBuffer`.
+    /// Rendered textures may be private; reading them directly crashes on CI's paravirtual GPU.
+    private func encodeReadback(of texture: MTLTexture, on commandBuffer: MTLCommandBuffer, device: MTLDevice) throws -> MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: texture.pixelFormat, width: 1, height: 1, mipmapped: false
+        )
+        descriptor.storageMode = .shared
+        let staging = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let blit = try XCTUnwrap(commandBuffer.makeBlitCommandEncoder())
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: 1, height: 1, depth: 1),
+                  to: staging, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+        blit.endEncoding()
+        return staging
     }
 
     private func solidTexture(_ bgra: [UInt8], on device: MTLDevice) throws -> MTLTexture {
@@ -402,13 +436,14 @@ final class MasterLayersTests: XCTestCase {
             layerStack: layerStack,
             layerFrames: layerFrames
         ))
+        let staging = try encodeReadback(of: rendered.1, on: rendered.0, device: renderer.device)
         rendered.0.commit()
         rendered.0.waitUntilCompleted()
         XCTAssertEqual(rendered.0.status, .completed)
 
-        var bytes = [UInt8](repeating: 0, count: 4 * 4 * 4)
-        rendered.1.getBytes(&bytes, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
-        return Array(bytes[0..<4])
+        var pixel = [UInt8](repeating: 0, count: 4)
+        staging.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+        return pixel
     }
 
     func testMetalLayersModeOffBypassesStackAndOnRespectsLayerOrder() throws {
@@ -530,6 +565,8 @@ final class MasterLayersTests: XCTestCase {
 
     @MainActor
     func testLayersWindowViewReconcilesTreeChanges() {
+        let restoreDefaults = preserveDefaults()
+        defer { restoreDefaults() }
         let previousDecks = PlaylistViewModel.shared.activeDecks
         defer { PlaylistViewModel.shared.activeDecks = previousDecks }
         let d1 = PlayerViewModel()
@@ -587,5 +624,213 @@ final class MasterLayersTests: XCTestCase {
             let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 30)).width
             XCTAssertGreaterThanOrEqual(nameField.frame.width, needed)
         }
+    }
+
+    // MARK: - Track 3 Regression Tests
+
+    /// M6: a closed Layers window stops following the view model, keeps the normal window level,
+    /// and on reopen resumes, catches up to the latest stack, and returns to its last frame.
+    @MainActor
+    func testLayersWindowCloseSuspendsUpdatesAndReopenResumesAtSavedFrame() throws {
+        let restoreDefaults = preserveDefaults()
+        defer { restoreDefaults() }
+        let previousDecks = PlaylistViewModel.shared.activeDecks
+        defer { PlaylistViewModel.shared.activeDecks = previousDecks }
+        PlaylistViewModel.shared.activeDecks = [:]
+
+        let vm = MasterOutputViewModel()
+        vm.replaceLayerStack(MasterLayerStack(isEnabled: true))
+        let controller = LayersWindowController(viewModel: vm)
+        controller.showWindow()
+        let view = try XCTUnwrap(controller.layersView)
+        let window = try XCTUnwrap(view.window)
+        defer { window.delegate = nil; window.close() }
+        XCTAssertEqual(window.level, .normal)
+        XCTAssertTrue(view.isReceivingUpdates)
+        XCTAssertEqual(view.rows.count, 1)
+
+        // While open, view-model changes reach the table.
+        _ = vm.addGroupLayer()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(view.rows.count, 2)
+
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first, "No screen to place the window on")
+        let savedFrame = NSRect(
+            x: screen.visibleFrame.minX + 40, y: screen.visibleFrame.minY + 40, width: 420, height: 360
+        )
+        window.setFrame(savedFrame, display: false)
+
+        window.close()
+        XCTAssertFalse(controller.isWindowOpen)
+        XCTAssertFalse(view.isReceivingUpdates)
+        XCTAssertEqual(controller.lastClosedFrame, savedFrame)
+
+        // Closed: changes neither reconcile nor reload the table.
+        let reconcilesWhileClosed = view.reconcileCount
+        _ = vm.addGroupLayer()
+        _ = vm.addGroupLayer()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(view.reconcileCount, reconcilesWhileClosed)
+        XCTAssertEqual(view.rows.count, 2)
+
+        // Something else moves the closed window; reopening puts it back where it was closed.
+        window.setFrame(savedFrame.offsetBy(dx: 120, dy: 60), display: false)
+        controller.showWindow()
+        XCTAssertTrue(controller.layersView === view, "Reopen reuses the suspended view")
+        XCTAssertTrue(view.isReceivingUpdates)
+        XCTAssertEqual(view.rows.count, 4, "Reopen catches up with changes made while closed")
+        XCTAssertEqual(window.frame, savedFrame)
+        XCTAssertEqual(window.level, .normal)
+
+        _ = vm.addGroupLayer()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(view.rows.count, 5)
+    }
+
+    /// L2: dropping on an expanded group's bottom quarter inserts the layer as its first child,
+    /// right where the (one-level-indented) line under the header is drawn.
+    func testDropResolverExpandedGroupBottomMatchesDrawnInsertion() {
+        var stack = MasterLayerStack()
+        let abID = stack.nodes[0].id
+        let groupID = stack.addGroupLayer(name: "Group")
+        let child1 = stack.addRegularLayer(name: "Deck 3", source: .deck(3), intoGroup: groupID)
+        let child2 = stack.addRegularLayer(name: "Deck 4", source: .deck(4), intoGroup: groupID)
+        let rows = stack.flattenedRows()
+        // Rows: 0=AB, 1=Group (expanded), 2=Deck 3, 3=Deck 4
+        let groupRow = 1
+
+        let proposal = MasterLayerDropResolver.resolve(
+            sourceID: abID, in: stack, rows: rows, rowIndex: groupRow, relativeY: 0.9, isBelowLastRow: false
+        )
+        XCTAssertEqual(proposal, MasterLayerDropProposal(
+            destination: .intoGroup(groupID, at: 0), highlightedRowID: groupID, highlight: .firstChild, atBottom: false
+        ))
+
+        // The line is drawn between the header and its first child; the move must land exactly there.
+        var moved = stack
+        XCTAssertTrue(moved.move(id: abID, destination: proposal!.destination))
+        XCTAssertEqual(moved.flattenedRows().map(\.id), [groupID, abID, child1, child2])
+        XCTAssertEqual(moved.flattenedRows()[1].parentID, groupID)
+
+        // A child dragged onto its own group's bottom quarter becomes the first child.
+        let reorder = MasterLayerDropResolver.resolve(
+            sourceID: child2, in: stack, rows: rows, rowIndex: groupRow, relativeY: 0.9, isBelowLastRow: false
+        )
+        var reordered = stack
+        XCTAssertTrue(reordered.move(id: child2, destination: reorder!.destination))
+        XCTAssertEqual(reordered.flattenedRows().map(\.id), [abID, groupID, child2, child1])
+
+        // Collapsed group: nothing is drawn below the header, so `.after` lands right below it.
+        var collapsed = stack
+        XCTAssertTrue(collapsed.toggleGroupExpanded(id: groupID))
+        let collapsedRows = collapsed.flattenedRows()
+        let afterCollapsed = MasterLayerDropResolver.resolve(
+            sourceID: abID, in: collapsed, rows: collapsedRows, rowIndex: groupRow, relativeY: 0.9, isBelowLastRow: false
+        )
+        XCTAssertEqual(afterCollapsed?.destination, .after(groupID))
+        XCTAssertEqual(afterCollapsed?.highlight, .after)
+        XCTAssertTrue(collapsed.move(id: abID, destination: afterCollapsed!.destination))
+        XCTAssertEqual(collapsed.nodes.map(\.id), [groupID, abID])
+
+        // Expanded but empty group: `.after` also lands right below the header.
+        var empty = MasterLayerStack()
+        let emptyAB = empty.nodes[0].id
+        let emptyGroup = empty.addGroupLayer(name: "Empty")
+        let emptyRows = empty.flattenedRows()
+        let afterEmpty = MasterLayerDropResolver.resolve(
+            sourceID: emptyAB, in: empty, rows: emptyRows, rowIndex: 1, relativeY: 0.9, isBelowLastRow: false
+        )
+        XCTAssertEqual(afterEmpty?.destination, .after(emptyGroup))
+        XCTAssertEqual(afterEmpty?.highlight, .after)
+    }
+
+    /// L2: the first-child highlight draws its line under the header, indented one level deeper.
+    @MainActor
+    func testFirstChildDropLineIsIndentedUnderGroupHeader() throws {
+        let rowView = MasterLayerRowView(frame: NSRect(x: 0, y: 0, width: 380, height: MasterLayerRowView.rowHeight))
+        let group = MasterGroupLayer(name: "Group", children: [.regular(MasterRegularLayer(name: "Deck 3", source: .deck(3)))])
+        let row = MasterLayerRow(node: .group(group), depth: 1, parentID: UUID(), effectivelyEnabled: true, childCount: 1)
+        func line(_ highlight: MasterLayerDropHighlight) -> NSRect? {
+            rowView.apply(MasterLayerRowDisplayState(
+                row: row, isStriped: false, isEditing: false, dropHighlight: highlight, abRouteSummary: "", deckSubtitle: ""
+            ))
+            rowView.layoutSubtreeIfNeeded()
+            return rowView.insertLineFrame
+        }
+        let after = try XCTUnwrap(line(.after))
+        let firstChild = try XCTUnwrap(line(.firstChild))
+        XCTAssertEqual(firstChild.maxY, MasterLayerRowView.rowHeight)
+        XCTAssertEqual(firstChild.minX - after.minX, MasterLayerRowView.indentStep)
+        XCTAssertNil(line(.none))
+    }
+
+    /// L2: a layer removed mid-drag (deck closed) yields no drop proposal anywhere.
+    func testDropResolverRejectsSourceRemovedMidDrag() {
+        var stack = MasterLayerStack()
+        let groupID = stack.addGroupLayer(name: "Group")
+        _ = stack.addRegularLayer(name: "Deck 3", source: .deck(3), intoGroup: groupID)
+        let dragged = stack.addRegularLayer(name: "Deck 4", source: .deck(4))
+        XCTAssertTrue(stack.remove(id: dragged))
+        let rows = stack.flattenedRows()
+
+        for rowIndex in rows.indices {
+            for relativeY in [0.1, 0.5, 0.9] {
+                XCTAssertNil(MasterLayerDropResolver.resolve(
+                    sourceID: dragged, in: stack, rows: rows, rowIndex: rowIndex, relativeY: relativeY, isBelowLastRow: false
+                ), "row \(rowIndex) at \(relativeY)")
+            }
+        }
+        XCTAssertNil(MasterLayerDropResolver.resolve(
+            sourceID: dragged, in: stack, rows: rows, rowIndex: nil, relativeY: 0, isBelowLastRow: true
+        ))
+    }
+
+    /// L3: at the 310pt minimum width, rows nested 3–8 levels deep with long names keep every
+    /// identity part (icons, name, rename box, badges) clear of the VIS button, editing or not.
+    @MainActor
+    func testDeepNestedRowsNeverOverlapVisibilityColumnAt310pt() {
+        let width = LayersWindowController.minimumContentSize.width
+        let longName = String(repeating: "Very Long Layer Name ", count: 6)
+        let group = MasterGroupLayer(
+            name: longName,
+            children: (0..<12).map { .regular(MasterRegularLayer(name: "Child \($0)", source: .deck(3))) }
+        )
+        let regular = MasterRegularLayer(name: longName, source: .deck(3))
+        let nodes: [MasterLayerNode] = [.group(group), .regular(regular)]
+
+        for depth in 3...8 {
+            for node in nodes {
+                for isEditing in [false, true] {
+                    let rowView = MasterLayerRowView(frame: NSRect(x: 0, y: 0, width: width, height: MasterLayerRowView.rowHeight))
+                    let row = MasterLayerRow(
+                        node: node, depth: depth, parentID: UUID(), effectivelyEnabled: true,
+                        childCount: node.isGroup ? 12 : 0
+                    )
+                    rowView.apply(MasterLayerRowDisplayState(
+                        row: row, isStriped: false, isEditing: isEditing, dropHighlight: .none,
+                        abRouteSummary: "", deckSubtitle: "clip-with-a-long-file-name.mov"
+                    ), editName: longName)
+                    rowView.layoutSubtreeIfNeeded()
+
+                    let context = "depth \(depth), \(node.isGroup ? "group" : "regular"), editing \(isEditing)"
+                    let visLeft = rowView.enabledButton.frame.minX
+                    XCTAssertGreaterThan(visLeft, 0, context)
+                    for frame in rowView.visibleIdentityFrames {
+                        XCTAssertLessThanOrEqual(frame.maxX, visLeft, context)
+                    }
+                    XCTAssertEqual(rowView.isShowingRenameField, isEditing, context)
+                    if isEditing {
+                        XCTAssertFalse(rowView.isShowingSubBadge, context)
+                        XCTAssertFalse(rowView.isShowingRemoveButton, context)
+                        XCTAssertGreaterThan(rowView.renameBoxFrame.width, 20, context)
+                        XCTAssertLessThanOrEqual(rowView.renameBoxFrame.maxX, visLeft, context)
+                    }
+                }
+            }
+        }
+
+        // Indentation stops growing past the cap.
+        XCTAssertEqual(MasterLayerRowView.indentDepth(for: 8), MasterLayerRowView.maxIndentDepth)
+        XCTAssertEqual(MasterLayerRowView.indentDepth(for: 2), 2)
     }
 }
