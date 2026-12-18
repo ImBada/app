@@ -2,9 +2,14 @@ import AppKit
 import Combine
 
 @MainActor
-final class EffectsWindowController: NSWindowController {
+final class EffectsWindowController: NSWindowController, RestorableWindowController {
+    nonisolated static let stateKey = "effectsWindowState"
     let model: EffectsViewModel
     private var subscription: AnyCancellable?
+    private lazy var stateRecorder = WindowStateRecorder(
+        matching: { [weak self] in $0 === self?.window },
+        save: { [weak self] in self?.saveState() }
+    )
     /// Narrow enough to sit beside a deck; each effect still fits on one line.
     static let minimumContentSize = NSSize(width: 400, height: 200)
 
@@ -69,6 +74,26 @@ final class EffectsWindowController: NSWindowController {
         (window?.contentView as? EffectsWindowView)?.showChainValues()
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
+        stateRecorder.setNeedsSave()
+    }
+
+    /// Reopened at launch on the Master tab, in front without becoming key: keys keep going to the
+    /// window launch made key.
+    func restoreWindow(at frame: NSRect?) {
+        guard let window else { return }
+        if let frame { window.setFrame(frame, display: false) }
+        (window.contentView as? EffectsWindowView)?.showChainValues()
+        window.orderFront(nil)
+        stateRecorder.setNeedsSave()
+    }
+
+    /// Whether the window is open, and where: saved at quit and whenever it changes (`stateRecorder`).
+    func saveState() {
+        guard let window, window.isVisible || window.isMiniaturized else {
+            UserDefaults.standard.removeObject(forKey: Self.stateKey)
+            return
+        }
+        SavedWindowFrame.store(window.frame, forKey: Self.stateKey)
     }
 }
 

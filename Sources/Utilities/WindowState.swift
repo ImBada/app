@@ -26,8 +26,9 @@ enum SavedWindowFrame {
     }
 }
 
-/// A single window (Playlist, Master Output, Layers, Web Browser) that reopens at launch if it was
-/// open at the last quit. Decks and mini decks restore themselves: there can be several of each.
+/// A single window (Playlist, Master Output, Layers, Effects, Web Browser) that reopens at launch
+/// if it was open at the last quit. Decks and mini decks restore themselves: there can be several
+/// of each.
 ///
 /// The window is created at its saved frame before it is first shown, so it never appears at its
 /// default place and then jumps.
@@ -62,12 +63,13 @@ enum AppTermination {
 
 /// Saves the restorable windows' state as soon as it changes, not only at quit.
 ///
-/// Every restorable window (decks, mini decks, Playlist, Master Output, Layers, Web Browser) saves
-/// what it needs to come back at quit, in `applicationWillTerminate`. A crash or a forced quit
-/// skips that, so the windows also save through a recorder: when one opens (its controller calls
-/// `setNeedsSave()`), closes, minimizes or comes back, enters or leaves full screen, and once a
-/// move or resize settles. The next launch then brings back what was on screen, whichever way
-/// the app ended. The save at quit still runs last, so a clean quit decides as before.
+/// Every restorable window (decks, mini decks, Playlist, Master Output, Layers, Effects, Web
+/// Browser) saves what it needs to come back at quit, in `applicationWillTerminate`. A crash or a
+/// forced quit skips that, so the windows also save through a recorder: when one opens (its
+/// controller calls `setNeedsSave()`), closes, minimizes or comes back, enters or leaves full
+/// screen, and once a move or resize settles. The next launch then brings back what was on
+/// screen, whichever way the app ended. The save at quit still runs last, so a clean quit decides
+/// as before.
 ///
 /// Saves run on a later main-queue turn: a closing window still reports `isVisible` while it
 /// closes, and a burst of changes (windows restored together, a header drag) saves once. While

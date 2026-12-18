@@ -68,6 +68,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if MasterOutputWindowController.shared.isWindowOpen {
             LayersWindowController.shared.restoreIfNeeded()
         }
+        // Built only when it comes back: a launch without it skips building the window.
+        if SavedWindowFrame.load(forKey: EffectsWindowController.stateKey) != nil {
+            EffectsWindowController.shared.restoreIfNeeded()
+        }
         WebBrowserWindowController.shared.restoreIfNeeded()
     }
 
@@ -143,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MasterOutputWindowController.shared.saveState()
         LayersWindowController.shared.saveState()
         WebBrowserWindowController.shared.saveState()
+        EffectsWindowController.loaded?.saveState()
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
@@ -436,7 +441,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor
 extension EffectsWindowController {
-    static let shared = EffectsWindowController(engine: .shared)
+    private static var instance: EffectsWindowController?
+
+    /// Built on first use.
+    static var shared: EffectsWindowController {
+        if let instance { return instance }
+        let controller = EffectsWindowController(engine: .shared)
+        instance = controller
+        return controller
+    }
+
+    /// Nil until first used. Its window was then never open, so there is nothing to save.
+    static var loaded: EffectsWindowController? { instance }
 }
 
 @MainActor
