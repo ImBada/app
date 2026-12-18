@@ -28,8 +28,10 @@ To publish a release, add a `## [VERSION]` section to `CHANGELOG.md`, merge it,
 and run `scripts/release.sh patch|minor|major|VERSION` from a clean `main` that
 matches `origin/main` (`--dry-run` previews it). The script bumps
 `Resources/Info.plist`, builds and ad-hoc signs the Release app, pushes the
-`Bump version to vVERSION` commit and tag, and uploads `VJDeck.dmg` and
-`VJDeck-VERSION.zip` to the public
+`Bump version to vVERSION` commit and tag, and uploads `VJDeck.dmg`,
+`VJDeck-VERSION.zip`, and the update parts (`VJDeck-VERSION-slim.zip`,
+`VJDeck-VERSION-components.json`, `VJDeck-VERSION-CEF.zip`,
+`VJDeck-VERSION-Deno.zip`) to the public
 [vjdeck/app releases](https://github.com/vjdeck/app/releases) with that
 changelog section as notes. It needs `gh auth login` with write access to
 vjdeck/app.
@@ -40,11 +42,16 @@ and assets. Both release commands use `scripts/build-dmg.sh` for building,
 signing, and packaging; `--app PATH --output PATH` packages an existing app.
 
 Release builds check `vjdeck/app` on launch. Writable copies directly in
-`/Applications` or `~/Applications` download and verify
-`VJDeck-VERSION.zip`, and install it when VJDeck quits or from Settings →
+`/Applications` or `~/Applications` download and verify the new version, and
+install it when VJDeck quits or from Settings →
 General → Restart to Update, after a confirmation that playback will stop.
 Other locations, missing zip assets, and failed automatic updates show a manual
 download link in Settings. Development Release builds are never replaced.
+When a release lists its parts in `VJDeck-VERSION-components.json`, the update
+downloads the slim zip, which leaves out the Chromium Embedded Framework and
+Deno, and copies each part from the installed app when its code directory hash
+(CDHash) matches. Only changed parts are downloaded. If that fails, the
+update downloads the full `VJDeck-VERSION.zip`, which older copies always use.
 Downloads have separate work directories in `~/Library/Caches/com.bada.VJDeck/Updates`.
 Each download records its owning app, subprocess, and installer. On launch,
 VJDeck removes abandoned marked downloads and staging directories for that
