@@ -20,6 +20,45 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(segments.format.text(8), "8")
     }
 
+    /// The window saves whether it is open and where. At launch it comes back there on the Master
+    /// tab, and a user close forgets it.
+    func testWindowStateSavesAndRestores() throws {
+        let key = EffectsWindowController.stateKey
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let previous { UserDefaults.standard.set(previous, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first, "No screen to place the window on")
+        let frame = NSRect(x: screen.visibleFrame.minX + 50, y: screen.visibleFrame.minY + 50, width: 460, height: 520)
+        let controller = EffectsWindowController(engine: FXMappingEngine(master: MasterOutputViewModel(),
+                                                                         liveInputsEnabled: false))
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+
+        UserDefaults.standard.removeObject(forKey: key)
+        controller.restoreIfNeeded()
+        XCTAssertFalse(window.isVisible, "Closed at the last quit, it stays closed")
+
+        SavedWindowFrame.store(frame, forKey: key)
+        controller.restoreIfNeeded()
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(window.frame, frame)
+        XCTAssertEqual(controller.model.selection, .master)
+
+        let moved = frame.offsetBy(dx: 20, dy: 10)
+        window.setFrame(moved, display: false)
+        controller.saveState()
+        XCTAssertEqual(SavedWindowFrame.load(forKey: key), moved)
+
+        // The controller's recorder saves the close, so it must outlive it.
+        withExtendedLifetime(controller) {
+            window.close()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertNil(UserDefaults.standard.object(forKey: key), "Closed by the user, it does not reopen")
+    }
+
     /// On/Off toggles the chain's value, which a mapping may have changed since the row showed it.
     func testOnOffTogglesTheLiveValue() throws {
         let model = EffectsViewModel(master: MasterOutputViewModel())
