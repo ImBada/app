@@ -381,6 +381,25 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertFalse(row.loopButton.isEnabled)
         XCTAssertEqual(shape(row.cueButton).minX, 72)
 
+        // Reset is bordered because it can be mapped: to Stop, which resets a still image too.
+        XCTAssertEqual(row.resetButton.mappingAction, .stop)
+        XCTAssertEqual(row.resetButton.borderWidth, 1)
+        XCTAssertEqual(row.resetButton.toolTip, "Reset playback, rotation, and zoom")
+        player.setStillImageZoomPercent(150)
+        row.resetButton.performClick(nil)
+        XCTAssertEqual(player.stillImageZoomPercent, 100)
+        let midi = row.resetButton.midi
+        midi.toggleMappingMode()
+        defer { if midi.isMappingMode { midi.toggleMappingMode() } }
+        player.setStillImageZoomPercent(150)
+        row.resetButton.performClick(nil)
+        XCTAssertEqual(midi.pendingAction, .stop, "in mapping mode a click picks Stop")
+        XCTAssertEqual(player.stillImageZoomPercent, 150, "and resets nothing")
+        midi.toggleMappingMode()
+        // A mapped Stop input reaches `stop()`, which resets a still image like the button.
+        player.stop()
+        XCTAssertEqual(player.stillImageZoomPercent, 100)
+
         // At its minimum width nothing overlaps: the spacer keeps its 4 points.
         row.frame.size.width = DeckControlsRowView.minimumWidth(isPDF: false)
         row.layoutSubtreeIfNeeded()

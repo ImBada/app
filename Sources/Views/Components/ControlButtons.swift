@@ -361,33 +361,6 @@ final class InputMappingButton: ToolbarControlButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
-/// A bordered icon button that turns a color while active. Only the deck's still image reset
-/// still uses it, until that button can be mapped (#190): a border marks a mappable control.
-final class DarkControlButton: RoundedControlButton {
-    private let activeColor: NSColor
-    var isActive = false {
-        didSet { if isActive != oldValue { refresh() } }
-    }
-
-    init(symbol: String, activeColor: NSColor = .systemCyan, onPress: @escaping () -> Void = {}) {
-        self.activeColor = activeColor
-        super.init(frame: NSRect(origin: .zero, size: Self.defaultSize))
-        setSymbol(symbol, pointSize: 13, weight: .medium)
-        self.onPress = onPress
-        refresh()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func hoverDidChange() { refresh() }
-
-    private func refresh() {
-        contentTintColor = isActive ? activeColor : .white.withAlphaComponent(0.8)
-        fillColor = .white.withAlphaComponent(isHovering ? 0.12 : 0.06)
-        borderColor = isActive ? activeColor.withAlphaComponent(0.4) : .white.withAlphaComponent(0.08)
-    }
-}
-
 /// The SwiftUI `MappableButton` in AppKit. Normally runs `perform`; in input mapping
 /// mode a click picks the button's action for the next MIDI, OSC or key input.
 /// It follows the mapping store's `@Published` values and redraws on the next turn.
