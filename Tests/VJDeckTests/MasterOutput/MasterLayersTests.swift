@@ -653,6 +653,42 @@ final class MasterLayersTests: XCTestCase {
                      "Closed by the user, it does not reopen")
     }
 
+    /// Launch restore opens the window at its saved frame, and only when that frame is on a screen;
+    /// a frame saved on a display that is gone falls back to the window's usual place.
+    @MainActor
+    func testLayersWindowRestoresAtSavedFrameOnlyWhenOnScreen() throws {
+        let restoreDefaults = preserveDefaults()
+        defer { restoreDefaults() }
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first, "No screen to place the window on")
+        let lastFrame = NSRect(
+            x: screen.visibleFrame.minX + 60, y: screen.visibleFrame.minY + 60, width: 400, height: 340
+        )
+        SavedWindowFrame.store(lastFrame, forKey: LayersWindowController.lastFrameKey)
+
+        UserDefaults.standard.removeObject(forKey: LayersWindowController.stateKey)
+        let closed = LayersWindowController(viewModel: MasterOutputViewModel())
+        closed.restoreIfNeeded()
+        XCTAssertFalse(closed.isWindowOpen, "Closed at the last quit, it stays closed")
+
+        let savedFrame = NSRect(
+            x: screen.visibleFrame.minX + 30, y: screen.visibleFrame.minY + 30, width: 430, height: 370
+        )
+        SavedWindowFrame.store(savedFrame, forKey: LayersWindowController.stateKey)
+        let restored = LayersWindowController(viewModel: MasterOutputViewModel())
+        restored.restoreIfNeeded()
+        let window = try XCTUnwrap(restored.layersView?.window)
+        defer { window.delegate = nil; window.close() }
+        XCTAssertEqual(window.frame, savedFrame)
+
+        let offScreen = NSRect(x: -100_000, y: -100_000, width: 430, height: 370)
+        SavedWindowFrame.store(offScreen, forKey: LayersWindowController.stateKey)
+        let elsewhere = LayersWindowController(viewModel: MasterOutputViewModel())
+        elsewhere.restoreIfNeeded()
+        let fallbackWindow = try XCTUnwrap(elsewhere.layersView?.window)
+        defer { fallbackWindow.delegate = nil; fallbackWindow.close() }
+        XCTAssertEqual(fallbackWindow.frame, lastFrame)
+    }
+
     /// M6: a closed Layers window stops following the view model, keeps the normal window level,
     /// and on reopen resumes, catches up to the latest stack, and returns to its last frame.
     @MainActor

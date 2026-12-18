@@ -4,7 +4,7 @@ import SwiftUI
 /// Manages the dedicated Web Browser window, direct GPU IOSurface extraction
 /// lifecycle, and window frame persistence across app launches.
 @MainActor
-final class WebBrowserWindowController: NSObject, NSWindowDelegate {
+final class WebBrowserWindowController: NSObject, NSWindowDelegate, RestorableWindowController {
     static let shared = WebBrowserWindowController()
 
     nonisolated static let windowTitle = "Web Browser"
@@ -113,15 +113,14 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         window?.isVisible == true
     }
 
-    func restoreIfNeeded() {
-        guard var rect = SavedWindowFrame.load(forKey: Self.stateKey) else { return }
-        showWindow(deferringPageLoad: true)
+    /// Restored at launch, the window opens with its page unloaded (`deferringPageLoad`).
+    func restoreWindow(at frame: NSRect?) {
         // A frame saved before the minimum size grew must not come back narrower than it.
         let minimum = WebBrowserView.minimumSize
-        rect.size = NSSize(width: max(rect.width, minimum.width), height: max(rect.height, minimum.height))
-        if SavedWindowFrame.isOnScreen(rect) {
-            window?.setFrame(rect, display: true)
-        }
+        showWindow(deferringPageLoad: true, frame: frame.map {
+            NSRect(origin: $0.origin,
+                   size: NSSize(width: max($0.width, minimum.width), height: max($0.height, minimum.height)))
+        })
     }
 
     func saveState() {
@@ -163,8 +162,8 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
 
     /// `deferringPageLoad` (launch restore only) opens the window behind the key window with its page
     /// unloaded until the window is first used. Every other call is a request to use the browser and
-    /// loads the page.
-    func showWindow(deferringPageLoad: Bool = false) {
+    /// loads the page. `frame` (launch restore only) places the window; otherwise a new one is centered.
+    func showWindow(deferringPageLoad: Bool = false, frame: NSRect? = nil) {
         // Any live window is reused (a minimized one reports !isVisible); building a second one would
         // create a second Chromium browser for every tab.
         if let window {
@@ -220,7 +219,11 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         newWindow.tabbingMode = .disallowed
         newWindow.isRestorable = false
         newWindow.delegate = self
-        newWindow.center()
+        if let frame {
+            newWindow.setFrame(frame, display: false)
+        } else {
+            newWindow.center()
+        }
         if deferringPageLoad {
             // Keys keep going to the Deck window that launch made key.
             newWindow.orderFront(nil)

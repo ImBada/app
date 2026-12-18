@@ -47,6 +47,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Edit menu that exists when the main menu is assigned, so the hidden Edit menu goes in afterwards.
         StandardEditMenu.install(in: mainMenu)
 
+        restoreWindows()
+        hasRestoredWindows = true
+        importPresetFiles([])
+    }
+
+    /// Reopens the windows that were open at the last quit, all in this main-queue turn so they
+    /// appear together, each at its saved frame.
+    private func restoreWindows() {
         // Decks register one by one while they reopen; Master Layers keeps the saved places of
         // the ones still to come, then drops the layers of decks that did not come back.
         let master = MasterOutputWindowController.shared.viewModel
@@ -54,16 +62,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         restoreDecks()
         MiniDeckWindows.restore()
         master.finishInitialDeckRestore()
-        DispatchQueue.main.async {
-            PlaylistWindowController.shared.restoreIfNeeded()
-            MasterOutputWindowController.shared.restoreIfNeeded()
-            if MasterOutputWindowController.shared.isWindowOpen {
-                LayersWindowController.shared.restoreIfNeeded()
-            }
-            WebBrowserWindowController.shared.restoreIfNeeded()
-            self.hasRestoredWindows = true
-            self.importPresetFiles([])
+        PlaylistWindowController.shared.restoreIfNeeded()
+        MasterOutputWindowController.shared.restoreIfNeeded()
+        // Layers controls Master Output only, so it comes back only with it.
+        if MasterOutputWindowController.shared.isWindowOpen {
+            LayersWindowController.shared.restoreIfNeeded()
         }
+        WebBrowserWindowController.shared.restoreIfNeeded()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

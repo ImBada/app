@@ -3,7 +3,7 @@ import SwiftUI
 import Combine
 
 @MainActor
-final class MasterOutputWindowController: NSObject, NSWindowDelegate {
+final class MasterOutputWindowController: NSObject, NSWindowDelegate, RestorableWindowController {
     static let shared = MasterOutputWindowController()
 
     private var window: NSWindow?
@@ -16,7 +16,7 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
     private var renderer: MasterMixerRenderer?
     private var syphonService: SyphonOutputService?
 
-    private static let stateKey = "masterOutputWindowState"
+    nonisolated static let stateKey = "masterOutputWindowState"
     private static let lastFrameKey = "masterOutputLastWindowFrame"
     private static let reopenLayersKey = "masterOutputReopenLayers"
     nonisolated static let windowTitle = "Master Output"
@@ -52,12 +52,8 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func restoreIfNeeded() {
-        guard let rect = SavedWindowFrame.load(forKey: Self.stateKey) else { return }
-        showWindow()
-        if SavedWindowFrame.isOnScreen(rect) {
-            window?.setFrame(rect, display: true)
-        }
+    func restoreWindow(at frame: NSRect?) {
+        showWindow(frame: frame)
     }
 
     func saveState() {
@@ -84,7 +80,8 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
 
     var isWindowOpen: Bool { window.map { $0.isVisible || $0.isMiniaturized } ?? false }
 
-    func showWindow() {
+    /// Shows the window. Opening, it goes to `frame` (launch restore), else where it last closed.
+    func showWindow(frame: NSRect? = nil) {
         if let window = window, window.isVisible || window.isMiniaturized {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
@@ -129,7 +126,9 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 480, height: 310)
         window.delegate = self
-        if let frame = lastClosedFrame ?? SavedWindowFrame.load(forKey: Self.lastFrameKey),
+        if let frame {
+            window.setFrame(frame, display: false)
+        } else if let frame = lastClosedFrame ?? SavedWindowFrame.load(forKey: Self.lastFrameKey),
            SavedWindowFrame.isOnScreen(frame) {
             window.setFrame(frame, display: false)
         } else {
