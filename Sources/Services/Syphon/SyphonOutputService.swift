@@ -15,6 +15,8 @@ final class SyphonOutputService {
     /// Read on the render thread every frame, so it takes the server lock.
     var hasClients: Bool { currentServer()?.hasClients ?? false }
     private(set) var instanceNumber: Int = 0
+    /// Whether this service still holds `instanceNumber` in the decks' pool, so it gives it back once.
+    private var holdsPoolNumber = false
 
     init(device: MTLDevice) {
         self.device = device
@@ -26,6 +28,7 @@ final class SyphonOutputService {
         // Only auto-pick number on first start
         if instanceNumber == 0 {
             instanceNumber = Self.allocateNumber()
+            holdsPoolNumber = true
         }
 
         let name = Self.serverName(baseName: baseName, number: instanceNumber)
@@ -73,8 +76,10 @@ final class SyphonOutputService {
     }
 
     /// Release the instance number back to the pool.
+    /// Only the first call gives the number back: by `deinit` another deck may hold it.
     func releaseNumber() {
-        guard (1...4).contains(instanceNumber) else { return }
+        guard holdsPoolNumber else { return }
+        holdsPoolNumber = false
         Self.allocLock.lock()
         Self.allocatedNumbers.remove(instanceNumber)
         Self.allocLock.unlock()

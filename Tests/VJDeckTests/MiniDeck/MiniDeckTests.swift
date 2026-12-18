@@ -135,6 +135,24 @@ final class MiniDeckTests: XCTestCase {
         XCTAssertTrue(name.hasPrefix("Show 2026 "))
     }
 
+    func testReleasedDeckNumberIsNotTakenBackOnDeinit() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        var old: SyphonOutputService? = SyphonOutputService(device: device)
+        _ = old?.startWithAutoName()
+        let number = try XCTUnwrap(old?.instanceNumber)
+        old?.stop()
+        old?.releaseNumber()
+        let reuser = SyphonOutputService(device: device)
+        defer { reuser.stop(); reuser.releaseNumber() }
+        _ = reuser.startWithAutoName()
+        XCTAssertEqual(reuser.instanceNumber, number)
+        old = nil  // deinit must leave the reuser's number alone
+        let third = SyphonOutputService(device: device)
+        defer { third.stop(); third.releaseNumber() }
+        _ = third.startWithAutoName()
+        XCTAssertNotEqual(third.instanceNumber, number)
+    }
+
     func testCleanupRetiresTheSyphonServerRightAway() throws {
         let player = PlayerViewModel(miniDeckNumber: 104)
         let service = try XCTUnwrap(player.syphonService)
