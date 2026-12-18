@@ -1295,19 +1295,19 @@ final class PlayerViewModel: ObservableObject {
         renderStateLock.unlock()
         renderer?.releaseStillImageResources()
 
+        // Retire the Syphon server now: a deck reopened under the same number
+        // right away must not meet this one still publishing under its name.
+        syphonService?.stop()
+        syphonService?.releaseNumber()
+
         // Defer service teardown until the in-flight load task exits so libav C
         // contexts aren't freed while loadVideo is still using them. Capture the
-        // services strongly so they're cleaned up even if the view model is gone.
+        // service strongly so it's cleaned up even if the view model is gone.
         let svc = playerService
-        let syphon = syphonService
         Task.detached {
             _ = await previousTask?.value
             svc.cleanup()
             Self.releaseMediaCacheLeases(cacheLeases)
-            await MainActor.run {
-                syphon?.stop()
-                syphon?.releaseNumber()
-            }
         }
     }
 

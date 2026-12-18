@@ -23,14 +23,12 @@ final class SyphonOutputService {
     /// Start with auto-assigned instance number (1-4).
     /// Instance number is fixed once assigned — only base name changes on restart.
     func startWithAutoName(baseName: String = "VJDeck") -> String {
-        let cleanBase = Self.cleanBaseName(baseName)
-
         // Only auto-pick number on first start
         if instanceNumber == 0 {
             instanceNumber = Self.allocateNumber()
         }
 
-        let name = Self.serverName(baseName: cleanBase, number: instanceNumber)
+        let name = Self.serverName(baseName: baseName, number: instanceNumber)
         start(name: name)
         return name
     }
