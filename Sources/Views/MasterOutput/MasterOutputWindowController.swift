@@ -17,8 +17,12 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
     private var syphonService: SyphonOutputService?
 
     private static let stateKey = "masterOutputWindowState"
+    private static let lastFrameKey = "masterOutputLastWindowFrame"
+    private static let reopenLayersKey = "masterOutputReopenLayers"
     nonisolated static let windowTitle = "Master Output"
 
+    private var lastClosedFrame: NSRect?
+    private var reopenLayersWithMaster = UserDefaults.standard.bool(forKey: MasterOutputWindowController.reopenLayersKey)
     private var fullscreenWindow: NSWindow?
     private var screenObserver: Any?
     private var activeSpaceObserver: Any?
@@ -44,11 +48,19 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private static func savedFrame(forKey key: String) -> NSRect? {
+        guard let saved = UserDefaults.standard.array(forKey: key) as? [Double],
+              saved.count == 4 else { return nil }
+        return NSRect(x: saved[0], y: saved[1], width: saved[2], height: saved[3])
+    }
+
+    private static func storeFrame(_ frame: NSRect, forKey key: String) {
+        UserDefaults.standard.set([frame.origin.x, frame.origin.y, frame.size.width, frame.size.height], forKey: key)
+    }
+
     func restoreIfNeeded() {
-        guard let saved = UserDefaults.standard.array(forKey: Self.stateKey) as? [Double],
-              saved.count == 4 else { return }
+        guard let rect = Self.savedFrame(forKey: Self.stateKey) else { return }
         showWindow()
-        let rect = NSRect(x: saved[0], y: saved[1], width: saved[2], height: saved[3])
         if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) {
             window?.setFrame(rect, display: true)
         }
@@ -56,16 +68,26 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
 
     func saveState() {
         viewModel.savePersistentState()
-        guard let w = window, w.isVisible else {
+        guard let w = window, w.isVisible || w.isMiniaturized else {
             UserDefaults.standard.removeObject(forKey: Self.stateKey)
             return
         }
-        let f = w.frame
-        UserDefaults.standard.set([f.origin.x, f.origin.y, f.size.width, f.size.height], forKey: Self.stateKey)
+        let frameToSave: NSRect
+        if w.styleMask.contains(.fullScreen) {
+            frameToSave = lastClosedFrame ?? Self.savedFrame(forKey: Self.lastFrameKey) ?? w.frame
+        } else {
+            frameToSave = w.frame
+            Self.storeFrame(w.frame, forKey: Self.lastFrameKey)
+        }
+        Self.storeFrame(frameToSave, forKey: Self.stateKey)
+        UserDefaults.standard.removeObject(forKey: Self.reopenLayersKey)
     }
 
+    var isWindowOpen: Bool { window.map { $0.isVisible || $0.isMiniaturized } ?? false }
+
     func showWindow() {
-        if let window = window, window.isVisible {
+        if let window = window, window.isVisible || window.isMiniaturized {
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
             return
         }
@@ -100,11 +122,23 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 480, height: 310)
         window.delegate = self
-        window.center()
+        if let frame = lastClosedFrame ?? Self.savedFrame(forKey: Self.lastFrameKey),
+           NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+            window.setFrame(frame, display: false)
+        } else {
+            window.center()
+        }
         window.makeKeyAndOrderFront(nil)
 
         self.window = window
         viewModel.activate()
+
+        if reopenLayersWithMaster {
+            reopenLayersWithMaster = false
+            UserDefaults.standard.removeObject(forKey: Self.reopenLayersKey)
+            LayersWindowController.shared.showWindow()
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     // MARK: - Fullscreen Output
@@ -196,8 +230,25 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - NSWindowDelegate
 
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        if let w = (notification.object as? NSWindow) ?? window, !w.styleMask.contains(.fullScreen) {
+            lastClosedFrame = w.frame
+            Self.storeFrame(w.frame, forKey: Self.lastFrameKey)
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         midiViewModel.cancelMapping()
+        if let w = (notification.object as? NSWindow) ?? window, !w.styleMask.contains(.fullScreen) {
+            lastClosedFrame = w.frame
+            Self.storeFrame(w.frame, forKey: Self.lastFrameKey)
+        }
+        UserDefaults.standard.removeObject(forKey: Self.stateKey)
+        // Layers controls Master Output only: remember if it was open so reopening Master brings it back,
+        // then close it now (committing any pending rename before saving).
+        reopenLayersWithMaster = LayersWindowController.shared.isWindowOpen
+        UserDefaults.standard.set(reopenLayersWithMaster, forKey: Self.reopenLayersKey)
+        LayersWindowController.shared.closeWindow()
         viewModel.savePersistentState()
         exitFullscreen()
         viewModel.deactivate()

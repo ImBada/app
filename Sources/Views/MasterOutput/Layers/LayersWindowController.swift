@@ -5,6 +5,7 @@ import AppKit
 final class LayersWindowController: NSObject, NSWindowDelegate {
     nonisolated static let windowTitle = "Layers"
     nonisolated static let stateKey = "masterLayersWindowState"
+    nonisolated static let lastFrameKey = "masterLayersLastWindowFrame"
     static let minimumContentSize = NSSize(width: 310, height: 180)
 
     let viewModel: MasterOutputViewModel
@@ -19,11 +20,19 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
+    private static func savedFrame(forKey key: String) -> NSRect? {
+        guard let saved = UserDefaults.standard.array(forKey: key) as? [Double],
+              saved.count == 4 else { return nil }
+        return NSRect(x: saved[0], y: saved[1], width: saved[2], height: saved[3])
+    }
+
+    private static func storeFrame(_ frame: NSRect, forKey key: String) {
+        UserDefaults.standard.set([frame.origin.x, frame.origin.y, frame.size.width, frame.size.height], forKey: key)
+    }
+
     func restoreIfNeeded() {
-        guard let saved = UserDefaults.standard.array(forKey: Self.stateKey) as? [Double],
-              saved.count == 4 else { return }
+        guard let rect = Self.savedFrame(forKey: Self.stateKey) else { return }
         showWindow()
-        let rect = NSRect(x: saved[0], y: saved[1], width: saved[2], height: saved[3])
         if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) {
             window?.setFrame(rect, display: true)
         }
@@ -34,8 +43,8 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
             UserDefaults.standard.removeObject(forKey: Self.stateKey)
             return
         }
-        let f = w.frame
-        UserDefaults.standard.set([f.origin.x, f.origin.y, f.size.width, f.size.height], forKey: Self.stateKey)
+        Self.storeFrame(w.frame, forKey: Self.stateKey)
+        Self.storeFrame(w.frame, forKey: Self.lastFrameKey)
     }
 
     /// The content view, kept with the window across close/reopen (suspended while closed).
@@ -55,10 +64,19 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         let target = window ?? makeWindow()
         window = target
         layersView?.setUpdatesActive(true)
-        if let frame = lastClosedFrame, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+        if let frame = lastClosedFrame ?? Self.savedFrame(forKey: Self.lastFrameKey),
+           NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
             target.setFrame(frame, display: false)
+        } else if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(target.frame) }) {
+            target.center()
         }
         target.makeKeyAndOrderFront(nil)
+    }
+
+    /// Closes the Layers window if open (e.g. when Master Output closes).
+    func closeWindow() {
+        guard let window, window.isVisible || window.isMiniaturized else { return }
+        window.close()
     }
 
     private func makeWindow() -> NSWindow {
@@ -85,8 +103,13 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        saveState()
-        lastClosedFrame = window?.frame
+        if let frame = (notification.object as? NSWindow)?.frame ?? window?.frame {
+            lastClosedFrame = frame
+            Self.storeFrame(frame, forKey: Self.lastFrameKey)
+        }
+        // The window is still visible inside `windowWillClose`, so clear its persisted
+        // open-window entry directly instead of calling `saveState()`.
+        UserDefaults.standard.removeObject(forKey: Self.stateKey)
         // A closed window must not keep reconciling the table on every view-model change.
         layersView?.setUpdatesActive(false)
         viewModel.savePersistentState()
