@@ -306,10 +306,22 @@ final class MasterOutputLifecycleTests: XCTestCase {
                 frameB: nil, targetTimestamp: target, crossfade: 0, fxChain: invert,
                 toDrawable: drawable, viewSize: CGSize(width: 2, height: 2)
             ))
+            // The effect output is private: copy it out to read it. Reading
+            // it directly crashes on the paravirtual GPU of CI runners.
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: rendered.1.pixelFormat, width: 1, height: 1, mipmapped: false
+            )
+            descriptor.storageMode = .shared
+            let copy = try XCTUnwrap(renderer.device.makeTexture(descriptor: descriptor))
+            let blit = try XCTUnwrap(rendered.0.makeBlitCommandEncoder())
+            blit.copy(from: rendered.1, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                      sourceSize: MTLSize(width: 1, height: 1, depth: 1),
+                      to: copy, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+            blit.endEncoding()
             rendered.0.commit()
             rendered.0.waitUntilCompleted()
             var pixel = [UInt8](repeating: 0, count: 4)
-            rendered.1.getBytes(&pixel, bytesPerRow: 8, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+            copy.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
             return pixel
         }
         func isInverted(_ pixel: [UInt8]) -> Bool { pixel[0] > 245 && pixel[2] < 10 }

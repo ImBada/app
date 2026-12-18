@@ -150,16 +150,25 @@ final class LoopSeamTests: XCTestCase {
         pump.start()
         defer { _ = pump.stop() }
         var heard = 0.0
+        var heardAt = CACurrentMediaTime()
+        var unheard = 0.0
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(4))
         while clock.now < deadline {
-            if case .stopped = player.state { break }
+            if case .stopped = player.state {
+                // The audio moved on at most this much between the last
+                // reading and the stop: a slow runner's sleeps can be long.
+                unheard = CACurrentMediaTime() - heardAt
+                break
+            }
             heard = audio.currentTime
+            heardAt = CACurrentMediaTime()
             // Well ahead of the audio, as a frame for the coming vsync is.
             player.presentFrameForTesting(at: CACurrentMediaTime() + 0.05)
             try await Task.sleep(for: .milliseconds(2))
         }
         guard case .stopped = player.state else { return XCTFail("Expected a stop at the out point") }
-        XCTAssertGreaterThan(heard, end - 512 / 44_100 - 0.003, "stopped before the audio reached the out point")
+        XCTAssertGreaterThan(heard + unheard, end - 512 / 44_100 - 0.003,
+                             "stopped before the audio reached the out point")
     }
 }

@@ -129,7 +129,7 @@ final class FXProcessorTests: XCTestCase {
         try check(dark, [reversed], expected: [16, 32, 48, 255])
         try check(bright, [reversed], expected: [0, 0, 0, 0])
         try check(dark, [FXInstance(.lumaKey, mix: 0.5)], expected: [8, 16, 24, 128])
-        let soft = FXInstance(.lumaKey, parameters: ["threshold": .slider(128 / 255), "softness": .slider(0.4)])
+        let soft = FXInstance(.lumaKey, parameters: ["threshold": .slider(Float(128) / 255), "softness": .slider(0.4)])
         try check(texture(pixel: [128, 128, 128, 255]), [soft], expected: [64, 64, 64, 128])
         try check(texture(pixel: [64, 64, 64, 128]), [soft], expected: [32, 32, 32, 64])
         XCTAssertEqual(processor.encoderCount, 7)
@@ -236,9 +236,9 @@ final class FXProcessorTests: XCTestCase {
     func testStackedKeysMeasureStraightLumaAndScaleCoverageOncePerKey() throws {
         let edge = try texture(pixel: [128, 128, 128, 255])
         var upper = FXInstance(.lumaKey, parameters: [
-            "threshold": .slider(128 / 255), "softness": .slider(0.4), "invert": .toggle(true)
+            "threshold": .slider(Float(128) / 255), "softness": .slider(0.4), "invert": .toggle(true)
         ])
-        let lower = FXInstance(.lumaKey, parameters: ["threshold": .slider(128 / 255), "softness": .slider(0.4)])
+        let lower = FXInstance(.lumaKey, parameters: ["threshold": .slider(Float(128) / 255), "softness": .slider(0.4)])
         // Each key keeps half of the original middle gray. Rounding the first
         // result to 8 bits changes the straight luma by less than one code.
         try check(edge, [lower, upper], expected: [32, 32, 32, 64])
@@ -250,7 +250,7 @@ final class FXProcessorTests: XCTestCase {
         let dark = try texture(pixel: [16, 32, 48, 255])
         let edge = try texture(pixel: [128, 128, 128, 255])
         for (mode, gray) in [(FXBlendMode.add, UInt8(128)), (.multiply, 32), (.screen, 96)] {
-            let key = FXInstance(.lumaKey, blendMode: mode, parameters: ["threshold": .slider(128 / 255)])
+            let key = FXInstance(.lumaKey, blendMode: mode, parameters: ["threshold": .slider(Float(128) / 255)])
             try check(dark, [key], expected: [0, 0, 0, 0])
             try check(edge, [key], expected: [gray, gray, gray, 128])
         }

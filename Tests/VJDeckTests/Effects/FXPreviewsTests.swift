@@ -71,6 +71,10 @@ final class FXPreviewsTests: XCTestCase {
             XCTAssertGreaterThan(try Self.changedShare(frames[0], frames[frames.count / 2]), 0.01, "\(id) moves")
         }
         if Self.redrawing { return try write(drawn) }
+        // The paravirtual GPU of CI runners differs by up to about 1 % (Chroma
+        // Key), past what a changed effect moves. The previews are drawn on
+        // real GPUs, so only those compare.
+        if queue.device.name.contains("Paravirtual") { return }
         for asset in Self.assets {
             guard let stored = asset.stored else { continue }
             // Allows for rounding on another GPU. A changed effect moves more
@@ -199,37 +203,7 @@ private final class FXPreviewRenderer {
                        colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
         var outputs: [(String, [MTLTexture])] = []
         for definition in definitions {
-            let (instance, frames) = Self.showcase(definition)
-            let chain = FXChain([instance])
-            // A loop keeps each of its frames, from the still on. Otherwise
-            // only the last frame is kept, after any that build up Feedback.
-            let motion = definition.previewLoop
-            let shown = motion.map { motion in
-                (0..<motion.frames).map { Double($0) * motion.duration / Double(motion.frames) }
-            } ?? (0..<frames).map { Double($0) / 60 }
-            // Effects that show earlier frames need a moving picture, and
-            // half a second of it before the first frame shown.
-            let moving = definition.frames != nil
-            let offsets = (moving ? (-30..<0).map { Double($0) / 60 } : []) + shown
-            var kept: [MTLTexture] = []
-            for (index, offset) in offsets.enumerated() {
-                let input = moving ? try movingSource(at: offset, buffer: buffer) : source
-                // An effect that reads a deck reads the sample's own deck.
-                let result = processor.process(input: input, chain: chain,
-                                               targetTimestamp: FXProcessor.timeEpoch + Self.time + offset,
-                                               commandBuffer: buffer, ownDeck: Self.deck)
-                // The first frame only starts allocating the stored frames.
-                if index == 0 && moving { processor.waitForFrameRings() }
-                guard (motion != nil && offset >= 0) || index == offsets.count - 1 else { continue }
-                // The next frame reuses the processor's textures, so copy each result out.
-                let copy = try XCTUnwrap(makeTexture(storage: .shared, usage: [.shaderRead]))
-                let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
-                blit.copy(from: result, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
-                          sourceSize: MTLSize(width: Self.width, height: Self.height, depth: 1),
-                          to: copy, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
-                blit.endEncoding()
-                kept.append(copy)
-            }
+            let kept = try frames(of: definition, processor: processor, source: source, buffer: buffer)
             outputs.append((definition.id, kept))
         }
         buffer.commit()
@@ -238,6 +212,59 @@ private final class FXPreviewRenderer {
         var images: [String: [CGImage]] = [:]
         for (id, textures) in outputs { images[id] = try textures.map(Self.image(of:)) }
         return images
+    }
+
+    /// One effect's frames, copied out of the processor. Kept out of `render`
+    /// and written with plain loops: Swift 6.1 (Xcode 16.3, CI) crashed
+    /// type-checking the inline version.
+    private func frames(of definition: FXDefinition, processor: FXProcessor, source: MTLTexture,
+                        buffer: MTLCommandBuffer) throws -> [MTLTexture] {
+        let showcase = Self.showcase(definition)
+        let chain = FXChain([showcase.instance])
+        // A loop keeps each of its frames, from the still on. Otherwise
+        // only the last frame is kept, after any that build up Feedback.
+        let loop = definition.previewLoop
+        var shown: [TimeInterval] = []
+        if let loop {
+            for frame in 0..<loop.frames { shown.append(Double(frame) * loop.duration / Double(loop.frames)) }
+        } else {
+            for frame in 0..<showcase.frames { shown.append(Double(frame) / 60) }
+        }
+        // Effects that show earlier frames need a moving picture, and
+        // half a second of it before the first frame shown.
+        let moving = definition.frames != nil
+        var offsets: [TimeInterval] = []
+        if moving {
+            for frame in -30..<0 { offsets.append(Double(frame) / 60) }
+        }
+        offsets.append(contentsOf: shown)
+        var kept: [MTLTexture] = []
+        for index in offsets.indices {
+            let offset = offsets[index]
+            var input = source
+            if moving { input = try movingSource(at: offset, buffer: buffer) }
+            // An effect that reads a deck reads the sample's own deck.
+            let result = processor.process(input: input, chain: chain,
+                                           targetTimestamp: FXProcessor.timeEpoch + Self.time + offset,
+                                           commandBuffer: buffer, ownDeck: Self.deck)
+            // The first frame only starts allocating the stored frames.
+            if index == 0 && moving { processor.waitForFrameRings() }
+            let isLast = index == offsets.count - 1
+            guard (loop != nil && offset >= 0) || isLast else { continue }
+            // The next frame reuses the processor's textures, so copy each result out.
+            kept.append(try copyOut(result, buffer: buffer))
+        }
+        return kept
+    }
+
+    private func copyOut(_ texture: MTLTexture, buffer: MTLCommandBuffer) throws -> MTLTexture {
+        let copy = try XCTUnwrap(makeTexture(storage: .shared, usage: [.shaderRead]))
+        let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: Self.width, height: Self.height, depth: 1),
+                  to: copy, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+        blit.endEncoding()
+        return copy
     }
 
     /// The effect at its defaults, except where those change little or nothing
