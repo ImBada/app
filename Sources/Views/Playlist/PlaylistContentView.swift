@@ -10,9 +10,9 @@ enum PlaylistWindowLayout {
     static let minSidebarWidth: CGFloat = 150
     /// The top bars of the sidebar and the pane beside it, down to their dividers: one height,
     /// so the dividers line up. Toolbar buttons sit in their middle.
-    static let toolbarHeight: CGFloat = 34
+    static let toolbarHeight = WindowChrome.headerHeight
     /// The window's toolbar buttons: smaller than the deck's, close to the icons they replaced.
-    static let toolbarButtonSize = NSSize(width: 22, height: 22)
+    static let toolbarButtonSize = NSSize(width: 22, height: WindowChrome.headerControlHeight)
     static let toolbarButtonInset = (toolbarHeight - toolbarButtonSize.height) / 2
     /// How far the toolbar title rises from the buttons' middle: its box makes room for
     /// descenders, so centered it puts the capitals below the sidebar toggle's icon.
@@ -67,7 +67,8 @@ final class PlaylistContentView: NSView {
                                                      size: PlaylistWindowLayout.toolbarButtonSize)
     private let titleLabel = NSTextField(labelWithString: "")
     private let readOnlyButton = NSButton()
-    private let dividers = (0..<3).map { _ in PlaylistDivider() }
+    /// The first, under the toolbar, only keeps its place: the window draws the header's hairline.
+    private let dividers = [PlaylistDivider.headerPlaceholder(), PlaylistDivider(), PlaylistDivider()]
     private let listArea = PlaylistItemsDropView()
     let noResultsLabel = NSTextField(labelWithString: "No results")
     private let emptyView = NSView()
@@ -127,7 +128,7 @@ final class PlaylistContentView: NSView {
     private func buildViews() {
         sidebarButton.onPress = { [weak self] in self?.toggleSidebar() }
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        titleLabel.textColor = .white.withAlphaComponent(0.7)
+        titleLabel.textColor = .white.withAlphaComponent(0.88)
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
 
@@ -572,6 +573,14 @@ final class PlaylistDivider: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// A hidden divider under a pane's header: `PlaylistWindowView` draws the header's hairline
+    /// once across the window, and this one only keeps its place.
+    static func headerPlaceholder() -> PlaylistDivider {
+        let divider = PlaylistDivider()
+        divider.isHidden = true
+        return divider
+    }
 
     override var wantsUpdateLayer: Bool { true }
 

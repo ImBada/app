@@ -24,6 +24,11 @@ final class PlaylistSidebarResizeHandle: NSView {
     }
 }
 
+/// A view that draws but takes no presses: they go to the views under it.
+private final class PassthroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// The Playlist window's content: sidebar, resize handle, and either the playlist pane
 /// or FastFind. The FastFind pane exists only while it is selected, as its search state
 /// (Quick Look, the library popover) belongs to one visit.
@@ -32,6 +37,12 @@ final class PlaylistWindowView: NSView {
     let sidebar: PlaylistSidebarView
     let content: PlaylistContentView
     private let resizeHandle = PlaylistSidebarResizeHandle()
+    /// The header's color across the whole top, behind the sidebar header, the pane's toolbar
+    /// and the hairline under them, as in the Layers and Master Output windows.
+    private let headerBackground = NSView()
+    /// The hairline under the header, drawn once across the sidebar, the resize handle and the
+    /// pane. The panes keep a hidden divider in its place.
+    private let headerHairline = PassthroughView()
     private(set) var fastFindView: PlaylistSearchView?
     private(set) var sidebarWidth: CGFloat = 180
     private weak var persistenceAlert: NSAlert?
@@ -48,7 +59,11 @@ final class PlaylistWindowView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor(red: 0.09, green: 0.09, blue: 0.11, alpha: 1).cgColor
         resizeHandle.onDrag = { [weak self] x in self?.dragSidebar(to: x) }
-        [sidebar, resizeHandle, content].forEach(addSubview)
+        headerBackground.wantsLayer = true
+        headerBackground.layer?.backgroundColor = FXLook.background.cgColor
+        headerHairline.wantsLayer = true
+        headerHairline.layer?.backgroundColor = FXLook.hairline.cgColor
+        [headerBackground, sidebar, resizeHandle, content, headerHairline].forEach(addSubview)
         subscribe()
         reconcile()
     }
@@ -59,10 +74,10 @@ final class PlaylistWindowView: NSView {
 
     // MARK: Window Dragging from the Toolbars
 
-    /// Whether a point is in the toolbars across the top: the sidebar header and the pane's
-    /// toolbar, which run a few points below the title bar.
+    /// Whether a point is in the toolbars across the top, the sidebar header and the pane's
+    /// toolbar, or the divider under them.
     private func isInHeader(_ point: NSPoint) -> Bool {
-        point.y < 1 + PlaylistWindowLayout.toolbarHeight
+        point.y < PlaylistWindowLayout.toolbarHeight + 1
     }
 
     /// Takes presses in the toolbars except on their buttons and the sidebar resize handle:
@@ -115,9 +130,13 @@ final class PlaylistWindowView: NSView {
 
     override func layout() {
         super.layout()
-        // The content starts one point below the top edge, under the title bar.
-        let top: CGFloat = 1
+        // The content starts at the top edge, so the header lines up with the Layers and
+        // Master Output windows'.
+        let top: CGFloat = 0
         let height = max(0, bounds.height - top)
+        let hairlineY = PlaylistWindowLayout.toolbarHeight
+        headerBackground.frame = NSRect(x: 0, y: 0, width: bounds.width, height: hairlineY + 1)
+        headerHairline.frame = NSRect(x: 0, y: hairlineY, width: bounds.width, height: 1)
         var x: CGFloat = 0
         if vm.isSidebarVisible {
             let width = max(0, min(sidebarWidth, maxSidebarWidth))
@@ -172,7 +191,7 @@ final class PlaylistWindowView: NSView {
         if showsFastFind, fastFindView == nil {
             let pane = PlaylistSearchView(model: vm.fastFind, playlist: vm)
             fastFindView = pane
-            addSubview(pane)
+            addSubview(pane, positioned: .below, relativeTo: headerHairline)
             needsLayout = true
         } else if !showsFastFind, let pane = fastFindView {
             removeFastFind(pane)

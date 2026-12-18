@@ -8,6 +8,12 @@ enum WindowChrome {
     /// Leading room for close and minimize in a standard title bar, with the gap after them:
     /// where header content beside the traffic lights starts.
     static let trafficLightInset: CGFloat = 78 - trafficLightPitch
+    /// The header row across the top of the Playlist, Layers and Master Output windows, from the
+    /// window's top edge down to the 1 pt divider under it. One height in all three, whatever
+    /// the title bar's, so their headers look the same.
+    static let headerHeight: CGFloat = 34
+    /// Height of the buttons and pickers in those headers, centered in them.
+    static let headerControlHeight: CGFloat = 22
 
     /// Hides the zoom (green) button and turns native full screen off with it: with no button,
     /// full screen could be entered only by shortcut and not left by the title bar, and
