@@ -112,6 +112,38 @@ final class DeckControlViewTests: XCTestCase {
                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
     }
 
+    // MARK: Input mapping button
+
+    func testInputMappingButtonTogglesAndFollowsMappingMode() {
+        let midi = MIDIViewModel(deck: 3, liveInputsEnabled: false)
+        let button = InputMappingButton(midi: midi)
+        var toggles = 0
+        button.onToggle = { toggles += 1 }
+        defer { if midi.isMappingMode { midi.toggleMappingMode() } }
+
+        XCTAssertEqual(button.symbolName, "link")
+        XCTAssertEqual(button.borderWidth, 0, "borderless: input mapping can't itself be mapped")
+        XCTAssertEqual(button.toolTip, InputMappingButton.defaultHelp)
+        XCTAssertFalse(button.isActive)
+
+        button.performClick(nil)
+        XCTAssertTrue(midi.isMappingMode)
+        XCTAssertTrue(button.isActive, "lit at once, not on the next turn")
+        XCTAssertEqual(button.contentTintColor, .systemOrange)
+        XCTAssertEqual(toggles, 1, "runs after the toggle")
+
+        // Mapping mode ended elsewhere, e.g. by another window's button.
+        midi.toggleMappingMode()
+        XCTAssertFalse(button.isActive)
+
+        // A deck number change replaces the store: the button follows the new one.
+        midi.toggleMappingMode()
+        midi.updateDeck(4)
+        XCTAssertFalse(button.isActive)
+        midi.toggleMappingMode()
+        XCTAssertTrue(button.isActive)
+    }
+
     // MARK: Controls row
 
     func testControlsRowFollowsLoopAndLockAndKeepsTheTrailingButtonsAtTheEdge() {
@@ -131,6 +163,8 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(shape(row.playButton), NSRect(x: 0, y: 0, width: 32, height: 26))
         XCTAssertEqual(shape(row.cueButton).minX, 36)
         XCTAssertEqual(shape(row.hotCueButton).size, NSSize(width: 18, height: 26))
+        XCTAssertEqual(row.hotCueButton.borderWidth, 0, "the hot cue disclosure can't be mapped")
+        XCTAssertEqual(row.hotCueButton.fillColor, .clear)
         XCTAssertTrue(row.resetButton.isHidden)
         XCTAssertTrue(row.previousPageButton.isHidden)
 
@@ -465,6 +499,12 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(overlay.volumeFader.frame.maxX, 232)
         XCTAssertEqual(overlay.volumeFader.frame.maxY + 4, shape(overlay.muteButton).minY, accuracy: 0.5)
         XCTAssertEqual(shape(overlay.outputButton).maxX, shape(overlay.muteButton).minX - 2)
+        // Audio output can't be mapped: no border, only the fader's dark backing over the video.
+        XCTAssertEqual(overlay.outputButton.borderWidth, 0)
+        XCTAssertEqual(overlay.outputButton.fillColor, .black.withAlphaComponent(0.5))
+        overlay.outputButton.isCustomOutput = true
+        XCTAssertEqual(overlay.outputButton.borderWidth, 0, "its own output turns the icon cyan, not a border")
+        overlay.outputButton.isCustomOutput = false
 
         overlay.muteButton.performClick(nil)
         XCTAssertTrue(player.isMuted)

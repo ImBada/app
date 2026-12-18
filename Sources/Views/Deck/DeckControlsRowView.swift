@@ -34,8 +34,7 @@ final class DeckControlsRowView: DeckModelView {
     let effectsButton = ToolbarControlButton(symbol: "fx")
     /// The lock can't be mapped, so it is a borderless toolbar button too.
     let lockButton = ToolbarControlButton(symbol: "lock.open")
-    /// Input mapping is a borderless toolbar button in every window, even among mappable ones.
-    let mappingButton = ToolbarControlButton(symbol: "link")
+    let mappingButton: InputMappingButton
     let syncButton: MappableControlButton
     private let syncIcon = DeckAutoSyncIconView()
 
@@ -45,6 +44,7 @@ final class DeckControlsRowView: DeckModelView {
         self.player = player
         self.midi = midi
         self.sync = sync
+        mappingButton = InputMappingButton(midi: midi)
         playButton = MappableControlButton(action: .playPause, midi: midi) { [weak player] in
             guard let player else { return }
             if player.isCueHeld { player.cueLockPlay() } else { player.togglePlayPause() }
@@ -75,8 +75,6 @@ final class DeckControlsRowView: DeckModelView {
         hotCueButton.onPress = { [weak self] in self?.onToggleHotCues() }
         effectsButton.toolTip = "Effects (⌘E)"
         effectsButton.onPress = { [weak self] in self?.onShowEffects() }
-        mappingButton.activeColor = .systemOrange
-        mappingButton.onPress = { [weak midi] in midi?.toggleMappingMode() }
         lockButton.onPress = { [weak player] in player?.toggleMediaLoadLock() }
         syncButton.addSubview(syncIcon)
 
@@ -142,7 +140,6 @@ final class DeckControlsRowView: DeckModelView {
         loopButton.contentTintColor = player.isLooping ? .systemCyan : .white.withAlphaComponent(0.5)
 
         hotCueButton.isExpanded = isHotCueExpanded
-        mappingButton.isActive = midi.isMappingMode
         effectsButton.isActive = player.hasActiveFX
         effectsButton.setText("FX", font: .systemFont(ofSize: 11, weight: .bold),
                               color: player.hasActiveFX ? .systemCyan : .white.withAlphaComponent(ToolbarButtonLook.iconAlpha))
@@ -521,7 +518,8 @@ final class DeckPageButton: RoundedControlButton {
 }
 
 /// Shows or hides the hot cue buttons; its chevron turns over as they unfold.
-final class DeckHotCueDisclosureButton: RoundedControlButton {
+/// It can't be mapped, so it is a borderless toolbar button that draws its own turning chevron.
+final class DeckHotCueDisclosureButton: ToolbarControlButton {
     var isExpanded = false {
         didSet {
             guard isExpanded != oldValue else { return }
@@ -536,14 +534,12 @@ final class DeckHotCueDisclosureButton: RoundedControlButton {
         didSet { if progress != oldValue { needsDisplay = true } }
     }
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 26))
+    init() {
+        super.init(symbol: nil, size: NSSize(width: 18, height: 26))
         toolTip = "Show 8 hot cue buttons. Markers are recommended for everyday use."
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var intrinsicContentSize: NSSize { NSSize(width: 18, height: 26) }
 
     override func draw(_ dirtyRect: NSRect) {
         drawShape()

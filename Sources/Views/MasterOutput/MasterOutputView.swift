@@ -158,16 +158,7 @@ struct MasterOutputView: View {
             }
             .help("Fullscreen Output")
 
-            WebBrowserToolbarButton(
-                icon: "link",
-                iconSize: 13,
-                isActive: midi.isMappingMode,
-                activeColor: .orange,
-                height: Self.controlHeight,
-                help: "Input Mapping"
-            ) {
-                midi.toggleMappingMode()
-            }
+            InputMappingToolbarButton(midi: midi, height: Self.controlHeight)
         }
         .padding(.leading, Self.trafficLightInset)
         .padding(.trailing, 6)

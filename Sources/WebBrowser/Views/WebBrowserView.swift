@@ -445,18 +445,13 @@ struct WebBrowserView: View {
 
             // Input mapping: the playback bar's controls take MIDI, OSC and keyboard
             // assignments like a Deck's. It sits below the toolbar's "⋮" button, like it borderless.
-            WebBrowserToolbarButton(
-                icon: "link",
-                iconSize: 13,
-                isActive: midi.isMappingMode,
-                activeColor: .orange,
+            InputMappingToolbarButton(
+                midi: midi,
                 height: Self.tabHeight,
                 help: midi.isMappingMode
                     ? "Exit mapping mode"
                     : "Map MIDI, OSC or keyboard input to the playback controls"
-            ) {
-                midi.toggleMappingMode()
-            }
+            )
         }
         .frame(height: Self.tabHeight)
         .padding(.horizontal, Self.chromeInset)

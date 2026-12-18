@@ -636,7 +636,8 @@ final class DeckVolumeFaderView: DeckModelView {
 
 // MARK: - Audio output
 
-/// Opens the deck's audio output picker: a speaker and a chevron, blue once the deck has its own output.
+/// Opens the deck's audio output picker: a speaker and a chevron, cyan once the deck has its own output.
+/// It can't be mapped, so it has no border, but over the video it keeps the volume fader's dark backing.
 final class DeckAudioOutputButton: RoundedControlButton {
     static let size = NSSize(width: 35, height: 26)
     /// The width on a mini deck, whose audio row is 20 points tall.
@@ -648,6 +649,8 @@ final class DeckAudioOutputButton: RoundedControlButton {
     override init(frame frameRect: NSRect) {
         super.init(frame: NSRect(origin: .zero, size: Self.size))
         imagePosition = .imageOnly
+        borderWidth = 0
+        borderColor = .clear
         refresh()
     }
 
@@ -668,13 +671,7 @@ final class DeckAudioOutputButton: RoundedControlButton {
     private func refresh() {
         let lit = isHovering || isPopoverShown
         image = DeckShadowedSymbols.output(custom: isCustomOutput)
-        if isCustomOutput {
-            fillColor = .black.withAlphaComponent(lit ? 0.82 : 0.72)
-            borderColor = .white.withAlphaComponent(lit ? 0.95 : 0.75)
-        } else {
-            fillColor = .white.withAlphaComponent(lit ? 0.12 : 0.06)
-            borderColor = .white.withAlphaComponent(0.08)
-        }
+        fillColor = .black.withAlphaComponent(lit ? 0.65 : 0.5)
     }
 }
 
@@ -696,10 +693,10 @@ enum DeckShadowedSymbols {
     static func output(custom: Bool) -> NSImage {
         image(key: "output-\(custom)", size: NSSize(width: 27, height: 14)) {
             draw(custom ? "hifispeaker.fill" : "hifispeaker", pointSize: 11, weight: .semibold,
-                 color: custom ? .systemBlue.withAlphaComponent(0.95) : .white.withAlphaComponent(0.85),
+                 color: custom ? .systemCyan.withAlphaComponent(0.95) : .white.withAlphaComponent(0.85),
                  in: NSRect(x: 0, y: 0, width: 18, height: 14))
             draw("chevron.down", pointSize: 7, weight: .bold,
-                 color: custom ? .systemBlue.withAlphaComponent(0.9) : .white.withAlphaComponent(0.8),
+                 color: custom ? .systemCyan.withAlphaComponent(0.9) : .white.withAlphaComponent(0.8),
                  in: NSRect(x: 20, y: 0, width: 7, height: 14))
         }
     }

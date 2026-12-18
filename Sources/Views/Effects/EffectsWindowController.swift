@@ -167,7 +167,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     private var tabs: [FXTabButton] = []
     /// Add and input mapping can't be mapped, so they are borderless toolbar buttons.
     let add = ToolbarControlButton(symbol: "plus")
-    let mapping = ToolbarControlButton(symbol: "link")
+    let mapping: InputMappingButton
     /// The selected tab's preset, and the preset commands.
     let presets = NSPopUpButton.effects(pullsDown: true, font: .systemFont(ofSize: 11, weight: .medium))
     private let separator = NSView()
@@ -187,6 +187,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
 
     init(model: EffectsViewModel) {
         self.model = model
+        mapping = InputMappingButton(midi: model.engine.midi, help: "Map MIDI, OSC and keys to effect controls")
         super.init(frame: NSRect(x: 0, y: 0, width: 440, height: 560))
         wantsLayer = true
         layer?.backgroundColor = FXLook.background.cgColor
@@ -197,9 +198,6 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         presets.menu?.autoenablesItems = false
         presets.isEnabled = model.engine.presets != nil
         let midi = model.engine.midi
-        mapping.activeColor = .systemOrange
-        mapping.toolTip = "Map MIDI, OSC and keys to effect controls"
-        mapping.onPress = { [weak midi] in midi?.toggleMappingMode() }
         midi.effectMappingChanges
             .sink { [weak self] in self?.setNeedsMappingRefresh() }
             .store(in: &subscriptions)
@@ -306,7 +304,6 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
 
     func refreshMapping() {
         needsMappingRefresh = false
-        mapping.isActive = model.engine.midi.isMappingMode
         rows.forEach { $0.showMapping() }
         refreshPresetTitle()
     }

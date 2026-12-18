@@ -256,7 +256,8 @@ class ToolbarControlButton: RoundedControlButton, NSMenuDelegate, NSPopoverDeleg
         didSet { needsDisplay = true }
     }
 
-    init(symbol: String, pointSize: CGFloat = 13, weight: NSFont.Weight = .regular, size: NSSize = ToolbarControlButton.size) {
+    /// With no `symbol`, a subclass draws its own content over the toolbar look.
+    init(symbol: String?, pointSize: CGFloat = 13, weight: NSFont.Weight = .regular, size: NSSize = ToolbarControlButton.size) {
         self.size = size
         super.init(frame: NSRect(origin: .zero, size: size))
         bordersInside = true
@@ -266,7 +267,7 @@ class ToolbarControlButton: RoundedControlButton, NSMenuDelegate, NSPopoverDeleg
         // The disabled look comes from the icon's color, as in the Web Browser.
         disabledAlpha = 1
         dimsSymbolWhilePressed = false
-        setSymbol(symbol, pointSize: pointSize, weight: weight)
+        if let symbol { setSymbol(symbol, pointSize: pointSize, weight: weight) }
         refresh()
     }
 
@@ -328,9 +329,40 @@ class ToolbarControlButton: RoundedControlButton, NSMenuDelegate, NSPopoverDeleg
     }
 }
 
-/// A bordered icon button that turns a color while active, for unmappable buttons that sit
-/// among mappable ones: the deck's reset, input mapping and lock, and the Playlist window's
-/// input mapping.
+/// The input mapping (🔗) button that ends every window's toolbar: borderless like any
+/// unmappable button, orange while `midi` is in mapping mode, and a press toggles that mode.
+final class InputMappingButton: ToolbarControlButton {
+    static let defaultHelp = "Input Mapping (MIDI, OSC, keys)"
+
+    let midi: MIDIViewModel
+    /// Runs after a press has toggled mapping mode, for views that update with it right away.
+    var onToggle: () -> Void = {}
+    private var subscription: AnyCancellable?
+
+    init(midi: MIDIViewModel, help: String = InputMappingButton.defaultHelp, pointSize: CGFloat = 13,
+         weight: NSFont.Weight = .regular, size: NSSize = ToolbarControlButton.size) {
+        self.midi = midi
+        super.init(symbol: "link", pointSize: pointSize, weight: weight, size: size)
+        activeColor = .systemOrange
+        toolTip = help
+        onPress = { [weak self] in
+            guard let self else { return }
+            self.midi.toggleMappingMode()
+            self.onToggle()
+        }
+        // `$isMappingMode` sends the new value, and a replaced store its own, so no next-turn read.
+        subscription = midi.$store
+            .map { $0.$isMappingMode }
+            .switchToLatest()
+            .removeDuplicates()
+            .sink { [weak self] in self?.isActive = $0 }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// A bordered icon button that turns a color while active. Only the deck's still image reset
+/// still uses it, until that button can be mapped (#190): a border marks a mappable control.
 final class DarkControlButton: RoundedControlButton {
     private let activeColor: NSColor
     var isActive = false {
