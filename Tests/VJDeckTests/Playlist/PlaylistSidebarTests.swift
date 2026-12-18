@@ -258,6 +258,16 @@ final class PlaylistSidebarTests: XCTestCase {
         XCTAssertEqual(view.table.numberOfRows, view.rows.count)
     }
 
+    func testEndingADragClearsTheHighlightWithoutCallingAMissingSuperMethod() {
+        // NSTableView has no draggingEnded(_:); calling super for it aborted the app at drag end.
+        let table = PlaylistSidebarTableView()
+        var cleared = 0
+        table.onDragExit = { cleared += 1 }
+        table.draggingEnded(StubDraggingInfo())
+        table.draggingExited(StubDraggingInfo())
+        XCTAssertEqual(cleared, 2)
+    }
+
     // MARK: Helpers
 
     /// A folder with one playlist in the shared library, removed again when the test ends.
@@ -284,6 +294,29 @@ final class PlaylistSidebarTests: XCTestCase {
                 vm.selectedPlaylistID = previousSelection
             }
         }
+    }
+
+    /// The least an NSDraggingInfo needs for a drag-end callback.
+    private final class StubDraggingInfo: NSObject, NSDraggingInfo {
+        var draggingDestinationWindow: NSWindow? { nil }
+        var draggingSourceOperationMask: NSDragOperation { .copy }
+        var draggingLocation: NSPoint { .zero }
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingPasteboard: NSPasteboard { NSPasteboard(name: NSPasteboard.Name("sidebar-stub-\(UUID())")) }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 0 }
+        var draggingFormation: NSDraggingFormation = .default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 0
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func enumerateDraggingItems(
+            options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?,
+            classes classArray: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+            using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {}
+        func resetSpringLoading() {}
     }
 
     private struct Fixture {
