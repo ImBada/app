@@ -20,6 +20,9 @@ enum DeckPlaybackRate {
     static let rangeOptions: [Int] = [6, 10, 16, 25, 50, 100]
     static let defaultRangePercent = 10
     static let rangeDefaultsKey = "playbackRateRangePercent"
+    /// Mini decks have their own fader range, wide by default.
+    static let miniDeckDefaultRangePercent = 100
+    static let miniDeckRangeDefaultsKey = "miniDeckPlaybackRateRangePercent"
     /// The fader never goes below 0.5× (the Slow setting's floor); ±100% runs 0.5×–2×.
     static let lowestRate: Float = 0.5
 
@@ -39,8 +42,8 @@ enum DeckPlaybackRate {
         static let standard = Range(percent: DeckPlaybackRate.defaultRangePercent)
     }
 
-    static func normalizedRangePercent(_ percent: Int) -> Int {
-        rangeOptions.contains(percent) ? percent : defaultRangePercent
+    static func normalizedRangePercent(_ percent: Int, default fallback: Int = defaultRangePercent) -> Int {
+        rangeOptions.contains(percent) ? percent : fallback
     }
 
     /// "±10%", or "+100% / −50%" when the slow end stops at `lowestRate`.
@@ -177,6 +180,23 @@ final class AppSettings: ObservableObject {
 
     var playbackRateRange: DeckPlaybackRate.Range {
         DeckPlaybackRate.Range(percent: playbackRateRangePercent)
+    }
+
+    /// How far a mini deck's rate bar reaches either side of 1×, in percent; set apart from the Deck's.
+    @Published var miniDeckPlaybackRateRangePercent: Int = {
+        DeckPlaybackRate.normalizedRangePercent(
+            UserDefaults.standard.object(forKey: DeckPlaybackRate.miniDeckRangeDefaultsKey) as? Int
+                ?? DeckPlaybackRate.miniDeckDefaultRangePercent,
+            default: DeckPlaybackRate.miniDeckDefaultRangePercent
+        )
+    }() {
+        didSet {
+            UserDefaults.standard.set(miniDeckPlaybackRateRangePercent, forKey: DeckPlaybackRate.miniDeckRangeDefaultsKey)
+        }
+    }
+
+    var miniDeckPlaybackRateRange: DeckPlaybackRate.Range {
+        DeckPlaybackRate.Range(percent: miniDeckPlaybackRateRangePercent)
     }
 
     @Published var markerMagnetic: Bool = {

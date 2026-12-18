@@ -15,7 +15,8 @@ final class DeckStatusLineView: NSView {
     private static let spacing: CGFloat = 8
 
     private let player: PlayerViewModel
-    private let sync: SyncViewModel
+    /// Nil for a mini deck, which has no Auto Sync.
+    private let sync: SyncViewModel?
     private var subscriptions: Set<AnyCancellable> = []
     private var needsReconcile = false
 
@@ -36,7 +37,7 @@ final class DeckStatusLineView: NSView {
     let durationLabel = DeckStatusLineView.label(color: .white.withAlphaComponent(0.35))
     private let spinner = NSProgressIndicator()
 
-    init(player: PlayerViewModel, sync: SyncViewModel) {
+    init(player: PlayerViewModel, sync: SyncViewModel?) {
         self.player = player
         self.sync = sync
         super.init(frame: NSRect(x: 0, y: 0, width: 100, height: Self.height))
@@ -68,9 +69,9 @@ final class DeckStatusLineView: NSView {
 
     private func subscribe() {
         let changed: (Any) -> Void = { [weak self] _ in self?.setNeedsReconcile() }
-        sync.$state.sink(receiveValue: changed).store(in: &subscriptions)
+        sync?.$state.sink(receiveValue: changed).store(in: &subscriptions)
         #if DEBUG
-        sync.$inputNotice.sink(receiveValue: changed).store(in: &subscriptions)
+        sync?.$inputNotice.sink(receiveValue: changed).store(in: &subscriptions)
         player.$browserWaveformDebugSource.sink(receiveValue: changed).store(in: &subscriptions)
         #endif
         player.$playbackRange.sink(receiveValue: changed).store(in: &subscriptions)
@@ -92,11 +93,11 @@ final class DeckStatusLineView: NSView {
 
     private func currentStatus() -> Status? {
         #if DEBUG
-        let notice = sync.inputNotice
+        let notice = sync?.inputNotice
         #else
         let notice: MicInputNotice? = nil
         #endif
-        if let error = sync.errorMessage { return .syncError(error) }
+        if let error = sync?.errorMessage { return .syncError(error) }
         if let notice, notice.isWarning { return .inputWarning(message: notice.message, detail: notice.detail) }
         if let range = player.playbackRangeFormatted { return .playbackRange(range) }
         if player.browserInputActive && player.isBrowserWaveformLoading { return .analyzingWaveform }

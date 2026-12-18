@@ -325,6 +325,14 @@ struct SettingsView: View {
                     Text("Range")
                     Text("How far the Deck rate fader reaches from 0%")
                 }
+                Picker(selection: $settings.miniDeckPlaybackRateRangePercent) {
+                    ForEach(DeckPlaybackRate.rangeOptions, id: \.self) { percent in
+                        Text(Self.rateRangeLabel(percent)).tag(percent)
+                    }
+                } label: {
+                    Text("Mini Deck Range")
+                    Text("How far a mini deck's rate bar reaches from 0%")
+                }
             }
 
             Section("Speed Control") {

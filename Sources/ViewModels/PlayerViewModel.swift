@@ -108,6 +108,12 @@ final class PlayerViewModel: ObservableObject {
     private var frameCacheObserver: AnyCancellable?
     private var masterResolutionObserver: AnyCancellable?
     private var playbackRateRangeObserver: AnyCancellable?
+    /// A mini deck's player: see `init(webVideoDownloadService:miniDeckNumber:)`.
+    let isMiniDeck: Bool
+    /// The rate fader's range from Settings: the Deck's, or the mini decks' own.
+    var rateRange: DeckPlaybackRate.Range {
+        isMiniDeck ? AppSettings.shared.miniDeckPlaybackRateRange : AppSettings.shared.playbackRateRange
+    }
     private var timelinePreviewCacheObserver: AnyCancellable?
     private var hotCueCacheObserver: AnyCancellable?
     private var hotCueSourceIdentifier: String?
@@ -254,13 +260,18 @@ final class PlayerViewModel: ObservableObject {
         print("[Syphon] Restarted as: \(name)")
     }
 
-    init(webVideoDownloadService: WebVideoDownloadService = WebVideoDownloadService()) {
+    /// `miniDeckNumber` makes a mini deck's player: it takes that number and publishes no Syphon
+    /// server, so it leaves the decks' numbers 1–4 alone.
+    init(webVideoDownloadService: WebVideoDownloadService = WebVideoDownloadService(), miniDeckNumber: Int? = nil) {
         self.webVideoDownloadService = webVideoDownloadService
         let renderer = MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue)
         self.renderer = renderer
         let deckFX = renderer.map { DeckFXOutput(renderer: $0) }
         self.deckFX = deckFX
-        if let device = renderer?.device {
+        isMiniDeck = miniDeckNumber != nil
+        if let miniDeckNumber {
+            self.syphonInstanceNumber = miniDeckNumber
+        } else if let device = renderer?.device {
             let service = SyphonOutputService(device: device)
             self.syphonService = service
             _ = service.startWithAutoName(baseName: AppSettings.shared.syphonBaseName)
@@ -291,7 +302,9 @@ final class PlayerViewModel: ObservableObject {
         _ = outputController
         // A narrower fader range pulls a rate that is now out of reach back to its end.
         // `@Published` delivers before `AppSettings` stores the value, so pass the new range on.
-        playbackRateRangeObserver = AppSettings.shared.$playbackRateRangePercent
+        let rangeSetting = isMiniDeck ? AppSettings.shared.$miniDeckPlaybackRateRangePercent
+            : AppSettings.shared.$playbackRateRangePercent
+        playbackRateRangeObserver = rangeSetting
             .dropFirst()
             .sink { [weak self] percent in
                 guard let self else { return }
@@ -602,17 +615,22 @@ final class PlayerViewModel: ObservableObject {
         isMediaChangeBlockedNoticeVisible = false
     }
 
-    func openFile() {
+    /// `videoOnly` is a mini deck's: no images or PDFs.
+    func openFile(videoOnly: Bool = false) {
         guard permitMediaChangeOrPresentNotice() else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = MediaFileSupport.pickerContentTypes
+        panel.allowedContentTypes = videoOnly ? MediaFileSupport.videoContentTypes : MediaFileSupport.pickerContentTypes
         // Also allow selecting by extension for formats without UTType
         panel.allowsOtherFileTypes = true
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.message = "Select a video, image, or PDF file"
+        panel.message = videoOnly ? "Select a video file" : "Select a video, image, or PDF file"
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        if videoOnly, MediaFileSupport.kind(for: url) != .video {
+            NSSound.beep()
+            return
+        }
         loadVideo(url: url)
     }
 
@@ -1383,7 +1401,7 @@ final class PlayerViewModel: ObservableObject {
         DeckPlaybackRate.resolvedRate(
             base: basePlaybackRate,
             autoSyncRate: autoSyncPlaybackRate,
-            in: AppSettings.shared.playbackRateRange
+            in: rateRange
         )
     }
 
@@ -1396,7 +1414,7 @@ final class PlayerViewModel: ObservableObject {
     /// Changes the deck's sustained playback rate without entering the temporary
     /// nudge/scrub mode used by the waveform edges and mapped slow/fast controls.
     func setBasePlaybackRate(_ rate: Float) {
-        setBasePlaybackRate(rate, in: AppSettings.shared.playbackRateRange)
+        setBasePlaybackRate(rate, in: rateRange)
     }
 
     private func setBasePlaybackRate(_ rate: Float, in range: DeckPlaybackRate.Range) {
@@ -1859,7 +1877,7 @@ final class PlayerViewModel: ObservableObject {
         if let saved = deckSettingsBeforeBrowserLink {
             deckSettingsBeforeBrowserLink = nil
             isLooping = saved.isLooping
-            basePlaybackRate = DeckPlaybackRate.clamped(saved.baseRate, in: AppSettings.shared.playbackRateRange)
+            basePlaybackRate = DeckPlaybackRate.clamped(saved.baseRate, in: rateRange)
             volume = saved.volume
             isMuted = saved.isMuted
         }
@@ -1947,7 +1965,7 @@ final class PlayerViewModel: ObservableObject {
         if isLooping != state.isLooping { isLooping = state.isLooping }
         let baseRate = DeckPlaybackRate.clamped(
             Float(state.playbackRate),
-            in: rateRange ?? AppSettings.shared.playbackRateRange
+            in: rateRange ?? self.rateRange
         )
         if basePlaybackRate != baseRate { basePlaybackRate = baseRate }
         // The Deck's own nudge or paused scrub owns the shown rate until it is released.

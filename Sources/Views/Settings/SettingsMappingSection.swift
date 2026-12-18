@@ -19,6 +19,7 @@ struct SettingsMappingSectionView: View {
         case MIDIMappingStore.masterDeck: return .master
         case MIDIMappingStore.browserDeck: return .browser
         case 0: return .playlist
+        case MiniDeckNumbers.all: return .miniDeck
         default: return .transport
         }
     }
@@ -30,6 +31,8 @@ struct SettingsMappingSectionView: View {
             Section("Target") {
                 Picker(selection: $selectedDeck) {
                     ForEach(1...4, id: \.self) { Text("Deck \($0)").tag($0) }
+                    Divider()
+                    ForEach(Array(MiniDeckNumbers.all), id: \.self) { Text(MiniDeckNumbers.title(for: $0)).tag($0) }
                     Divider()
                     Text("Playlist").tag(0)
                     Text("Master").tag(MIDIMappingStore.masterDeck)
