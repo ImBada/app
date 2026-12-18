@@ -60,6 +60,9 @@ final class MasterMixerRenderer {
         let textureHeight: Int
         let flipped: Bool
         let contentMode: MediaContentMode
+        /// Layers keeps the margins transparent, Layers OFF fills them black,
+        /// so a canvas drawn for one never serves the other.
+        let preserveStillAlpha: Bool
     }
 
     let device: MTLDevice
@@ -84,6 +87,7 @@ final class MasterMixerRenderer {
     }
     func waitForPreparedFX() { fxProcessor.waitForPreparedTextures() }
     var compositeForTesting: MTLTexture? { compositeTexture }
+    var layerCompositorForTesting: MasterLayerCompositor { layerCompositor }
     #endif
     private let bgraPipelineState: MTLRenderPipelineState
     private let yuvPipelineState: MTLRenderPipelineState
@@ -616,7 +620,8 @@ final class MasterMixerRenderer {
                 textureWidth: source.width,
                 textureHeight: source.height,
                 flipped: flipped,
-                contentMode: state.contentMode
+                contentMode: state.contentMode,
+                preserveStillAlpha: preserveStillAlpha
             )
         }
         if nextCacheKey == nil || cacheKey != nextCacheKey {
@@ -687,7 +692,11 @@ final class MasterMixerRenderer {
         encodeRender(encoder, layer: layer, size: size, pipeline: pipeline)
     }
 
-    func blendLocked(
+    /// The A-B transition for Master Layers: its inputs are normalized and
+    /// its result is premultiplied throughout (`premultipliedOutput`), so
+    /// keyed Addition reads every side's alpha, and `additionKeys` says only
+    /// which sides are keyed.
+    func blendLayerLocked(
         textureA: MTLTexture,
         textureB: MTLTexture,
         to target: MTLTexture,
@@ -696,13 +705,12 @@ final class MasterMixerRenderer {
         transitionDirection: Float,
         transitionOrigin: Float,
         blendMode: Int32,
-        opacity: Float,
         additionKeys: Int32
     ) {
         blend(textureA: textureA, textureB: textureB, to: target, commandBuffer: commandBuffer,
               crossfade: crossfade, transitionDirection: transitionDirection,
-              transitionOrigin: transitionOrigin, blendMode: blendMode, opacity: opacity,
-              additionKeys: additionKeys)
+              transitionOrigin: transitionOrigin, blendMode: blendMode, opacity: 1,
+              additionKeys: additionKeys, premultipliedOutput: true)
     }
 
     static func makeRenderPassDescriptor(
@@ -757,7 +765,8 @@ final class MasterMixerRenderer {
         transitionOrigin: Float,
         blendMode: Int32,
         opacity: Float,
-        additionKeys: Int32
+        additionKeys: Int32,
+        premultipliedOutput: Bool = false
     ) {
         let rpd = Self.renderPassDescriptor(for: target)
         if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) {
@@ -767,6 +776,7 @@ final class MasterMixerRenderer {
             var origin = transitionOrigin
             var mode = additionKeys == 0 ? blendMode : additionKeys
             var op = opacity
+            var premultiplied: Int32 = premultipliedOutput ? 1 : 0
             encoder.setRenderPipelineState(additionKeys == 0 ? blendPipelineState : keyedAdditionPipelineState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
             encoder.setFragmentTexture(textureA, index: 0)
@@ -776,6 +786,7 @@ final class MasterMixerRenderer {
             encoder.setFragmentBytes(&op, length: MemoryLayout<Float>.size, index: 3)
             encoder.setFragmentBytes(&dir, length: MemoryLayout<Float>.size, index: 4)
             encoder.setFragmentBytes(&origin, length: MemoryLayout<Float>.size, index: 5)
+            encoder.setFragmentBytes(&premultiplied, length: MemoryLayout<Int32>.size, index: 6)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             encoder.endEncoding()
         }

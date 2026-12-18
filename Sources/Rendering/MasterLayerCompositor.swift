@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import os
 import simd
 
 /// Recursive Metal layer compositor for Master Output's Layers Mode.
@@ -16,6 +17,15 @@ final class MasterLayerCompositor {
     private struct PingPongCanvas {
         var a: MTLTexture?
         var b: MTLTexture?
+        /// The last `frameCounter` that composited at this depth.
+        var lastUsedFrame: UInt64 = 0
+    }
+
+    /// A texture the frame needs could not be allocated. The frame is
+    /// dropped as a whole, like Layers OFF does, instead of silently showing
+    /// a stack with layers missing.
+    enum CompositeError: Error {
+        case allocationFailed(String)
     }
 
     private struct RenderContext {
@@ -44,6 +54,24 @@ final class MasterLayerCompositor {
     private var layerScratchTexture: MTLTexture?
     private var abLayerTexture: MTLTexture?
     private var layerCanvases: [PingPongCanvas] = []
+    /// Frames rendered, for `lastUsedFrame`.
+    private var frameCounter: UInt64 = 0
+    /// Canvas depths unused for this many frames, deepest first, are freed,
+    /// so a deep group's VRAM does not outlive the group.
+    var canvasIdleFrameLimit: UInt64 = 120
+    /// Logs an allocation failure once per run of failing frames.
+    private var loggedAllocationFailure = false
+    private static let logger = Logger(subsystem: "VJDeck", category: "MasterLayerCompositor")
+
+    #if VJDECK_TESTING
+    /// Makes every texture allocation fail, as on a GPU out of memory.
+    var failsAllocationForTesting = false
+    private(set) var allocationFailureCount = 0
+    var canvasDepthCount: Int { layerCanvases.count }
+    var allocatedCanvasDepthCount: Int { layerCanvases.filter { $0.a != nil || $0.b != nil }.count }
+    /// The A-B layer as the last frame drew it, before its layer style.
+    var abLayerTextureForTesting: MTLTexture? { abLayerTexture }
+    #endif
 
     init?(
         device: MTLDevice,
@@ -127,6 +155,8 @@ final class MasterLayerCompositor {
         outSize: CGSize,
         commandBuffer: MTLCommandBuffer
     ) -> [Int: MTLTexture]? {
+        frameCounter &+= 1
+        defer { trimIdleCanvases() }
         if masterOpacity <= 0 {
             let (_, pictures) = DeckFXOutput.encode(frames: [], reading: reads, at: targetTimestamp, into: commandBuffer)
             clearStillImageResources()
@@ -152,11 +182,14 @@ final class MasterLayerCompositor {
 
         regularDeckCaches = regularDeckCaches.filter { activeDecks.contains($0.key) }
 
+        // Layers composites a still's or Syphon frame's own alpha, so its
+        // chain runs on that alpha. Pictures for Master's chain stay opaque.
         let (fxResults, pictures) = DeckFXOutput.encode(
             frames: framesToEncode,
             reading: reads,
             at: targetTimestamp,
-            into: commandBuffer
+            into: commandBuffer,
+            preservingAlpha: true
         )
 
         let ctx = RenderContext(
@@ -173,12 +206,37 @@ final class MasterLayerCompositor {
             commandBuffer: commandBuffer
         )
 
-        guard let result = compositeGroupNodes(stack.nodes, depth: 0, context: ctx) else {
+        let result: MTLTexture?
+        do {
+            result = try compositeGroupNodes(stack.nodes, depth: 0, context: ctx)
+        } catch CompositeError.allocationFailed(let what) {
+            #if VJDECK_TESTING
+            allocationFailureCount += 1
+            #endif
+            if !loggedAllocationFailure {
+                loggedAllocationFailure = true
+                Self.logger.error("Could not allocate \(what, privacy: .public) at \(Int(outSize.width)) × \(Int(outSize.height)); dropping Layers frames until it succeeds")
+            }
+            return nil
+        } catch {
+            return nil
+        }
+        loggedAllocationFailure = false
+        guard let result else {
             host.clearTextureLocked(composite, commandBuffer: commandBuffer)
             return pictures
         }
         finalizeComposite(result, masterOpacity: masterOpacity, to: composite, commandBuffer: commandBuffer)
         return pictures
+    }
+
+    /// Frees the deepest canvas depths once no frame used them for
+    /// `canvasIdleFrameLimit` frames. Depths in use are never freed, and a
+    /// used depth keeps every shallower one, which its parents need.
+    private func trimIdleCanvases() {
+        while let last = layerCanvases.last, frameCounter &- last.lastUsedFrame >= canvasIdleFrameLimit {
+            layerCanvases.removeLast()
+        }
     }
 
     // MARK: - Transparent Presentation Helper
@@ -211,11 +269,27 @@ final class MasterLayerCompositor {
 
     // MARK: - Recursive Tree Compositing
 
-    private func compositeGroupNodes(_ nodes: [MasterLayerNode], depth: Int, context: RenderContext) -> MTLTexture? {
+    private func compositeGroupNodes(_ nodes: [MasterLayerNode], depth: Int, context: RenderContext) throws -> MTLTexture? {
         var current: MTLTexture? = nil
         var usingSlotA = true
-        compositeNodesIntoCurrent(nodes, depth: depth, current: &current, usingSlotA: &usingSlotA, context: context)
+        try compositeNodesIntoCurrent(nodes, depth: depth, current: &current, usingSlotA: &usingSlotA, context: context)
         return current
+    }
+
+    /// A group composites its children on its own canvas, then that canvas
+    /// onto its parent's with the group's style: an isolated group, at every
+    /// opacity, so its look never jumps between 99 % and 100 %. Drawing the
+    /// children straight onto the parent's canvas gives the same picture
+    /// only when the group itself is Normal, opaque and Transparent, and
+    /// every child it shows is Normal: source-over is associative, and a
+    /// child's opacity or Black alpha mode changes only that child. Add,
+    /// Screen or Multiply would see the parent's layers instead of the
+    /// group's, so any such child keeps the group isolated.
+    static func passesThrough(_ group: MasterGroupLayer) -> Bool {
+        guard group.blendMode == .normal, group.opacity >= 1, group.alphaMode == .transparent else { return false }
+        return group.children.allSatisfy { child in
+            !(child.enabled && child.opacity > 0) || child.blendMode == .normal
+        }
     }
 
     private func compositeNodesIntoCurrent(
@@ -224,7 +298,7 @@ final class MasterLayerCompositor {
         current: inout MTLTexture?,
         usingSlotA: inout Bool,
         context: RenderContext
-    ) {
+    ) throws {
         let outW = Int(context.outSize.width)
         let outH = Int(context.outSize.height)
 
@@ -233,24 +307,23 @@ final class MasterLayerCompositor {
             guard node.enabled && node.opacity > 0 else { continue }
             switch node {
             case .abMixer(let ab):
-                guard let src = renderABLayer(context: context) else { continue }
-                applyLayerTexture(src, style: ab.style, depth: depth, outW: outW, outH: outH,
-                                  current: &current, usingSlotA: &usingSlotA, commandBuffer: context.commandBuffer)
+                guard let src = try renderABLayer(context: context) else { continue }
+                try applyLayerTexture(src, style: ab.style, depth: depth, outW: outW, outH: outH,
+                                      current: &current, usingSlotA: &usingSlotA, commandBuffer: context.commandBuffer)
 
             case .regular(let regular):
                 guard let deck = regular.source.deckNumber,
-                      let src = renderRegularLayer(deckNumber: deck, context: context) else { continue }
-                applyLayerTexture(src, style: regular.style, depth: depth, outW: outW, outH: outH,
-                                  current: &current, usingSlotA: &usingSlotA, commandBuffer: context.commandBuffer)
+                      let src = try renderRegularLayer(deckNumber: deck, context: context) else { continue }
+                try applyLayerTexture(src, style: regular.style, depth: depth, outW: outW, outH: outH,
+                                      current: &current, usingSlotA: &usingSlotA, commandBuffer: context.commandBuffer)
 
             case .group(let group):
-                if group.blendMode == .normal && group.opacity >= 1 && group.alphaMode == .transparent {
-                    // Pass-through optimization: composite children directly onto the parent canvas.
-                    compositeNodesIntoCurrent(group.children, depth: depth, current: &current,
-                                              usingSlotA: &usingSlotA, context: context)
-                } else if let groupTex = compositeGroupNodes(group.children, depth: depth + 1, context: context) {
-                    applyLayerTexture(groupTex, style: group.style, depth: depth, outW: outW, outH: outH,
-                                      current: &current, usingSlotA: &usingSlotA, commandBuffer: context.commandBuffer)
+                if Self.passesThrough(group) {
+                    try compositeNodesIntoCurrent(group.children, depth: depth, current: &current,
+                                                  usingSlotA: &usingSlotA, context: context)
+                } else if let groupTex = try compositeGroupNodes(group.children, depth: depth + 1, context: context) {
+                    try applyLayerTexture(groupTex, style: group.style, depth: depth, outW: outW, outH: outH,
+                                          current: &current, usingSlotA: &usingSlotA, commandBuffer: context.commandBuffer)
                 }
             }
         }
@@ -265,8 +338,8 @@ final class MasterLayerCompositor {
         current: inout MTLTexture?,
         usingSlotA: inout Bool,
         commandBuffer: MTLCommandBuffer
-    ) {
-        guard let (slotA, slotB) = ensureCanvasPair(depth: depth, width: outW, height: outH) else { return }
+    ) throws {
+        let (slotA, slotB) = try ensureCanvasPair(depth: depth, width: outW, height: outH)
         let dstInput: MTLTexture
         let target: MTLTexture
         if let existing = current {
@@ -290,16 +363,24 @@ final class MasterLayerCompositor {
         current = target
     }
 
-    private func ensureCanvasPair(depth: Int, width: Int, height: Int) -> (MTLTexture, MTLTexture)? {
+    private func ensureCanvasPair(depth: Int, width: Int, height: Int) throws -> (MTLTexture, MTLTexture) {
         while layerCanvases.count <= depth {
             layerCanvases.append(PingPongCanvas())
         }
-        guard let a = ensureTexture(&layerCanvases[depth].a, width: width, height: height),
-              let b = ensureTexture(&layerCanvases[depth].b, width: width, height: height) else { return nil }
+        // Mark every depth up to this one: a parent's canvas is in use too.
+        for used in 0...depth { layerCanvases[used].lastUsedFrame = frameCounter }
+        let a = try ensureTexture(&layerCanvases[depth].a, width: width, height: height, what: "layer canvas")
+        let b = try ensureTexture(&layerCanvases[depth].b, width: width, height: height, what: "layer canvas")
         return (a, b)
     }
 
-    private func ensureTexture(_ texture: inout MTLTexture?, width: Int, height: Int) -> MTLTexture? {
+    private func ensureTexture(_ texture: inout MTLTexture?, width: Int, height: Int, what: String) throws -> MTLTexture {
+        #if VJDECK_TESTING
+        if failsAllocationForTesting {
+            texture = nil
+            throw CompositeError.allocationFailed(what)
+        }
+        #endif
         if texture == nil || texture!.width != width || texture!.height != height {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
@@ -307,6 +388,7 @@ final class MasterLayerCompositor {
             desc.usage = [.renderTarget, .shaderRead]
             texture = device.makeTexture(descriptor: desc)
         }
+        guard let texture else { throw CompositeError.allocationFailed(what) }
         return texture
     }
 
@@ -314,7 +396,7 @@ final class MasterLayerCompositor {
         fx != nil || frame?.syphonTexture != nil || frame?.pixelBuffer != nil
     }
 
-    private func renderRegularLayer(deckNumber: Int, context: RenderContext) -> MTLTexture? {
+    private func renderRegularLayer(deckNumber: Int, context: RenderContext) throws -> MTLTexture? {
         guard let frame = context.layerFrames[deckNumber] else { return nil }
         let fx = frame.fxOutput.flatMap { context.fxResults[ObjectIdentifier($0)] }
         guard hasVisualContent(frame, fx: fx) else { return nil }
@@ -330,36 +412,51 @@ final class MasterLayerCompositor {
             cacheKey: &cache.transformedKey,
             commandBuffer: context.commandBuffer,
             preserveStillAlpha: true
-        ) else { return nil }
+        ) else { throw CompositeError.allocationFailed("still canvas") }
 
-        guard let target = ensureTexture(
+        let target = try ensureTexture(
             &layerScratchTexture,
             width: Int(context.outSize.width),
-            height: Int(context.outSize.height)
-        ) else { return nil }
+            height: Int(context.outSize.height),
+            what: "layer scratch"
+        )
 
         renderForLayer(prepared, over: nil, to: target, size: context.outSize,
                        host: context.host, commandBuffer: context.commandBuffer)
         return target
     }
 
-    private func renderABLayer(context: RenderContext) -> MTLTexture? {
+    private func renderABLayer(context: RenderContext) throws -> MTLTexture? {
         let fxA = context.frameA?.fxOutput.flatMap { context.fxResults[ObjectIdentifier($0)] }
         let fxB = context.frameB?.fxOutput.flatMap { context.fxResults[ObjectIdentifier($0)] }
         let hasA = hasVisualContent(context.frameA, fx: fxA)
         let hasB = hasVisualContent(context.frameB, fx: fxB)
         guard hasA || hasB else { return nil }
 
-        let a = hasA ? context.host.prepareABSideLocked(isA: true, frame: context.frameA, fx: fxA,
-                                                        commandBuffer: context.commandBuffer, preserveStillAlpha: true) : nil
-        let b = hasB ? context.host.prepareABSideLocked(isA: false, frame: context.frameB, fx: fxB,
-                                                        commandBuffer: context.commandBuffer, preserveStillAlpha: true) : nil
+        // `prepareABSideLocked` fails only to allocate a still's canvas.
+        var a: MasterMixerRenderer.Layer?
+        if hasA {
+            guard let prepared = context.host.prepareABSideLocked(
+                isA: true, frame: context.frameA, fx: fxA,
+                commandBuffer: context.commandBuffer, preserveStillAlpha: true
+            ) else { throw CompositeError.allocationFailed("A-B still canvas") }
+            a = prepared
+        }
+        var b: MasterMixerRenderer.Layer?
+        if hasB {
+            guard let prepared = context.host.prepareABSideLocked(
+                isA: false, frame: context.frameB, fx: fxB,
+                commandBuffer: context.commandBuffer, preserveStillAlpha: true
+            ) else { throw CompositeError.allocationFailed("A-B still canvas") }
+            b = prepared
+        }
 
-        guard let target = ensureTexture(
+        let target = try ensureTexture(
             &abLayerTexture,
             width: Int(context.outSize.width),
-            height: Int(context.outSize.height)
-        ) else { return nil }
+            height: Int(context.outSize.height),
+            what: "A-B layer"
+        )
 
         if context.crossfade <= 0 {
             guard let a else { return nil }
@@ -381,7 +478,9 @@ final class MasterLayerCompositor {
 
         let presentedA: MTLTexture
         if let a {
-            guard let outA = context.host.ensureABOutputLocked(isA: true, size: context.outSize) else { return nil }
+            guard let outA = context.host.ensureABOutputLocked(isA: true, size: context.outSize) else {
+                throw CompositeError.allocationFailed("A-B output")
+            }
             renderForLayer(a, over: aKeyed && !addition ? b : nil, to: outA, size: context.outSize,
                            host: context.host, commandBuffer: context.commandBuffer)
             presentedA = outA
@@ -391,7 +490,9 @@ final class MasterLayerCompositor {
 
         let presentedB: MTLTexture
         if let b {
-            guard let outB = context.host.ensureABOutputLocked(isA: false, size: context.outSize) else { return nil }
+            guard let outB = context.host.ensureABOutputLocked(isA: false, size: context.outSize) else {
+                throw CompositeError.allocationFailed("A-B output")
+            }
             renderForLayer(b, over: bKeyed && !addition ? a : nil, to: outB, size: context.outSize,
                            host: context.host, commandBuffer: context.commandBuffer)
             presentedB = outB
@@ -399,7 +500,14 @@ final class MasterLayerCompositor {
             presentedB = transparentTexture
         }
 
-        context.host.blendLocked(
+        // Whether a side is keyed decides which side goes over which.
+        // Whether its alpha holds is another question: every presented input
+        // here is already normalized (video opaque inside its frame, margins
+        // and an empty side transparent, stills, Syphon and keyers with their
+        // own alpha), so keyed Addition reads both sides' alpha
+        // (`blendLayerLocked`). Forcing an unkeyed side opaque, as Layers OFF
+        // does, would turn an empty side or a margin black.
+        context.host.blendLayerLocked(
             textureA: presentedA,
             textureB: presentedB,
             to: target,
@@ -408,7 +516,6 @@ final class MasterLayerCompositor {
             transitionDirection: context.transitionDirection,
             transitionOrigin: context.transitionOrigin,
             blendMode: context.abBlendMode,
-            opacity: 1.0,
             additionKeys: addition ? (aKeyed ? 1 : 0) | (bKeyed ? 2 : 0) : 0
         )
         return target

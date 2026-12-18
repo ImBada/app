@@ -116,19 +116,31 @@ float luminance(float3 color) {
 // Addition needs the raw premultiplied sum at the midpoint. Interpolate
 // from the foreground-over-background endpoint so a hole never dims the
 // background or adds it twice. Ignore alpha on inputs without a keyer.
+// Whether a side is keyed (it shows the other side through its holes) and
+// whether its alpha holds are separate: Master Layers sets `normalizedAlpha`,
+// as its inputs are already normalized (an empty side is alpha 0, a still's
+// or Syphon frame's alpha is its own), so no side turns opaque black and an
+// unkeyed side is the endpoint by itself. Layers OFF forces unkeyed sides
+// opaque, where `a + b * (1 - a.a)` is `a`, exactly as before.
 fragment float4 masterKeyedAddition(VertexOut in [[stage_in]],
                                     texture2d<float> textureA [[texture(0)]],
                                     texture2d<float> textureB [[texture(1)]],
                                     constant float &crossfade [[buffer(1)]],
                                     constant int &keyedSides [[buffer(2)]],
-                                    constant float &opacity [[buffer(3)]]) {
+                                    constant float &opacity [[buffer(3)]],
+                                    constant int &normalizedAlpha [[buffer(6)]]) {
     constexpr sampler s(filter::linear);
     float4 a = textureA.sample(s, in.texCoord);
     float4 b = textureB.sample(s, in.texCoord);
-    if (!(keyedSides & 1)) a.a = 1.0;
-    if (!(keyedSides & 2)) b.a = 1.0;
-    float4 endpoint = crossfade < 0.5 ? a + b * (1.0 - a.a) : b + a * (1.0 - b.a);
+    if (normalizedAlpha == 0) {
+        if (!(keyedSides & 1)) a.a = 1.0;
+        if (!(keyedSides & 2)) b.a = 1.0;
+    }
+    float4 overA = (keyedSides & 1) ? a + b * (1.0 - a.a) : a;
+    float4 overB = (keyedSides & 2) ? b + a * (1.0 - b.a) : b;
+    float4 endpoint = crossfade < 0.5 ? overA : overB;
     float4 result = mix(saturate(a + b), endpoint, abs(2.0 * crossfade - 1.0));
+    if (normalizedAlpha != 0) return saturate(result) * opacity;
     return float4(result.rgb * opacity, result.a);
 }
 
@@ -199,7 +211,8 @@ fragment float4 masterBlendFragment(VertexOut in [[stage_in]],
                                      constant int &blendMode [[buffer(2)]],
                                      constant float &opacity [[buffer(3)]],
                                      constant float &transitionDirection [[buffer(4)]],
-                                     constant float &transitionOrigin [[buffer(5)]]) {
+                                     constant float &transitionOrigin [[buffer(5)]],
+                                     constant int &premultipliedOutput [[buffer(6)]]) {
     constexpr sampler textureSampler(mag_filter::linear, min_filter::linear);
     float4 a = textureA.sample(textureSampler, in.texCoord);
     float4 b = textureB.sample(textureSampler, in.texCoord);
@@ -832,6 +845,16 @@ fragment float4 masterBlendFragment(VertexOut in [[stage_in]],
         result = float4(saturate(color), mix(outgoingSlide.a, incomingSlide.a, panelReveal));
     } else {
         result = mix(a, b, crossfade);
+    }
+    if (premultipliedOutput != 0) {
+        // Master Layers composites this result as premultiplied color. Some
+        // transitions add light or sample RGB at other UVs while keeping the
+        // original alpha, which leaves rgb above alpha (even over alpha 0).
+        // Treat that excess as emitted light: raise coverage to the brightest
+        // channel. Over opaque black this shows exactly what Layers OFF shows.
+        result = saturate(result);
+        result.a = max(result.a, max(result.r, max(result.g, result.b)));
+        return result * opacity;
     }
     return float4(result.rgb * opacity, result.a);
 }

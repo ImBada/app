@@ -589,3 +589,494 @@ final class MasterLayersTests: XCTestCase {
         }
     }
 }
+
+// MARK: - Track 2 Regression Tests
+
+extension MasterLayersTests {
+    private typealias Frame = PlayerViewModel.MediaFrameSnapshot
+
+    private struct Pixels {
+        let width: Int
+        let height: Int
+        let bytes: [UInt8]
+
+        /// BGRA at (x, y), y down.
+        subscript(x: Int, y: Int) -> [UInt8] {
+            let i = (y * width + x) * 4
+            return Array(bytes[i..<i + 4])
+        }
+    }
+
+    private static let blueBGRA: [UInt8] = [255, 0, 0, 255]
+    private static let redBGRA: [UInt8] = [0, 0, 255, 255]
+    private static let greenBGRA: [UInt8] = [0, 255, 0, 255]
+    private static let cyanBGRA: [UInt8] = [255, 255, 0, 255]
+    private static let whiteBGRA: [UInt8] = [255, 255, 255, 255]
+    private static let blackBGRA: [UInt8] = [0, 0, 0, 255]
+    private static let clearBGRA: [UInt8] = [0, 0, 0, 0]
+
+    private func assertPixel(_ actual: [UInt8], _ expected: [UInt8], accuracy: Int = 2, _ message: String = "",
+                             file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(actual.count, 4, file: file, line: line)
+        for c in 0..<4 where c < actual.count {
+            XCTAssertEqual(Int(actual[c]), Int(expected[c]), accuracy: accuracy,
+                           "\(message) channel \(c): \(actual) vs \(expected)", file: file, line: line)
+        }
+    }
+
+    /// A texture whose left half is `left` and right half `right` (BGRA).
+    private func columnsTexture(width: Int = 4, height: Int = 4, left: [UInt8], right: [UInt8],
+                                on device: MTLDevice) throws -> MTLTexture {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        let tex = try XCTUnwrap(device.makeTexture(descriptor: desc))
+        var bytes: [UInt8] = []
+        for _ in 0..<height {
+            for x in 0..<width { bytes += x < width / 2 ? left : right }
+        }
+        tex.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                    withBytes: bytes, bytesPerRow: width * 4)
+        return tex
+    }
+
+    /// A BGRA (premultiplied, as `StillImageDecoder` makes) still whose left
+    /// half is `left` and right half `right`.
+    private func columnsPixelBuffer(width: Int = 4, height: Int = 4, left: [UInt8], right: [UInt8]) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true,
+                                           kCVPixelBufferIOSurfacePropertiesKey: [:]]
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &pb)
+        let buffer = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        for y in 0..<height {
+            let row = (base + y * CVPixelBufferGetBytesPerRow(buffer)).assumingMemoryBound(to: UInt8.self)
+            for x in 0..<width {
+                let pixel = x < width / 2 ? left : right
+                for c in 0..<4 { row[x * 4 + c] = pixel[c] }
+            }
+        }
+        return buffer
+    }
+
+    private func syphonFrame(_ texture: MTLTexture, id: UInt64 = 1, fx: DeckFXOutput? = nil) -> Frame {
+        Frame(pixelBuffer: nil, renderState: .identity, sourceID: nil,
+              syphonTexture: texture, syphonFrameID: id, fxOutput: fx)
+    }
+
+    private func stillFrame(_ pixels: CVPixelBuffer, owner: AnyObject, fx: DeckFXOutput? = nil) -> Frame {
+        Frame(pixelBuffer: pixels,
+              renderState: MediaRenderState(transform: .identity, isStillImage: true, contentMode: .fit),
+              sourceID: MediaRenderSourceID(owner: ObjectIdentifier(owner), loadID: 1, revision: 1),
+              fxOutput: fx)
+    }
+
+    private func deckFX(_ chain: FXChain) throws -> DeckFXOutput {
+        let metal = try XCTUnwrap(MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue))
+        _ = try FXPipelines.shared(device: metal.device)
+        let output = DeckFXOutput(renderer: metal)
+        output.setChain(chain)
+        return output
+    }
+
+    /// Copies `texture` into a shared texture in `commandBuffer`. Results
+    /// may be private, which the paravirtual GPU of CI runners cannot read.
+    private func sharedCopy(of texture: MTLTexture, in commandBuffer: MTLCommandBuffer) throws -> MTLTexture {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: texture.pixelFormat, width: texture.width, height: texture.height, mipmapped: false
+        )
+        desc.storageMode = .shared
+        let copy = try XCTUnwrap(texture.device.makeTexture(descriptor: desc))
+        let blit = try XCTUnwrap(commandBuffer.makeBlitCommandEncoder())
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1),
+                  to: copy, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+        blit.endEncoding()
+        return copy
+    }
+
+    private func pixels(of shared: MTLTexture) -> Pixels {
+        var bytes = [UInt8](repeating: 0, count: shared.width * shared.height * 4)
+        shared.getBytes(&bytes, bytesPerRow: shared.width * 4,
+                        from: MTLRegionMake2D(0, 0, shared.width, shared.height), mipmapLevel: 0)
+        return Pixels(width: shared.width, height: shared.height, bytes: bytes)
+    }
+
+    private func readBack(_ texture: MTLTexture) throws -> Pixels {
+        let queue = try XCTUnwrap(MetalRenderer.deckCommandQueue)
+        let cb = try XCTUnwrap(queue.makeCommandBuffer())
+        let copy = try sharedCopy(of: texture, in: cb)
+        cb.commit()
+        cb.waitUntilCompleted()
+        XCTAssertEqual(cb.status, .completed)
+        return pixels(of: copy)
+    }
+
+    /// Renders one Master frame. Nil when the renderer drops it. With
+    /// `readingABLayer`, also returns the A-B layer before its layer style.
+    private func renderFrame(
+        _ renderer: MasterMixerRenderer,
+        session: UInt64,
+        frameA: Frame? = nil,
+        frameB: Frame? = nil,
+        layerFrames: [Int: Frame] = [:],
+        crossfade: Float = 0,
+        blendMode: MasterBlendMode = .crossfade,
+        stack: MasterLayerStack,
+        width: Int = 4,
+        height: Int = 4,
+        time: CFTimeInterval = 1,
+        readingABLayer: Bool = false
+    ) throws -> (output: Pixels, abLayer: Pixels?)? {
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.pixelFormat = .bgra8Unorm
+        layer.drawableSize = CGSize(width: width, height: height)
+        guard let drawable = layer.nextDrawable() else {
+            throw XCTSkip("Offscreen CAMetalLayer drawable unavailable")
+        }
+        guard let rendered = renderer.renderBlended(
+            renderSessionID: session,
+            frameA: frameA,
+            frameB: frameB,
+            targetTimestamp: time,
+            crossfade: crossfade,
+            blendMode: blendMode.rawValue,
+            toDrawable: drawable,
+            viewSize: CGSize(width: width, height: height),
+            layerStack: stack,
+            layerFrames: layerFrames
+        ) else { return nil }
+        let output = try sharedCopy(of: rendered.1, in: rendered.0)
+        var abCopy: MTLTexture?
+        if readingABLayer, let ab = renderer.layerCompositorForTesting.abLayerTextureForTesting {
+            abCopy = try sharedCopy(of: ab, in: rendered.0)
+        }
+        rendered.0.commit()
+        rendered.0.waitUntilCompleted()
+        XCTAssertEqual(rendered.0.status, .completed)
+        return (pixels(of: output), abCopy.map(pixels(of:)))
+    }
+
+    // MARK: H2 — still canvases are not shared between Layers ON and OFF
+
+    func testStillCanvasCacheSeparatesLayersOnAndOffMargins() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        // A 4 × 4 still sits on a 6 × 4 canvas (room to rotate): one column of
+        // margin each side, which a 6 × 4 output shows 1:1.
+        let owner = NSObject()
+        let still = stillFrame(try columnsPixelBuffer(left: Self.redBGRA, right: Self.redBGRA), owner: owner)
+        // As wide as the output, so the background covers the margins.
+        let blue = syphonFrame(try columnsTexture(width: 6, left: Self.blueBGRA, right: Self.blueBGRA,
+                                                  on: renderer.device))
+
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.addRegularLayer(name: "Blue BG", source: .deck(4))
+        func frame() throws -> Pixels {
+            try XCTUnwrap(renderFrame(renderer, session: session, frameA: still, layerFrames: [4: blue],
+                                      stack: stack, width: 6, height: 4)).output
+        }
+
+        let on = try frame()
+        assertPixel(on[0, 1], Self.blueBGRA, "Layers ON margin shows the layer below")
+        assertPixel(on[3, 1], Self.redBGRA)
+
+        // Layers OFF must match a renderer that never ran Layers, byte for byte.
+        stack.isEnabled = false
+        let off = try frame()
+        let fresh = try self.renderer()
+        let freshSession = fresh.activate()
+        defer { fresh.deactivate(renderSessionID: freshSession) }
+        let reference = try XCTUnwrap(renderFrame(fresh, session: freshSession, frameA: still, layerFrames: [4: blue],
+                                                  stack: stack, width: 6, height: 4)).output
+        XCTAssertEqual(off.bytes, reference.bytes, "Layers OFF bypass differs after a Layers ON frame")
+        assertPixel(off[0, 1], Self.blackBGRA, accuracy: 0, "Layers OFF margin is opaque black")
+
+        stack.isEnabled = true
+        let onAgain = try frame()
+        assertPixel(onAgain[0, 1], Self.blueBGRA, "Layers ON after OFF keeps the margin transparent")
+        assertPixel(onAgain[3, 1], Self.redBGRA)
+    }
+
+    // MARK: H3 — deck FX keep a transparent still's or Syphon frame's alpha in Layers
+
+    func testDeckFXOnTransparentSyphonKeepsAlphaInLayersAndOpaqueElsewhere() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        let fx = try deckFX(FXChain([FXInstance(.invert)]))
+        let source = try columnsTexture(left: Self.clearBGRA, right: Self.redBGRA, on: renderer.device)
+        let syphon = syphonFrame(source, fx: fx)
+        let blue = syphonFrame(try solidTexture(Self.blueBGRA, on: renderer.device))
+
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        _ = stack.addRegularLayer(name: "Inverted Syphon", source: .deck(3))
+        _ = stack.addRegularLayer(name: "Blue BG", source: .deck(4))
+
+        let layered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: syphon, 4: blue],
+                                                stack: stack, time: 1)).output
+        assertPixel(layered[0, 1], Self.blueBGRA, "transparent Syphon pixels stay transparent through Invert")
+        assertPixel(layered[3, 1], Self.cyanBGRA, "opaque pixels are inverted")
+        XCTAssertTrue(fx.hasAlphaLane)
+
+        // The deck view and Layers OFF keep the opaque input: Invert turns the
+        // transparent pixels white, and the Layers result never stands in.
+        let queue = try XCTUnwrap(MetalRenderer.deckCommandQueue)
+        let cb = try XCTUnwrap(queue.makeCommandBuffer())
+        let opaque = try XCTUnwrap(DeckFXOutput.encode(syphon, at: 1, into: cb).0)
+        let copy = try sharedCopy(of: opaque.texture, in: cb)
+        cb.commit()
+        cb.waitUntilCompleted()
+        assertPixel(pixels(of: copy)[0, 1], Self.whiteBGRA, "deck output stays opaque")
+
+        // Layers again, after the opaque result: still transparent.
+        let again = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: syphon, 4: blue],
+                                              stack: stack, time: 1.1)).output
+        assertPixel(again[0, 1], Self.blueBGRA)
+        assertPixel(again[3, 1], Self.cyanBGRA)
+    }
+
+    func testDeckFXOnTransparentStillKeepsAlphaInLayers() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        let fx = try deckFX(FXChain([FXInstance(.invert)]))
+        let owner = NSObject()
+        let still = stillFrame(try columnsPixelBuffer(left: Self.clearBGRA, right: Self.redBGRA), owner: owner, fx: fx)
+        let blue = syphonFrame(try columnsTexture(width: 6, left: Self.blueBGRA, right: Self.blueBGRA,
+                                                  on: renderer.device))
+
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        _ = stack.addRegularLayer(name: "Inverted PNG", source: .deck(3))
+        _ = stack.addRegularLayer(name: "Blue BG", source: .deck(4))
+
+        // The 4 × 4 still fills x 1...4 of its 6 × 4 canvas.
+        let layered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: still, 4: blue],
+                                                stack: stack, width: 6, height: 4)).output
+        assertPixel(layered[0, 1], Self.blueBGRA, "margin")
+        assertPixel(layered[1, 1], Self.blueBGRA, "transparent still pixels stay transparent through Invert")
+        assertPixel(layered[4, 1], Self.cyanBGRA, "opaque still pixels are inverted")
+
+        // Layers OFF keeps the opaque contract: inverted transparent pixels are white.
+        stack.isEnabled = false
+        let off = try XCTUnwrap(renderFrame(renderer, session: session, frameA: still,
+                                            stack: stack, width: 6, height: 4)).output
+        assertPixel(off[1, 1], Self.whiteBGRA, "Layers OFF")
+        assertPixel(off[4, 1], Self.cyanBGRA, "Layers OFF")
+    }
+
+    // MARK: H4 — groups composite isolated, so 99 % and 100 % look alike
+
+    func testGroupOpacityHundredMatchesNinetyNineWithMultiplyChild() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        let blue = syphonFrame(try solidTexture(Self.blueBGRA, on: renderer.device))
+        let green = syphonFrame(try solidTexture(Self.greenBGRA, on: renderer.device))
+
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        let group = stack.addGroupLayer(name: "Group")
+        let child = stack.addRegularLayer(name: "Green Multiply", source: .deck(4), intoGroup: group)
+        _ = stack.update(id: child) { $0.blendMode = .multiply }
+        _ = stack.addRegularLayer(name: "Blue BG", source: .deck(3))
+
+        func pixel(opacity: Float) throws -> [UInt8] {
+            _ = stack.update(id: group) { $0.opacity = opacity }
+            return try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: blue, 4: green],
+                                             stack: stack)).output[1, 1]
+        }
+        let full = try pixel(opacity: 1)
+        let almost = try pixel(opacity: 0.99)
+        // Isolated: the Multiply child sees only the group's empty canvas.
+        assertPixel(full, Self.greenBGRA, "100 %")
+        for c in 0..<3 {
+            XCTAssertEqual(Int(full[c]), Int(almost[c]), accuracy: 6, "99 % vs 100 % channel \(c)")
+        }
+    }
+
+    func testGroupPassesThroughOnlyWhenEquivalent() {
+        var stack = MasterLayerStack(isEnabled: true)
+        let groupID = stack.addGroupLayer(name: "Group")
+        let childID = stack.addRegularLayer(name: "Child", source: .deck(3), intoGroup: groupID)
+        func group() -> MasterGroupLayer {
+            guard case .group(let group) = stack.node(for: groupID) else { fatalError() }
+            return group
+        }
+        XCTAssertTrue(MasterLayerCompositor.passesThrough(group()), "Normal children")
+        _ = stack.update(id: childID) { $0.alphaMode = .black; $0.opacity = 0.5 }
+        XCTAssertTrue(MasterLayerCompositor.passesThrough(group()), "opacity and Black change only the child")
+        _ = stack.update(id: childID) { $0.blendMode = .screen }
+        XCTAssertFalse(MasterLayerCompositor.passesThrough(group()), "Screen child")
+        _ = stack.update(id: childID) { $0.enabled = false }
+        XCTAssertTrue(MasterLayerCompositor.passesThrough(group()), "a hidden child does not count")
+        _ = stack.update(id: childID) { $0.enabled = true; $0.blendMode = .normal }
+        _ = stack.update(id: groupID) { $0.opacity = 0.99 }
+        XCTAssertFalse(MasterLayerCompositor.passesThrough(group()), "translucent group")
+        _ = stack.update(id: groupID) { $0.opacity = 1; $0.blendMode = .add }
+        XCTAssertFalse(MasterLayerCompositor.passesThrough(group()), "Add group")
+    }
+
+    // MARK: H5 — keyed Addition keeps an empty side transparent
+
+    func testKeyedAdditionWithEmptySideKeepsLayersBelowVisible() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        // Luma Key removes the black left half of A and keeps the white right half.
+        let fx = try deckFX(FXChain([FXInstance(.lumaKey)]))
+        let a = syphonFrame(try columnsTexture(left: Self.blackBGRA, right: Self.whiteBGRA, on: renderer.device), fx: fx)
+        let blue = syphonFrame(try solidTexture(Self.blueBGRA, on: renderer.device))
+
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.addRegularLayer(name: "Blue BG", source: .deck(3))
+
+        func layered(_ crossfade: Float) throws -> Pixels {
+            try XCTUnwrap(renderFrame(renderer, session: session, frameA: a, frameB: nil, layerFrames: [3: blue],
+                                      crossfade: crossfade, blendMode: .addition, stack: stack,
+                                      time: 1 + Double(crossfade))).output
+        }
+        // Toward A: keyed A over the empty B.
+        let towardA = try layered(0.25)
+        assertPixel(towardA[0, 1], Self.blueBGRA, "keyed-out A over an empty B shows the layer below")
+        assertPixel(towardA[3, 1], Self.whiteBGRA, "kept A")
+        // Toward B: the empty, unkeyed B is the endpoint, so A fades out
+        // (half here) instead of turning black or staying until the end.
+        let towardB = try layered(0.75)
+        assertPixel(towardB[0, 1], Self.blueBGRA, "keyed-out A toward an empty B")
+        assertPixel(towardB[3, 1], [255, 128, 128, 255], accuracy: 3, "half of A over the blue layer")
+
+        // Layers OFF keeps its behavior: the empty B is black.
+        stack.isEnabled = false
+        let off = try XCTUnwrap(renderFrame(renderer, session: session, frameA: a, frameB: nil,
+                                            crossfade: 0.75, blendMode: .addition, stack: stack, time: 3)).output
+        assertPixel(off[0, 1], Self.blackBGRA, "Layers OFF")
+        assertPixel(off[3, 1], [128, 128, 128, 255], accuracy: 3, "Layers OFF")
+    }
+
+    // MARK: M4 — A-B transitions emit valid premultiplied color in Layers
+
+    func testABTransitionsEmitPremultipliedColorInLayers() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        let a = syphonFrame(try solidTexture(Self.clearBGRA, on: renderer.device))
+        let b = syphonFrame(try columnsTexture(width: 16, height: 16, left: Self.clearBGRA, right: Self.greenBGRA,
+                                               on: renderer.device))
+        let stack = MasterLayerStack(isEnabled: true)
+        for mode in MasterBlendMode.allCases {
+            for crossfade: Float in [0.3, 0.5] {
+                let frame = try XCTUnwrap(renderFrame(renderer, session: session, frameA: a, frameB: b,
+                                                      crossfade: crossfade, blendMode: mode, stack: stack,
+                                                      width: 16, height: 16, readingABLayer: true))
+                let ab = try XCTUnwrap(frame.abLayer)
+                var violations = 0
+                for y in 0..<16 {
+                    for x in 0..<16 {
+                        let p = ab[x, y]
+                        if Int(max(p[0], p[1], p[2])) > Int(p[3]) + 1 { violations += 1 }
+                    }
+                }
+                XCTAssertEqual(violations, 0, "\(mode.label) at \(crossfade): rgb above alpha")
+            }
+        }
+    }
+
+    func testABTransitionsInLayersMatchLayersOffOnOpaqueInputs() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        let a = syphonFrame(try solidTexture(Self.redBGRA, on: renderer.device))
+        let b = syphonFrame(try columnsTexture(width: 16, height: 16, left: Self.blueBGRA, right: Self.greenBGRA,
+                                               on: renderer.device))
+        var stack = MasterLayerStack(isEnabled: true)
+        for mode in [MasterBlendMode.glitch, .prism, .bloom, .impactCut, .filmBurn] {
+            stack.isEnabled = true
+            let on = try XCTUnwrap(renderFrame(renderer, session: session, frameA: a, frameB: b, crossfade: 0.5,
+                                               blendMode: mode, stack: stack, width: 16, height: 16)).output
+            stack.isEnabled = false
+            let off = try XCTUnwrap(renderFrame(renderer, session: session, frameA: a, frameB: b, crossfade: 0.5,
+                                                blendMode: mode, stack: stack, width: 16, height: 16)).output
+            var largest = 0
+            for i in 0..<on.bytes.count where i % 4 != 3 {
+                largest = max(largest, abs(Int(on.bytes[i]) - Int(off.bytes[i])))
+            }
+            XCTAssertLessThanOrEqual(largest, 2, "\(mode.label): Layers differs from OFF on opaque inputs")
+        }
+    }
+
+    // MARK: M5 — canvas pool shrinks, allocation failures drop the frame
+
+    func testDeepGroupCanvasesAreFreedOnceUnused() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+        let compositor = renderer.layerCompositorForTesting
+        compositor.canvasIdleFrameLimit = 3
+
+        let blue = syphonFrame(try solidTexture(Self.blueBGRA, on: renderer.device))
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        let outer = stack.addGroupLayer(name: "Outer")
+        let inner = stack.addGroupLayer(name: "Inner", intoGroup: outer)
+        _ = stack.addRegularLayer(name: "Blue", source: .deck(3), intoGroup: inner)
+        _ = stack.update(id: outer) { $0.opacity = 0.5 }
+        _ = stack.update(id: inner) { $0.opacity = 0.5 }
+
+        var time: CFTimeInterval = 1
+        func frame() throws -> Pixels {
+            time += 1.0 / 60
+            return try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: blue],
+                                             stack: stack, time: time)).output
+        }
+        for _ in 0..<5 { _ = try frame() }
+        XCTAssertEqual(compositor.canvasDepthCount, 3, "depths in use are kept")
+        XCTAssertEqual(compositor.allocatedCanvasDepthCount, 3)
+
+        XCTAssertTrue(stack.remove(id: outer, deleteChildren: false))
+        XCTAssertTrue(stack.remove(id: inner, deleteChildren: false))
+        _ = try frame()
+        _ = try frame()
+        XCTAssertEqual(compositor.canvasDepthCount, 3, "kept until idle for the limit")
+        let last = try frame()
+        XCTAssertEqual(compositor.canvasDepthCount, 1, "deep canvases are freed")
+        assertPixel(last[1, 1], Self.blueBGRA)
+    }
+
+    func testCanvasAllocationFailureDropsTheFrameAndRecovers() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+        let compositor = renderer.layerCompositorForTesting
+
+        let blue = syphonFrame(try solidTexture(Self.blueBGRA, on: renderer.device))
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        _ = stack.addRegularLayer(name: "Blue", source: .deck(3))
+
+        compositor.failsAllocationForTesting = true
+        XCTAssertNil(try renderFrame(renderer, session: session, layerFrames: [3: blue], stack: stack),
+                     "a frame missing a canvas is dropped, not shown with the layer missing")
+        XCTAssertNil(try renderFrame(renderer, session: session, layerFrames: [3: blue], stack: stack, time: 2))
+        XCTAssertEqual(compositor.allocationFailureCount, 2)
+
+        compositor.failsAllocationForTesting = false
+        let recovered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: blue],
+                                                  stack: stack, time: 3)).output
+        assertPixel(recovered[1, 1], Self.blueBGRA)
+    }
+}
