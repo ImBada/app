@@ -56,7 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async {
             PlaylistWindowController.shared.restoreIfNeeded()
             MasterOutputWindowController.shared.restoreIfNeeded()
-            LayersWindowController.shared.restoreIfNeeded()
+            if MasterOutputWindowController.shared.isWindowOpen {
+                LayersWindowController.shared.restoreIfNeeded()
+            }
             WebBrowserWindowController.shared.restoreIfNeeded()
             self.hasRestoredWindows = true
             self.importPresetFiles([])
@@ -380,6 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openMasterLayers() {
+        MasterOutputWindowController.shared.showWindow()
         LayersWindowController.shared.showWindow()
     }
 

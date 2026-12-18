@@ -7,7 +7,8 @@ final class MasterLayersTests: XCTestCase {
     /// UserDefaults keys the Master Output view model and the Layers window write.
     private static let persistedKeys = [
         "masterOutputLayerStack", "masterOutputDeckA", "masterOutputDeckB",
-        "masterOutputCrossfade", "masterOutputBlendMode", LayersWindowController.stateKey,
+        "masterOutputCrossfade", "masterOutputBlendMode",
+        LayersWindowController.stateKey, LayersWindowController.lastFrameKey,
     ]
 
     /// Snapshots `keys` and returns a closure that puts them back (removing keys that were absent).
@@ -685,6 +686,24 @@ final class MasterLayersTests: XCTestCase {
         _ = vm.addGroupLayer()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         XCTAssertEqual(view.rows.count, 5)
+
+        // Programmatic close (e.g. when Master Output closes) suspends updates and clears persisted open state.
+        controller.saveState()
+        XCTAssertNotNil(UserDefaults.standard.object(forKey: LayersWindowController.stateKey))
+        controller.closeWindow()
+        XCTAssertFalse(controller.isWindowOpen)
+        XCTAssertFalse(view.isReceivingUpdates)
+        XCTAssertNil(UserDefaults.standard.object(forKey: LayersWindowController.stateKey))
+        // Calling closeWindow() when already closed is a safe no-op.
+        controller.closeWindow()
+        XCTAssertFalse(controller.isWindowOpen)
+
+        // A brand-new controller (simulating app relaunch) still restores the last closed frame on showWindow().
+        let relaunched = LayersWindowController(viewModel: vm)
+        relaunched.showWindow()
+        let relaunchedWindow = try XCTUnwrap(relaunched.layersView?.window)
+        defer { relaunchedWindow.delegate = nil; relaunchedWindow.close() }
+        XCTAssertEqual(relaunchedWindow.frame, savedFrame)
     }
 
     /// L2: dropping on an expanded group's bottom quarter inserts the layer as its first child,
