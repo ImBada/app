@@ -4,9 +4,9 @@ import AppKit
 @MainActor
 final class DeckLayoutTests: XCTestCase {
     private func layout(_ width: CGFloat, _ height: CGFloat, panelHeight: CGFloat? = nil, reveal: CGFloat = 0,
-                        still: Bool = false, pdf: Bool = false) -> DeckLayout {
+                        still: Bool = false, pdf: Bool = false, pages: Int = 1) -> DeckLayout {
         DeckLayout(size: NSSize(width: width, height: height), panelHeight: panelHeight, revealHeight: reveal,
-                   isStillImage: still, isPDF: pdf, scale: 2)
+                   isStillImage: still, isPDF: pdf, pdfPageCount: pages, scale: 2)
     }
 
     func testVideoFillsTheHeightAndThePanelStacksItsRowsBesideIt() {
@@ -42,6 +42,17 @@ final class DeckLayoutTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(still.scene.width, DeckStillImageControlsView.minimumWidth)
         XCTAssertGreaterThanOrEqual(pdf.controlsRow.width, DeckControlsRowView.minimumWidth(isPDF: true))
+        // A video's controls row, with Effects in it, fits the narrowest deck too.
+        XCTAssertGreaterThanOrEqual(video.controlsRow.width, DeckControlsRowView.minimumWidth(isPDF: false, isStillImage: false))
+
+        // A long PDF's page number "100/100" takes more room, which its controls row keeps.
+        XCTAssertGreaterThan(DeckControlsRowView.pageLabelWidth(pageCount: 100), 36)
+        XCTAssertEqual(DeckControlsRowView.pageLabelWidth(pageCount: 99), 36)
+        for width in [578, 680] as [CGFloat] {
+            let long = layout(width, 300, still: true, pdf: true, pages: 100)
+            XCTAssertGreaterThanOrEqual(long.controlsRow.width,
+                                        DeckControlsRowView.minimumWidth(isPDF: true, pdfPageCount: 100), "\(width)")
+        }
     }
 
     func testHeldPanelLeavesTheGrowingWindowToTheHotCueRow() {

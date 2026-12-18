@@ -1,8 +1,9 @@
 import AppKit
 import Combine
 
-/// The deck's transport row: play, CUE and loop (a PDF's page buttons in their place), the hot
-/// cue disclosure, then input mapping, the media lock and Auto Sync at the trailing edge.
+/// The deck's video controls: play, CUE and loop (a PDF's page buttons in their place), the hot
+/// cue disclosure, then Auto Sync and, at the trailing edge, the buttons that can't be mapped:
+/// Effects, the media lock and input mapping last, as in every window.
 final class DeckControlsRowView: DeckModelView {
     static let height: CGFloat = 26
     private static let spacing: CGFloat = 4
@@ -16,20 +17,25 @@ final class DeckControlsRowView: DeckModelView {
         didSet { if isHotCueExpanded != oldValue { hotCueButton.isExpanded = isHotCueExpanded } }
     }
     var onToggleHotCues: () -> Void = {}
+    /// Opens the Effects window on this deck's tab; the deck sets it.
+    var onShowEffects: () -> Void = {}
 
     let playButton: MappableControlButton
     let resetButton = DarkControlButton(symbol: "arrow.counterclockwise")
     let previousPageButton = DeckPageButton(symbol: "chevron.left")
     let nextPageButton = DeckPageButton(symbol: "chevron.right")
-    let pageLabel = DeckPassiveLabel(font: .monospacedSystemFont(ofSize: 10, weight: .semibold),
-                                     color: .systemCyan.withAlphaComponent(0.9))
+    private static let pageFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
+    let pageLabel = DeckPassiveLabel(font: pageFont, color: .systemCyan.withAlphaComponent(0.9))
     let pageSpinner = NSProgressIndicator()
     let cueButton: DeckCueButton
     let loopButton: MappableControlButton
     let hotCueButton = DeckHotCueDisclosureButton()
+    /// Cyan while an effect is on.
+    let effectsButton = ToolbarControlButton(symbol: "fx")
+    /// The lock can't be mapped, so it is a borderless toolbar button too.
+    let lockButton = ToolbarControlButton(symbol: "lock.open")
     /// Input mapping is a borderless toolbar button in every window, even among mappable ones.
     let mappingButton = ToolbarControlButton(symbol: "link")
-    let lockButton = DarkControlButton(symbol: "lock.open")
     let syncButton: MappableControlButton
     private let syncIcon = DeckAutoSyncIconView()
 
@@ -67,13 +73,15 @@ final class DeckControlsRowView: DeckModelView {
         cueButton.onPress = { [weak player] in player?.cuePress() }
         cueButton.onRelease = { [weak player] in player?.cueRelease() }
         hotCueButton.onPress = { [weak self] in self?.onToggleHotCues() }
+        effectsButton.toolTip = "Effects (⌘E)"
+        effectsButton.onPress = { [weak self] in self?.onShowEffects() }
         mappingButton.activeColor = .systemOrange
         mappingButton.onPress = { [weak midi] in midi?.toggleMappingMode() }
         lockButton.onPress = { [weak player] in player?.toggleMediaLoadLock() }
         syncButton.addSubview(syncIcon)
 
         for view in [playButton, resetButton, previousPageButton, pageLabel, pageSpinner, nextPageButton,
-                     cueButton, loopButton, hotCueButton, mappingButton, lockButton, syncButton] {
+                     cueButton, loopButton, hotCueButton, syncButton, effectsButton, lockButton, mappingButton] {
             addSubview(view)
         }
 
@@ -90,6 +98,7 @@ final class DeckControlsRowView: DeckModelView {
         observe(player.$isPDFPageLoading)
         observe(player.$isLooping)
         observe(player.$isMediaLoadLocked)
+        observe(player.$hasActiveFX)
         observe(player.$isVideoLoaded)
         observe(player.$durationSeconds)
         // Only whether a range is set changes the Auto Sync help, not each drag of its brackets.
@@ -134,9 +143,13 @@ final class DeckControlsRowView: DeckModelView {
 
         hotCueButton.isExpanded = isHotCueExpanded
         mappingButton.isActive = midi.isMappingMode
+        effectsButton.isActive = player.hasActiveFX
+        effectsButton.setText("FX", font: .systemFont(ofSize: 11, weight: .bold),
+                              color: player.hasActiveFX ? .systemCyan : .white.withAlphaComponent(ToolbarButtonLook.iconAlpha))
         let locked = player.isMediaLoadLocked
-        lockButton.setSymbol(locked ? "lock.fill" : "lock.open", pointSize: 13, weight: .medium)
+        lockButton.setSymbol(locked ? "lock.fill" : "lock.open", pointSize: 13, weight: .regular)
         lockButton.isActive = locked
+        lockButton.refresh()
         lockButton.toolTip = locked ? "Media changes are locked during playback" : "Lock media changes during playback"
 
         let state = sync.state
@@ -150,15 +163,35 @@ final class DeckControlsRowView: DeckModelView {
         needsLayout = true
     }
 
-    /// The narrowest a still image's or PDF's row can be with nothing overlapping. A video's
-    /// row has fewer buttons and fits the narrowest deck.
-    static func minimumWidth(isPDF: Bool) -> CGFloat {
+    /// The narrowest the row can be with nothing overlapping. A still image or PDF adds the
+    /// reset button, and a PDF its page controls in place of CUE and loop.
+    static func minimumWidth(isPDF: Bool, isStillImage: Bool = true, pdfPageCount: Int = 1) -> CGFloat {
         let button = RoundedControlButton.defaultSize.width
         // Play, reset, then the page controls or CUE and loop, then the hot cue chevron.
-        let leading: [CGFloat] = isPDF ? [button, button, 22, 36, 22, 18] : [button, button, 36, button, 18]
-        let trailingWidth = ToolbarControlButton.size.width + button * 2 + spacing * 2
+        var leading: [CGFloat] = isPDF
+            ? [button, button, 22, pageLabelWidth(pageCount: pdfPageCount), 22, 18]
+            : [button, button, 36, button, 18]
+        if !isStillImage && !isPDF { leading.remove(at: 1) }
         return leading.reduce(0, +) + spacing * CGFloat(leading.count) + spacing * 2 + trailingWidth
     }
+
+    /// The page label's width for a PDF of `pageCount` pages: its widest "n/n", at least 36, so
+    /// the row holds still as the pages turn. The digits are monospaced.
+    static func pageLabelWidth(pageCount: Int) -> CGFloat {
+        let digits = String(max(1, pageCount)).count
+        if let width = pageLabelWidths[digits] { return width }
+        let probe = DeckPassiveLabel(font: pageFont, color: .white)
+        let number = String(repeating: "8", count: digits)
+        probe.stringValue = "\(number)/\(number)"
+        let width = max(36, ceil(probe.textSize.width))
+        pageLabelWidths[digits] = width
+        return width
+    }
+    private static var pageLabelWidths: [Int: CGFloat] = [:]
+
+    /// Auto Sync, then Effects, the lock and input mapping side by side as in a toolbar.
+    static let trailingWidth = RoundedControlButton.defaultSize.width + spacing
+        + ToolbarControlButton.size.width * 3 + ToolbarButtonLook.spacing * 2
 
     override func layout() {
         super.layout()
@@ -174,7 +207,7 @@ final class DeckControlsRowView: DeckModelView {
         place(resetButton, width: size.width)
         if player.isPDF {
             place(previousPageButton, width: 22, height: 22)
-            let pageWidth = max(36, pageLabel.textSize.width)
+            let pageWidth = Self.pageLabelWidth(pageCount: player.pdfPageCount)
             let pageRect = NSRect(x: x, y: 0, width: pageWidth, height: height)
             placeLabel(pageLabel, centeredIn: pageRect)
             pageSpinner.frame = NSRect(x: pageRect.midX - 8, y: (height - 16) / 2, width: 16, height: 16)
@@ -186,12 +219,13 @@ final class DeckControlsRowView: DeckModelView {
         place(hotCueButton, width: 18)
 
         // A spacer at least 4 points wide, with the row's spacing either side, comes first.
-        let mappingWidth = ToolbarControlButton.size.width
-        let trailingWidth = mappingWidth + size.width * 2 + Self.spacing * 2
-        x = max(x + Self.spacing * 2, bounds.width - trailingWidth)
-        place(mappingButton, width: mappingWidth)
-        place(lockButton, width: size.width)
+        x = max(x + Self.spacing * 2, bounds.width - Self.trailingWidth)
         place(syncButton, width: size.width)
+        let toolbar = ToolbarControlButton.size.width
+        for (index, button) in [effectsButton, lockButton, mappingButton].enumerated() {
+            if index > 0 { x += ToolbarButtonLook.spacing - Self.spacing }
+            place(button, width: toolbar)
+        }
         let iconBounds = syncButton.bounds
         syncIcon.frame = NSRect(x: (iconBounds.width - 16) / 2, y: (iconBounds.height - 16) / 2, width: 16, height: 16)
     }

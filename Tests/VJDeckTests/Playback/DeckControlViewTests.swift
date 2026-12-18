@@ -46,7 +46,7 @@ final class DeckControlViewTests: XCTestCase {
     private func makeRow(_ player: PlayerViewModel, midi: MIDIViewModel? = nil,
                          reveal: AnyPublisher<CGFloat, Never> = Just(0).eraseToAnyPublisher()) -> DeckControlsRowView {
         let row = DeckControlsRowView(player: player, midi: midi ?? makeMIDI(), sync: makeSync(), revealProgress: reveal)
-        row.frame = NSRect(x: 0, y: 0, width: 260, height: DeckControlsRowView.height)
+        row.frame = NSRect(x: 0, y: 0, width: 300, height: DeckControlsRowView.height)
         row.layoutSubtreeIfNeeded()
         return row
     }
@@ -118,8 +118,16 @@ final class DeckControlViewTests: XCTestCase {
         let player = makePlayer()
         let row = makeRow(player)
 
-        XCTAssertEqual(shape(row.syncButton).maxX, 260)
-        XCTAssertEqual(shape(row.lockButton).maxX, shape(row.syncButton).minX - 4)
+        // Auto Sync, then the buttons that can't be mapped side by side, input mapping last.
+        XCTAssertEqual(shape(row.mappingButton).maxX, 300)
+        XCTAssertEqual(shape(row.lockButton).maxX, shape(row.mappingButton).minX - ToolbarButtonLook.spacing)
+        XCTAssertEqual(shape(row.effectsButton).maxX, shape(row.lockButton).minX - ToolbarButtonLook.spacing)
+        XCTAssertEqual(shape(row.syncButton).maxX, shape(row.effectsButton).minX - 4)
+        for button in [row.effectsButton, row.lockButton, row.mappingButton] {
+            XCTAssertEqual(shape(button).size, ToolbarControlButton.size)
+            XCTAssertEqual(button.borderWidth, 0)
+            XCTAssertEqual(button.fillColor, .clear, "borderless at rest")
+        }
         XCTAssertEqual(shape(row.playButton), NSRect(x: 0, y: 0, width: 32, height: 26))
         XCTAssertEqual(shape(row.cueButton).minX, 36)
         XCTAssertEqual(shape(row.hotCueButton).size, NSSize(width: 18, height: 26))
@@ -137,7 +145,20 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertTrue(player.isMediaLoadLocked)
         nextTurn()
         XCTAssertTrue(row.lockButton.isActive)
+        XCTAssertEqual(row.lockButton.contentTintColor, .systemCyan)
         XCTAssertEqual(row.lockButton.toolTip, "Media changes are locked during playback")
+
+        // Effects: cyan while an effect is on, and a press asks the deck to open the window.
+        var effectsOpened = 0
+        row.onShowEffects = { effectsOpened += 1 }
+        row.effectsButton.performClick(nil)
+        XCTAssertEqual(effectsOpened, 1)
+        XCTAssertFalse(row.effectsButton.isActive)
+        player.setFXChain(FXChain([FXInstance(.invert)]))
+        nextTurn()
+        XCTAssertTrue(row.effectsButton.isActive)
+        XCTAssertEqual(row.effectsButton.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
+                       .systemCyan)
     }
 
     func testAutoSyncButtonIsDisabledWithoutAudioAndSaysWhy() {
@@ -329,8 +350,8 @@ final class DeckControlViewTests: XCTestCase {
         // At its minimum width nothing overlaps: the spacer keeps its 4 points.
         row.frame.size.width = DeckControlsRowView.minimumWidth(isPDF: false)
         row.layoutSubtreeIfNeeded()
-        XCTAssertEqual(shape(row.mappingButton).minX, shape(row.hotCueButton).maxX + 12)
-        XCTAssertEqual(shape(row.syncButton).maxX, row.bounds.width)
+        XCTAssertEqual(shape(row.syncButton).minX, shape(row.hotCueButton).maxX + 12)
+        XCTAssertEqual(shape(row.mappingButton).maxX, row.bounds.width)
     }
 
     func testStillImageControlsFitTheirMinimumWidth() {
@@ -364,8 +385,8 @@ final class DeckControlViewTests: XCTestCase {
 
         row.frame.size.width = DeckControlsRowView.minimumWidth(isPDF: true)
         row.layoutSubtreeIfNeeded()
-        XCTAssertEqual(shape(row.mappingButton).minX, shape(row.hotCueButton).maxX + 12)
-        XCTAssertEqual(shape(row.syncButton).maxX, row.bounds.width)
+        XCTAssertEqual(shape(row.syncButton).minX, shape(row.hotCueButton).maxX + 12)
+        XCTAssertEqual(shape(row.mappingButton).maxX, row.bounds.width)
     }
 
     // MARK: Rate fader
@@ -558,7 +579,9 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(row.ejectButton.contentTintColor, .white.withAlphaComponent(ToolbarButtonLook.disabledIconAlpha))
         XCTAssertEqual(shape(row.closeButton).maxX, 300 - 3)
         XCTAssertEqual(shape(row.closeButton).size, NSSize(width: 14, height: 14))
-        XCTAssertEqual(shape(row.ejectButton).maxX, 300 - 3 - 14 - 6 - 4 * (28 + 2))
+        // More, Web Browser and the input menu sit between eject and close; Effects moved to
+        // the controls row.
+        XCTAssertEqual(shape(row.ejectButton).maxX, 300 - 3 - 14 - 6 - 3 * (28 + 2))
 
         var closed = 0
         row.actions.closeWindow = { closed += 1 }
@@ -593,10 +616,9 @@ final class DeckControlViewTests: XCTestCase {
         let more = row.moreButton.menuForPopUp()
         var effectsOpened = 0
         row.actions.showEffects = { effectsOpened += 1 }
-        row.effectsButton.performClick(nil)
         let effects = try XCTUnwrap(row.moreButton.menuForPopUp().items.first { $0.title == "Effects" })
         _ = (effects.target as? NSObject)?.perform(effects.action)
-        XCTAssertEqual(effectsOpened, 2)
+        XCTAssertEqual(effectsOpened, 1, "Effects stay in More; their button is in the controls row")
         let webBrowser = try XCTUnwrap(more.items.first { $0.title == "Web Browser" })
         _ = (webBrowser.target as? NSObject)?.perform(webBrowser.action)
         XCTAssertEqual(shownWindow, 1)
