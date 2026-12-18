@@ -1326,6 +1326,7 @@ extension MasterLayersTests {
         layerFrames: [Int: Frame] = [:],
         crossfade: Float = 0,
         blendMode: MasterBlendMode = .crossfade,
+        fxChain: FXChain? = nil,
         stack: MasterLayerStack,
         width: Int = 4,
         height: Int = 4,
@@ -1346,6 +1347,7 @@ extension MasterLayersTests {
             targetTimestamp: time,
             crossfade: crossfade,
             blendMode: blendMode.rawValue,
+            fxChain: fxChain,
             toDrawable: drawable,
             viewSize: CGSize(width: width, height: height),
             layerStack: stack,
@@ -2708,9 +2710,10 @@ extension MasterLayersTests {
                     reference[nil]!.append(id)
                 }
             case 4..<8:
-                // Move a live layer, the A-B Mix or the group.
+                // Move a live layer, the A-B Mix or the group (in deterministic traversal order).
                 let live = stack.flattenedRows().map(\.id) + group(groupID, in: stack)!.children.map(\.id)
-                let movable = Array(Set(live)).sorted { $0.uuidString < $1.uuidString }
+                var seen: Set<UUID> = []
+                let movable = live.filter { seen.insert($0).inserted }
                 let source = movable.randomElement(using: &rng)!
                 let targets = movable.filter { !stack.isSameOrDescendant($0, of: source) }
                 var destinations: [MasterLayerStack.MoveDestination] = [.topLevel(at: 0)]
@@ -2838,5 +2841,91 @@ extension MasterLayersTests {
         launch(opening: [1]) { vm in vm.setDeckB(nil) }
         XCTAssertEqual(defaults.object(forKey: "masterOutputDeckB") as? Int, 0)
         launch(opening: [1, 2]) { vm in XCTAssertNil(vm.deckB) }
+    }
+}
+
+// MARK: - Round 4 Regression Tests
+
+extension MasterLayersTests {
+
+    // MARK: M-R4-1 — separate display links keep cyclic Displace aligned between deck view and Master Layers
+
+    func testSeparateDisplayLinkLoopMatchesBetweenDeckViewAndMasterLayers() throws {
+        _ = try renderer()
+        let owner = NSObject()
+        let times = Self.roundThreeTimes(6)
+
+        // Check both: (a) both decks shown in Layers, (b) only the still deck shown in Layers,
+        // and both exact timestamps and a +1ms Master display-link offset.
+        for bothInLayers in [true, false] {
+            for masterOffset in [0.0, 0.001] {
+                let loop = try roundThreeLoop(still1: false, still2: true, owner: owner)
+                defer { loop.cleanup() }
+                let label = "both=\(bothInLayers), offset=\(masterOffset)"
+                var sawChange = false
+                var firstDeck2: Pixels?
+
+                for (index, time) in times.enumerated() {
+                    // 1. Deck 1 window encodes its own command buffer.
+                    _ = try roundThreeEncode([loop.frame1], reading: 0, at: time, preservingAlpha: false,
+                                             results: [loop.deck1], pictures: [])
+                    // 2. Deck 2 window encodes its own command buffer.
+                    let deck2View = try roundThreeEncode([loop.frame2], reading: 0, at: time, preservingAlpha: false,
+                                                         results: [loop.deck2], pictures: []).results[0]
+                    // 3. Master Layers encodes its own command buffer (reading == 0, same tick or +1ms).
+                    let layerFrames = bothInLayers ? [loop.frame1, loop.frame2] : [loop.frame2]
+                    let layersDeck2 = try roundThreeEncode(layerFrames, reading: 0, at: time + masterOffset,
+                                                           preservingAlpha: true,
+                                                           results: [loop.deck2], pictures: []).results[0]
+
+                    roundTwoAssertSame(layersDeck2, deck2View,
+                                       "\(label), frame \(index): Layers alpha lane must match deck view")
+                    if let first = firstDeck2, deck2View.bytes != first.bytes {
+                        sawChange = true
+                    }
+                    if firstDeck2 == nil { firstDeck2 = deck2View }
+                }
+                XCTAssertTrue(loop.deck2.hasAlphaLane, "\(label): Deck 2 uses alpha lane")
+                XCTAssertTrue(sawChange, "\(label): mutual loop must actually advance across frames")
+            }
+        }
+    }
+
+    // MARK: M-R4-2 — a drawable encoder failure after Master FX still commits Feedback history
+
+    func testDrawableEncoderFailurePreservesMasterFeedbackHistory() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        let feedbackChain = FXChain([
+            FXInstance(.feedback, parameters: ["amount": .slider(1), "zoom": .slider(0)]),
+        ])
+        let black = syphonFrame(try solidTexture(Self.blackBGRA, on: renderer.device), id: 1)
+        let red = syphonFrame(try solidTexture(Self.redBGRA, on: renderer.device), id: 2)
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        _ = stack.addRegularLayer(name: "Layer", source: .deck(3))
+
+        // Frame 1: black seeds history
+        _ = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: black],
+                                      fxChain: feedbackChain, stack: stack, time: 1.0))
+        // Frame 2: red writes into Feedback trail
+        let redFrame = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: red],
+                                                 fxChain: feedbackChain, stack: stack, time: 1.02)).output
+        assertPixel(redFrame[1, 1], Self.redBGRA, accuracy: 4, "frame 2 draws red")
+
+        // Frame 3: black input, ONLY the final drawable pass fails after Master FX ran
+        renderer.failingEncoderPassesForTesting = [.drawable]
+        XCTAssertNil(try renderFrame(renderer, session: session, layerFrames: [3: black],
+                                     fxChain: feedbackChain, stack: stack, time: 1.04),
+                     "drawable failure drops presentation")
+        renderer.failingEncoderPassesForTesting = []
+
+        // Frame 4: black input, recovered — red Feedback trail must still be intact
+        let recovered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: black],
+                                                  fxChain: feedbackChain, stack: stack, time: 1.06)).output
+        assertPixel(recovered[1, 1], Self.redBGRA, accuracy: 8,
+                    "Master Feedback history must survive a failed drawable pass")
     }
 }

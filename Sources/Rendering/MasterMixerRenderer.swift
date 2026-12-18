@@ -59,9 +59,10 @@ final class MasterMixerRenderer {
         case conversion
         /// A still drawn onto its canvas.
         case stillCanvas
-        /// Everything else: layers, the A-B transition, the composite and
-        /// the drawable.
+        /// Layers, the A-B transition, and the composite.
         case composite
+        /// The final presentation into the view's drawable.
+        case drawable
     }
 
     struct StillImageCacheKey: Equatable {
@@ -281,10 +282,11 @@ final class MasterMixerRenderer {
         // cache key on, in a buffer that never runs when nothing reserved
         // it, so the next frame draws the canvases again.
         var handedOff = false
+        var mustCommitBuffer = false
         defer {
             if !handedOff {
                 invalidateStillImageCacheKeysLocked()
-                if commandBuffer.status == .enqueued { commandBuffer.commit() }
+                if mustCommitBuffer || commandBuffer.status == .enqueued { commandBuffer.commit() }
             }
         }
 
@@ -368,10 +370,19 @@ final class MasterMixerRenderer {
         // Strobe must not light a blacked-out screen. The chain still runs on
         // the black, so trails fade out meanwhile instead of returning with
         // the picture, and clocks keep their phase.
-        let processed = fxChain.map {
-            fxProcessor.process(input: composite, chain: $0, targetTimestamp: targetTimestamp,
-                                commandBuffer: commandBuffer, sources: pictures)
-        } ?? composite
+        let processed: MTLTexture
+        if let fxChain {
+            processed = fxProcessor.process(input: composite, chain: fxChain, targetTimestamp: targetTimestamp,
+                                            commandBuffer: commandBuffer, sources: pictures)
+            // `fxProcessor.process` rotated Feedback / frame-history textures on the CPU side;
+            // the GPU pass writing them must still commit even if the final drawable pass fails.
+            if fxChain.keepsHistory {
+                mustCommitBuffer = true
+                renderedTarget = max(renderedTarget, targetTimestamp)
+            }
+        } else {
+            processed = composite
+        }
         let output = opacity > 0 ? processed : composite
         guard render(texture: output, toDrawable: drawable, commandBuffer: commandBuffer) else { return nil }
         let shared = sharing ? share(output, commandBuffer: commandBuffer) : nil
@@ -814,7 +825,7 @@ final class MasterMixerRenderer {
     private func render(texture: MTLTexture, toDrawable drawable: CAMetalDrawable,
                         commandBuffer: MTLCommandBuffer) -> Bool {
         let rpd = Self.renderPassDescriptor(for: drawable)
-        guard let encoder = makeRenderEncoderLocked(.composite, commandBuffer: commandBuffer, descriptor: rpd) else {
+        guard let encoder = makeRenderEncoderLocked(.drawable, commandBuffer: commandBuffer, descriptor: rpd) else {
             return false
         }
         var uniforms = VideoVertexUniforms.identity

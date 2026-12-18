@@ -712,6 +712,15 @@ final class DeckFXOutput: @unchecked Sendable {
         stillID = still
         self.pictureKeys = pictureKeys
         lastTime = time
+        // When another display link steps a deck that reads other decks while
+        // Layers is already using its alpha lane, step the lane with the same
+        // pictures before any cyclic partner overwrites its previous-frame
+        // texture in this buffer. `touchLastUsed: false` leaves idle release
+        // driven solely by Layers' own requests.
+        if alphaLane != nil, chain.sourceDecks != 0, usesAlphaLaneLocked(for: frame, preservingAlpha: true) {
+            _ = encodeAlphaLocked(frame, at: time, pictures: pictures,
+                                  touchLastUsed: false, forceStep: true, into: buffer)
+        }
         return result
     }
 
@@ -732,6 +741,7 @@ final class DeckFXOutput: @unchecked Sendable {
     /// Revisions come from the deck's one counter, so a lane's result never
     /// shares a revision with an opaque one in a still's canvas key.
     private func encodeAlphaLocked(_ frame: Frame, at time: TimeInterval, pictures: [Int: Result] = [:],
+                                   touchLastUsed: Bool = true, forceStep: Bool = false,
                                    into buffer: MTLCommandBuffer) -> Result? {
         guard frame.pixelBuffer != nil || frame.syphonTexture != nil else { return nil }
         guard !chain.steps.isEmpty, processor.isReady else { return nil }
@@ -742,11 +752,13 @@ final class DeckFXOutput: @unchecked Sendable {
             lane = AlphaLane(loader: pipelineLoader, sharingClocksWith: processor, at: time)
             alphaLane = lane
         }
-        lane.lastUsed = max(lane.lastUsed, time)
-        // Layers may stop drawing it at any time, with the chain kept.
-        scheduleReleaseLocked(after: FXProcessor.idleRelease)
+        if touchLastUsed {
+            lane.lastUsed = max(lane.lastUsed, time)
+            // Layers may stop drawing it at any time, with the chain kept.
+            scheduleReleaseLocked(after: FXProcessor.idleRelease)
+        }
         let limit = chain.magnifies ? 0 : sizeLimit
-        if let result = lane.result, time < lane.lastTime, chain.keepsHistory,
+        if !forceStep, let result = lane.result, time < lane.lastTime, chain.keepsHistory,
            lane.resultVersion == chain.version, limit == lane.resultLimit {
             lane.processor.noteActive(at: time)
             return result
@@ -754,12 +766,17 @@ final class DeckFXOutput: @unchecked Sendable {
         let still = frame.renderState.isStillImage ? frame.sourceID : nil
         let syphon = frame.syphonTexture == nil ? nil : frame.syphonFrameID
         let sameTick = time - lane.lastTime < Self.tick
-        let pictureKeys = pictures.mapValues {
+        let syncedWithOpaqueTick = !forceStep && result != nil && resultVersion == chain.version
+            && time - lastTime < Self.tick
+        let effectivePictures = syncedWithOpaqueTick
+            ? pictures.filter { self.pictureKeys[$0.key] != nil }
+            : pictures
+        let pictureKeys = effectivePictures.mapValues {
             PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
         }
         let sameFrame = syphon == lane.syphonFrameID && still == lane.stillID && limit == lane.resultLimit
             && (syphon != nil || still != nil || lane.pixels === frame.pixelBuffer)
-        if let result = lane.result, lane.resultVersion == chain.version, sameFrame,
+        if !forceStep, let result = lane.result, lane.resultVersion == chain.version, sameFrame,
            sameTick || (pictureKeys == lane.pictureKeys && !chain.isAnimated) {
             lane.processor.noteActive(at: time)
             return result
@@ -789,7 +806,7 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         let own = number.load(ordering: .relaxed)
         let texture = lane.processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer,
-                                             sources: pictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own)
+                                             sources: effectivePictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own)
         revision &+= 1
         let result = Result(texture: texture, revision: revision, producesAlpha: chain.producesAlpha)
         lane.result = result
@@ -799,7 +816,7 @@ final class DeckFXOutput: @unchecked Sendable {
         lane.syphonFrameID = syphon
         lane.stillID = still
         lane.pictureKeys = pictureKeys
-        lane.lastTime = time
+        lane.lastTime = syncedWithOpaqueTick ? min(time, lastTime) : time
         return result
     }
 
