@@ -804,6 +804,40 @@ final class MasterLayersTests: XCTestCase {
         ))
     }
 
+    /// Showing a layer and its alpha mode can't be mapped from its row, so the eye and the alpha
+    /// swatch are borderless toolbar buttons. The eye is cyan on a cyan highlight while shown,
+    /// a dim icon alone while hidden.
+    @MainActor
+    func testVisibilityAndAlphaButtonsAreBorderless() {
+        let rowView = MasterLayerRowView(frame: NSRect(x: 0, y: 0, width: 360, height: MasterLayerRowView.rowHeight))
+        var layer = MasterRegularLayer(name: "Layer", source: .deck(3))
+        func show() {
+            let row = MasterLayerRow(node: .regular(layer), depth: 0, parentID: nil, effectivelyEnabled: layer.enabled,
+                                     childCount: 0)
+            rowView.apply(MasterLayerRowDisplayState(row: row, isStriped: false, isEditing: false, dropHighlight: .none,
+                                                     abRouteSummary: "", deckSubtitle: "clip.mov"))
+            rowView.layoutSubtreeIfNeeded()
+        }
+
+        show()
+        let button = rowView.enabledButton
+        XCTAssertEqual(button.borderWidth, 0)
+        XCTAssertEqual(button.symbolName, "eye")
+        XCTAssertTrue(button.isActive)
+        XCTAssertEqual(button.contentTintColor, .systemCyan)
+        XCTAssertEqual(button.frame.size, NSSize(width: MasterLayerRowView.onOffWidth, height: FXLook.controlHeight))
+        XCTAssertEqual(rowView.alphaButton.borderWidth, 0)
+        XCTAssertEqual(rowView.alphaButton.fillColor, .clear)
+        XCTAssertEqual(rowView.alphaButton.frame.size, NSSize(width: 18, height: FXLook.controlHeight))
+
+        layer.enabled = false
+        show()
+        XCTAssertEqual(button.symbolName, "eye.slash")
+        XCTAssertFalse(button.isActive)
+        XCTAssertEqual(button.fillColor, .clear, "nothing behind a hidden layer's icon at rest")
+        XCTAssertEqual(button.contentTintColor, .white.withAlphaComponent(0.35))
+    }
+
     /// L3: at the 310pt minimum width, rows nested 3–8 levels deep with long names keep every
     /// identity part (icons, name, rename box, badges) clear of the VIS button, editing or not.
     @MainActor

@@ -72,10 +72,13 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
     private let subBadgeView = LayerPillBadgeView()
     private let mediaLabel = NSTextField(labelWithString: "")
 
-    let enabledButton = RoundedControlButton(frame: .zero)
+    /// Showing a layer can't be mapped here, so the toggle is a borderless toolbar button, cyan while on.
+    let enabledButton = ToolbarControlButton(
+        symbol: "eye", pointSize: 10.5, weight: .medium, size: NSSize(width: MasterLayerRowView.onOffWidth, height: FXLook.controlHeight)
+    )
     let opacityControl = CompactOpacityPill(frame: .zero)
     let blendPopup = NSPopUpButton.effects(pullsDown: false)
-    let alphaButton = AlphaModeSwatchButton(frame: .zero)
+    let alphaButton = AlphaModeSwatchButton()
     private let removeButton = ToolbarControlButton(
         symbol: "xmark", pointSize: 9, weight: .semibold, size: NSSize(width: 18, height: 18)
     )
@@ -132,7 +135,7 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
         mediaLabel.cell?.truncatesLastVisibleLine = true
 
         enabledButton.cornerRadius = 4
-        enabledButton.bordersInside = true
+        enabledButton.restingTint = .white.withAlphaComponent(0.35)
         enabledButton.onPress = { [weak self] in
             guard let id = self?.currentID else { return }
             self?.onToggleEnabled(id)
@@ -275,9 +278,7 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
 
         let isOn = node.enabled
         enabledButton.setSymbol(isOn ? "eye" : "eye.slash", pointSize: 10.5, weight: .medium)
-        enabledButton.contentTintColor = isOn ? .systemCyan : .white.withAlphaComponent(0.35)
-        enabledButton.fillColor = isOn ? .systemCyan.withAlphaComponent(0.13) : .white.withAlphaComponent(0.03)
-        enabledButton.borderColor = isOn ? .systemCyan.withAlphaComponent(0.45) : .white.withAlphaComponent(0.12)
+        enabledButton.isActive = isOn
         enabledButton.toolTip = isOn ? "Visible — Click to hide" : "Hidden — Click to show"
 
         opacityControl.show(node.opacity)

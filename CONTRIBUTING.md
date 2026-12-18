@@ -74,3 +74,15 @@ old path, or those copies stop receiving updates.
 - VoiceOver and other assistive technologies are out of scope. Do not add
   accessibility roles, labels, actions, or keyboard activation for them, and do
   not treat missing support as a bug or a regression in reviews.
+- A border on a button means it can be mapped to MIDI, OSC or keys. Mappable
+  buttons are bordered (`MappableControlButton`, SwiftUI `MappableButton`);
+  buttons that can't be mapped are borderless toolbar buttons
+  (`ToolbarControlButton`, SwiftUI `WebBrowserToolbarButton`), wherever they
+  sit. Over video, an unmappable button may keep a dark backing for contrast,
+  but still no border (the deck's audio output button). Neighboring toolbar
+  buttons are `ToolbarButtonLook.spacing` (2pt) apart.
+  Segmented switches such as the Layers OFF|ON switch are not buttons and keep
+  their own look.
+- Input mapping (🔗) is the last button of its row in every window. Use
+  `InputMappingButton` (SwiftUI `InputMappingToolbarButton`) for it rather than
+  building one from a toolbar button.

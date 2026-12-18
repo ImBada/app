@@ -152,7 +152,8 @@ final class LayerPillBadgeView: NSView {
 
 /// Compact swatch button toggling a layer's alpha treatment between Transparent (checkerboard)
 /// and Black (solid black square).
-final class AlphaModeSwatchButton: RoundedControlButton {
+/// It can't be mapped, so it is a borderless toolbar button around its swatch.
+final class AlphaModeSwatchButton: ToolbarControlButton {
     var alphaMode: MasterLayerAlphaMode = .transparent {
         didSet {
             if alphaMode != oldValue {
@@ -167,24 +168,15 @@ final class AlphaModeSwatchButton: RoundedControlButton {
         }
     }
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init() {
+        super.init(symbol: nil, size: NSSize(width: 18, height: FXLook.controlHeight))
         cornerRadius = 4
-        bordersInside = true
-        borderWidth = 1
         refreshAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func hoverDidChange() {
-        refreshAppearance()
-        needsDisplay = true
-    }
-
     private func refreshAppearance() {
-        fillColor = .white.withAlphaComponent(isHovering ? 0.12 : 0.05)
-        borderColor = .white.withAlphaComponent(isHovering ? 0.28 : (alphaMode == .black ? 0.22 : 0.12))
         toolTip = alphaMode == .transparent
             ? "Alpha: Transparent — Click to fill transparent areas with Black"
             : "Alpha: Black — Click to keep transparent areas Transparent"

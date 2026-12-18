@@ -49,6 +49,27 @@ struct WebBrowserToolbarButton: View {
     }
 }
 
+/// The SwiftUI `InputMappingButton`: the 🔗 that ends a window's toolbar, orange while
+/// `midi` is in mapping mode, and a press toggles that mode.
+struct InputMappingToolbarButton: View {
+    @ObservedObject var midi: MIDIViewModel
+    var height: CGFloat = 28
+    var help: String = InputMappingButton.defaultHelp
+
+    var body: some View {
+        WebBrowserToolbarButton(
+            icon: "link",
+            iconSize: 13,
+            isActive: midi.isMappingMode,
+            activeColor: .orange,
+            height: height,
+            help: help
+        ) {
+            midi.toggleMappingMode()
+        }
+    }
+}
+
 struct WebBrowserToolbarButtonStyle: ButtonStyle {
     var isActive: Bool = false
     var activeColor: Color = .cyan

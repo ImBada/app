@@ -41,8 +41,7 @@ final class MiniDeckWindowRootView: DeckModelView {
     let effectsButton = ToolbarControlButton(symbol: "fx", pointSize: 11, size: toolbarButtonSize)
     /// Opens the Effects window on a mini deck's tab; the app sets it.
     var showEffects: (Int) -> Void = { _ in }
-    /// Input mapping is a borderless toolbar button in every window, even among mappable ones.
-    let mappingButton = ToolbarControlButton(symbol: "link", pointSize: 11, size: toolbarButtonSize)
+    let mappingButton: InputMappingButton
     private var preflightHost: NSView?
     private var windowDrag = WindowHeaderDrag()
 
@@ -51,6 +50,7 @@ final class MiniDeckWindowRootView: DeckModelView {
         self.master = master
         // First, so the title row and the opacity bar find the deck's layer from the start.
         deck.master = master
+        mappingButton = InputMappingButton(midi: deck.midi, pointSize: 11, size: Self.toolbarButtonSize)
         let player = deck.player
         titleRow = MiniDeckTitleRowView(deck: deck, master: master)
         videoOverlay = DeckVideoOverlayView(player: player, midi: deck.midi, compact: true)
@@ -88,8 +88,6 @@ final class MiniDeckWindowRootView: DeckModelView {
             guard let self else { return }
             self.showEffects(self.deck.number)
         }
-        mappingButton.activeColor = .systemOrange
-        mappingButton.onPress = { [weak midi = deck.midi] in midi?.toggleMappingMode() }
 
         for view in [titleRow, videoOverlay, opacityView, overviewBar, statusLine,
                      playButton, restartButton, loopButton, rateBar, effectsButton, mappingButton] as [NSView] {
@@ -103,7 +101,6 @@ final class MiniDeckWindowRootView: DeckModelView {
         observe(player.$isStillImage)
         observe(player.$hasActiveFX)
         observe(player.mediaLoadPreflight.$state)
-        observe(deck.midi.mappingChanges)
         reconcile()
     }
 
@@ -137,8 +134,6 @@ final class MiniDeckWindowRootView: DeckModelView {
         effectsButton.isActive = player.hasActiveFX
         effectsButton.setText("FX", font: .systemFont(ofSize: 10, weight: .bold),
                               color: player.hasActiveFX ? .systemCyan : .white.withAlphaComponent(0.86))
-        mappingButton.isActive = deck.midi.isMappingMode
-        mappingButton.toolTip = "Input Mapping (MIDI, OSC, keys)"
 
         setPreflightShown(player.mediaLoadPreflight.isActive)
         needsLayout = true

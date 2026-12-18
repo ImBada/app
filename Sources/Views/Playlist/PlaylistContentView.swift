@@ -82,9 +82,7 @@ final class PlaylistContentView: NSView {
     private let prevButton: MappableControlButton
     private let nextButton: MappableControlButton
     let deckLoadButtons: [MappableControlButton]
-    /// Input mapping is a borderless toolbar button in every window, even among mappable ones.
-    let linkButton = ToolbarControlButton(symbol: "link", pointSize: 12, weight: .medium,
-                                          size: PlaylistWindowLayout.toolbarButtonSize)
+    let linkButton: InputMappingButton
 
     private var subscriptions: Set<AnyCancellable> = []
     private var needsReconcile = false
@@ -105,6 +103,8 @@ final class PlaylistContentView: NSView {
         itemsCoordinator = coordinator
         itemsScrollView = PlaylistItemsTable.makeScrollView(coordinator: coordinator)
         let midi = vm.midiViewModel
+        linkButton = InputMappingButton(midi: midi, pointSize: 12, weight: .medium,
+                                        size: PlaylistWindowLayout.toolbarButtonSize)
         prevButton = MappableControlButton(action: .playlistPrev, midi: midi) { [weak vm] in vm?.moveCursorPrevious() }
         nextButton = MappableControlButton(action: .playlistNext, midi: midi) { [weak vm] in vm?.moveCursorNext() }
         deckLoadButtons = [
@@ -182,11 +182,7 @@ final class PlaylistContentView: NSView {
         nextButton.setSymbol("chevron.down", pointSize: 10)
         // These buttons fill their frames, border included.
         for button in [prevButton, nextButton] + deckLoadButtons { button.bordersInside = true }
-        linkButton.activeColor = .systemOrange
-        linkButton.onPress = { [weak self] in
-            self?.vm.midiViewModel.toggleMappingMode()
-            self?.reconcile()
-        }
+        linkButton.onToggle = { [weak self] in self?.reconcile() }
 
         let views: [NSView] = [sidebarButton, titleLabel, readOnlyButton, searchBar, listArea, emptyView,
                                addButton, removeButton, prevButton, nextButton] + deckLoadButtons + [linkButton]
@@ -452,7 +448,6 @@ final class PlaylistContentView: NSView {
             deckLoadButtons.forEach { $0.isHidden = !isMappingMode }
             needsLayout = true
         }
-        linkButton.isActive = isMappingMode
     }
 
     // MARK: Actions
