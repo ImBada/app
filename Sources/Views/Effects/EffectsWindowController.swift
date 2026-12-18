@@ -32,7 +32,7 @@ final class EffectsWindowController: NSWindowController {
         window.contentMinSize = Self.minimumContentSize
         window.contentView = EffectsWindowView(model: model)
         window.center()
-        subscription = PlaylistViewModel.shared.$activeDecks.sink { [weak self] decks in
+        subscription = MiniDeckRegistry.decksAndMiniDecks().sink { [weak self] decks in
             self?.model.updateDecks(decks)
         }
         // Input mapping belongs to the window: closing it ends mapping mode.
@@ -97,11 +97,38 @@ private final class FXTabGroup: NSView {
     }
 }
 
-/// One deck's or Master's tab. A cyan dot marks a chain with an effect on.
+/// One deck's, mini deck's or Master's tab. A cyan dot marks a chain with an effect on, or a
+/// cyan title when the tabs are too narrow for the dot (`isShort`).
 final class FXTabButton: RoundedControlButton {
     let scope: FXScope
     var isSelected = false { didSet { if isSelected != oldValue { refresh() } } }
     var hasEffects = false { didSet { if hasEffects != oldValue { refresh() } } }
+    /// "D1", "M1" and "Mst" in place of "Deck 1", "Mini 1" and "Master", when the tabs are
+    /// too narrow for those. With all thirteen tabs even "●  Mst" would not fit, so a short
+    /// title turns cyan instead of taking the dot.
+    var isShort = false { didSet { if isShort != oldValue { refresh() } } }
+
+    private static let titleFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+    static func shortTitle(_ scope: FXScope) -> String {
+        switch scope {
+        case .deck(let number): return MiniDeckNumbers.badge(for: number)
+        case .master: return "Mst"
+        }
+    }
+
+    /// The width a tab needs for its full title with the dot, so the titles stay full or short
+    /// whether or not a dot shows.
+    static func fullWidth(_ scope: FXScope) -> CGFloat {
+        if let width = fullWidths[scope] { return width }
+        let dot = NSAttributedString(string: "●", attributes: [.font: NSFont.systemFont(ofSize: 7)]).size().width
+        let gap = NSAttributedString(string: "  ", attributes: [.font: NSFont.systemFont(ofSize: 5)]).size().width
+        let title = NSAttributedString(string: scope.title, attributes: [.font: titleFont]).size().width
+        let width = ceil(dot + gap + title) + 12
+        fullWidths[scope] = width
+        return width
+    }
+    private static var fullWidths: [FXScope: CGFloat] = [:]
 
     init(scope: FXScope) {
         self.scope = scope
@@ -118,18 +145,19 @@ final class FXTabButton: RoundedControlButton {
 
     private func refresh() {
         fillColor = isSelected ? .white.withAlphaComponent(0.13) : .white.withAlphaComponent(isHovering ? 0.06 : 0)
-        let color: NSColor = .white.withAlphaComponent(isSelected ? 0.95 : 0.55)
+        let color: NSColor = isShort && hasEffects ? .systemCyan : .white.withAlphaComponent(isSelected ? 0.95 : 0.55)
         let text = NSMutableAttributedString()
-        if hasEffects {
+        if hasEffects && !isShort {
             text.append(NSAttributedString(string: "●", attributes: [
                 .font: NSFont.systemFont(ofSize: 7), .foregroundColor: NSColor.systemCyan, .baselineOffset: 1.5,
             ]))
             text.append(NSAttributedString(string: "  ", attributes: [.font: NSFont.systemFont(ofSize: 5)]))
         }
-        text.append(NSAttributedString(string: scope.title, attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: color,
+        text.append(NSAttributedString(string: isShort ? Self.shortTitle(scope) : scope.title, attributes: [
+            .font: Self.titleFont, .foregroundColor: color,
         ]))
         attributedTitle = text
+        toolTip = isShort ? scope.title : nil
     }
 }
 
@@ -649,6 +677,9 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         let count = CGFloat(max(1, tabs.count))
         let room = width - Self.trafficLightInset - padding - 4 - gap * (count - 1)
         let tabWidth = floor(min(Self.tabWidth, room / count))
+        // All tabs together, so they read alike.
+        let isShort = tabs.contains { tabWidth < FXTabButton.fullWidth($0.scope) }
+        for tab in tabs { tab.isShort = isShort }
         tabGroup.frame = NSRect(x: Self.trafficLightInset, y: round((titlebarHeight - 24) / 2),
                                 width: 4 + tabWidth * count + gap * (count - 1), height: 24)
         for (i, tab) in tabs.enumerated() {

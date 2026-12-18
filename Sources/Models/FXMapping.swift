@@ -1,16 +1,18 @@
 import Foundation
 
-/// A chain that effect mappings reach.
+/// A chain that effect mappings reach: a deck's (1–4), a mini deck's (by its number,
+/// `MiniDeckNumbers`) or Master's.
 enum FXScope: Hashable, Sendable {
     case deck(Int)
     case master
 
-    static let all: [FXScope] = (1...4).map(FXScope.deck) + [.master]
+    static let all: [FXScope] = (1...4).map(FXScope.deck) + MiniDeckNumbers.all.map(FXScope.deck) + [.master]
 
-    /// "deck1"…"deck4" or "master", in fixed OSC addresses and in storage.
+    /// "deck1"…"deck4", "mini1"…"mini8" or "master", in fixed OSC addresses and in storage.
     var path: String {
         switch self {
-        case .deck(let number): return "deck\(number)"
+        case .deck(let number):
+            return MiniDeckNumbers.isMini(number) ? "mini\(MiniDeckNumbers.index(of: number))" : "deck\(number)"
         case .master: return "master"
         }
     }
@@ -20,22 +22,27 @@ enum FXScope: Hashable, Sendable {
             self = .master
         } else if path.count == 5, path.hasPrefix("deck"), let number = Int(path.dropFirst(4)), (1...4).contains(number) {
             self = .deck(number)
+        } else if path.count == 5, path.hasPrefix("mini"), let index = Int(path.dropFirst(4)),
+                  (1...MiniDeckNumbers.count).contains(index) {
+            self = .deck(MiniDeckNumbers.first + index - 1)
         } else {
             return nil
         }
     }
 
+    /// "Deck 1", "Mini 1" or "Master".
     var title: String {
         switch self {
-        case .deck(let number): return "Deck \(number)"
+        case .deck(let number): return MiniDeckNumbers.title(for: number)
         case .master: return "Master"
         }
     }
 
+    /// Decks, then mini decks, then Master.
     fileprivate var order: Int {
         switch self {
         case .deck(let number): return number
-        case .master: return 5
+        case .master: return Int.max
         }
     }
 }
@@ -275,7 +282,8 @@ extension FXPresetTarget: Codable {
 }
 
 /// What a fixed OSC address reaches, without learning (docs/osc.md):
-/// `/deck1/fx/blur/radius`, `/master/fx/rgb-shift-2/on`, `/deck2/fx/transform/position/x`.
+/// `/deck1/fx/blur/radius`, `/master/fx/rgb-shift-2/on`, `/deck2/fx/transform/position/x`,
+/// `/mini1/fx/blur/on`.
 enum FXFixedAddress: Equatable, Sendable {
     case control(FXMappingTarget)
     /// A point parameter's own address takes both axes as two arguments.
@@ -286,9 +294,11 @@ enum FXFixedAddress: Equatable, Sendable {
     /// Starts like an effect address but names nothing mappable. Ignored and logged.
     case invalid
 
-    /// Nil for addresses outside `/deck{n}/fx/` and `/master/fx/`.
+    /// Nil for addresses outside `/deck{n}/fx/`, `/mini{n}/fx/` and `/master/fx/`.
     init?(_ address: String) {
-        guard address.hasPrefix("/deck") || address.hasPrefix("/master/fx/") else { return nil }
+        guard address.hasPrefix("/deck") || address.hasPrefix("/mini") || address.hasPrefix("/master/fx/") else {
+            return nil
+        }
         let parts = address.split(separator: "/", omittingEmptySubsequences: false)
         // "", scope, "fx", effect, control[, axis]
         guard parts.count >= 3, parts[2] == "fx" else { return nil }

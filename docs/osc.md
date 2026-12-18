@@ -11,12 +11,13 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 
 ```
 /deck{1-4}/fx/{kind-id}[-{n}]/{control}
+/mini{1-8}/fx/{kind-id}[-{n}]/{control}
 /master/fx/{kind-id}[-{n}]/{control}
 ```
 
 | 부분 | 뜻 |
 |---|---|
-| `deck1`–`deck4`, `master` | 어느 체인인지. 열려 있지 않은 덱으로 보낸 메시지는 아무 일도 하지 않습니다. |
+| `deck1`–`deck4`, `mini1`–`mini8`, `master` | 어느 체인인지. `mini1`은 미니덱 M1입니다. 열려 있지 않은 덱이나 미니덱으로 보낸 메시지는 아무 일도 하지 않습니다. |
 | `{kind-id}` | 이펙트 종류. 아래 표의 kind ID입니다. 예: `blur`, `rgb-shift` |
 | `-{n}` | 같은 종류가 체인에 둘 이상일 때 위에서 n번째. 첫 번째는 붙이지 않고, 두 번째부터 `blur-2`, `blur-3`처럼 씁니다. 이펙트 창의 행 제목("Blur 2")과 같습니다. `blur-1`이나 `blur-02`는 잘못된 주소입니다. |
 | `{control}` | `on`, `mix`, 또는 아래 표의 파라미터 ID. XY 파라미터는 `position/x`, `position/y`로 한 축씩 보낼 수도 있습니다. |
@@ -30,6 +31,7 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 /deck1/fx/blur-2/mix 0.25        두 번째 Blur의 Mix를 25%로
 /deck2/fx/transform/position 0.2 0.8   Transform 위치 X와 Y를 함께
 /deck2/fx/transform/position/x 0.4     X만
+/mini1/fx/blur/on 1              미니덱 M1의 첫 번째 Blur 켜기
 /master/fx/rgb-shift/distance 1  Master의 RGB Shift 거리를 최대로
 ```
 
@@ -54,6 +56,7 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 
 ```
 /deck{1-4}/fx/preset "Wash"
+/mini{1-8}/fx/preset "Wash"
 /master/fx/preset "Wash"
 ```
 
@@ -65,7 +68,7 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 
 - 학습한 매핑이 같은 주소를 쓰면 그 매핑이 우선입니다. 예를 들어 `/deck1/fx/blur/on`을 덱 1의 재생 버튼에 학습시키면 그 주소는 더 이상 Blur를 켜고 끄지 않습니다.
 - 매핑 모드에서 대상이 입력을 기다리는 동안에는 실행하지 않습니다. 대상을 클릭한 뒤 새로 들어온 주소는 그 대상에 학습됩니다.
-- `/deck{n}/fx/`나 `/master/fx/`로 시작하지만 이펙트 컨트롤을 가리키지 않는 주소(없는 덱, 없는 종류나 파라미터, 색 파라미터, `blur-1` 등)는 무시하고, 주소마다 한 번만 로그에 `[OSC] Effects: ignored …`를 남깁니다.
+- `/deck{n}/fx/`, `/mini{n}/fx/`, `/master/fx/`로 시작하지만 이펙트 컨트롤을 가리키지 않는 주소(없는 덱, 없는 종류나 파라미터, 색 파라미터, `blur-1` 등)는 무시하고, 주소마다 한 번만 로그에 `[OSC] Effects: ignored …`를 남깁니다.
 - 여러 메시지가 한 프레임 안에 들어오면 값은 모두 반영되지만 체인은 한 프레임에 한 번만 갱신됩니다.
 
 ### 주소표

@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// The live chains of every deck and Master, for the Effects window and for
+/// The live chains of every deck, mini deck and Master, for the Effects window and for
 /// effect mappings. A knob sends hundreds of messages a second; each one only
 /// changes a value in a working copy of its chain. The copy is published,
 /// with one `FXChain.prepare()`, at most once a frame, so the render thread
@@ -94,6 +94,11 @@ final class FXMappingEngine {
     /// A deck's chain belongs to its number: a closing deck's chain is kept,
     /// and a new player under that number starts with it.
     func updateDecks(_ players: [Int: PlayerViewModel]) {
+        // A Hold button still down on a chain that is leaving ends now, while its player is
+        // here to take the state from before the press: its release would find no chain, and
+        // the held value would be saved for the number.
+        let leaving = Set(decks.compactMap { number, player in players[number] === player ? nil : FXScope.deck(number) })
+        for press in presses.keys where leaving.contains(press.target.scope) { endHold(press) }
         flush()
         if let autosave {
             for (number, player) in decks where players[number] !== player {
@@ -243,8 +248,8 @@ final class FXMappingEngine {
         update(press.target, effect: effect) { _ in hold.wasOn }
     }
 
-    /// An OSC message no learned mapping claimed. Addresses under `/deck{n}/fx/`
-    /// and `/master/fx/` reach effects without learning (docs/osc.md).
+    /// An OSC message no learned mapping claimed. Addresses under `/deck{n}/fx/`,
+    /// `/mini{n}/fx/` and `/master/fx/` reach effects without learning (docs/osc.md).
     private func receiveFixedOSC(_ message: OSCInputMessage) {
         let address = message.address
         let fixed: FXFixedAddress

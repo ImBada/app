@@ -19,8 +19,10 @@ enum MiniDeckWindows {
         let window = AppDelegate.makeDeckStyleWindow(
             frame: frame, identifier: tag, title: "\(AppUpdater.appName) \(MiniDeckNumbers.title(for: number))"
         )
-        window.contentView = MiniDeckWindowRootView(deck: MiniDeckController(number: number),
-                                                    master: MasterOutputWindowController.shared.viewModel)
+        let root = MiniDeckWindowRootView(deck: MiniDeckController(number: number),
+                                          master: MasterOutputWindowController.shared.viewModel)
+        root.showEffects = { EffectsWindowController.shared.show(for: $0) }
+        window.contentView = root
         AppDelegate.setFrame(frame, of: window, minimum: MiniDeckWindowRootView.minimumSize)
         // No full screen either, so it never saves a full-screen frame (#178).
         WindowChrome.hideZoomButton(window)

@@ -295,7 +295,8 @@ final class MiniDeckTests: XCTestCase {
                 XCTAssertTrue(inner.contains(view.frame), "\(type(of: view)) \(view.frame) outside \(inner) at \(size)")
             }
             XCTAssertGreaterThanOrEqual(root.rateBar.frame.width, 40)
-            XCTAssertLessThan(root.rateBar.frame.maxX, root.mappingButton.frame.minX)
+            XCTAssertLessThan(root.rateBar.frame.maxX, root.effectsButton.frame.minX)
+            XCTAssertLessThan(root.effectsButton.frame.maxX, root.mappingButton.frame.minX)
             XCTAssertLessThan(root.restartButton.frame.maxX, root.subviews.first { $0 === root.loopButton }!.frame.minX)
             // Smaller mappable buttons than a deck's.
             XCTAssertEqual(root.playButton.shapeRect.size, MiniDeckWindowRootView.buttonSize)
@@ -328,5 +329,192 @@ final class MiniDeckTests: XCTestCase {
             }
             overlay.setHovering(false)
         }
+    }
+
+    // MARK: Effects
+
+    func testMiniDeckEffectChainsHaveTheirOwnScopes() throws {
+        XCTAssertEqual(FXScope.deck(101).path, "mini1")
+        XCTAssertEqual(FXScope.deck(108).path, "mini8")
+        XCTAssertEqual(FXScope(path: "mini1"), .deck(101))
+        XCTAssertEqual(FXScope(path: "mini8"), .deck(108))
+        for path in ["mini0", "mini9", "mini10", "deck101", "deck5"] {
+            XCTAssertNil(FXScope(path: path), path)
+        }
+        XCTAssertEqual(FXScope.deck(103).title, "Mini 3")
+        XCTAssertEqual(FXScope.all, (1...4).map(FXScope.deck) + (101...108).map(FXScope.deck) + [.master])
+
+        // After the decks, before Master, as the Effects window's tabs.
+        let targets = [FXScope.master, .deck(101), .deck(2)].map {
+            FXMappingTarget(scope: $0, kindID: "blur", number: 1, control: .on)
+        }
+        XCTAssertEqual(targets.sorted().map(\.scope), [.deck(2), .deck(101), .master])
+        let target = FXMappingTarget(scope: .deck(102), kindID: "blur", number: 2, control: .mix)
+        XCTAssertEqual(target.oscAddress, "/mini2/fx/blur-2/mix")
+        XCTAssertEqual(FXFixedAddress(target.oscAddress), .control(target))
+        XCTAssertEqual(FXFixedAddress("/mini2/fx/preset"), .preset(.deck(102)))
+        XCTAssertEqual(FXFixedAddress("/mini9/fx/blur/on"), .invalid)
+        XCTAssertNil(FXFixedAddress("/minimal/x"))
+        let stored = try JSONDecoder().decode(FXMappingTarget.self, from: JSONEncoder().encode(target))
+        XCTAssertEqual(stored, target)
+    }
+
+    func testFixedOSCReachesAMiniDecksChainOnly() {
+        let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false)
+        let deck = PlayerViewModel()
+        let mini = PlayerViewModel(miniDeckNumber: 101)
+        defer {
+            engine.midi.cancelMapping()
+            deck.cleanup()
+            mini.cleanup()
+        }
+        engine.updateDecks([1: deck, 101: mini])
+        engine.set(FXChain([FXInstance(.blur)]), for: .deck(1))
+        engine.set(FXChain([FXInstance(.blur)]), for: .deck(101))
+        XCTAssertTrue(mini.hasActiveFX)
+
+        engine.midi.processOSCForTesting(OSCInputMessage(address: "/mini1/fx/blur/on", arguments: [.int32(0)],
+                                                         sender: "127.0.0.1:9000"))
+        engine.flush()
+        XCTAssertEqual(mini.fxChain.effects.first?.enabled, false)
+        XCTAssertFalse(mini.hasActiveFX)
+        XCTAssertEqual(deck.fxChain.effects.first?.enabled, true)
+    }
+
+    func testAClosedMiniDeckGetsItsChainBackAndItIsSaved() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VJDeck-MiniDeckFX-\(UUID().uuidString)", isDirectory: true)
+        let url = directory.appendingPathComponent("effect-chains.json")
+        defer {
+            FXStorage.flush()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let autosave = FXChainAutosave(url: url, delay: 60)
+        let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false, autosave: autosave)
+        let mini = PlayerViewModel(miniDeckNumber: 102)
+        let reopened = PlayerViewModel(miniDeckNumber: 102)
+        defer {
+            engine.midi.cancelMapping()
+            mini.cleanup()
+            reopened.cleanup()
+        }
+        engine.updateDecks([102: mini])
+        engine.set(FXChain([FXInstance(.blur, parameters: ["radius": .slider(0.07)])]), for: .deck(102))
+        engine.updateDecks([:])
+        engine.updateDecks([102: reopened])
+        XCTAssertEqual(reopened.fxChain.effects.first?.value(of: .parameter("radius")), 0.07)
+
+        autosave.flush()
+        let file = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        XCTAssertNotNil((file?["chains"] as? [String: Any])?["mini2"])
+        XCTAssertEqual(FXChainAutosave(url: url).chains[.deck(102)]?.effects.first?.value(of: .parameter("radius")), 0.07)
+    }
+
+    func testClosingWhileAHoldIsDownKeepsTheStateFromBeforeThePress() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VJDeck-MiniDeckFXHold-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            FXStorage.flush()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let autosave = FXChainAutosave(url: directory.appendingPathComponent("effect-chains.json"), delay: 60)
+        let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false, autosave: autosave)
+        let mini = PlayerViewModel(miniDeckNumber: 101)
+        let reopened = PlayerViewModel(miniDeckNumber: 101)
+        defer {
+            engine.midi.cancelMapping()
+            mini.cleanup()
+            reopened.cleanup()
+        }
+        engine.updateDecks([101: mini])
+        engine.set(FXChain([FXInstance(.blur, enabled: false)]), for: .deck(101))
+        let blur = FXMappingTarget(scope: .deck(101), kindID: "blur", number: 1, control: .on)
+        engine.apply(.press(.hold), to: blur)
+        engine.flush()
+        XCTAssertEqual(mini.fxChain.effects.first?.enabled, true)
+
+        // The window closes with the button still down; its release comes after.
+        engine.updateDecks([:])
+        XCTAssertEqual(mini.fxChain.effects.first?.enabled, false)
+        engine.apply(.release(.hold), to: blur)
+        engine.updateDecks([101: reopened])
+        XCTAssertEqual(reopened.fxChain.effects.first?.enabled, false)
+    }
+
+    func testEffectsFollowDecksAndMiniDecksTogether() {
+        let registry = MiniDeckRegistry()
+        let mini = PlayerViewModel(miniDeckNumber: 103)
+        defer { mini.cleanup() }
+        var received: [Set<Int>] = []
+        let subscription = MiniDeckRegistry.decksAndMiniDecks(nil, registry).sink { received.append(Set($0.keys)) }
+        defer { subscription.cancel() }
+        let decks = Set(PlaylistViewModel.shared.activeDecks.keys)
+        XCTAssertEqual(received.last, decks)
+        registry.register(103, player: mini)
+        XCTAssertEqual(received.last, decks.union([103]))
+        registry.unregister(103)
+        XCTAssertEqual(received.last, decks)
+    }
+
+    func testEffectsTabsListMiniDecksAndShortenTogetherWhenNarrow() throws {
+        let restoreState = MasterOutputViewModelLifecycleTests.isolateMasterOutputState()
+        let decks = (1...4).map { _ in PlayerViewModel() }
+        let minis = (101...108).map { PlayerViewModel(miniDeckNumber: $0) }
+        PlaylistViewModel.shared.activeDecks = Dictionary(uniqueKeysWithValues: zip(1...4, decks))
+        for (number, player) in zip(101...108, minis) { MiniDeckRegistry.shared.register(number, player: player) }
+        let controller = EffectsWindowController(engine: FXMappingEngine(master: MasterOutputViewModel(),
+                                                                         liveInputsEnabled: false))
+        let window = try XCTUnwrap(controller.window)
+        defer {
+            window.close()
+            for number in 101...108 { MiniDeckRegistry.shared.unregister(number) }
+            restoreState()
+            (decks + minis).forEach { $0.cleanup() }
+        }
+        let view = try XCTUnwrap(window.contentView as? EffectsWindowView)
+        func tabs() -> [FXTabButton] {
+            func descendants(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(descendants) }
+            view.layoutSubtreeIfNeeded()
+            return descendants(view).compactMap { $0 as? FXTabButton }
+        }
+        XCTAssertEqual(tabs().map(\.scope.title),
+                       (1...4).map { "Deck \($0)" } + (1...8).map { "Mini \($0)" } + ["Master"])
+
+        window.setContentSize(NSSize(width: 440, height: 580))
+        XCTAssertTrue(tabs().allSatisfy(\.isShort))
+        XCTAssertEqual(tabs().map(\.attributedTitle.string),
+                       (1...4).map { "D\($0)" } + (1...8).map { "M\($0)" } + ["Mst"])
+        XCTAssertEqual(tabs().first?.toolTip, "Deck 1")
+        // With every tab, an effect on shows as a cyan short title that still fits its tab.
+        let engine = controller.model.engine
+        engine.set(FXChain([FXInstance(.invert)]), for: .master)
+        engine.set(FXChain([FXInstance(.invert)]), for: .deck(108))
+        controller.model.select(.deck(108))
+        for width in [EffectsWindowController.minimumContentSize.width, 440] {
+            window.setContentSize(NSSize(width: width, height: 580))
+            for tab in tabs() {
+                XCTAssertFalse(tab.attributedTitle.string.contains("●"), "\(tab.scope)")
+                XCTAssertLessThanOrEqual(ceil(tab.attributedTitle.size().width), tab.frame.width - 2,
+                                         "\(tab.scope) at \(width)")
+            }
+            let active = tabs().filter { [.master, .deck(108)].contains($0.scope) }
+            XCTAssertEqual(active.count, 2)
+            for tab in active {
+                XCTAssertEqual(tab.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
+                               .systemCyan)
+            }
+        }
+
+        window.setContentSize(NSSize(width: 1400, height: 580))
+        XCTAssertFalse(tabs().contains(where: \.isShort))
+        XCTAssertEqual(tabs().last?.attributedTitle.string.hasPrefix("●"), true, "the dot is back with full titles")
+        engine.set(FXChain(), for: .master)
+        engine.set(FXChain(), for: .deck(108))
+
+        // Two decks and two mini decks keep their full titles at the default width.
+        PlaylistViewModel.shared.activeDecks = [1: decks[0], 2: decks[1]]
+        for number in 103...108 { MiniDeckRegistry.shared.unregister(number) }
+        window.setContentSize(NSSize(width: 440, height: 580))
+        XCTAssertEqual(tabs().map(\.attributedTitle.string), ["Deck 1", "Deck 2", "Mini 1", "Mini 2", "Master"])
     }
 }
