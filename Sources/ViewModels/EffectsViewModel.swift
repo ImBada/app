@@ -14,6 +14,8 @@ final class EffectsViewModel {
     var updateMarkers: () -> Void = {}
     /// After an edit that keeps the rows, so the preset title can show "(edited)".
     var chainDidChange: () -> Void = {}
+    /// After another tab is selected, by the user or because its deck went away.
+    var selectionDidChange: () -> Void = {}
 
     init(engine: FXMappingEngine) {
         self.engine = engine
@@ -31,6 +33,7 @@ final class EffectsViewModel {
             // As in `select(_:)`: the next tab could not show a pick from the closed one.
             engine.midi.store.clearPendingTargets()
             selection = targets[0]
+            selectionDidChange()
         }
         reload()
     }
@@ -39,9 +42,11 @@ final class EffectsViewModel {
         guard targets.contains(target) else { return }
         // A control or preset picked for mapping on the tab left behind stops waiting: the
         // new tab could not show it.
-        if target != selection { engine.midi.store.clearPendingTargets() }
+        let changed = target != selection
+        if changed { engine.midi.store.clearPendingTargets() }
         selection = target
         reload()
+        if changed { selectionDidChange() }
     }
 
     func chain(for target: Target) -> FXChain {
