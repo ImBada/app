@@ -1,5 +1,6 @@
 import CryptoKit
 import UniformTypeIdentifiers
+import Metal
 import XCTest
 
 @MainActor
@@ -115,11 +116,57 @@ final class MiniDeckTests: XCTestCase {
         XCTAssertEqual(mini.basePlaybackRate, 1.25, accuracy: 0.0001)
     }
 
-    func testMiniDeckPlayerTakesItsNumberWithoutSyphon() {
+    func testMiniDeckPlayerPublishesSyphonUnderItsBadge() throws {
         let player = PlayerViewModel(miniDeckNumber: 103)
         defer { player.cleanup() }
         XCTAssertEqual(player.syphonInstanceNumber, 103)
-        XCTAssertNil(player.syphonService)
+        let service = try XCTUnwrap(player.syphonService)
+        XCTAssertTrue(service.isActive)
+        XCTAssertEqual(service.instanceNumber, 103)
+        XCTAssertEqual(player.syphonFullName, "\(AppSettings.shared.syphonBaseName) M3")
+    }
+
+    func testDeckServerNameMatchesItsFullName() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let service = SyphonOutputService(device: device)
+        defer { service.stop(); service.releaseNumber() }
+        let name = service.startWithAutoName(baseName: "Show 2026 1")
+        XCTAssertEqual(name, SyphonOutputService.serverName(baseName: "Show 2026 1", number: service.instanceNumber))
+        XCTAssertTrue(name.hasPrefix("Show 2026 "))
+    }
+
+    func testReleasedDeckNumberIsNotTakenBackOnDeinit() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        var old: SyphonOutputService? = SyphonOutputService(device: device)
+        _ = old?.startWithAutoName()
+        let number = try XCTUnwrap(old?.instanceNumber)
+        old?.stop()
+        old?.releaseNumber()
+        let reuser = SyphonOutputService(device: device)
+        defer { reuser.stop(); reuser.releaseNumber() }
+        _ = reuser.startWithAutoName()
+        XCTAssertEqual(reuser.instanceNumber, number)
+        old = nil  // deinit must leave the reuser's number alone
+        let third = SyphonOutputService(device: device)
+        defer { third.stop(); third.releaseNumber() }
+        _ = third.startWithAutoName()
+        XCTAssertNotEqual(third.instanceNumber, number)
+    }
+
+    func testCleanupRetiresTheSyphonServerRightAway() throws {
+        let player = PlayerViewModel(miniDeckNumber: 104)
+        let service = try XCTUnwrap(player.syphonService)
+        player.cleanup()
+        // Before the deferred media teardown runs, so a reopened M4 never meets the old server.
+        XCTAssertFalse(service.isActive)
+    }
+
+    func testSyphonServerNames() {
+        XCTAssertEqual(SyphonOutputService.serverName(baseName: "VJDeck", number: 2), "VJDeck 2")
+        XCTAssertEqual(SyphonOutputService.serverName(baseName: "VJDeck", number: 101), "VJDeck M1")
+        XCTAssertEqual(SyphonOutputService.serverName(baseName: "Show 3", number: 108), "Show M8")
+        // A base ending in a number loses only that one trailing number, as on restart.
+        XCTAssertEqual(SyphonOutputService.serverName(baseName: "Show 2026 1", number: 1), "Show 2026 1")
     }
 
     func testControllerRegistersAndActsOnMappedInput() {
