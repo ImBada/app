@@ -113,11 +113,16 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 580),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
+        // The title row fills the title bar beside the traffic lights, as in the Layers window.
+        // The title stays set (hidden) for the Window menu.
         window.title = Self.windowTitle
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.contentView = NSHostingView(rootView: contentView.preferredColorScheme(.dark))
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 480, height: 310)

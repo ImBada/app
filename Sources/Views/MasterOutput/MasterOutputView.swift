@@ -6,57 +6,27 @@ struct MasterOutputView: View {
     let syphonService: SyphonOutputService
     @ObservedObject var midi: MIDIViewModel
 
+    /// Leading space the traffic lights take, as in the Layers window. Kept in native full
+    /// screen too, where the title bar slides down over the row when the menu bar shows.
+    private static let trafficLightInset: CGFloat = 78
+    /// Title bar height in native full screen, where the title bar hides with the menu bar.
+    private static let fullScreenTitlebarHeight: CGFloat = 28
+
     var body: some View {
+        // The window has a full-size content view: the title row fills the title bar beside the
+        // traffic lights, as in the Layers window. It reads the title bar height, which is 0 in
+        // native full screen.
+        GeometryReader { proxy in
+            content(titlebarHeight: proxy.safeAreaInsets.top)
+                .ignoresSafeArea(.container, edges: .top)
+        }
+        .background(Color.black)
+        .preferredColorScheme(.dark)
+    }
+
+    private func content(titlebarHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
-            // Top bar — blend mode, fullscreen output, input mapping. None of them can be
-            // mapped, so they are borderless toolbar buttons, as in the Web Browser.
-            HStack(spacing: ToolbarButtonLook.spacing) {
-                ToolbarMenuButton(style: ToolbarPillButtonStyle(), makeMenu: blendModeMenu) {
-                    HStack(spacing: 5) {
-                        // As wide as the longest mode, so the pill and its chevron hold still.
-                        ZStack(alignment: .leading) {
-                            ForEach(MasterBlendMode.allCases) { Text($0.label).hidden() }
-                            Text(viewModel.blendMode.label)
-                        }
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                    }
-                }
-                .help("Blend Mode")
-
-                MasterLayersButton(
-                    isActive: viewModel.isLayersModeEnabled,
-                    openLayers: { LayersWindowController.shared.showWindow() },
-                    toggleMode: { viewModel.toggleLayersMode() }
-                )
-
-                Spacer()
-
-                ToolbarMenuButton(
-                    style: WebBrowserToolbarButtonStyle(isActive: viewModel.isFullscreen, height: 26),
-                    alignment: .trailing,
-                    makeMenu: fullscreenMenu
-                ) {
-                    Image(systemName: viewModel.isFullscreen ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle")
-                        .font(.system(size: 13))
-                }
-                .help("Fullscreen Output")
-
-                WebBrowserToolbarButton(
-                    icon: "link",
-                    iconSize: 13,
-                    isActive: midi.isMappingMode,
-                    activeColor: .orange,
-                    height: 26,
-                    help: "Input Mapping"
-                ) {
-                    midi.toggleMappingMode()
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(.black.opacity(0.85))
+            titleRow(titlebarHeight: titlebarHeight)
 
             // Video + fader side by side
             HStack(spacing: 0) {
@@ -154,8 +124,79 @@ struct MasterOutputView: View {
             .padding(.vertical, 8)
             .background(.black.opacity(0.85))
         }
-        .background(Color.black)
-        .preferredColorScheme(.dark)
+    }
+
+    /// Title, blend mode and Layers, then fullscreen output and input mapping at the trailing
+    /// edge. None of them can be mapped, so they are borderless toolbar buttons. Free space
+    /// moves the window, and a double-click there runs the system's title-bar action.
+    private func titleRow(titlebarHeight: CGFloat) -> some View {
+        let barHeight = titlebarHeight > 0 ? titlebarHeight : Self.fullScreenTitlebarHeight
+        return HStack(spacing: ToolbarButtonLook.spacing) {
+            Text(MasterOutputWindowController.windowTitle)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.white.opacity(0.88))
+                .lineLimit(1)
+                .fixedSize()
+                .offset(y: -PlaylistWindowLayout.toolbarTitleRaise)
+                .allowsHitTesting(false)
+                .padding(.trailing, 6 - ToolbarButtonLook.spacing)
+
+            ToolbarMenuButton(style: ToolbarPillButtonStyle(), makeMenu: blendModeMenu) {
+                HStack(spacing: 5) {
+                    // As wide as the longest mode, so the pill and its chevron hold still.
+                    ZStack(alignment: .leading) {
+                        ForEach(MasterBlendMode.allCases) { Text($0.label).hidden() }
+                        Text(viewModel.blendMode.label)
+                    }
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                }
+            }
+            .help("Blend Mode")
+
+            MasterLayersButton(
+                isActive: viewModel.isLayersModeEnabled,
+                openLayers: { LayersWindowController.shared.showWindow() },
+                toggleMode: { viewModel.toggleLayersMode() }
+            )
+
+            Spacer(minLength: 0)
+
+            ToolbarMenuButton(
+                style: WebBrowserToolbarButtonStyle(isActive: viewModel.isFullscreen, height: 24),
+                alignment: .trailing,
+                makeMenu: fullscreenMenu
+            ) {
+                Image(systemName: viewModel.isFullscreen ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle")
+                    .font(.system(size: 13))
+            }
+            .help("Fullscreen Output")
+
+            WebBrowserToolbarButton(
+                icon: "link",
+                iconSize: 13,
+                isActive: midi.isMappingMode,
+                activeColor: .orange,
+                height: 24,
+                help: "Input Mapping"
+            ) {
+                midi.toggleMappingMode()
+            }
+        }
+        .padding(.leading, Self.trafficLightInset)
+        .padding(.trailing, 6)
+        // Centered on the title bar's midline, like the traffic lights; the row runs 2 pt
+        // below the title bar to its hairline, as the Layers header does.
+        .frame(height: barHeight)
+        .padding(.bottom, 2)
+        .background(MasterTitleRowDragArea())
+        .background(Color(nsColor: FXLook.background))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(nsColor: FXLook.hairline))
+                .frame(height: 1)
+        }
     }
 
     private func blendModeMenu() -> NSMenu {
@@ -188,7 +229,51 @@ struct MasterOutputView: View {
     }
 }
 
-/// Pill button in Master Output's top bar that opens the Layers window and shows
+/// Free space of Master Output's title row: drags the window, and a double-click runs the
+/// system's title-bar action, as the Layers header does. It moves the window itself, since
+/// `performDrag(with:)` does nothing in the 2 pt below the title bar, and takes the first
+/// click so a drag coming from another app moves the window at once.
+private struct MasterTitleRowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DragView: NSView {
+        /// Where the drag started: the mouse and the window's origin, in screen points.
+        private var drag: (mouse: NSPoint, origin: NSPoint)?
+
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            drag = nil
+            // A full-screen window has no title bar to stand in for.
+            guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            guard event.clickCount == 2 else {
+                drag = (window.convertPoint(toScreen: event.locationInWindow), window.frame.origin)
+                return
+            }
+            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+            case "Minimize": window.performMiniaturize(nil)
+            case "None": break
+            default: window.performZoom(nil)
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let window, let drag else { return }
+            let mouse = window.convertPoint(toScreen: event.locationInWindow)
+            let origin = NSPoint(x: drag.origin.x + mouse.x - drag.mouse.x, y: drag.origin.y + mouse.y - drag.mouse.y)
+            let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? window.screen
+            window.setFrameOrigin(window.constrainFrameRect(NSRect(origin: origin, size: window.frame.size), to: screen).origin)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            drag = nil
+        }
+    }
+}
+
+/// Pill button in Master Output's title row that opens the Layers window and shows
 /// whether Layers Mode is active. Option-click or right-click toggles Layers Mode directly.
 private struct MasterLayersButton: View {
     let isActive: Bool
