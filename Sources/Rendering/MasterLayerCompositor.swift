@@ -31,9 +31,9 @@ final class MasterLayerCompositor {
 
     private struct RenderContext {
         let host: MasterMixerRenderer
-        let frameA: PlayerViewModel.MediaFrameSnapshot?
-        let frameB: PlayerViewModel.MediaFrameSnapshot?
-        let layerFrames: [Int: PlayerViewModel.MediaFrameSnapshot]
+        let frameA: MediaFrameSnapshot?
+        let frameB: MediaFrameSnapshot?
+        let layerFrames: [Int: MediaFrameSnapshot]
         let fxResults: [ObjectIdentifier: DeckFXOutput.Result]
         let crossfade: Float
         let transitionDirection: Float
@@ -150,9 +150,9 @@ final class MasterLayerCompositor {
     func render(
         stack: MasterLayerStack,
         host: MasterMixerRenderer,
-        frameA: PlayerViewModel.MediaFrameSnapshot?,
-        frameB: PlayerViewModel.MediaFrameSnapshot?,
-        layerFrames: [Int: PlayerViewModel.MediaFrameSnapshot],
+        frameA: MediaFrameSnapshot?,
+        frameB: MediaFrameSnapshot?,
+        layerFrames: [Int: MediaFrameSnapshot],
         reading reads: UInt64,
         targetTimestamp: CFTimeInterval,
         crossfade: Float,
@@ -179,7 +179,7 @@ final class MasterLayerCompositor {
         let activeB = showB ? frameB : nil
 
         let activeDecks = stack.activeRegularDeckNumbers()
-        var framesToEncode: [PlayerViewModel.MediaFrameSnapshot] = []
+        var framesToEncode: [MediaFrameSnapshot] = []
         if let activeA { framesToEncode.append(activeA) }
         if let activeB { framesToEncode.append(activeB) }
         for deck in activeDecks.sorted() {
@@ -418,7 +418,7 @@ final class MasterLayerCompositor {
         return texture
     }
 
-    private func hasVisualContent(_ frame: PlayerViewModel.MediaFrameSnapshot?, fx: DeckFXOutput.Result?) -> Bool {
+    private func hasVisualContent(_ frame: MediaFrameSnapshot?, fx: DeckFXOutput.Result?) -> Bool {
         fx != nil || frame?.syphonTexture != nil || frame?.pixelBuffer != nil
     }
 

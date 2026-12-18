@@ -1,4 +1,4 @@
-import SwiftUI
+import AppKit
 import Combine
 
 enum MasterBlendMode: Int32, CaseIterable, Identifiable {

@@ -192,7 +192,7 @@ struct MasterPreviewView: NSViewRepresentable {
                 let needAB = !snapshot.layerStack.isEnabled || snapshot.layerStack.isABMixerEffectivelyVisible
                 let frameA = needAB ? snapshot.playerA?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime) : nil
                 let frameB = needAB ? snapshot.playerB?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime) : nil
-                var layerFrames: [Int: PlayerViewModel.MediaFrameSnapshot] = [:]
+                var layerFrames: [Int: MediaFrameSnapshot] = [:]
                 if snapshot.layerStack.isEnabled {
                     for (deckNumber, player) in snapshot.layerPlayers {
                         layerFrames[deckNumber] = player.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)

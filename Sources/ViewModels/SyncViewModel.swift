@@ -1,8 +1,8 @@
 import Combine
 import CoreAudio
 import CoreMedia
+import Foundation
 import QuartzCore
-import SwiftUI
 import os
 
 enum SyncState: Equatable {

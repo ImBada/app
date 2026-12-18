@@ -417,11 +417,11 @@ final class MasterLayersTests: XCTestCase {
             throw XCTSkip("Offscreen CAMetalLayer drawable unavailable")
         }
 
-        let frameA = a.map { PlayerViewModel.MediaFrameSnapshot(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: $0) }
-        let frameB = b.map { PlayerViewModel.MediaFrameSnapshot(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: $0) }
-        var layerFrames: [Int: PlayerViewModel.MediaFrameSnapshot] = [:]
+        let frameA = a.map { MediaFrameSnapshot(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: $0) }
+        let frameB = b.map { MediaFrameSnapshot(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: $0) }
+        var layerFrames: [Int: MediaFrameSnapshot] = [:]
         for (deck, tex) in layerTextures {
-            layerFrames[deck] = PlayerViewModel.MediaFrameSnapshot(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: tex)
+            layerFrames[deck] = MediaFrameSnapshot(pixelBuffer: nil, renderState: .identity, sourceID: nil, syphonTexture: tex)
         }
 
         let rendered = try XCTUnwrap(renderer.renderBlended(
@@ -1213,7 +1213,7 @@ extension MasterLayersTests {
 // MARK: - Track 2 Regression Tests
 
 extension MasterLayersTests {
-    private typealias Frame = PlayerViewModel.MediaFrameSnapshot
+    private typealias Frame = MediaFrameSnapshot
 
     private struct Pixels {
         let width: Int

@@ -110,6 +110,7 @@
 		27311F87C16ECC85BDCC47DF /* WebVideoProcessRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9424E3E688D8145CEB4141B /* WebVideoProcessRunner.swift */; };
 		2733A6B18D83757BB740BE6F /* PlaylistVisibleRowsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87FDA2675B760F32B6DCC910 /* PlaylistVisibleRowsTests.swift */; };
 		277DEA00104357F6DD57CDAD /* SyphonServerBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 016947E895F069B1F59B5119 /* SyphonServerBrowser.swift */; };
+		27806271784607BD79EE9231 /* MediaFrameSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CFB374EA766FEC888469025 /* MediaFrameSnapshot.swift */; };
 		28461ED34A3D33FA53093979 /* PlaylistSearchResultsTable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7400A7F638EB68D2F21C467E /* PlaylistSearchResultsTable.swift */; };
 		290D800ECD5A37AB00631A0C /* core-long-silent.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 8D23BC5A5FC7B79CA779C89A /* core-long-silent.mp4 */; };
 		299E6F6C7210698F9E827B56 /* FXASCIIArt.metal in Sources */ = {isa = PBXBuildFile; fileRef = 34C59540AA51110AEDEA9D38 /* FXASCIIArt.metal */; };
@@ -386,6 +387,7 @@
 		93F3A9D13AF57D3BCC49690D /* MasterOutputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79F48F0E44B9072A004E87F6 /* MasterOutputView.swift */; };
 		9444D5F0CE847F18FDC6AF6F /* PlayerViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 080DEE5EEDB7ECE91480C3A9 /* PlayerViewModel.swift */; };
 		948D583FC4BB3C73B91E6117 /* PlaylistSearchHighlightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0C859CDEED21800EED6E9F /* PlaylistSearchHighlightTests.swift */; };
+		94BA9270FCEA64AD23535DE4 /* MediaFrameSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CFB374EA766FEC888469025 /* MediaFrameSnapshot.swift */; };
 		94BF95070AA152C7DB1EC81C /* AVAudioEngineExceptionGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = 301C9148D58ED2A10FCB1CB1 /* AVAudioEngineExceptionGuard.m */; };
 		94C75520ACECA8670D3E48F1 /* MicCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40B10559907942FD621BC7D9 /* MicCaptureService.swift */; };
 		954FD127BAE06D303A0A994A /* WebBrowserDeckClockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78DEC37796C6CA2CA72B6866 /* WebBrowserDeckClockTests.swift */; };
@@ -822,6 +824,7 @@
 		1C74912F5594476F04213CD9 /* PlaylistItemLocationCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistItemLocationCache.swift; sourceTree = "<group>"; };
 		1CC17832601AFDD3E0953A31 /* MIDIMappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIDIMappingTests.swift; sourceTree = "<group>"; };
 		1CE6789511CFB563CD66C955 /* WebBrowserBrowsingData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserBrowsingData.swift; sourceTree = "<group>"; };
+		1CFB374EA766FEC888469025 /* MediaFrameSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaFrameSnapshot.swift; sourceTree = "<group>"; };
 		1DC49EF69AE3BCDF247C0E6B /* PlaylistSearchNativeReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchNativeReviewTests.swift; sourceTree = "<group>"; };
 		1E501694265433BF96A56DDE /* MediaPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPresentationTests.swift; sourceTree = "<group>"; };
 		1F55D66E9F80A79079E18897 /* PlaylistSearchLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchLibraryView.swift; sourceTree = "<group>"; };
@@ -1511,6 +1514,7 @@
 				E98BA36A4D7A2A835D7B4208 /* FrameStats.swift */,
 				D1F4231CB33F0FD9AE354A7E /* MasterLayerCompositor.swift */,
 				92AF5699E3F6EF8B1C7B932F /* MasterMixerRenderer.swift */,
+				1CFB374EA766FEC888469025 /* MediaFrameSnapshot.swift */,
 				23E7367F3C537147B9AFC54A /* MetalRenderer.swift */,
 				32E90A440377ADA932AAD48C /* MetalShaders.metal */,
 				A5DE123C6D439CA183E30342 /* Effects */,
@@ -2673,6 +2677,7 @@
 				63AA86FF88805EDE8C483B71 /* MasterOutputWindowController.swift in Sources */,
 				8F10748397A43FBF4459CF87 /* MasterPreviewView.swift in Sources */,
 				9B1249FA8DFD4BCF1F1A78D3 /* MediaDurationProbe.swift in Sources */,
+				27806271784607BD79EE9231 /* MediaFrameSnapshot.swift in Sources */,
 				ECDEBC8A6363E39EE1CC94C1 /* MediaLoadPreflight.swift in Sources */,
 				2BF9B88F600D420B529387DD /* MediaLoadPreflightView.swift in Sources */,
 				BBA066985EE2D6E2686D61E1 /* MetalRenderer.swift in Sources */,
@@ -3010,6 +3015,7 @@
 				21CC5E7B3B3154F50097399D /* MasterOutputViewModelLifecycleTests.swift in Sources */,
 				30A5681C6D24F8ACA539BB04 /* MediaDurationProbe.swift in Sources */,
 				51ED1A810DB47BE54D75F7A8 /* MediaDurationProbeTests.swift in Sources */,
+				94BA9270FCEA64AD23535DE4 /* MediaFrameSnapshot.swift in Sources */,
 				EB1C01FF5C793A9BEBF633F1 /* MediaLoadPreflight.swift in Sources */,
 				FC45CABE9618D0E58BCD84B7 /* MediaLoadPreflightTests.swift in Sources */,
 				791CC28FEF98DDDED6BB61FC /* MediaLoadPreflightView.swift in Sources */,

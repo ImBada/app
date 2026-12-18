@@ -4,7 +4,7 @@ import QuartzCore
 import XCTest
 
 final class DeckFXOutputTests: XCTestCase {
-    private typealias Frame = PlayerViewModel.MediaFrameSnapshot
+    private typealias Frame = MediaFrameSnapshot
     private var renderer: MetalRenderer!
     private var output: DeckFXOutput!
 
