@@ -314,6 +314,7 @@ targets:
       - path: Sources/ViewModels
       - path: Sources/FastFind
       - path: Sources/Views/Effects
+      - path: Sources/Views/MasterOutput/Layers
       - path: Sources/Views/Components/ControlButtons.swift
       - path: Sources/Views/Deck/DeckControlsRowView.swift
       - path: Sources/Views/Deck/DeckHotCueRowView.swift

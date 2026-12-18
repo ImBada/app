@@ -277,6 +277,50 @@ final class DeckFXOutput: @unchecked Sendable {
         return (left, right)
     }
 
+    /// Encodes an arbitrary set of deck frames together under one consistent lock order,
+    /// also resolving any decks read by their effects or by Master's chain (`decks`).
+    static func encode(
+        frames inputFrames: [Frame],
+        reading decks: UInt64,
+        at time: TimeInterval,
+        into buffer: MTLCommandBuffer
+    ) -> ([ObjectIdentifier: Result], [Int: MTLTexture]) {
+        var uniqueOutputs: [DeckFXOutput] = []
+        var frameByID: [ObjectIdentifier: Frame] = [:]
+        for frame in inputFrames {
+            guard let output = frame.fxOutput else { continue }
+            let id = ObjectIdentifier(output)
+            if frameByID[id] == nil {
+                uniqueOutputs.append(output)
+                frameByID[id] = frame
+            }
+        }
+        let reads = uniqueOutputs.reduce(decks) { $0 | $1.readDecks.load(ordering: .relaxed) }
+        if reads != 0 {
+            return encodeReading(uniqueOutputs, frames: frameByID, decks: decks, at: time, into: buffer)
+        }
+        guard !uniqueOutputs.isEmpty else { return ([:], [:]) }
+        let locked = uniqueOutputs.sorted { ObjectIdentifier($0) < ObjectIdentifier($1) }
+        for output in locked { output.lock.lock() }
+        for output in locked { output.applyPendingLocked() }
+        if locked.contains(where: { $0.chain.sourceDecks != 0 }) {
+            for output in locked.reversed() { output.lock.unlock() }
+            return encodeReading(uniqueOutputs, frames: frameByID, decks: decks, at: time, into: buffer)
+        }
+        defer { for output in locked.reversed() { output.lock.unlock() } }
+        var results: [ObjectIdentifier: Result] = [:]
+        var used = false
+        for output in uniqueOutputs {
+            let id = ObjectIdentifier(output)
+            if let frame = frameByID[id], let res = output.encodeLocked(frame, at: time, into: buffer) {
+                results[id] = res
+                used = true
+            }
+        }
+        if used { buffer.enqueue() }
+        return (results, [:])
+    }
+
     /// Also returns the pictures of `decks` (bits, as `FXChain.sourceDecks`)
     /// by number, for Master's chain. Any of them leaves the buffer enqueued.
     static func encode(_ a: Frame?, _ b: Frame?, reading decks: UInt64, at time: TimeInterval,
@@ -287,7 +331,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let reads = decks | (first?.readDecks.load(ordering: .relaxed) ?? 0)
             | (second?.readDecks.load(ordering: .relaxed) ?? 0)
         if reads != 0 {
-            return encodeReading(a, b, decks: decks, at: time, into: buffer)
+            return encodeTwoReading(a, b, decks: decks, at: time, into: buffer)
         }
         guard first != nil || second != nil else { return (nil, nil, [:]) }
         // Master reserves both decks together. Lock in the same order for A/B
@@ -303,7 +347,7 @@ final class DeckFXOutput: @unchecked Sendable {
         if (first?.chain.sourceDecks ?? 0) | (second?.chain.sourceDecks ?? 0) != 0 {
             second?.lock.unlock()
             first?.lock.unlock()
-            return encodeReading(a, b, decks: decks, at: time, into: buffer)
+            return encodeTwoReading(a, b, decks: decks, at: time, into: buffer)
         }
         defer {
             second?.lock.unlock()
@@ -316,6 +360,22 @@ final class DeckFXOutput: @unchecked Sendable {
         return (left, right, [:])
     }
 
+    private static func encodeTwoReading(
+        _ a: Frame?, _ b: Frame?, decks: UInt64, at time: TimeInterval, into buffer: MTLCommandBuffer
+    ) -> (Result?, Result?, [Int: MTLTexture]) {
+        var roots: [DeckFXOutput] = []
+        var frames: [ObjectIdentifier: Frame] = [:]
+        for frame in [a, b] {
+            guard let frame, let output = frame.fxOutput, frames[ObjectIdentifier(output)] == nil else { continue }
+            roots.append(output)
+            frames[ObjectIdentifier(output)] = frame
+        }
+        let (results, pictures) = encodeReading(roots, frames: frames, decks: decks, at: time, into: buffer)
+        let left = a?.fxOutput.flatMap { results[ObjectIdentifier($0)] }
+        let right = b?.fxOutput.flatMap { results[ObjectIdentifier($0)] }
+        return (left, right, pictures)
+    }
+
     /// The decks some chain reads are encoded too, under their locks, taken
     /// with the others in one order. Each deck is drawn once, after the decks
     /// it reads, so a reader sees their newest frames. A deck that reads
@@ -323,16 +383,15 @@ final class DeckFXOutput: @unchecked Sendable {
     /// reads Deck 1), the deck reached again gives the frame it last finished,
     /// one frame late, which the same buffer reads before overwriting it.
     /// A deck that no window or Master draws is drawn here for its readers.
-    private static func encodeReading(_ a: Frame?, _ b: Frame?, decks: UInt64, at time: TimeInterval,
-                                      into buffer: MTLCommandBuffer) -> (Result?, Result?, [Int: MTLTexture]) {
-        var outputs: [DeckFXOutput] = []
-        var frames: [ObjectIdentifier: Frame] = [:]
-        for frame in [a, b] {
-            guard let frame, let output = frame.fxOutput, frames[ObjectIdentifier(output)] == nil else { continue }
-            outputs.append(output)
-            frames[ObjectIdentifier(output)] = frame
-        }
-        let roots = (a?.fxOutput, b?.fxOutput)
+    private static func encodeReading(
+        _ initialRoots: [DeckFXOutput],
+        frames initialFrames: [ObjectIdentifier: Frame],
+        decks: UInt64,
+        at time: TimeInterval,
+        into buffer: MTLCommandBuffer
+    ) -> ([ObjectIdentifier: Result], [Int: MTLTexture]) {
+        var outputs = initialRoots
+        var frames = initialFrames
         var numbers: [Int: DeckFXOutput] = [:]
         var resolved: UInt64 = 0
         // A chain edited before the locks were taken may read a deck not
@@ -358,12 +417,12 @@ final class DeckFXOutput: @unchecked Sendable {
             read = outputs.reduce(read) { $0 | $1.chain.sourceDecks }
             if read & ~resolved == 0 || attempt == 3 {
                 defer { for output in locked.reversed() { output.lock.unlock() } }
-                return encodeLocked(outputs, roots: roots, frames: frames, numbers: numbers,
+                return encodeLocked(roots: initialRoots, frames: frames, numbers: numbers,
                                     decks: decks, at: time, into: buffer)
             }
             for output in locked.reversed() { output.lock.unlock() }
         }
-        return (nil, nil, [:])
+        return ([:], [:])
     }
 
     private enum Progress {
@@ -372,10 +431,14 @@ final class DeckFXOutput: @unchecked Sendable {
         case drawn(Result?, forReaders: Bool)
     }
 
-    private static func encodeLocked(_ outputs: [DeckFXOutput], roots: (DeckFXOutput?, DeckFXOutput?),
-                                     frames: [ObjectIdentifier: Frame],
-                                     numbers: [Int: DeckFXOutput], decks: UInt64, at time: TimeInterval,
-                                     into buffer: MTLCommandBuffer) -> (Result?, Result?, [Int: MTLTexture]) {
+    private static func encodeLocked(
+        roots: [DeckFXOutput],
+        frames: [ObjectIdentifier: Frame],
+        numbers: [Int: DeckFXOutput],
+        decks: UInt64,
+        at time: TimeInterval,
+        into buffer: MTLCommandBuffer
+    ) -> ([ObjectIdentifier: Result], [Int: MTLTexture]) {
         var progress: [ObjectIdentifier: Progress] = [:]
         var used = false
         func draw(_ output: DeckFXOutput, forReaders: Bool) -> Result? {
@@ -409,8 +472,12 @@ final class DeckFXOutput: @unchecked Sendable {
             used = used || result != nil
             return result
         }
-        let left = roots.0.flatMap { draw($0, forReaders: false) }
-        let right = roots.1.flatMap { draw($0, forReaders: false) }
+        var results: [ObjectIdentifier: Result] = [:]
+        for root in roots {
+            if let res = draw(root, forReaders: false) {
+                results[ObjectIdentifier(root)] = res
+            }
+        }
         var pictures: [Int: MTLTexture] = [:]
         for deck in bits(decks) {
             if let source = numbers[deck], let picture = draw(source, forReaders: true) {
@@ -418,7 +485,7 @@ final class DeckFXOutput: @unchecked Sendable {
             }
         }
         if used { buffer.enqueue() }
-        return (left, right, pictures)
+        return (results, pictures)
     }
 
     private static func bits(_ set: UInt64) -> [Int] {

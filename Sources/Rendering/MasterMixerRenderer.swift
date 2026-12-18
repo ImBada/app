@@ -43,15 +43,17 @@ final class MasterMixerRenderer {
     /// views may still be drawing the previous ones.
     static let sharedSlotCount = 3
 
-    private struct Layer {
+    struct Layer {
         let texture: MTLTexture
         let keyed: Bool
         let contentMode: MediaContentMode
         var flipped = false
         var transform = MediaRenderTransform.identity
+        /// True when the source carries meaningful premultiplied alpha (keyer FX, still image, or Syphon).
+        var hasSourceAlpha = false
     }
 
-    private struct StillImageCacheKey: Equatable {
+    struct StillImageCacheKey: Equatable {
         let sourceID: MediaRenderSourceID
         let transform: MediaRenderTransform
         let textureWidth: Int
@@ -88,13 +90,14 @@ final class MasterMixerRenderer {
     private let blendPipelineState: MTLRenderPipelineState
     private let overPipelineState: MTLRenderPipelineState
     private let keyedAdditionPipelineState: MTLRenderPipelineState
+    private let layerCompositor: MasterLayerCompositor
     private var textureCache: CVMetalTextureCache?
 
     /// Offscreen BGRA textures for NV12→BGRA conversion (one per deck, resized as needed)
     private var offscreenA: MTLTexture?
     private var offscreenB: MTLTexture?
 
-    /// 1x1 black texture — fallback when a deck has no video
+    /// 1x1 black texture — fallback when a deck has no video in direct A-B mode
     private let blackTexture: MTLTexture
 
     /// Intermediate presentation textures before blend (at master output resolution)
@@ -186,6 +189,15 @@ final class MasterMixerRenderer {
             return nil
         }
 
+        guard let compositor = MasterLayerCompositor(
+            device: device,
+            library: library,
+            vertexFunction: vertexFn,
+            bgraPipelineState: bgraPipelineState,
+            overPipelineState: overPipelineState
+        ) else { return nil }
+        self.layerCompositor = compositor
+
         // Create 1x1 black texture
         let blackDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false
@@ -215,7 +227,9 @@ final class MasterMixerRenderer {
         fxChain: FXChain? = nil,
         toDrawable drawable: CAMetalDrawable,
         viewSize: CGSize,
-        sharing: Bool = false
+        sharing: Bool = false,
+        layerStack: MasterLayerStack? = nil,
+        layerFrames: [Int: PlayerViewModel.MediaFrameSnapshot] = [:]
     ) -> (MTLCommandBuffer, MTLTexture)? {
         renderLock.lock()
         defer { renderLock.unlock() }
@@ -241,50 +255,76 @@ final class MasterMixerRenderer {
         guard let composite = ensureTexture(&compositeTexture, width: outW, height: outH,
                                             mipmapped: fxChain?.mipmappedTextures == true) else { return nil }
 
-        // Only a visible keyer can reveal the deck past a fader endpoint.
-        let showA = opacity > 0 && (crossfade < 1 || frameB?.fxOutput?.producesAlpha == true)
-        let showB = opacity > 0 && (crossfade > 0 || frameA?.fxOutput?.producesAlpha == true)
-        let frameA = showA ? frameA : nil
-        let frameB = showB ? frameB : nil
-        // Black at opacity 0 shows no deck that Master's chain reads.
-        let reads = opacity > 0 ? fxChain?.sourceDecks ?? 0 : 0
-        let (fxA, fxB, pictures) = DeckFXOutput.encode(frameA, frameB, reading: reads, at: targetTimestamp,
-                                                       into: commandBuffer)
         // A queue reservation cannot be abandoned on a later allocation failure.
         var handedOff = false
         defer { if !handedOff && commandBuffer.status == .enqueued { commandBuffer.commit() } }
 
-        if opacity <= 0 {
-            clearStillImageResourcesLocked()
-            clearTexture(composite, commandBuffer: commandBuffer)
-        } else {
-            guard let a = prepareLayer(frameA, fx: fxA, offscreen: &offscreenA, target: &transformedA,
-                                       cacheKey: &transformedKeyA, commandBuffer: commandBuffer),
-                  let b = prepareLayer(frameB, fx: fxB, offscreen: &offscreenB, target: &transformedB,
-                                       cacheKey: &transformedKeyB, commandBuffer: commandBuffer) else { return nil }
+        // Black at opacity 0 shows no deck that Master's chain reads.
+        let reads = opacity > 0 ? fxChain?.sourceDecks ?? 0 : 0
+        let pictures: [Int: MTLTexture]
 
-            if opacity >= 1 && crossfade <= 0 {
-                render(a, over: a.keyed ? b : nil, to: composite, size: outSize, commandBuffer: commandBuffer)
-            } else if opacity >= 1 && crossfade >= 1 {
-                render(b, over: b.keyed ? a : nil, to: composite, size: outSize, commandBuffer: commandBuffer)
+        if let stack = layerStack, stack.isEnabled {
+            guard let encodedPictures = layerCompositor.render(
+                stack: stack,
+                host: self,
+                frameA: frameA,
+                frameB: frameB,
+                layerFrames: layerFrames,
+                reading: reads,
+                targetTimestamp: targetTimestamp,
+                crossfade: crossfade,
+                transitionDirection: transitionDirection,
+                transitionOrigin: transitionOrigin,
+                abBlendMode: blendMode,
+                masterOpacity: opacity,
+                composite: composite,
+                outSize: outSize,
+                commandBuffer: commandBuffer
+            ) else { return nil }
+            pictures = encodedPictures
+        } else {
+            layerCompositor.clearAllResources()
+            // Only a visible keyer can reveal the deck past a fader endpoint.
+            let showA = opacity > 0 && (crossfade < 1 || frameB?.fxOutput?.producesAlpha == true)
+            let showB = opacity > 0 && (crossfade > 0 || frameA?.fxOutput?.producesAlpha == true)
+            let frameA = showA ? frameA : nil
+            let frameB = showB ? frameB : nil
+            let (fxA, fxB, abPictures) = DeckFXOutput.encode(frameA, frameB, reading: reads, at: targetTimestamp,
+                                                             into: commandBuffer)
+            pictures = abPictures
+
+            if opacity <= 0 {
+                clearStillImageResourcesLocked()
+                clearTexture(composite, commandBuffer: commandBuffer)
             } else {
-                // At a fader endpoint, some transitions still draw part of the
-                // other layer or a highlight. Show what opacity 1 shows, dimmed.
-                let mode = crossfade <= 0 || crossfade >= 1 ? MasterBlendMode.cut.rawValue : blendMode
-                // The transition shaders see A over B and/or B over A. Addition
-                // needs the raw layers instead, including their transparent bars.
-                let addition = mode == MasterBlendMode.addition.rawValue && (a.keyed || b.keyed)
-                guard let presentedA = renderForOutput(
-                    a, over: a.keyed && !addition ? b : nil, target: &outputA,
-                    size: outSize, commandBuffer: commandBuffer
-                ), let presentedB = renderForOutput(
-                    b, over: b.keyed && !addition ? a : nil, target: &outputB,
-                    size: outSize, commandBuffer: commandBuffer
-                ) else { return nil }
-                blend(textureA: presentedA, textureB: presentedB, to: composite, commandBuffer: commandBuffer,
-                      crossfade: crossfade, transitionDirection: transitionDirection,
-                      transitionOrigin: transitionOrigin, blendMode: mode, opacity: opacity,
-                      additionKeys: addition ? (a.keyed ? 1 : 0) | (b.keyed ? 2 : 0) : 0)
+                guard let a = prepareLayer(frameA, fx: fxA, offscreen: &offscreenA, target: &transformedA,
+                                           cacheKey: &transformedKeyA, commandBuffer: commandBuffer),
+                      let b = prepareLayer(frameB, fx: fxB, offscreen: &offscreenB, target: &transformedB,
+                                           cacheKey: &transformedKeyB, commandBuffer: commandBuffer) else { return nil }
+
+                if opacity >= 1 && crossfade <= 0 {
+                    render(a, over: a.keyed ? b : nil, to: composite, size: outSize, commandBuffer: commandBuffer)
+                } else if opacity >= 1 && crossfade >= 1 {
+                    render(b, over: b.keyed ? a : nil, to: composite, size: outSize, commandBuffer: commandBuffer)
+                } else {
+                    // At a fader endpoint, some transitions still draw part of the
+                    // other layer or a highlight. Show what opacity 1 shows, dimmed.
+                    let mode = crossfade <= 0 || crossfade >= 1 ? MasterBlendMode.cut.rawValue : blendMode
+                    // The transition shaders see A over B and/or B over A. Addition
+                    // needs the raw layers instead, including their transparent bars.
+                    let addition = mode == MasterBlendMode.addition.rawValue && (a.keyed || b.keyed)
+                    guard let presentedA = renderForOutput(
+                        a, over: a.keyed && !addition ? b : nil, target: &outputA,
+                        size: outSize, commandBuffer: commandBuffer
+                    ), let presentedB = renderForOutput(
+                        b, over: b.keyed && !addition ? a : nil, target: &outputB,
+                        size: outSize, commandBuffer: commandBuffer
+                    ) else { return nil }
+                    blend(textureA: presentedA, textureB: presentedB, to: composite, commandBuffer: commandBuffer,
+                          crossfade: crossfade, transitionDirection: transitionDirection,
+                          transitionOrigin: transitionOrigin, blendMode: mode, opacity: opacity,
+                          additionKeys: addition ? (a.keyed ? 1 : 0) | (b.keyed ? 2 : 0) : 0)
+                }
             }
         }
 
@@ -464,7 +504,10 @@ final class MasterMixerRenderer {
             sharedFrame = nil
         }
         shareLock.unlock()
-        if activeRenderSessionIDs.isEmpty { scheduleFXReleaseLocked(after: FXProcessor.idleRelease) }
+        if activeRenderSessionIDs.isEmpty {
+            layerCompositor.clearAllResources()
+            scheduleFXReleaseLocked(after: FXProcessor.idleRelease)
+        }
     }
 
     /// The window controller keeps this renderer after the Master window
@@ -494,6 +537,7 @@ final class MasterMixerRenderer {
         transformedB = nil
         transformedKeyA = nil
         transformedKeyB = nil
+        layerCompositor.clearStillImageResources()
     }
 
     func clearDrawable(_ drawable: CAMetalDrawable) {
@@ -535,15 +579,18 @@ final class MasterMixerRenderer {
         offscreen: inout MTLTexture?,
         target: inout MTLTexture?,
         cacheKey: inout StillImageCacheKey?,
-        commandBuffer: MTLCommandBuffer
+        commandBuffer: MTLCommandBuffer,
+        preserveStillAlpha: Bool = false
     ) -> Layer? {
         let state = frame?.renderState ?? .identity
         let source = fx?.texture ?? frame?.syphonTexture
             ?? bgraTexture(from: frame?.pixelBuffer, offscreen: &offscreen, commandBuffer: commandBuffer) ?? blackTexture
         let flipped = fx == nil && frame?.syphonTexture != nil
         let keyed = fx?.producesAlpha == true
+        let hasSourceAlpha = keyed || state.isStillImage || frame?.syphonTexture != nil
         let layer = Layer(texture: source, keyed: keyed, contentMode: state.contentMode,
-                          flipped: flipped, transform: state.isStillImage ? state.transform : .identity)
+                          flipped: flipped, transform: state.isStillImage ? state.transform : .identity,
+                          hasSourceAlpha: hasSourceAlpha)
 
         // Fill stills keep the transform for the final viewport to avoid clipping.
         guard state.isStillImage && state.contentMode == .fit else {
@@ -573,11 +620,96 @@ final class MasterMixerRenderer {
             )
         }
         if nextCacheKey == nil || cacheKey != nextCacheKey {
-            render(layer, to: transformed, size: CGSize(width: canvasSize.width, height: canvasSize.height),
-                   commandBuffer: commandBuffer)
+            if preserveStillAlpha {
+                layerCompositor.renderForLayer(layer, over: nil, to: transformed,
+                                               size: CGSize(width: canvasSize.width, height: canvasSize.height),
+                                               host: self, commandBuffer: commandBuffer)
+            } else {
+                render(layer, to: transformed, size: CGSize(width: canvasSize.width, height: canvasSize.height),
+                       commandBuffer: commandBuffer)
+            }
             cacheKey = nextCacheKey
         }
-        return Layer(texture: transformed, keyed: keyed, contentMode: .fit)
+        return Layer(texture: transformed, keyed: keyed, contentMode: .fit, hasSourceAlpha: hasSourceAlpha)
+    }
+
+    // MARK: - Internal Helpers for MasterLayerCompositor
+
+    func clearTextureLocked(_ texture: MTLTexture, commandBuffer: MTLCommandBuffer) {
+        clearTexture(texture, commandBuffer: commandBuffer)
+    }
+
+    func prepareLayerLocked(
+        _ frame: PlayerViewModel.MediaFrameSnapshot?,
+        fx: DeckFXOutput.Result?,
+        offscreen: inout MTLTexture?,
+        target: inout MTLTexture?,
+        cacheKey: inout StillImageCacheKey?,
+        commandBuffer: MTLCommandBuffer,
+        preserveStillAlpha: Bool
+    ) -> Layer? {
+        prepareLayer(frame, fx: fx, offscreen: &offscreen, target: &target,
+                     cacheKey: &cacheKey, commandBuffer: commandBuffer, preserveStillAlpha: preserveStillAlpha)
+    }
+
+    func prepareABSideLocked(
+        isA: Bool,
+        frame: PlayerViewModel.MediaFrameSnapshot?,
+        fx: DeckFXOutput.Result?,
+        commandBuffer: MTLCommandBuffer,
+        preserveStillAlpha: Bool
+    ) -> Layer? {
+        if isA {
+            return prepareLayer(frame, fx: fx, offscreen: &offscreenA, target: &transformedA,
+                                cacheKey: &transformedKeyA, commandBuffer: commandBuffer,
+                                preserveStillAlpha: preserveStillAlpha)
+        } else {
+            return prepareLayer(frame, fx: fx, offscreen: &offscreenB, target: &transformedB,
+                                cacheKey: &transformedKeyB, commandBuffer: commandBuffer,
+                                preserveStillAlpha: preserveStillAlpha)
+        }
+    }
+
+    func ensureABOutputLocked(isA: Bool, size: CGSize) -> MTLTexture? {
+        if isA {
+            return ensureTexture(&outputA, width: Int(size.width), height: Int(size.height))
+        } else {
+            return ensureTexture(&outputB, width: Int(size.width), height: Int(size.height))
+        }
+    }
+
+    func encodeLayerLocked(
+        _ encoder: MTLRenderCommandEncoder,
+        layer: Layer,
+        size: CGSize,
+        pipeline: MTLRenderPipelineState
+    ) {
+        encodeRender(encoder, layer: layer, size: size, pipeline: pipeline)
+    }
+
+    func blendLocked(
+        textureA: MTLTexture,
+        textureB: MTLTexture,
+        to target: MTLTexture,
+        commandBuffer: MTLCommandBuffer,
+        crossfade: Float,
+        transitionDirection: Float,
+        transitionOrigin: Float,
+        blendMode: Int32,
+        opacity: Float,
+        additionKeys: Int32
+    ) {
+        blend(textureA: textureA, textureB: textureB, to: target, commandBuffer: commandBuffer,
+              crossfade: crossfade, transitionDirection: transitionDirection,
+              transitionOrigin: transitionOrigin, blendMode: blendMode, opacity: opacity,
+              additionKeys: additionKeys)
+    }
+
+    static func makeRenderPassDescriptor(
+        for texture: MTLTexture,
+        clearColor: MTLClearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+    ) -> MTLRenderPassDescriptor {
+        renderPassDescriptor(for: texture, clearColor: clearColor)
     }
 
     /// Both draws share one attachment and encoder. Only a keyed foreground
@@ -747,12 +879,15 @@ final class MasterMixerRenderer {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
     }
 
-    private static func renderPassDescriptor(for texture: MTLTexture) -> MTLRenderPassDescriptor {
+    private static func renderPassDescriptor(
+        for texture: MTLTexture,
+        clearColor: MTLClearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+    ) -> MTLRenderPassDescriptor {
         let rpd = MTLRenderPassDescriptor()
         rpd.colorAttachments[0].texture = texture
         rpd.colorAttachments[0].loadAction = .clear
         rpd.colorAttachments[0].storeAction = .store
-        rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        rpd.colorAttachments[0].clearColor = clearColor
         return rpd
     }
 

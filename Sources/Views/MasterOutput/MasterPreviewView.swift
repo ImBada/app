@@ -189,8 +189,15 @@ struct MasterPreviewView: NSViewRepresentable {
                 let transformTime = CACurrentMediaTime()
                 // Both views pick the deck frames due at their own vsync, so
                 // a view that also draws the other's frames shows them in order.
-                let frameA = snapshot.playerA?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
-                let frameB = snapshot.playerB?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
+                let needAB = !snapshot.layerStack.isEnabled || snapshot.layerStack.isABMixerEffectivelyVisible
+                let frameA = needAB ? snapshot.playerA?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime) : nil
+                let frameB = needAB ? snapshot.playerB?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime) : nil
+                var layerFrames: [Int: PlayerViewModel.MediaFrameSnapshot] = [:]
+                if snapshot.layerStack.isEnabled {
+                    for (deckNumber, player) in snapshot.layerPlayers {
+                        layerFrames[deckNumber] = player.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
+                    }
+                }
                 if let (commandBuffer, texture) = renderer.renderBlended(
                     renderSessionID: renderSessionID,
                     frameA: frameA, frameB: frameB, targetTimestamp: targetTimestamp,
@@ -202,7 +209,9 @@ struct MasterPreviewView: NSViewRepresentable {
                     fxChain: snapshot.fxChain,
                     toDrawable: drawable,
                     viewSize: size,
-                    sharing: sharing
+                    sharing: sharing,
+                    layerStack: snapshot.layerStack,
+                    layerFrames: layerFrames
                 ) {
                     shownSerial = nil
                     // Only the leader publishes, so Syphon gets its frames once, in order.

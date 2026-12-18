@@ -132,6 +132,60 @@ fragment float4 masterKeyedAddition(VertexOut in [[stage_in]],
     return float4(result.rgb * opacity, result.a);
 }
 
+// MARK: - Master Layer Compositing
+// Composites premultiplied foreground `srcTexture` over premultiplied `dstTexture`
+// with layer opacity, blend mode (0=Normal, 1=Add, 2=Screen, 3=Multiply),
+// and alpha mode (0=Transparent, 1=Black).
+fragment float4 masterLayerCompositeFragment(VertexOut in [[stage_in]],
+                                             texture2d<float> dstTexture [[texture(0)]],
+                                             texture2d<float> srcTexture [[texture(1)]],
+                                             constant float &opacity [[buffer(1)]],
+                                             constant int &blendMode [[buffer(2)]],
+                                             constant int &alphaMode [[buffer(3)]]) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear);
+    float4 dst = dstTexture.sample(s, in.texCoord);
+    float4 rawSrc = srcTexture.sample(s, in.texCoord);
+    if (alphaMode == 1) {
+        rawSrc = float4(rawSrc.rgb, 1.0);
+    }
+    float4 src = rawSrc * clamp(opacity, 0.0, 1.0);
+
+    float sa = clamp(src.a, 0.0, 1.0);
+    float da = clamp(dst.a, 0.0, 1.0);
+    float3 sc = sa > 0.0 ? src.rgb / sa : float3(0.0);
+    float3 dc = da > 0.0 ? dst.rgb / da : float3(0.0);
+
+    float3 blended;
+    switch (blendMode) {
+        case 1: // Add
+            blended = min(dc + sc, float3(1.0));
+            break;
+        case 2: // Screen
+            blended = dc + sc - dc * sc;
+            break;
+        case 3: // Multiply
+            blended = dc * sc;
+            break;
+        default: // Normal
+            blended = sc;
+            break;
+    }
+
+    float3 outRGB = src.rgb * (1.0 - da) + dst.rgb * (1.0 - sa) + sa * da * blended;
+    float outA = sa + da * (1.0 - sa);
+    return float4(saturate(outRGB), saturate(outA));
+}
+
+// Finalizes a premultiplied layered composite onto Master's opaque black canvas,
+// applying overall Master Opacity.
+fragment float4 masterLayerFinalizeFragment(VertexOut in [[stage_in]],
+                                            texture2d<float> compositeTexture [[texture(0)]],
+                                            constant float &masterOpacity [[buffer(1)]]) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear);
+    float4 c = compositeTexture.sample(s, in.texCoord);
+    return float4(saturate(c.rgb * clamp(masterOpacity, 0.0, 1.0)), 1.0);
+}
+
 // MARK: - Master Output blend modes
 // mode: 0=Cut, 1=Crossfade, 2=Addition, 3=Wipe, 4=Glitch, 5=Prism, 6=Shatter, 7=Bloom,
 //       8=Echo Trail, 9=Film Burn, 10=Datamosh, 12=Luma Melt, 13=Venetian,
