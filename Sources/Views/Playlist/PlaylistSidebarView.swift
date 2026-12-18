@@ -12,7 +12,11 @@ final class PlaylistSidebarTableView: NSTableView {
     }
 
     override func draggingEnded(_ sender: NSDraggingInfo) {
-        super.draggingEnded(sender)
+        // NSTableView does not implement draggingEnded(_:); calling super throws
+        // "unrecognized selector" and aborts when a drag ends.
+        if NSTableView.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) {
+            super.draggingEnded(sender)
+        }
         onDragExit()
     }
 }
