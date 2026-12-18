@@ -140,11 +140,13 @@ struct MasterOutputView: View {
                 viewModel.blendMode = $0
             }
 
-            MasterLayersButton(
-                isActive: viewModel.isLayersModeEnabled,
-                openLayers: { LayersWindowController.shared.showWindow() },
-                toggleMode: { viewModel.toggleLayersMode() }
-            )
+            if Ver2Features.isEnabled {
+                MasterLayersButton(
+                    isActive: viewModel.isLayersModeEnabled,
+                    openLayers: { LayersWindowController.shared.showWindow() },
+                    toggleMode: { viewModel.toggleLayersMode() }
+                )
+            }
 
             Spacer(minLength: 0)
 

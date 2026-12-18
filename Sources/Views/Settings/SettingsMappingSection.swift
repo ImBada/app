@@ -32,12 +32,16 @@ struct SettingsMappingSectionView: View {
                 Picker(selection: $selectedDeck) {
                     ForEach(1...4, id: \.self) { Text("Deck \($0)").tag($0) }
                     Divider()
-                    ForEach(Array(MiniDeckNumbers.all), id: \.self) { Text(MiniDeckNumbers.title(for: $0)).tag($0) }
-                    Divider()
+                    if Ver2Features.isEnabled {
+                        ForEach(Array(MiniDeckNumbers.all), id: \.self) { Text(MiniDeckNumbers.title(for: $0)).tag($0) }
+                        Divider()
+                    }
                     Text("Playlist").tag(0)
                     Text("Master").tag(MIDIMappingStore.masterDeck)
                     Text("Browser").tag(MIDIMappingStore.browserDeck)
-                    Text("FX").tag(MIDIMappingStore.effectsDeck)
+                    if Ver2Features.isEnabled {
+                        Text("FX").tag(MIDIMappingStore.effectsDeck)
+                    }
                 } label: {
                     Text("Mapping Target")
                     Text("Deck or surface the assignments below control")

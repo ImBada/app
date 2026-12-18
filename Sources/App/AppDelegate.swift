@@ -360,11 +360,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let openMenu = NSMenu(title: "Open")
         openMenu.addItem(menuItem("New Deck", action: #selector(openNewDeck), key: "n"))
-        openMenu.addItem(menuItem("New Mini Deck", action: #selector(openNewMiniDeck), key: "N"))
+        if Ver2Features.isEnabled {
+            openMenu.addItem(menuItem("New Mini Deck", action: #selector(openNewMiniDeck), key: "N"))
+        }
         openMenu.addItem(menuItem("Playlist", action: #selector(openPlaylist), key: "p"))
-        openMenu.addItem(menuItem("Effects", action: #selector(openEffects), key: "e"))
+        if Ver2Features.isEnabled {
+            openMenu.addItem(menuItem("Effects", action: #selector(openEffects), key: "e"))
+        }
         openMenu.addItem(menuItem("Master Output", action: #selector(openMasterOutput), key: "m"))
-        openMenu.addItem(menuItem("Master Layers", action: #selector(openMasterLayers), key: "l"))
+        if Ver2Features.isEnabled {
+            openMenu.addItem(menuItem("Master Layers", action: #selector(openMasterLayers), key: "l"))
+        }
         openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openItem.submenu = openMenu
