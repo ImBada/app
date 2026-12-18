@@ -126,6 +126,14 @@ final class MasterLayerCompositor {
         }
     }
 
+    /// Makes every still canvas draw again on its next frame, keeping the
+    /// textures: a frame dropped before its buffer ran left them stale.
+    func invalidateStillImageCacheKeys() {
+        for key in regularDeckCaches.keys {
+            regularDeckCaches[key]?.transformedKey = nil
+        }
+    }
+
     func clearAllResources() {
         guard !regularDeckCaches.isEmpty || layerScratchTexture != nil || abLayerTexture != nil || !layerCanvases.isEmpty else {
             return
@@ -412,7 +420,7 @@ final class MasterLayerCompositor {
             cacheKey: &cache.transformedKey,
             commandBuffer: context.commandBuffer,
             preserveStillAlpha: true
-        ) else { throw CompositeError.allocationFailed("still canvas") }
+        ) else { throw CompositeError.allocationFailed("deck picture or still canvas") }
 
         let target = try ensureTexture(
             &layerScratchTexture,
@@ -433,13 +441,14 @@ final class MasterLayerCompositor {
         let hasB = hasVisualContent(context.frameB, fx: fxB)
         guard hasA || hasB else { return nil }
 
-        // `prepareABSideLocked` fails only to allocate a still's canvas.
+        // `prepareABSideLocked` fails to convert a deck's frame, or to
+        // allocate a still's canvas.
         var a: MasterMixerRenderer.Layer?
         if hasA {
             guard let prepared = context.host.prepareABSideLocked(
                 isA: true, frame: context.frameA, fx: fxA,
                 commandBuffer: context.commandBuffer, preserveStillAlpha: true
-            ) else { throw CompositeError.allocationFailed("A-B still canvas") }
+            ) else { throw CompositeError.allocationFailed("A-B picture or still canvas") }
             a = prepared
         }
         var b: MasterMixerRenderer.Layer?
@@ -447,7 +456,7 @@ final class MasterLayerCompositor {
             guard let prepared = context.host.prepareABSideLocked(
                 isA: false, frame: context.frameB, fx: fxB,
                 commandBuffer: context.commandBuffer, preserveStillAlpha: true
-            ) else { throw CompositeError.allocationFailed("A-B still canvas") }
+            ) else { throw CompositeError.allocationFailed("A-B picture or still canvas") }
             b = prepared
         }
 

@@ -119,8 +119,12 @@ final class DeckFXOutput: @unchecked Sendable {
     /// it the chain runs on that alpha. Everything else (the deck view,
     /// Layers OFF, decks reading this one) keeps the opaque input, and the
     /// two never share a result: the lane has its own processor, history,
-    /// conversion texture and cache. Made on first use, and dropped once
-    /// unused for `FXProcessor.idleRelease` or when the chain has no steps.
+    /// conversion texture and cache. Its processor shares the deck's clocks,
+    /// so a Strobe flashes in step with the deck view however late Layers
+    /// started, and gets every chain edit the deck's does (`applyLocked`).
+    /// Made on first use, and dropped once unused for
+    /// `FXProcessor.idleRelease` (`releaseIdleTextures`) or when the chain
+    /// has no steps.
     private final class AlphaLane {
         let processor: FXProcessor
         var conversion: MTLTexture?
@@ -135,8 +139,8 @@ final class DeckFXOutput: @unchecked Sendable {
         var lastTime: TimeInterval = 0
         var lastUsed: TimeInterval
 
-        init(loader: FXPipelines.Loader, at time: TimeInterval) {
-            processor = FXProcessor(loader: loader)
+        init(loader: FXPipelines.Loader, sharingClocksWith deck: FXProcessor, at time: TimeInterval) {
+            processor = FXProcessor(loader: loader, sharingClocksWith: deck)
             lastUsed = time
             // A rounded Fill size can leave a fraction of a texel uncovered.
             conversionPass.colorAttachments[0].loadAction = .clear
@@ -250,17 +254,26 @@ final class DeckFXOutput: @unchecked Sendable {
         }
     }
 
-    /// While the chain has no steps, releases the effects' textures, and the
-    /// conversion texture once other decks' effects stopped reading it too,
-    /// after `FXProcessor.idleRelease` seconds without use. Checks again
-    /// until then.
+    /// Drops the alpha lane once Layers has not used it for
+    /// `FXProcessor.idleRelease` seconds, whatever the chain. While the chain
+    /// has no steps, releases the effects' textures, and the conversion
+    /// texture once other decks' effects stopped reading it too, after
+    /// `FXProcessor.idleRelease` seconds without use. Checks again until then.
     func releaseIdleTextures(at now: TimeInterval = CACurrentMediaTime()) {
         lock.lock()
         defer { lock.unlock() }
         releaseScheduled = false
         applyPendingLocked()
+        var laneWait: TimeInterval?
+        if let alphaLane {
+            let left = alphaLane.lastUsed + FXProcessor.idleRelease - now
+            if left > 0 { laneWait = left } else { self.alphaLane = nil }
+        }
         // An edit that leaves no steps schedules the next check.
-        guard chain.steps.isEmpty else { return }
+        guard chain.steps.isEmpty else {
+            if let laneWait { scheduleReleaseLocked(after: laneWait) }
+            return
+        }
         alphaLane = nil
         var wait = processor.releaseIdleTextures(at: now)
         if conversion != nil || preparedConversion != nil {
@@ -301,6 +314,9 @@ final class DeckFXOutput: @unchecked Sendable {
             alphaLane = nil
         }
         processor.prepareHistory(for: snapshot)
+        // A lane that draws nothing meanwhile, or reuses its result, still
+        // sees a bypass: Feedback and Strobe restart with the deck's.
+        alphaLane?.processor.prepareHistory(for: snapshot)
     }
 
     private func forgetFrameLocked() {
@@ -498,7 +514,19 @@ final class DeckFXOutput: @unchecked Sendable {
         preservingAlpha: Bool
     ) -> ([ObjectIdentifier: Result], [Int: MTLTexture]) {
         var progress: [ObjectIdentifier: Progress] = [:]
+        /// The pictures each deck drawn here was drawn with.
+        var drawnWith: [ObjectIdentifier: [Int: Result]] = [:]
         var used = false
+        func sourcePictures(for output: DeckFXOutput) -> [Int: Result] {
+            var pictures: [Int: Result] = [:]
+            // By identity: a deck closing meanwhile no longer has its number.
+            for deck in bits(output.chain.sourceDecks) {
+                if let source = numbers[deck], source !== output, let picture = draw(source, forReaders: true) {
+                    pictures[deck] = picture
+                }
+            }
+            return pictures
+        }
         func draw(_ output: DeckFXOutput, forReaders: Bool) -> Result? {
             let id = ObjectIdentifier(output)
             switch progress[id] {
@@ -518,13 +546,8 @@ final class DeckFXOutput: @unchecked Sendable {
                 return nil
             }
             progress[id] = .drawing
-            var pictures: [Int: Result] = [:]
-            // By identity: a deck closing meanwhile no longer has its number.
-            for deck in bits(output.chain.sourceDecks) {
-                if let source = numbers[deck], source !== output, let picture = draw(source, forReaders: true) {
-                    pictures[deck] = picture
-                }
-            }
+            let pictures = sourcePictures(for: output)
+            drawnWith[id] = pictures
             let result = output.encodeLocked(frame, at: time, pictures: pictures, forReaders: forReaders, into: buffer)
             progress[id] = .drawn(result, forReaders: forReaders)
             used = used || result != nil
@@ -534,12 +557,20 @@ final class DeckFXOutput: @unchecked Sendable {
         for root in roots {
             let id = ObjectIdentifier(root)
             if let frame = frames[id], root.usesAlphaLaneLocked(for: frame, preservingAlpha: preservingAlpha) {
-                // Its readers, drawn through `draw`, still get the opaque picture.
-                var pictures: [Int: Result] = [:]
-                for deck in bits(root.chain.sourceDecks) {
-                    if let source = numbers[deck], source !== root, let picture = draw(source, forReaders: true) {
-                        pictures[deck] = picture
-                    }
+                // Its readers, drawn through `draw`, still get the opaque
+                // picture. The lane reads the same frames of other decks as
+                // that picture: the ones it was drawn with, or, while it is
+                // not drawn yet, those found with this deck marked as being
+                // drawn, so a loop back to it reads its last finished frame,
+                // as it would from its opaque picture. Drawn later, the
+                // opaque picture then finds those same frames.
+                let pictures: [Int: Result]
+                if case .drawn = progress[id], let drawn = drawnWith[id] {
+                    pictures = drawn
+                } else {
+                    progress[id] = .drawing
+                    pictures = sourcePictures(for: root)
+                    progress[id] = nil
                 }
                 if let res = root.encodeAlphaLocked(frame, at: time, pictures: pictures, into: buffer) {
                     results[id] = res
@@ -681,10 +712,12 @@ final class DeckFXOutput: @unchecked Sendable {
         if let alphaLane {
             lane = alphaLane
         } else {
-            lane = AlphaLane(loader: pipelineLoader, at: time)
+            lane = AlphaLane(loader: pipelineLoader, sharingClocksWith: processor, at: time)
             alphaLane = lane
         }
         lane.lastUsed = max(lane.lastUsed, time)
+        // Layers may stop drawing it at any time, with the chain kept.
+        scheduleReleaseLocked(after: FXProcessor.idleRelease)
         let limit = chain.magnifies ? 0 : sizeLimit
         if let result = lane.result, time < lane.lastTime, chain.keepsHistory,
            lane.resultVersion == chain.version, limit == lane.resultLimit {

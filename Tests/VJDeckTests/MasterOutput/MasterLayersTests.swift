@@ -1900,3 +1900,323 @@ extension MasterLayersTests {
         XCTAssertEqual(try loadSavedStack(), vm.layerStack)
     }
 }
+
+// MARK: - Round 2 Track B Regression Tests
+
+extension MasterLayersTests {
+    /// A BGRA pixel buffer whose pixel at (x, y), y down, is `color(x, y)`.
+    private func roundTwoPixelBuffer(width: Int = 4, height: Int = 4,
+                                     _ color: (Int, Int) -> [UInt8]) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true,
+                                           kCVPixelBufferIOSurfacePropertiesKey: [:]]
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &pb)
+        let buffer = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        for y in 0..<height {
+            let row = (base + y * CVPixelBufferGetBytesPerRow(buffer)).assumingMemoryBound(to: UInt8.self)
+            for x in 0..<width {
+                let pixel = color(x, y)
+                for c in 0..<4 { row[x * 4 + c] = pixel[c] }
+            }
+        }
+        return buffer
+    }
+
+    private func roundTwoAssertSame(_ actual: Pixels, _ expected: Pixels, _ message: String,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(actual.width, expected.width, message, file: file, line: line)
+        XCTAssertEqual(actual.height, expected.height, message, file: file, line: line)
+        guard actual.width == expected.width, actual.height == expected.height else { return }
+        // Reports the first pixel that differs.
+        for y in 0..<actual.height {
+            for x in 0..<actual.width where zip(actual[x, y], expected[x, y]).contains(where: { abs(Int($0) - Int($1)) > 1 }) {
+                XCTFail("\(message) at (\(x), \(y)): \(actual[x, y]) vs \(expected[x, y])", file: file, line: line)
+                return
+            }
+        }
+    }
+
+    /// Encodes the deck view's (opaque) result for `frame` and reads it back.
+    private func roundTwoDeckView(_ frame: Frame, at time: TimeInterval) throws -> Pixels {
+        let queue = try XCTUnwrap(MetalRenderer.deckCommandQueue)
+        let cb = try XCTUnwrap(queue.makeCommandBuffer())
+        let result = try XCTUnwrap(DeckFXOutput.encode(frame, at: time, into: cb).0)
+        let copy = try sharedCopy(of: result.texture, in: cb)
+        cb.commit()
+        cb.waitUntilCompleted()
+        XCTAssertEqual(cb.status, .completed)
+        return pixels(of: copy)
+    }
+
+    // MARK: H-R3 — a dropped frame does not leave a still's canvas key ahead of its pixels
+
+    func testDroppedFrameDoesNotFreezeTheOldStillOnTheABLayer() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+        let compositor = renderer.layerCompositorForTesting
+
+        let redOwner = NSObject(), greenOwner = NSObject()
+        let red = stillFrame(try columnsPixelBuffer(left: Self.redBGRA, right: Self.redBGRA), owner: redOwner)
+        let green = stillFrame(try columnsPixelBuffer(left: Self.greenBGRA, right: Self.greenBGRA), owner: greenOwner)
+        let stack = MasterLayerStack(isEnabled: true)
+
+        let first = try XCTUnwrap(renderFrame(renderer, session: session, frameA: red, stack: stack,
+                                              width: 6, height: 4, time: 1)).output
+        assertPixel(first[3, 1], Self.redBGRA)
+
+        // The green still's canvas is encoded, then the A-B layer cannot be
+        // allocated: the buffer is never committed.
+        compositor.failsAllocationForTesting = true
+        XCTAssertNil(try renderFrame(renderer, session: session, frameA: green, stack: stack,
+                                     width: 6, height: 4, time: 2))
+        compositor.failsAllocationForTesting = false
+
+        let recovered = try XCTUnwrap(renderFrame(renderer, session: session, frameA: green, stack: stack,
+                                                  width: 6, height: 4, time: 3)).output
+        assertPixel(recovered[3, 1], Self.greenBGRA, "the new still shows, not the one before the dropped frame")
+    }
+
+    func testDroppedFrameDoesNotFreezeTheOldStillOnARegularLayer() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+        let compositor = renderer.layerCompositorForTesting
+
+        let redOwner = NSObject(), greenOwner = NSObject()
+        let red = stillFrame(try columnsPixelBuffer(left: Self.redBGRA, right: Self.redBGRA), owner: redOwner)
+        let green = stillFrame(try columnsPixelBuffer(left: Self.greenBGRA, right: Self.greenBGRA), owner: greenOwner)
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        _ = stack.addRegularLayer(name: "Still", source: .deck(3))
+
+        let first = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: red], stack: stack,
+                                              width: 6, height: 4, time: 1)).output
+        assertPixel(first[3, 1], Self.redBGRA)
+
+        compositor.failsAllocationForTesting = true
+        XCTAssertNil(try renderFrame(renderer, session: session, layerFrames: [3: green], stack: stack,
+                                     width: 6, height: 4, time: 2))
+        compositor.failsAllocationForTesting = false
+
+        let recovered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: green], stack: stack,
+                                                  width: 6, height: 4, time: 3)).output
+        assertPixel(recovered[3, 1], Self.greenBGRA, "the new still shows, not the one before the dropped frame")
+    }
+
+    // MARK: M-R1 — the alpha lane's Strobe follows the deck's clock and bypass
+
+    func testAlphaLaneStrobeKeepsTheDeckViewPhase() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        // Strobe at 8 Hz: a flash for 1/16 s, then 1/16 s of the input.
+        let fx = try deckFX(FXChain([FXInstance(.strobe)]))
+        let blue = syphonFrame(try solidTexture(Self.blueBGRA, on: renderer.device), fx: fx)
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        _ = stack.addRegularLayer(name: "Strobe", source: .deck(3))
+
+        // The deck view starts the Strobe before Layers is turned on.
+        assertPixel(try roundTwoDeckView(blue, at: 5)[1, 1], Self.whiteBGRA, "deck view: first frame flashes")
+        XCTAssertFalse(fx.hasAlphaLane)
+
+        let gap = 5 + 1.0 / 16
+        let layered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: blue],
+                                                stack: stack, time: gap)).output
+        XCTAssertTrue(fx.hasAlphaLane)
+        let deckView = try roundTwoDeckView(blue, at: gap)
+        assertPixel(deckView[1, 1], Self.blueBGRA, "deck view: the gap")
+        assertPixel(layered[1, 1], deckView[1, 1], "Layers keeps the deck view's Strobe phase")
+
+        let next = 5 + 2.0 / 16
+        let layeredNext = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: blue],
+                                                    stack: stack, time: next)).output
+        assertPixel(layeredNext[1, 1], Self.whiteBGRA, "both flash on the next cycle")
+        assertPixel(try roundTwoDeckView(blue, at: next)[1, 1], Self.whiteBGRA)
+    }
+
+    func testAlphaLaneStrobeRestartsAfterBypassWhileLayersDrewNothing() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        // A still with an Invert first: unchanged frames reuse the result, so
+        // nothing but the edit tells the lane about the bypass.
+        var strobe = FXInstance(.strobe)
+        let invert = FXInstance(.invert)
+        let fx = try deckFX(FXChain([invert, strobe]))
+        let red = syphonFrame(try solidTexture(Self.redBGRA, on: renderer.device), fx: fx)
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        _ = stack.addRegularLayer(name: "Invert + Strobe", source: .deck(3))
+
+        let first = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: red],
+                                              stack: stack, time: 1)).output
+        assertPixel(first[1, 1], Self.whiteBGRA, "Layers: first frame flashes")
+
+        // Strobe off while only the deck view draws, then on again.
+        strobe.enabled = false
+        fx.setChain(FXChain([invert, strobe]))
+        assertPixel(try roundTwoDeckView(red, at: 2)[1, 1], Self.cyanBGRA, "deck view: bypassed")
+        strobe.enabled = true
+        fx.setChain(FXChain([invert, strobe]))
+
+        // The clock started at 1 would be in its gap here.
+        let back = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: red],
+                                             stack: stack, time: 3 + 1.0 / 16)).output
+        assertPixel(back[1, 1], Self.whiteBGRA, "Layers: the first frame after the bypass flashes")
+        assertPixel(try roundTwoDeckView(red, at: 3 + 1.0 / 16)[1, 1], Self.whiteBGRA, "deck view agrees")
+    }
+
+    // MARK: M-R2 — decks reading each other give Layers and readers the same frames
+
+    func testDecksReadingEachOtherMatchBetweenLayersAndOpaquePaths() throws {
+        _ = try renderer()
+        let white: [UInt8] = [255, 255, 255, 255]
+        let dark: [UInt8] = [20, 20, 20, 255]
+        let teal: [UInt8] = [100, 80, 40, 255]
+        // Moves the picture up by half its height where the other deck is white.
+        func displace(from deck: Int) -> FXChain {
+            FXChain([FXInstance(.displace, parameters: [
+                "source": .dropdown("Deck \(deck)"), "amount": .slider(0.5), "angle": .slider(90),
+            ])])
+        }
+        let pixels1 = try roundTwoPixelBuffer(width: 8, height: 4) { _, y in y < 2 ? white : dark }
+        let pixels2 = try roundTwoPixelBuffer(width: 8, height: 4) { _, y in y < 2 ? teal : white }
+        let owner = NSObject()
+
+        struct Step {
+            let deck1: Pixels
+            let picture1: Pixels
+            let picture2: Pixels
+        }
+        /// Deck 1 is the root, Master's chain reads both decks, and Deck 2
+        /// is drawn only for its readers.
+        func run(preservingAlpha: Bool) throws -> [Step] {
+            let deck1 = try deckFX(displace(from: 2))
+            let deck2 = try deckFX(displace(from: 1))
+            let frame1 = stillFrame(pixels1, owner: owner, fx: deck1)
+            let frame2 = Frame(pixelBuffer: pixels2, renderState: .identity, sourceID: nil, fxOutput: deck2)
+            deck1.frameSource = { _ in frame1 }
+            deck2.frameSource = { _ in frame2 }
+            DeckFXOutput.register(deck1, as: 1)
+            DeckFXOutput.register(deck2, as: 2)
+            defer {
+                DeckFXOutput.register(deck1, as: nil)
+                DeckFXOutput.register(deck2, as: nil)
+            }
+            let queue = try XCTUnwrap(MetalRenderer.deckCommandQueue)
+            var steps: [Step] = []
+            for time in [1.0, 2.0, 3.0, 4.0] {
+                let cb = try XCTUnwrap(queue.makeCommandBuffer())
+                let (results, pictures) = DeckFXOutput.encode(frames: [frame1], reading: 1 << 1 | 1 << 2, at: time,
+                                                              into: cb, preservingAlpha: preservingAlpha)
+                let result = try XCTUnwrap(results[ObjectIdentifier(deck1)])
+                let copies = try [result.texture, XCTUnwrap(pictures[1]), XCTUnwrap(pictures[2])]
+                    .map { try sharedCopy(of: $0, in: cb) }
+                if cb.status == .notEnqueued { cb.enqueue() }
+                cb.commit()
+                cb.waitUntilCompleted()
+                XCTAssertEqual(cb.status, .completed)
+                steps.append(Step(deck1: pixels(of: copies[0]), picture1: pixels(of: copies[1]),
+                                  picture2: pixels(of: copies[2])))
+            }
+            XCTAssertEqual(deck1.hasAlphaLane, preservingAlpha)
+            return steps
+        }
+
+        let layered = try run(preservingAlpha: true)
+        let opaque = try run(preservingAlpha: false)
+        for (index, (layers, plain)) in zip(layered, opaque).enumerated() {
+            roundTwoAssertSame(layers.deck1, layers.picture1,
+                               "frame \(index): Layers' Deck 1 and the picture its readers get")
+            roundTwoAssertSame(layers.deck1, plain.deck1, "frame \(index): Deck 1 with and without Layers")
+            roundTwoAssertSame(layers.picture2, plain.picture2, "frame \(index): Deck 2 with and without Layers")
+        }
+        // The loop moves: the first frame shifts nothing on Deck 1.
+        assertPixel(opaque[0].deck1[4, 0], white)
+        assertPixel(opaque[1].deck1[4, 0], dark)
+    }
+
+    // MARK: M-R3 — an unused alpha lane is released while the chain keeps its steps
+
+    func testIdleAlphaLaneIsReleasedWhileTheChainKeepsItsSteps() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        let fx = try deckFX(FXChain([FXInstance(.invert)]))
+        let syphon = syphonFrame(try columnsTexture(left: Self.clearBGRA, right: Self.redBGRA,
+                                                    on: renderer.device), fx: fx)
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        _ = stack.addRegularLayer(name: "Inverted Syphon", source: .deck(3))
+
+        _ = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: syphon], stack: stack, time: 1))
+        XCTAssertTrue(fx.hasAlphaLane)
+        XCTAssertTrue(fx.isReleaseScheduled, "a lane checks for its idle release on its own")
+
+        fx.releaseIdleTextures(at: 20)
+        XCTAssertTrue(fx.hasAlphaLane, "used 19 s ago")
+        XCTAssertTrue(fx.isReleaseScheduled, "checks again when its time is up")
+
+        fx.releaseIdleTextures(at: 40)
+        XCTAssertFalse(fx.hasAlphaLane, "unused for over FXProcessor.idleRelease")
+        XCTAssertFalse(fx.isReleaseScheduled)
+
+        // The deck keeps its chain: Layers makes a new lane when it shows again.
+        let again = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: syphon],
+                                              stack: stack, time: 41)).output
+        assertPixel(again[3, 1], Self.cyanBGRA)
+        XCTAssertTrue(fx.hasAlphaLane)
+    }
+
+    // MARK: M-R4 — a deck picture that cannot be converted drops the Layers frame
+
+    func testInputConversionFailureDropsTheLayersFrameInsteadOfDrawingBlack() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+        let compositor = renderer.layerCompositorForTesting
+
+        let video = Frame(pixelBuffer: try columnsPixelBuffer(left: Self.redBGRA, right: Self.redBGRA),
+                          renderState: .identity, sourceID: nil)
+        let blue = syphonFrame(try solidTexture(Self.blueBGRA, on: renderer.device))
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        _ = stack.addRegularLayer(name: "Video", source: .deck(3))
+        _ = stack.addRegularLayer(name: "Blue BG", source: .deck(4))
+
+        let shown = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: video, 4: blue],
+                                              stack: stack, time: 1)).output
+        assertPixel(shown[1, 1], Self.redBGRA)
+
+        renderer.failsInputConversionForTesting = true
+        XCTAssertNil(try renderFrame(renderer, session: session, layerFrames: [3: video, 4: blue],
+                                     stack: stack, time: 2),
+                     "a regular layer whose frame cannot be converted drops the frame")
+        XCTAssertEqual(compositor.allocationFailureCount, 1)
+
+        // The A-B layer too.
+        var abStack = MasterLayerStack(isEnabled: true)
+        _ = abStack.addRegularLayer(name: "Blue BG", source: .deck(4))
+        XCTAssertNil(try renderFrame(renderer, session: session, frameA: video, layerFrames: [4: blue],
+                                     stack: abStack, time: 3))
+        XCTAssertEqual(compositor.allocationFailureCount, 2)
+
+        // Layers OFF keeps its black fallback.
+        abStack.isEnabled = false
+        let off = try XCTUnwrap(renderFrame(renderer, session: session, frameA: video, stack: abStack, time: 4)).output
+        assertPixel(off[1, 1], Self.blackBGRA, accuracy: 0, "Layers OFF")
+
+        renderer.failsInputConversionForTesting = false
+        let recovered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: video, 4: blue],
+                                                  stack: stack, time: 5)).output
+        assertPixel(recovered[1, 1], Self.redBGRA)
+    }
+}

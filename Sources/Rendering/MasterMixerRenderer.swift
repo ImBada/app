@@ -88,6 +88,9 @@ final class MasterMixerRenderer {
     func waitForPreparedFX() { fxProcessor.waitForPreparedTextures() }
     var compositeForTesting: MTLTexture? { compositeTexture }
     var layerCompositorForTesting: MasterLayerCompositor { layerCompositor }
+    /// Makes every deck picture conversion fail, as when Core Video or the
+    /// GPU cannot make its texture.
+    var failsInputConversionForTesting = false
     #endif
     private let bgraPipelineState: MTLRenderPipelineState
     private let yuvPipelineState: MTLRenderPipelineState
@@ -260,8 +263,16 @@ final class MasterMixerRenderer {
                                             mipmapped: fxChain?.mipmappedTextures == true) else { return nil }
 
         // A queue reservation cannot be abandoned on a later allocation failure.
+        // A dropped frame may have encoded a still's canvas and moved its
+        // cache key on, in a buffer that never runs when nothing reserved
+        // it, so the next frame draws the canvases again.
         var handedOff = false
-        defer { if !handedOff && commandBuffer.status == .enqueued { commandBuffer.commit() } }
+        defer {
+            if !handedOff {
+                invalidateStillImageCacheKeysLocked()
+                if commandBuffer.status == .enqueued { commandBuffer.commit() }
+            }
+        }
 
         // Black at opacity 0 shows no deck that Master's chain reads.
         let reads = opacity > 0 ? fxChain?.sourceDecks ?? 0 : 0
@@ -536,6 +547,13 @@ final class MasterMixerRenderer {
         scheduleFXReleaseLocked(after: wait)
     }
 
+    /// Keeps the canvases, so a redraw needs no allocation.
+    private func invalidateStillImageCacheKeysLocked() {
+        transformedKeyA = nil
+        transformedKeyB = nil
+        layerCompositor.invalidateStillImageCacheKeys()
+    }
+
     private func clearStillImageResourcesLocked() {
         transformedA = nil
         transformedB = nil
@@ -577,6 +595,9 @@ final class MasterMixerRenderer {
         }
     }
 
+    /// Nil when a still's canvas could not be allocated, or, with
+    /// `dropsUnconvertedInput` (Layers), when the deck has a frame that could
+    /// not be converted. Layers OFF shows that deck black instead.
     private func prepareLayer(
         _ frame: PlayerViewModel.MediaFrameSnapshot?,
         fx: DeckFXOutput.Result?,
@@ -584,11 +605,15 @@ final class MasterMixerRenderer {
         target: inout MTLTexture?,
         cacheKey: inout StillImageCacheKey?,
         commandBuffer: MTLCommandBuffer,
-        preserveStillAlpha: Bool = false
+        preserveStillAlpha: Bool = false,
+        dropsUnconvertedInput: Bool = false
     ) -> Layer? {
         let state = frame?.renderState ?? .identity
-        let source = fx?.texture ?? frame?.syphonTexture
-            ?? bgraTexture(from: frame?.pixelBuffer, offscreen: &offscreen, commandBuffer: commandBuffer) ?? blackTexture
+        let picture = fx?.texture ?? frame?.syphonTexture
+            ?? bgraTexture(from: frame?.pixelBuffer, offscreen: &offscreen, commandBuffer: commandBuffer)
+        // An empty deck is not a failure: Layers skips it before calling here.
+        if picture == nil && dropsUnconvertedInput && frame?.pixelBuffer != nil { return nil }
+        let source = picture ?? blackTexture
         let flipped = fx == nil && frame?.syphonTexture != nil
         let keyed = fx?.producesAlpha == true
         let hasSourceAlpha = keyed || state.isStillImage || frame?.syphonTexture != nil
@@ -654,7 +679,8 @@ final class MasterMixerRenderer {
         preserveStillAlpha: Bool
     ) -> Layer? {
         prepareLayer(frame, fx: fx, offscreen: &offscreen, target: &target,
-                     cacheKey: &cacheKey, commandBuffer: commandBuffer, preserveStillAlpha: preserveStillAlpha)
+                     cacheKey: &cacheKey, commandBuffer: commandBuffer, preserveStillAlpha: preserveStillAlpha,
+                     dropsUnconvertedInput: true)
     }
 
     func prepareABSideLocked(
@@ -667,11 +693,11 @@ final class MasterMixerRenderer {
         if isA {
             return prepareLayer(frame, fx: fx, offscreen: &offscreenA, target: &transformedA,
                                 cacheKey: &transformedKeyA, commandBuffer: commandBuffer,
-                                preserveStillAlpha: preserveStillAlpha)
+                                preserveStillAlpha: preserveStillAlpha, dropsUnconvertedInput: true)
         } else {
             return prepareLayer(frame, fx: fx, offscreen: &offscreenB, target: &transformedB,
                                 cacheKey: &transformedKeyB, commandBuffer: commandBuffer,
-                                preserveStillAlpha: preserveStillAlpha)
+                                preserveStillAlpha: preserveStillAlpha, dropsUnconvertedInput: true)
         }
     }
 
@@ -801,6 +827,7 @@ final class MasterMixerRenderer {
         guard let pixelBuffer = pixelBuffer, let cache = textureCache else { return nil }
 
         #if VJDECK_TESTING
+        if failsInputConversionForTesting { return nil }
         conversionCount += 1
         #endif
         if MetalRenderer.isNV12(pixelBuffer) {
