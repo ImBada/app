@@ -21,7 +21,8 @@ final class DeckControlsRowView: DeckModelView {
     var onShowEffects: () -> Void = {}
 
     let playButton: MappableControlButton
-    let resetButton = DarkControlButton(symbol: "arrow.counterclockwise")
+    /// A still image's reset. It maps to Stop, which resets a still image the same way.
+    let resetButton: MappableControlButton
     let previousPageButton = DeckPageButton(symbol: "chevron.left")
     let nextPageButton = DeckPageButton(symbol: "chevron.right")
     private static let pageFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
@@ -49,6 +50,9 @@ final class DeckControlsRowView: DeckModelView {
             guard let player else { return }
             if player.isCueHeld { player.cueLockPlay() } else { player.togglePlayPause() }
         }
+        resetButton = MappableControlButton(action: .stop, midi: midi) { [weak player] in
+            player?.resetStillImagePlayback()
+        }
         cueButton = DeckCueButton(midi: midi)
         loopButton = MappableControlButton(action: .loopToggle, midi: midi) { [weak player] in
             player?.isLooping.toggle()
@@ -60,8 +64,8 @@ final class DeckControlsRowView: DeckModelView {
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: Self.height))
 
         loopButton.setSymbol("repeat", pointSize: 13, weight: .medium)
-        resetButton.toolTip = "Reset playback, rotation, and zoom"
-        resetButton.onPress = { [weak player] in player?.resetStillImagePlayback() }
+        resetButton.setSymbol("arrow.counterclockwise", pointSize: 13, weight: .medium)
+        resetButton.help = "Reset playback, rotation, and zoom"
         previousPageButton.toolTip = "Previous PDF page"
         previousPageButton.onPress = { [weak player] in player?.showPreviousPDFPage() }
         nextPageButton.toolTip = "Next PDF page"
