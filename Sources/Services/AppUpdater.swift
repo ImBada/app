@@ -42,8 +42,12 @@ final class AppUpdater: ObservableObject {
         var version: String {
             tagName.hasPrefix("v") || tagName.hasPrefix("V") ? String(tagName.dropFirst()) : tagName
         }
-        /// The zip the updater installs. `VJDeck.dmg` next to it is for manual installs.
-        var zipAsset: Asset? { assets.first { $0.name == "\(AppUpdater.appName)-\(version).zip" } }
+        /// The full app zip. Older copies install only this one, and newer copies fall back to it.
+        /// `VJDeck.dmg` next to it is for manual installs.
+        var zipAsset: Asset? { asset(named: "\(AppUpdater.appName)-\(version).zip") }
+        /// Lists the parts shipped as separate zips beside a slim app zip (see `ComponentManifest`).
+        var componentsAsset: Asset? { asset(named: "\(AppUpdater.appName)-\(version)-components.json") }
+        func asset(named name: String) -> Asset? { assets.first { $0.name == name } }
         var pageURL: URL {
             URL(string: "https://github.com/\(AppUpdater.repository)/releases/tag/")!
                 .appendingPathComponent(tagName)
@@ -85,11 +89,6 @@ final class AppUpdater: ObservableObject {
     nonisolated static var cacheDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.bada.VJDeck/Updates", isDirectory: true)
-    }
-
-    /// Each running copy owns its download. Another launch cannot remove it.
-    private static var workDirectory: URL {
-        cacheDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     }
 
     private static var failureFile: URL { cacheDirectory.appendingPathComponent("failed-version.txt") }
@@ -148,11 +147,12 @@ final class AppUpdater: ObservableObject {
                     return
                 }
                 isDownloading = true
-                pending = try await Self.download(
-                    asset,
-                    version: release.version,
+                pending = try await Self.downloadUpdate(
+                    release,
+                    fullZip: asset,
+                    installed: target,
                     bundleIdentifier: Bundle.main.bundleIdentifier ?? "",
-                    into: Self.workDirectory
+                    cache: Self.cacheDirectory
                 )
                 NSLog("AppUpdater: %@ is ready to install", release.version)
             } catch {
@@ -373,6 +373,21 @@ final class AppUpdater: ObservableObject {
         bundleIdentifier: String,
         into work: URL
     ) async throws -> PendingInstall {
+        try await withWorkDirectory(work) {
+            let extracted = work.appendingPathComponent("extracted")
+            try await fetchZip(asset, unpackingInto: extracted, owning: work)
+            let app = extracted.appendingPathComponent("\(appName).app")
+            try await validate(app, version: version, bundleIdentifier: bundleIdentifier, owning: work)
+            return PendingInstall(version: version, app: app, workDirectory: work)
+        }
+    }
+
+    /// Each running copy owns its download, so another launch cannot remove it. `work` is
+    /// removed when `body` throws.
+    nonisolated static func withWorkDirectory(
+        _ work: URL,
+        _ body: () async throws -> PendingInstall
+    ) async throws -> PendingInstall {
         let fm = FileManager.default
         guard !fm.fileExists(atPath: work.path) else { throw UpdateError.invalidBundle("work directory is already in use") }
         try fm.createDirectory(at: work.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -380,33 +395,41 @@ final class AppUpdater: ObservableObject {
         do {
             try Data(String(ProcessInfo.processInfo.processIdentifier).utf8)
                 .write(to: work.appendingPathComponent(ownerFileName), options: .atomic)
-            let (downloaded, response) = try await URLSession.shared.download(from: asset.downloadURL)
-            if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {
-                try? fm.removeItem(at: downloaded)
-                throw UpdateError.http(status, asset.downloadURL)
-            }
-            let zip = work.appendingPathComponent("update.zip")
-            try fm.moveItem(at: downloaded, to: zip)
-            let extracted = work.appendingPathComponent("extracted")
-            try await run(URL(fileURLWithPath: "/usr/bin/ditto"), ["-x", "-k", zip.path, extracted.path], owning: work)
-            let app = extracted.appendingPathComponent("\(appName).app")
-            guard let bundle = Bundle(url: app) else { throw UpdateError.invalidBundle("\(app.lastPathComponent) missing") }
-            guard bundle.bundleIdentifier == bundleIdentifier else {
-                throw UpdateError.invalidBundle("bundle ID \(bundle.bundleIdentifier ?? "-")")
-            }
-            let bundleVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            guard bundleVersion == version else {
-                throw UpdateError.invalidBundle("version \(bundleVersion ?? "-") ≠ \(version)")
-            }
-            try await run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--deep", "--strict", app.path], owning: work)
-            return PendingInstall(version: version, app: app, workDirectory: work)
+            return try await body()
         } catch {
             try? fm.removeItem(at: work)
             throw error
         }
     }
 
-    private nonisolated static func run(_ executable: URL, _ arguments: [String], owning work: URL) async throws {
+    /// Downloads `asset` into `work` and unpacks it into `folder`. The zip is removed afterwards.
+    nonisolated static func fetchZip(_ asset: Release.Asset, unpackingInto folder: URL, owning work: URL) async throws {
+        let fm = FileManager.default
+        let (downloaded, response) = try await URLSession.shared.download(from: asset.downloadURL)
+        if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {
+            try? fm.removeItem(at: downloaded)
+            throw UpdateError.http(status, asset.downloadURL)
+        }
+        let zip = work.appendingPathComponent("\(UUID().uuidString).zip")
+        try fm.moveItem(at: downloaded, to: zip)
+        defer { try? fm.removeItem(at: zip) }
+        try await run(URL(fileURLWithPath: "/usr/bin/ditto"), ["-x", "-k", zip.path, folder.path], owning: work)
+    }
+
+    /// Checks bundle ID and version, then the whole bundle's signature including nested code.
+    nonisolated static func validate(_ app: URL, version: String, bundleIdentifier: String, owning work: URL) async throws {
+        guard let bundle = Bundle(url: app) else { throw UpdateError.invalidBundle("\(app.lastPathComponent) missing") }
+        guard bundle.bundleIdentifier == bundleIdentifier else {
+            throw UpdateError.invalidBundle("bundle ID \(bundle.bundleIdentifier ?? "-")")
+        }
+        let bundleVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        guard bundleVersion == version else {
+            throw UpdateError.invalidBundle("version \(bundleVersion ?? "-") ≠ \(version)")
+        }
+        try await run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--deep", "--strict", app.path], owning: work)
+    }
+
+    nonisolated static func run(_ executable: URL, _ arguments: [String], owning work: URL) async throws {
         let workerFile = work.appendingPathComponent(workerFileName)
         defer { try? FileManager.default.removeItem(at: workerFile) }
         let output = try await WebVideoProcessRunner().run(

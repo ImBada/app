@@ -35,6 +35,10 @@ install location restrictions, helper setup failures with a live parent,
 ownership handoff, and forced termination before and after the atomic bundle
 exchange. Cleanup checks preserve live downloads and orphaned child processes,
 then remove abandoned downloads and staging without touching the installed app.
+`AppUpdaterComponentTests` builds signed apps with a symlinked framework and a
+helper tool (standing in for CEF and Deno) to cover reusing identical installed
+parts without their quarantine, downloading changed, missing, or modified
+parts, rejecting parts from another build, and falling back to the full zip.
 Release script tests use temporary git repositories
 and mocked build/GitHub commands; they never publish an actual release.
 

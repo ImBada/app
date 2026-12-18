@@ -13,7 +13,10 @@ Examples:
 
 Publishes VJDeck to the vjdeck/app GitHub Releases. Installed copies check
 that repository on launch and update themselves from the VJDeck-VERSION.zip
-asset; VJDeck.dmg is for manual installs. Copies up to 1.8.0 check vjdeck/site
+asset; VJDeck.dmg is for manual installs. Newer copies first try
+VJDeck-VERSION-slim.zip, which leaves out large parts that rarely change, and
+reuse their installed copy of each part (VJDeck-VERSION-components.json lists
+them, and each also ships as its own zip). Copies up to 1.8.0 check vjdeck/site
 instead, where the last release (v1.9.0) moves them onto vjdeck/app. Keep that
 release; new releases are not mirrored there.
 
@@ -51,6 +54,12 @@ semver_gt() {
 
 RELEASE_REPO="vjdeck/app"
 APP_NAME="VJDeck"
+# Parts shipped separately as "name|bundle-relative path". The updater reuses the installed copy of
+# a part when its code directory hash (CDHash) matches, so list only parts that rarely change.
+COMPONENTS=(
+  "CEF|Contents/Frameworks/Chromium Embedded Framework.framework"
+  "Deno|Contents/Helpers/deno"
+)
 info_plist="Resources/Info.plist"
 plistbuddy="/usr/libexec/PlistBuddy"
 
@@ -107,6 +116,12 @@ tag="v$version"
 out_dir="$repo_root/build/release"
 zip="$out_dir/$APP_NAME-$version.zip"
 dmg="$out_dir/$APP_NAME.dmg"
+slim_zip="$out_dir/$APP_NAME-$version-slim.zip"
+manifest="$out_dir/$APP_NAME-$version-components.json"
+assets=("$dmg" "$zip" "$slim_zip" "$manifest")
+for component in "${COMPONENTS[@]}"; do
+  assets+=("$out_dir/$APP_NAME-$version-${component%%|*}.zip")
+done
 notes="$(awk -v heading="## [$version]" '
   $0 == heading || index($0, heading " ") == 1 { found = 1; next }
   found && /^## / { exit }
@@ -121,7 +136,9 @@ if [[ "$dry_run" == "1" ]]; then
   echo "Commit message:  Bump version to $tag"
   echo "Tag:             $tag"
   echo "Release:         https://github.com/$RELEASE_REPO/releases/tag/$tag"
-  echo "Assets:          $(basename "$dmg"), $(basename "$zip")"
+  asset_list=""
+  for asset in "${assets[@]}"; do asset_list+="${asset_list:+, }$(basename "$asset")"; done
+  echo "Assets:          $asset_list"
   echo "Notes:           CHANGELOG.md [$version]"
   exit 0
 fi
@@ -146,9 +163,12 @@ echo "Releasing $tag..."
 # Keep a recoverable state and print exact commands after any partial publication.
 release_committed=0
 notes_file="$out_dir/notes-$version.md"
+# Temporary copy of the app that the slim zip is made from; never left behind.
+slim_stage="$out_dir/slim"
 finish_release() {
   local status=$?
   trap - EXIT
+  rm -rf "$slim_stage"
   if [[ "$status" != 0 ]]; then
     if [[ "$release_committed" == 0 ]]; then
       git restore --source=HEAD --staged --worktree -- "$info_plist"
@@ -160,11 +180,11 @@ finish_release() {
       fi
       printf '  git push --atomic origin main %q\n' "$tag" >&2
       if gh release view "$tag" -R "$RELEASE_REPO" >/dev/null 2>&1; then
-        printf '  gh release upload %q %q %q -R %q --clobber\n' "$tag" "$dmg" "$zip" "$RELEASE_REPO" >&2
+        printf '  gh release upload %q%s -R %q --clobber\n' "$tag" "$(printf ' %q' "${assets[@]}")" "$RELEASE_REPO" >&2
         printf '  gh release edit %q -R %q --title %q --notes-file %q\n' "$tag" "$RELEASE_REPO" "$tag" "$notes_file" >&2
       else
-        printf '  gh release create %q %q %q -R %q --title %q --notes-file %q\n' \
-          "$tag" "$dmg" "$zip" "$RELEASE_REPO" "$tag" "$notes_file" >&2
+        printf '  gh release create %q%s -R %q --title %q --notes-file %q\n' \
+          "$tag" "$(printf ' %q' "${assets[@]}")" "$RELEASE_REPO" "$tag" "$notes_file" >&2
         echo '  If the release was partially created, use gh release upload --clobber instead.' >&2
       fi
     fi
@@ -189,10 +209,40 @@ built="$("$plistbuddy" -c "Print :CFBundleShortVersionString" "$app/Contents/Inf
 # The updater unpacks VJDeck.app from this zip; the DMG keeps the drag-to-Applications install.
 ditto -c -k --keepParent "$app" "$zip"
 
+# The slim zip and one zip per part. The app's seal records each part's CDHash, so an assembled
+# bundle passes codesign only with the exact parts built here.
+rm -rf "$slim_stage"
+ditto "$app" "$slim_stage/$APP_NAME.app"
+manifest_entries=""
+for component in "${COMPONENTS[@]}"; do
+  name="${component%%|*}"
+  path="${component#*|}"
+  item="$app/$path"
+  [[ -e "$item" ]] || die "missing $name in the built app: $path"
+  cdhash="$(codesign -d -vvv "$item" 2>&1 | sed -n 's/^CDHash=//p')" || cdhash=""
+  [[ "$cdhash" =~ ^[0-9a-f]{40}$ ]] || die "no code directory hash for $name: $path"
+  part_zip="$out_dir/$APP_NAME-$version-$name.zip"
+  # The archive holds the part itself at its top level. --keepParent does that for a folder, but on
+  # a file it also stores the parent folder. No extended attributes: they are not sealed, and
+  # quarantine must not travel.
+  if [[ -d "$item" ]]; then
+    ditto -c -k --norsrc --noqtn --keepParent "$item" "$part_zip"
+  else
+    ditto -c -k --norsrc --noqtn "$item" "$part_zip"
+  fi
+  rm -rf "${slim_stage:?}/$APP_NAME.app/$path"
+  manifest_entries+="${manifest_entries:+,}
+    {\"name\": \"$name\", \"path\": \"$path\", \"cdhash\": \"$cdhash\", \"asset\": \"$(basename "$part_zip")\"}"
+done
+ditto -c -k --keepParent "$slim_stage/$APP_NAME.app" "$slim_zip"
+rm -rf "$slim_stage"
+printf '{\n  "format": 1,\n  "slim": "%s",\n  "components": [%s\n  ]\n}\n' \
+  "$(basename "$slim_zip")" "$manifest_entries" >"$manifest"
+
 git commit --quiet -m "Bump version to $tag" "$info_plist"
 release_committed=1
 git tag -a "$tag" -m "VJDeck $tag"
 git push --atomic --quiet origin main "$tag"
 
-gh release create "$tag" "$dmg" "$zip" -R "$RELEASE_REPO" --title "$tag" --notes-file "$notes_file"
+gh release create "$tag" "${assets[@]}" -R "$RELEASE_REPO" --title "$tag" --notes-file "$notes_file"
 echo "Published https://github.com/$RELEASE_REPO/releases/tag/$tag"

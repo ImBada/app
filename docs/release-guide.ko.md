@@ -103,9 +103,9 @@ scripts/release.sh 1.6.0
 1. 로그인, 배포 저장소 쓰기 권한, 깨끗한 `main`, 원격과의 일치, 태그와 릴리스 중복을 검사합니다.
 2. `Resources/Info.plist`의 두 버전 값을 변경합니다.
 3. `scripts/build-dmg.sh`로 arm64 Release 앱을 빌드하고 ad-hoc 서명을 검증한 뒤 DMG를 만듭니다.
-4. 자동 업데이트용 ZIP을 만듭니다.
+4. 자동 업데이트용 ZIP을 만듭니다. 전체 ZIP과 함께, 잘 바뀌지 않는 부품(CEF, Deno)을 뺀 슬림 ZIP, 부품별 ZIP, 부품 목록 JSON도 만듭니다.
 5. `Bump version to vVERSION` 커밋과 `vVERSION` 태그를 만들고 이 저장소의 `origin`에 함께 푸시합니다.
-6. `vjdeck/app`에 공개 릴리스를 만들고 DMG, ZIP과 변경 이력을 올립니다.
+6. `vjdeck/app`에 공개 릴리스를 만들고 DMG, ZIP 파일들과 변경 이력을 올립니다.
 
 1.9.0까지는 같은 릴리스를 `vjdeck/site`에도 올렸습니다. 1.8.0 이하 앱은 그 저장소에서 업데이트를 확인하며, 그곳의 마지막 릴리스인 v1.9.0으로 업데이트된 뒤부터 `vjdeck/app`을 확인합니다. 그 뒤 릴리스는 `vjdeck/app`에만 올립니다. `vjdeck/site`의 v1.9.0 릴리스는 지우지 마세요.
 
@@ -118,7 +118,10 @@ scripts/release.sh 1.6.0
 | 경로 | 용도 |
 | --- | --- |
 | `build/release/VJDeck.dmg` | 사용자가 직접 설치할 파일 |
-| `build/release/VJDeck-1.5.5.zip` | 앱이 자동 업데이트에 사용할 파일 |
+| `build/release/VJDeck-1.5.5.zip` | 자동 업데이트용 전체 앱. 기존 앱과 부품 방식이 실패했을 때 사용 |
+| `build/release/VJDeck-1.5.5-slim.zip` | CEF와 Deno를 뺀 앱 |
+| `build/release/VJDeck-1.5.5-components.json` | 부품 목록: 번들 안 경로, 코드 서명 해시(CDHash), 부품 ZIP 이름 |
+| `build/release/VJDeck-1.5.5-CEF.zip`, `VJDeck-1.5.5-Deno.zip` | 부품별 ZIP |
 | `build/release/notes-1.5.5.md` | GitHub에 올린 릴리스 노트 |
 | `build/DerivedData/Build/Products/Release/VJDeck.app` | 빌드한 앱 |
 
@@ -130,9 +133,11 @@ git show --stat v1.5.5
 git status --short
 ```
 
-공개 릴리스에는 `VJDeck.dmg`와 `VJDeck-1.5.5.zip`이 모두 있어야 합니다. ZIP 안의 앱 이름은 `VJDeck.app`, 앱 버전은 `1.5.5`, 번들 ID는 `com.bada.VJDeck`이어야 합니다. 이 이름과 값은 스크립트와 빌드 설정이 맞추므로 수동으로 바꾸지 않습니다.
+공개 릴리스에는 위 표의 DMG와 ZIP, JSON 파일이 모두 있어야 합니다. ZIP 안의 앱 이름은 `VJDeck.app`, 앱 버전은 `1.5.5`, 번들 ID는 `com.bada.VJDeck`이어야 합니다. 이 이름과 값은 스크립트와 빌드 설정이 맞추므로 수동으로 바꾸지 않습니다.
 
-자동 업데이트 기능이 포함된 Release 앱은 실행할 때 새 버전을 확인합니다. `/Applications` 또는 `~/Applications` 바로 아래의 쓰기 가능한 설치본은 ZIP을 다운로드하고, 종료할 때 설치하거나 Settings → General → Restart to Update로 설치합니다. 설치가 불가능하거나 실패하면 수동 다운로드 링크를 표시합니다.
+자동 업데이트 기능이 포함된 Release 앱은 실행할 때 새 버전을 확인합니다. `/Applications` 또는 `~/Applications` 바로 아래의 쓰기 가능한 설치본은 새 버전을 다운로드하고, 종료할 때 설치하거나 Settings → General → Restart to Update로 설치합니다. 설치가 불가능하거나 실패하면 수동 다운로드 링크를 표시합니다.
+
+부품 목록 JSON이 있는 릴리스는 슬림 ZIP을 받습니다. 부품마다 설치된 앱의 사본이 서명 검사를 통과하고 CDHash가 목록과 같으면 그 사본을 복사하고, 다르면 부품 ZIP을 받습니다. 조립한 앱도 전체 ZIP과 같은 검사를 거치고, 어느 단계든 실패하면 전체 ZIP을 받습니다. 앱의 서명이 부품의 CDHash를 기록하므로, 다른 빌드의 부품으로는 조립한 앱이 서명 검사를 통과하지 못합니다. 부품이 바뀌지 않은 업데이트는 슬림 ZIP만 받습니다(1.11.0 기준 약 240MB → 68MB).
 
 이 기능이 없는 기존 앱은 자동 업데이트 기능이 포함된 버전을 한 번 수동으로 설치해야 합니다. 개발 빌드 폴더에서 실행하는 Release 앱은 자동 교체되지 않습니다.
 
@@ -169,6 +174,8 @@ git push --atomic origin main v1.5.5
 ```bash
 gh release create v1.5.5 \
   build/release/VJDeck.dmg build/release/VJDeck-1.5.5.zip \
+  build/release/VJDeck-1.5.5-slim.zip build/release/VJDeck-1.5.5-components.json \
+  build/release/VJDeck-1.5.5-CEF.zip build/release/VJDeck-1.5.5-Deno.zip \
   -R vjdeck/app --title v1.5.5 \
   --notes-file build/release/notes-1.5.5.md
 ```
@@ -178,6 +185,8 @@ gh release create v1.5.5 \
 ```bash
 gh release upload v1.5.5 \
   build/release/VJDeck.dmg build/release/VJDeck-1.5.5.zip \
+  build/release/VJDeck-1.5.5-slim.zip build/release/VJDeck-1.5.5-components.json \
+  build/release/VJDeck-1.5.5-CEF.zip build/release/VJDeck-1.5.5-Deno.zip \
   -R vjdeck/app --clobber
 gh release edit v1.5.5 -R vjdeck/app --title v1.5.5 \
   --notes-file build/release/notes-1.5.5.md

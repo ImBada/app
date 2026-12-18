@@ -1,4 +1,5 @@
 """Exercise release failure recovery without building or publishing real assets."""
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -71,13 +72,24 @@ while [ "$#" -gt 0 ]; do
   if [ "$1" = -derivedDataPath ]; then derived=$2; shift; fi
   shift
 done
-mkdir -p "$derived/Build/Products/Release/VJDeck.app/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries"
-touch "$derived/Build/Products/Release/VJDeck.app/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
-cp Resources/Info.plist "$derived/Build/Products/Release/VJDeck.app/Contents/Info.plist"
+app="$derived/Build/Products/Release/VJDeck.app"
+mkdir -p "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Libraries" "$app/Contents/Helpers"
+ln -s A "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/Current"
+ln -s Versions/Current/Libraries "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries"
+touch "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
+[ "${TEST_NO_DENO:-0}" = 1 ] || printf 'deno fixture\n' > "$app/Contents/Helpers/deno"
+cp Resources/Info.plist "$app/Contents/Info.plist"
 ''')
         self.stub("codesign", r'''
 printf 'codesign %s\n' "$*" >> "$TEST_LOG"
 case "$*" in *libcef_sandbox.dylib) [ "${TEST_BAD_SANDBOX_LIB:-0}" != 1 ] ;; esac
+# Release-script CDHash lookup: a fixed hash per part, printed to stderr like codesign.
+if [ "$1" = -d ] && [ "$2" = -vvv ]; then
+  case "$*" in
+    *.framework) echo "CDHash=839e1ec4967628e59f059784a31af07445e2bc3f" >&2 ;;
+    */deno) echo "CDHash=9a40af4080d33ad2c8a64c86265e0571ebce2e19" >&2 ;;
+  esac
+fi
 ''')
         self.stub("hdiutil", r'''
 printf 'hdiutil %s\n' "$*" >> "$TEST_LOG"
@@ -119,6 +131,8 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         result = self.release("patch", "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Next version:    1.5.5", result.stdout)
+        self.assertIn("Assets:          VJDeck.dmg, VJDeck-1.5.5.zip, VJDeck-1.5.5-slim.zip, "
+                      "VJDeck-1.5.5-components.json, VJDeck-1.5.5-CEF.zip, VJDeck-1.5.5-Deno.zip", result.stdout)
         self.assertEqual(self.version(), "1.5.4")
         self.assertFalse(self.log.exists())
 
@@ -197,6 +211,45 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         subprocess.run(["/usr/bin/ditto", "-x", "-k", str(self.repo / "build/release/VJDeck-1.5.5.zip"), str(extracted)], check=True)
         version = plistlib.loads((extracted / "VJDeck.app/Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
         self.assertEqual(version, "1.5.5")
+
+    def test_parts_ship_beside_a_slim_zip_with_their_manifest(self):
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.repo / "build/release"
+        create = next(line for line in self.log.read_text().splitlines() if line.startswith("gh release create"))
+        for name in ["VJDeck.dmg", "VJDeck-1.5.5.zip", "VJDeck-1.5.5-slim.zip", "VJDeck-1.5.5-components.json",
+                     "VJDeck-1.5.5-CEF.zip", "VJDeck-1.5.5-Deno.zip"]:
+            self.assertIn(str(out / name), create)
+        manifest = json.loads((out / "VJDeck-1.5.5-components.json").read_text())
+        self.assertEqual(manifest, {"format": 1, "slim": "VJDeck-1.5.5-slim.zip", "components": [
+            {"name": "CEF", "path": "Contents/Frameworks/Chromium Embedded Framework.framework",
+             "cdhash": "839e1ec4967628e59f059784a31af07445e2bc3f", "asset": "VJDeck-1.5.5-CEF.zip"},
+            {"name": "Deno", "path": "Contents/Helpers/deno",
+             "cdhash": "9a40af4080d33ad2c8a64c86265e0571ebce2e19", "asset": "VJDeck-1.5.5-Deno.zip"},
+        ]})
+        self.assertFalse((out / "slim").exists())
+
+        def unpack(name):
+            folder = self.root / name
+            subprocess.run(["/usr/bin/ditto", "-x", "-k", str(out / name), str(folder)], check=True)
+            return folder
+        slim = unpack("VJDeck-1.5.5-slim.zip") / "VJDeck.app/Contents"
+        self.assertTrue((slim / "Info.plist").exists())
+        self.assertFalse((slim / "Frameworks/Chromium Embedded Framework.framework").exists())
+        self.assertFalse((slim / "Helpers/deno").exists())
+        self.assertTrue((unpack("VJDeck-1.5.5-CEF.zip") / "Chromium Embedded Framework.framework/Libraries").is_symlink())
+        self.assertEqual((unpack("VJDeck-1.5.5-Deno.zip") / "deno").read_text(), "deno fixture\n")
+        full = unpack("VJDeck-1.5.5.zip") / "VJDeck.app/Contents"
+        self.assertTrue((full / "Helpers/deno").exists(), "the full zip keeps every part")
+
+    def test_missing_part_stops_before_committing(self):
+        result = self.release(TEST_NO_DENO="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing Deno in the built app: Contents/Helpers/deno", result.stderr)
+        self.assertFalse((self.repo / "build/release/slim").exists(), "the staging copy is removed")
+        self.assertEqual(self.version(), "1.5.4")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.initial_head)
+        self.assertNotIn("gh release create", self.log.read_text())
 
     def test_packaging_an_app_without_the_cef_sandbox_library_fails_before_signing(self):
         app = self.root / "Supplied/VJDeck.app"
