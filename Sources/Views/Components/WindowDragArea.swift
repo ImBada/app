@@ -23,8 +23,22 @@ private struct WindowDragNSView: NSViewRepresentable {
 }
 
 private class DraggableView: NSView {
+    private var drag = WindowHeaderDrag()
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func mouseDown(with event: NSEvent) {
-        window?.performDrag(with: event)
+        guard let window else { return }
+        drag.mouseDown(with: event, in: window)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window else { return }
+        _ = drag.mouseDragged(with: event, in: window)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        _ = drag.mouseUp()
     }
 
     override var mouseDownCanMoveWindow: Bool { true }

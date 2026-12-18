@@ -16,6 +16,9 @@ final class PlaylistSidebarResizeHandle: NSView {
         addCursorRect(bounds, cursor: .resizeLeftRight)
     }
 
+    /// Keeps the press here: passed up, a press at the top would move the window.
+    override func mouseDown(with event: NSEvent) {}
+
     override func mouseDragged(with event: NSEvent) {
         onDrag(event.locationInWindow.x)
     }
@@ -34,6 +37,7 @@ final class PlaylistWindowView: NSView {
     private weak var persistenceAlert: NSAlert?
     private var subscriptions: Set<AnyCancellable> = []
     private var needsReconcile = false
+    private var headerDrag = WindowHeaderDrag()
 
     init(vm: PlaylistViewModel) {
         self.vm = vm
@@ -52,6 +56,49 @@ final class PlaylistWindowView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var isFlipped: Bool { true }
+
+    // MARK: Window Dragging from the Toolbars
+
+    /// Whether a point is in the toolbars across the top: the sidebar header and the pane's
+    /// toolbar, which run a few points below the title bar.
+    private func isInHeader(_ point: NSPoint) -> Bool {
+        point.y < 1 + PlaylistWindowLayout.toolbarHeight
+    }
+
+    /// Takes presses in the toolbars except on their buttons and the sidebar resize handle:
+    /// the title, the sidebar header's spacer and the panes' free space come here, so this
+    /// view gets the first click on an inactive window and moves it.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        guard isInHeader(convert(point, from: superview)) else { return hit }
+        if hit is PlaylistSidebarResizeHandle { return hit }
+        if let control = hit as? NSControl, !((control as? NSTextField).map { !$0.isEditable } ?? false) { return hit }
+        return self
+    }
+
+    /// Like the title bar, the toolbars take the first click on an inactive window.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        return isInHeader(convert(event.locationInWindow, from: nil))
+    }
+
+    /// The toolbars' free space moves the window as the title bar does, and a double-click
+    /// there runs the system's title-bar action.
+    override func mouseDown(with event: NSEvent) {
+        guard let window, isInHeader(convert(event.locationInWindow, from: nil)) else {
+            headerDrag.cancel()
+            return super.mouseDown(with: event)
+        }
+        headerDrag.mouseDown(with: event, in: window)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window, headerDrag.mouseDragged(with: event, in: window) else { return super.mouseDragged(with: event) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard headerDrag.mouseUp() else { return super.mouseUp(with: event) }
+    }
 
     // MARK: Layout
 

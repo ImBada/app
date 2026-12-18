@@ -34,6 +34,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
+        // Its header moves it, not the title bar.
+        WindowHeaderDrag.takeOverMoving(window)
         window.toolbar = NSToolbar(identifier: "SettingsToolbar")
         window.toolbarStyle = .unifiedCompact
         window.appearance = NSAppearance(named: .darkAqua)
@@ -226,8 +228,10 @@ struct SettingsView: View {
     private func detailHeader(titlebarHeight: CGFloat) -> some View {
         WindowDragArea {
             HStack {
+                // The drag area beneath takes presses on the title too.
                 Text(selectedSection.rawValue)
                     .font(.headline)
+                    .allowsHitTesting(false)
                 Spacer()
             }
             .padding(.horizontal, 20)

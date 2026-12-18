@@ -180,6 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.styleMask.insert(.fullSizeContentView)
+        // Its header moves it, not the title bar.
+        WindowHeaderDrag.takeOverMoving(window)
         window.tabbingMode = .disallowed
         window.isRestorable = false
         window.appearance = NSAppearance(named: .darkAqua)

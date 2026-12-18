@@ -26,6 +26,7 @@ final class DeckTitleRowView: DeckModelView {
 
     private let player: PlayerViewModel
     private let updater: AppUpdater
+    private var windowDrag = WindowHeaderDrag()
     var actions = Actions()
     /// Whether the URL importer is open; the deck owns the state.
     var isURLImportPresented = false {
@@ -144,9 +145,32 @@ final class DeckTitleRowView: DeckModelView {
     }
 }
 
+// MARK: - Window Dragging
+
+extension DeckTitleRowView {
+    /// The row's free space and the title move the window as the title bar does, snapping
+    /// it as every window's header does, and a double-click runs the title-bar action.
+    /// Like the title bar, the row takes the first click on an inactive window.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        windowDrag.mouseDown(with: event, in: window)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window else { return }
+        _ = windowDrag.mouseDragged(with: event, in: window)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        _ = windowDrag.mouseUp()
+    }
+}
+
 // MARK: - Title
 
-/// The deck's title. Dragging it moves the window.
+/// The deck's title. Dragging it moves the window: the row beneath it does that.
 final class DeckWindowDragLabel: NSTextField {
     convenience init() {
         self.init(labelWithString: "")
@@ -156,8 +180,18 @@ final class DeckWindowDragLabel: NSTextField {
         cell?.truncatesLastVisibleLine = true
     }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func mouseDown(with event: NSEvent) {
-        window?.performDrag(with: event)
+        nextResponder?.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        nextResponder?.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        nextResponder?.mouseUp(with: event)
     }
 
     override var mouseDownCanMoveWindow: Bool { true }

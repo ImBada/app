@@ -193,6 +193,8 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         newWindow.titleVisibility = .hidden
         newWindow.titlebarAppearsTransparent = true
         newWindow.titlebarSeparatorStyle = .none
+        // Its header moves it, not the title bar.
+        WindowHeaderDrag.takeOverMoving(newWindow)
         // An empty unified compact toolbar makes the titlebar 40 pt and centers the traffic lights in
         // it, which gives the toolbar row the same 8 pt inset as the tab strip.
         newWindow.toolbar = NSToolbar(identifier: "WebBrowserToolbar")

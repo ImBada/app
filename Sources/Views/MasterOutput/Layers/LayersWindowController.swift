@@ -90,6 +90,8 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         newWindow.titleVisibility = .hidden
         newWindow.titlebarAppearsTransparent = true
         newWindow.titlebarSeparatorStyle = .none
+        // Its header moves it, not the title bar.
+        WindowHeaderDrag.takeOverMoving(newWindow)
         newWindow.collectionBehavior.insert(.fullScreenNone)
         newWindow.appearance = NSAppearance(named: .darkAqua)
         newWindow.tabbingMode = .disallowed
