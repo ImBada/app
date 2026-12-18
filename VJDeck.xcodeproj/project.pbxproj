@@ -23,6 +23,7 @@
 		03E6C4CDEF3919EBE7EBA1E0 /* MasterLayerDropResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1586510681740B99FBC78BE /* MasterLayerDropResolver.swift */; };
 		03FDCC6439873CED452149F2 /* WebBrowserVideoTracker+Report.js in Resources */ = {isa = PBXBuildFile; fileRef = 82E9031D5625CCB345ECC311 /* WebBrowserVideoTracker+Report.js */; };
 		04BD536482452055C68777C3 /* AppNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = D19959F998F4D223D288276C /* AppNotifications.swift */; };
+		04CD97098C76BB3DF4925599 /* WindowChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EE3F55CDDB3E48DE6F989CA /* WindowChrome.swift */; };
 		04F51F967B47627E76BC8867 /* MetalShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 32E90A440377ADA932AAD48C /* MetalShaders.metal */; };
 		0579545ECAEE7BF8644D6B36 /* FrameStatsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04C4FA53E002E4141AE1CDF4 /* FrameStatsTests.swift */; };
 		05E170C9A4884BCC88A52A8D /* WebBrowserCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05914A92657851554C686548 /* WebBrowserCaptureService.swift */; };
@@ -591,6 +592,7 @@
 		E03147274F55EC8618FBA9A8 /* EffectsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39A875DAC4A541C53851FE07 /* EffectsViewModel.swift */; };
 		E089830CA704619EA04F5741 /* PlaylistSidebarCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82604E5A35B622353E9CB79D /* PlaylistSidebarCell.swift */; };
 		E0A05E00207CE35049CEE057 /* FXMirror.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E49E2C74ECCE2D5FECB423D /* FXMirror.swift */; };
+		E126ABF71F8CB5C703D262C0 /* WindowChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EE3F55CDDB3E48DE6F989CA /* WindowChrome.swift */; };
 		E148BC6BE55F6B04E460C899 /* PlaylistContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEFF86B2ED0339D9026F082B /* PlaylistContentView.swift */; };
 		E1FF122069460A8E57653FE1 /* DeckFXOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08D7E0EAB28F04742104F04E /* DeckFXOutput.swift */; };
 		E248AA55D0DA9FB41CCF9FD2 /* FXKaleidoscope.metal in Sources */ = {isa = PBXBuildFile; fileRef = A1392BB22BC1263241155A05 /* FXKaleidoscope.metal */; };
@@ -948,6 +950,7 @@
 		6DC0A1B841CD741FF4EC7BDA /* FXVHS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXVHS.swift; sourceTree = "<group>"; };
 		6DFFB40C1F9548B00BC6EE4A /* WebBrowserAutoSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserAutoSyncTests.swift; sourceTree = "<group>"; };
 		6E030A171E452207331E4E4C /* FXPosterize.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = FXPosterize.metal; sourceTree = "<group>"; };
+		6EE3F55CDDB3E48DE6F989CA /* WindowChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowChrome.swift; sourceTree = "<group>"; };
 		6F435C45DE7895BF81558EEA /* MediaLoadPreflightTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLoadPreflightTests.swift; sourceTree = "<group>"; };
 		704AAE774FE6B97934C10E6D /* FXRandom.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = FXRandom.h; sourceTree = "<group>"; };
 		7087393BF9FB62B385774FBD /* Credits.rtf */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; path = Credits.rtf; sourceTree = "<group>"; };
@@ -1846,6 +1849,7 @@
 				5860E86E2C4DC5EFFDC09A10 /* SQLiteDatabase.swift */,
 				3AA89C21A8251CFB9922E7F9 /* StandardEditMenu.swift */,
 				55D9FC3F869001028671841D /* TimeFormatter.swift */,
+				6EE3F55CDDB3E48DE6F989CA /* WindowChrome.swift */,
 				B8A35E95D7BD8ADEE244AE99 /* WindowHeaderDrag.swift */,
 				25FB22942B5D63C6A5E6578F /* XcodeDebugMode.swift */,
 			);
@@ -2763,6 +2767,7 @@
 				5F8316A1FAF3D2092666F095 /* WebVideoImportView.swift in Sources */,
 				03516F8D84C69DD14FD1E3F9 /* WebVideoOutputParsers.swift in Sources */,
 				F161339B16967CD53B3FB9A9 /* WebVideoProcessRunner.swift in Sources */,
+				E126ABF71F8CB5C703D262C0 /* WindowChrome.swift in Sources */,
 				F9FE2EEB414DC9D2B297AA39 /* WindowCloseDelegate.swift in Sources */,
 				A0CCA4CCA50C13802DF0812B /* WindowDragArea.swift in Sources */,
 				8FF81A97EF0EBC68AE389303 /* WindowHeaderDrag.swift in Sources */,
@@ -3115,6 +3120,7 @@
 				27311F87C16ECC85BDCC47DF /* WebVideoProcessRunner.swift in Sources */,
 				3FAEE8D290E2EB91225798F5 /* WebVideoProgressParserTests.swift in Sources */,
 				9676B5FAE41098030F1AAEF5 /* WebVideoURLTests.swift in Sources */,
+				04CD97098C76BB3DF4925599 /* WindowChrome.swift in Sources */,
 				3625C5487DEA422647A45B37 /* WindowHeaderDrag.swift in Sources */,
 				EDCD2591A5FC6EE6E835DBE2 /* WindowHeaderDragTests.swift in Sources */,
 				9231E2B184F97BE48EF1F33B /* XcodeDebugMode.swift in Sources */,

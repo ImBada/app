@@ -92,6 +92,7 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         newWindow.titlebarSeparatorStyle = .none
         // Its header moves it, not the title bar.
         WindowHeaderDrag.takeOverMoving(newWindow)
+        WindowChrome.hideZoomButton(newWindow)
         newWindow.collectionBehavior.insert(.fullScreenNone)
         newWindow.appearance = NSAppearance(named: .darkAqua)
         newWindow.tabbingMode = .disallowed

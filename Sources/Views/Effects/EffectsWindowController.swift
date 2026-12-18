@@ -24,6 +24,7 @@ final class EffectsWindowController: NSWindowController {
         window.titlebarSeparatorStyle = .none
         // Its header moves it, not the title bar.
         WindowHeaderDrag.takeOverMoving(window)
+        WindowChrome.hideZoomButton(window)
         // The green button zooms: full screen would hide the traffic lights the tabs leave room for.
         window.collectionBehavior.insert(.fullScreenNone)
         window.appearance = NSAppearance(named: .darkAqua)
@@ -595,8 +596,8 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         }
     }
 
-    /// Leading space the traffic lights take, as in the Playlist window.
-    static let trafficLightInset: CGFloat = 78
+    /// Leading space the traffic lights take, as in every window.
+    static let trafficLightInset = WindowChrome.trafficLightInset
     /// The tabs' width when the window has room: the same for each, so a dot coming or going moves nothing.
     static let tabWidth: CGFloat = 72
 

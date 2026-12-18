@@ -26,7 +26,7 @@ private final class MasterLayersTableView: NSTableView {
 final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     static let layerDragType = NSPasteboard.PasteboardType("com.bada.vjdeck.master-layer")
     private static let cellID = NSUserInterfaceItemIdentifier("MasterLayerRowView")
-    private static let trafficLightInset: CGFloat = 78
+    private static let trafficLightInset = WindowChrome.trafficLightInset
     private static let bypassHeight: CGFloat = 24
     private static let colHeaderHeight: CGFloat = 22
 

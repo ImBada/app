@@ -36,6 +36,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.titlebarSeparatorStyle = .none
         // Its header moves it, not the title bar.
         WindowHeaderDrag.takeOverMoving(window)
+        WindowChrome.hideZoomButton(window)
         window.toolbar = NSToolbar(identifier: "SettingsToolbar")
         window.toolbarStyle = .unifiedCompact
         window.appearance = NSAppearance(named: .darkAqua)

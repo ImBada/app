@@ -5,7 +5,7 @@ import SwiftUI
 enum PlaylistWindowLayout {
     /// Leading space the title-bar traffic lights take. Toolbars that start
     /// at the window's left edge (sidebar hidden) begin after it.
-    static let trafficLightInset: CGFloat = 78
+    static let trafficLightInset = WindowChrome.trafficLightInset
     /// Narrowest sidebar that still fits the traffic lights beside its header buttons.
     static let minSidebarWidth: CGFloat = 150
     /// The top bars of the sidebar and the pane beside it, down to their dividers: one height,

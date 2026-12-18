@@ -133,7 +133,8 @@ extension WindowHeaderDrag {
         case "Minimize": window.performMiniaturize(nil)
         case "None": break
         case "Fill": toggleFill(window)
-        default: window.performZoom(nil)
+        // `zoom`, not `performZoom`: the zoom button is hidden.
+        default: window.zoom(nil)
         }
     }
 
