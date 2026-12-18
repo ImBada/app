@@ -10,13 +10,15 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
     nonisolated static let minSidebarWidth = PlaylistWindowLayout.minSidebarWidth
 
     private var window: NSWindow?
+    private lazy var stateRecorder = WindowStateRecorder(
+        matching: { [weak self] in $0 === self?.window },
+        save: { [weak self] in self?.saveState() }
+    )
 
     func restoreIfNeeded() {
-        guard let saved = UserDefaults.standard.array(forKey: Self.stateKey) as? [Double],
-              saved.count == 4 else { return }
+        guard let rect = SavedWindowFrame.load(forKey: Self.stateKey) else { return }
         showWindow()
-        let rect = NSRect(x: saved[0], y: saved[1], width: saved[2], height: saved[3])
-        if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) {
+        if SavedWindowFrame.isOnScreen(rect) {
             window?.setFrame(rect, display: true)
         }
     }
@@ -26,8 +28,7 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
             UserDefaults.standard.removeObject(forKey: Self.stateKey)
             return
         }
-        let f = w.frame
-        UserDefaults.standard.set([f.origin.x, f.origin.y, f.size.width, f.size.height], forKey: Self.stateKey)
+        SavedWindowFrame.store(w.frame, forKey: Self.stateKey)
     }
 
     func showWindow() {
@@ -64,6 +65,7 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
         newWindow.makeKeyAndOrderFront(nil)
 
         self.window = newWindow
+        stateRecorder.setNeedsSave()
     }
 
     func windowWillClose(_ notification: Notification) {

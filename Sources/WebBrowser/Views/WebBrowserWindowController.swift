@@ -11,6 +11,10 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     nonisolated static let stateKey = "webBrowserWindowState"
 
     private var window: NSWindow?
+    private lazy var stateRecorder = WindowStateRecorder(
+        matching: { [weak self] in $0 === self?.window },
+        save: { [weak self] in self?.saveWindowState() }
+    )
     let viewModel: WebBrowserViewModel
     /// The playback bar's MIDI, OSC and keyboard mappings (`MIDIMappingStore.browser`).
     let midiController: WebBrowserMIDIController
@@ -110,31 +114,37 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
     }
 
     func restoreIfNeeded() {
-        guard let saved = UserDefaults.standard.array(forKey: Self.stateKey) as? [Double],
-              saved.count == 4 else { return }
+        guard var rect = SavedWindowFrame.load(forKey: Self.stateKey) else { return }
         showWindow(deferringPageLoad: true)
         // A frame saved before the minimum size grew must not come back narrower than it.
         let minimum = WebBrowserView.minimumSize
-        let rect = NSRect(
-            x: saved[0], y: saved[1],
-            width: max(saved[2], minimum.width), height: max(saved[3], minimum.height)
-        )
-        if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) {
+        rect.size = NSSize(width: max(rect.width, minimum.width), height: max(rect.height, minimum.height))
+        if SavedWindowFrame.isOnScreen(rect) {
             window?.setFrame(rect, display: true)
         }
     }
 
     func saveState() {
         // Tabs come back only with the window: closing it resets the browser to one tab.
-        guard let w = window, w.isVisible || w.isMiniaturized else {
-            UserDefaults.standard.removeObject(forKey: Self.stateKey)
+        if isWindowShown {
+            viewModel.saveSession()
+        } else {
             WebBrowserViewModel.clearSavedSession()
+        }
+        saveWindowState()
+    }
+
+    /// Whether the window is open, and where: saved at quit and whenever it changes (`stateRecorder`).
+    /// Its tabs are saved at quit only.
+    private func saveWindowState() {
+        guard isWindowShown, let w = window else {
+            UserDefaults.standard.removeObject(forKey: Self.stateKey)
             return
         }
-        viewModel.saveSession()
-        let f = w.frame
-        UserDefaults.standard.set([f.origin.x, f.origin.y, f.size.width, f.size.height], forKey: Self.stateKey)
+        SavedWindowFrame.store(w.frame, forKey: Self.stateKey)
     }
+
+    private var isWindowShown: Bool { window.map { $0.isVisible || $0.isMiniaturized } ?? false }
 
     /// Closes the browser window and tears down all live CEF tabs prior to `VJDeckCEFRuntime.shutdown()`.
     func closeForTermination() {
@@ -219,6 +229,7 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         }
 
         self.window = newWindow
+        stateRecorder.setNeedsSave()
     }
 
     // MARK: - NSWindowDelegate

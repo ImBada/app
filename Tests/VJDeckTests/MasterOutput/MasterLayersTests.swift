@@ -629,6 +629,30 @@ final class MasterLayersTests: XCTestCase {
 
     // MARK: - Track 3 Regression Tests
 
+    /// AppKit closes every window after `applicationWillTerminate` saved them. That close must not
+    /// clear the saved open state, or Layers never reopens at launch.
+    @MainActor
+    func testLayersWindowClosedByQuitKeepsItsSavedOpenState() throws {
+        let restoreDefaults = preserveDefaults()
+        defer { restoreDefaults() }
+        defer { AppTermination.hasBegun = false }
+        let controller = LayersWindowController(viewModel: MasterOutputViewModel())
+        controller.showWindow()
+        let window = try XCTUnwrap(controller.layersView?.window)
+        defer { window.delegate = nil; window.close() }
+
+        controller.saveState()
+        AppTermination.begin()
+        window.close()
+        XCTAssertNotNil(UserDefaults.standard.object(forKey: LayersWindowController.stateKey))
+
+        AppTermination.hasBegun = false
+        controller.showWindow()
+        window.close()
+        XCTAssertNil(UserDefaults.standard.object(forKey: LayersWindowController.stateKey),
+                     "Closed by the user, it does not reopen")
+    }
+
     /// M6: a closed Layers window stops following the view model, keeps the normal window level,
     /// and on reopen resumes, catches up to the latest stack, and returns to its last frame.
     @MainActor
@@ -1755,6 +1779,32 @@ extension MasterLayersTests {
             if case .regular(let layer) = node, layer.source.deckNumber != nil { return layer.id }
             return nil
         }
+    }
+
+    /// AppKit closes the deck windows after the save at quit, and each deck unregisters. A and B
+    /// and the deck layers must stay as saved, or the next launch comes back with A/B None.
+    @MainActor
+    func testDecksUnregisteringWhileQuittingKeepSavedABAndLayers() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        defer { AppTermination.hasBegun = false }
+        let decks = makeDecks(2)
+        defer { cleanup(decks) }
+        PlaylistViewModel.shared.activeDecks = decks
+        let vm = MasterOutputViewModel()
+        vm.setLayersModeEnabled(true)
+        XCTAssertEqual(vm.deckA, 1)
+        XCTAssertEqual(vm.deckB, 2)
+        vm.savePersistentState()
+        let savedStack = try loadSavedStack()
+
+        AppTermination.begin()
+        PlaylistViewModel.shared.activeDecks = [:]
+
+        XCTAssertEqual(UserDefaults.standard.integer(forKey: "masterOutputDeckA"), 1)
+        XCTAssertEqual(UserDefaults.standard.integer(forKey: "masterOutputDeckB"), 2)
+        XCTAssertEqual(try loadSavedStack(), savedStack)
+        withExtendedLifetime(vm) {}
     }
 
     // H-R1: A and B saved as None stay None after a relaunch; nothing saved yet still means decks 1 and 2.

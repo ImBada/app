@@ -8,6 +8,8 @@ enum MiniDeckWindows {
     static let tag = NSUserInterfaceItemIdentifier("VJDeck.miniDeck")
     /// Each open mini deck as [number, x, y, width, height].
     private static let savedKey = "savedMiniDeckWindows"
+    /// Saves the open mini decks at quit and whenever one opens, closes or moves (see `WindowStateRecorder`).
+    private static let stateRecorder = WindowStateRecorder(matching: { $0.identifier == tag }, save: { save() })
 
     /// Every mini deck window is made here: launch restore, Open > New Mini Deck, a deck's More
     /// menu and Master Layers. `number` asks for a mini deck number, as on restore. Nil when
@@ -31,6 +33,7 @@ enum MiniDeckWindows {
         } else {
             window.orderFront(nil)
         }
+        stateRecorder.setNeedsSave()
         return window
     }
 
@@ -48,11 +51,11 @@ enum MiniDeckWindows {
         NSApplication.shared.windows.filter { $0.identifier == tag }
     }
 
+    /// A closed mini deck window, listed until it is released, has no deck (`WindowCloseDelegate`).
     static func save() {
         let saved = all().compactMap { window -> [Double]? in
             guard let number = (window.contentView as? MiniDeckWindowRootView)?.deck.number else { return nil }
-            let f = window.frame
-            return [Double(number), f.origin.x, f.origin.y, f.size.width, f.size.height]
+            return [Double(number)] + SavedWindowFrame.encode(window.frame)
         }.sorted { $0[0] < $1[0] }
         UserDefaults.standard.set(saved, forKey: savedKey)
     }
@@ -60,8 +63,8 @@ enum MiniDeckWindows {
     static func restore() {
         let saved = UserDefaults.standard.array(forKey: savedKey) as? [[Double]] ?? []
         for (i, entry) in saved.prefix(MiniDeckNumbers.count).enumerated() where entry.count >= 5 {
-            var rect = NSRect(x: entry[1], y: entry[2], width: entry[3], height: entry[4])
-            if !AppDelegate.isOnScreen(rect) {
+            guard var rect = SavedWindowFrame.decode(entry.dropFirst()) else { continue }
+            if !SavedWindowFrame.isOnScreen(rect) {
                 rect.origin = NSPoint(x: 140 + CGFloat(i) * 30, y: 140)
             }
             open(frame: rect, number: Int(entry[0]), makeKey: false)

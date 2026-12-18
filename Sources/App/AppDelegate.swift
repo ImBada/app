@@ -131,7 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        saveDecks()
+        AppTermination.begin()
+        Self.saveDecks(atQuit: true)
         MiniDeckWindows.save()
         PlaylistWindowController.shared.saveState()
         MasterOutputWindowController.shared.saveState()
@@ -175,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.contentView = DeckWindowRootView(deck: DeckController())
         setFrame(frame, of: window, minimum: deckMinimumSize(for: window))
         window.makeKeyAndOrderFront(nil)
+        deckStateRecorder.setNeedsSave()
         return window
     }
 
@@ -262,45 +264,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       width: size.width, height: size.height)
     }
 
-    static func isOnScreen(_ frame: NSRect) -> Bool {
-        NSScreen.screens.contains { $0.visibleFrame.intersects(frame) }
-    }
-
     // MARK: - Deck State Save/Restore
 
-    private func saveDecks() {
-        // Don't filter by isVisible — windows may already be hiding during termination
-        let frames = Self.deckWindows().map { w -> [Double] in
-            let f = DeckWindowGeometry.frameForPersistence(of: w, minimumHeight: Self.deckMinHeight)
-            return [f.origin.x, f.origin.y, f.size.width, f.size.height]
+    /// Saves the deck windows at quit and whenever one opens, closes or moves (see `WindowStateRecorder`).
+    private static let deckStateRecorder = WindowStateRecorder(
+        matching: { $0.identifier == deckWindowTag },
+        save: { saveDecks(atQuit: false) }
+    )
+
+    private static func saveDecks(atQuit: Bool) {
+        // At quit, don't filter by isVisible: windows may already be hiding during termination.
+        // Otherwise a closed deck window can still be listed until it is released, without its
+        // deck (`WindowCloseDelegate`).
+        let windows = deckWindows().filter { atQuit || $0.contentView != nil }
+        let frames = windows.map { w -> [Double] in
+            SavedWindowFrame.encode(DeckWindowGeometry.frameForPersistence(of: w, minimumHeight: Self.deckMinHeight))
         }
         UserDefaults.standard.set(frames, forKey: Self.savedFramesKey)
     }
 
     private func restoreDecks() {
-        var saved = UserDefaults.standard.array(forKey: Self.savedFramesKey) as? [[Double]] ?? []
-
-        // The playlist window frame is persisted separately; strip it from the
-        // deck list so it can't resurrect as a phantom deck.
-        if let playlistFrame = UserDefaults.standard.array(forKey: PlaylistWindowController.stateKey) as? [Double],
-           playlistFrame.count == 4 {
-            saved.removeAll { f in
-                f.count == 4
-                    && abs(f[0] - playlistFrame[0]) < 1
-                    && abs(f[1] - playlistFrame[1]) < 1
-                    && abs(f[2] - playlistFrame[2]) < 1
-                    && abs(f[3] - playlistFrame[3]) < 1
-            }
-        }
-
-        let frames = saved.compactMap(rectFrom).prefix(Self.maxDeckWindows)
+        // Only windows tagged as decks are saved (`deckWindows()`), so a deck with the same
+        // frame as Playlist (both filled on one screen) is a deck.
+        let saved = UserDefaults.standard.array(forKey: Self.savedFramesKey) as? [[Double]] ?? []
+        let frames = saved.compactMap { SavedWindowFrame.decode($0) }.prefix(Self.maxDeckWindows)
         guard !frames.isEmpty else {
             Self.openDeckWindow(frame: Self.defaultDeckFrame())
             return
         }
         for (i, frame) in frames.enumerated() {
             var rect = frame
-            if !Self.isOnScreen(rect) {
+            if !SavedWindowFrame.isOnScreen(rect) {
                 rect.origin = NSPoint(x: 100 + CGFloat(i) * 30, y: 100)
             }
             Self.openDeckWindow(frame: rect)
@@ -311,11 +305,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func visibleDeckWindows() -> [NSWindow] {
         Self.deckWindows().filter(\.isVisible)
-    }
-
-    private func rectFrom(_ f: [Double]) -> NSRect? {
-        guard f.count >= 4 else { return nil }
-        return NSRect(x: f[0], y: f[1], width: f[2], height: f[3])
     }
 
     // MARK: - Main Menu
