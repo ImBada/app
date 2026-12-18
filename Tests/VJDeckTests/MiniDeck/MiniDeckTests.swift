@@ -115,11 +115,20 @@ final class MiniDeckTests: XCTestCase {
         XCTAssertEqual(mini.basePlaybackRate, 1.25, accuracy: 0.0001)
     }
 
-    func testMiniDeckPlayerTakesItsNumberWithoutSyphon() {
+    func testMiniDeckPlayerPublishesSyphonUnderItsBadge() throws {
         let player = PlayerViewModel(miniDeckNumber: 103)
         defer { player.cleanup() }
         XCTAssertEqual(player.syphonInstanceNumber, 103)
-        XCTAssertNil(player.syphonService)
+        let service = try XCTUnwrap(player.syphonService)
+        XCTAssertTrue(service.isActive)
+        XCTAssertEqual(service.instanceNumber, 103)
+        XCTAssertEqual(player.syphonFullName, "\(AppSettings.shared.syphonBaseName) M3")
+    }
+
+    func testSyphonServerNames() {
+        XCTAssertEqual(SyphonOutputService.serverName(baseName: "VJDeck", number: 2), "VJDeck 2")
+        XCTAssertEqual(SyphonOutputService.serverName(baseName: "VJDeck", number: 101), "VJDeck M1")
+        XCTAssertEqual(SyphonOutputService.serverName(baseName: "Show 3", number: 108), "Show M8")
     }
 
     func testControllerRegistersAndActsOnMappedInput() {

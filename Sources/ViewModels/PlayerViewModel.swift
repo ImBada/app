@@ -210,7 +210,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     var syphonFullName: String {
-        "\(AppSettings.shared.syphonBaseName) \(syphonInstanceNumber)"
+        SyphonOutputService.serverName(baseName: AppSettings.shared.syphonBaseName, number: syphonInstanceNumber)
     }
 
     // Independent waveform position timer — decoupled from video display link
@@ -243,8 +243,8 @@ final class PlayerViewModel: ObservableObject {
         print("[Syphon] Restarted as: \(name)")
     }
 
-    /// `miniDeckNumber` makes a mini deck's player: it takes that number and publishes no Syphon
-    /// server, so it leaves the decks' numbers 1–4 alone.
+    /// `miniDeckNumber` makes a mini deck's player: it takes that number and publishes its Syphon
+    /// server as "<base> M1"…, outside the decks' numbers 1–4.
     init(webVideoDownloadService: WebVideoDownloadService = WebVideoDownloadService(), miniDeckNumber: Int? = nil) {
         self.webVideoDownloadService = webVideoDownloadService
         let renderer = MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue)
@@ -252,13 +252,17 @@ final class PlayerViewModel: ObservableObject {
         let deckFX = renderer.map { DeckFXOutput(renderer: $0) }
         self.deckFX = deckFX
         isMiniDeck = miniDeckNumber != nil
-        if let miniDeckNumber {
-            self.syphonInstanceNumber = miniDeckNumber
-        } else if let device = renderer?.device {
+        if let device = renderer?.device {
             let service = SyphonOutputService(device: device)
             self.syphonService = service
-            _ = service.startWithAutoName(baseName: AppSettings.shared.syphonBaseName)
+            if let miniDeckNumber {
+                _ = service.start(miniDeckNumber: miniDeckNumber, baseName: AppSettings.shared.syphonBaseName)
+            } else {
+                _ = service.startWithAutoName(baseName: AppSettings.shared.syphonBaseName)
+            }
             self.syphonInstanceNumber = service.instanceNumber
+        } else if let miniDeckNumber {
+            self.syphonInstanceNumber = miniDeckNumber
         }
         playerService.delegate = self
         deckFX?.frameSource = { [weak self] time in self?.copySourceFrame(at: time) }

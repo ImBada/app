@@ -30,18 +30,31 @@ final class SyphonOutputService {
             instanceNumber = Self.allocateNumber()
         }
 
-        let name = "\(cleanBase) \(instanceNumber)"
+        let name = Self.serverName(baseName: cleanBase, number: instanceNumber)
+        start(name: name)
+        return name
+    }
+
+    /// Start as a mini deck's output under its own number (101–108), outside the decks' 1–4 pool.
+    func start(miniDeckNumber number: Int, baseName: String = "VJDeck") -> String {
+        instanceNumber = number
+        let name = Self.serverName(baseName: baseName, number: number)
         start(name: name)
         return name
     }
 
     /// Restart with new base name, keeping the same instance number.
     func restart(baseName: String) -> String {
-        let cleanBase = Self.cleanBaseName(baseName)
-        let name = "\(cleanBase) \(instanceNumber)"
+        let name = Self.serverName(baseName: baseName, number: instanceNumber)
         stop()
         start(name: name)
         return name
+    }
+
+    /// "VJDeck 2" for deck 2, "VJDeck M1" for mini deck 1 (101), matching the badge it shows.
+    static func serverName(baseName: String, number: Int) -> String {
+        let suffix = MiniDeckNumbers.isMini(number) ? MiniDeckNumbers.badge(for: number) : "\(number)"
+        return "\(cleanBaseName(baseName)) \(suffix)"
     }
 
     func start(name: String = "VJDeck") {
@@ -63,7 +76,7 @@ final class SyphonOutputService {
 
     /// Release the instance number back to the pool.
     func releaseNumber() {
-        guard instanceNumber != 0 else { return }
+        guard (1...4).contains(instanceNumber) else { return }
         Self.allocLock.lock()
         Self.allocatedNumbers.remove(instanceNumber)
         Self.allocLock.unlock()
