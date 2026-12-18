@@ -1,8 +1,9 @@
 import AppKit
 import Combine
 
-/// The deck's title row: what is loaded, which also drags the window, then eject, the input
-/// menu, Web Browser, Effects, More and the close button at the trailing edge.
+/// The deck's title row, where media comes in: what is loaded, which also drags the window, then
+/// eject, the input menu, Web Browser, More and the close button at the trailing edge. Effects
+/// sit with the video controls (`DeckControlsRowView`), and in More.
 final class DeckTitleRowView: DeckModelView {
     static let height: CGFloat = 26
     private static let spacing: CGFloat = 6
@@ -37,7 +38,6 @@ final class DeckTitleRowView: DeckModelView {
     let titleLabel = DeckWindowDragLabel()
     let ejectButton = DeckEjectButton()
     let inputButton: DeckInputMenuButton
-    let effectsButton = ToolbarControlButton(symbol: "fx")
     let webBrowserButton = ToolbarControlButton(symbol: "globe")
     let moreButton = DeckMoreMenuButton()
     let closeButton = DeckWindowCloseButton()
@@ -56,14 +56,12 @@ final class DeckTitleRowView: DeckModelView {
         }
         inputButton.toggleURLImport = { [weak self] in self?.actions.toggleURLImport() }
         webBrowserButton.onPress = { [weak self] in self?.actions.showWebBrowser() }
-        effectsButton.toolTip = "Effects (⌘E)"
-        effectsButton.onPress = { [weak self] in self?.actions.showEffects() }
         moreButton.updater = updater
         moreButton.actions = { [weak self] in self?.actions ?? Actions() }
         closeButton.button.target = self
         closeButton.button.action = #selector(closeWindow)
 
-        for view in [titleLabel, ejectButton, inputButton, webBrowserButton, effectsButton, moreButton, closeButton] as [NSView] {
+        for view in [titleLabel, ejectButton, inputButton, webBrowserButton, moreButton, closeButton] as [NSView] {
             addSubview(view)
         }
 
@@ -72,7 +70,6 @@ final class DeckTitleRowView: DeckModelView {
                 self?.inputButton.servers = servers
             }
             .store(in: &subscriptions)
-        observe(player.$hasActiveFX)
         observe(player.$videoTitle)
         observe(player.$syphonInputActive)
         observe(player.$syphonInputServerName)
@@ -117,9 +114,6 @@ final class DeckTitleRowView: DeckModelView {
         webBrowserButton.isActive = browserActive
         webBrowserButton.toolTip = browserActive ? "Show Connected Web Browser Tab" : "Open Web Browser in New Tab"
 
-        effectsButton.isActive = player.hasActiveFX
-        effectsButton.setText("FX", font: .systemFont(ofSize: 11, weight: .bold),
-                              color: player.hasActiveFX ? .systemCyan : .white.withAlphaComponent(0.86))
         moreButton.hasUpdate = updater.availableVersion != nil
     }
 
@@ -135,7 +129,7 @@ final class DeckTitleRowView: DeckModelView {
         placeTrailing(closeButton, size: DeckWindowCloseButton.size)
         x -= Self.spacing
         // Borderless toolbar buttons, spaced as in the Web Browser's toolbar: none of them can be mapped.
-        for (index, button) in [moreButton, effectsButton, webBrowserButton, inputButton, ejectButton].enumerated() {
+        for (index, button) in [moreButton, webBrowserButton, inputButton, ejectButton].enumerated() {
             if index > 0 { x -= ToolbarButtonLook.spacing }
             placeTrailing(button, size: ToolbarControlButton.size)
         }

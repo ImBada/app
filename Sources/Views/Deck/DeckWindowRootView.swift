@@ -96,6 +96,7 @@ final class DeckWindowRootView: DeckModelView {
             closeWindow: { [weak self] in self?.window?.close() }
         )
         controlsRow.onToggleHotCues = { [weak self] in self?.toggleHotCues() }
+        controlsRow.onShowEffects = { [weak self] in self?.titleRow.actions.showEffects() }
         resizer.onRevealHeightChange = { [weak self] height in
             guard let self else { return }
             self.presentation.reveal(to: height)
@@ -109,6 +110,8 @@ final class DeckWindowRootView: DeckModelView {
         registerForDraggedTypes([.fileURL])
         observe(player.$isStillImage)
         observe(player.$isPDF)
+        // A longer page number widens a PDF's controls row, which the video makes room for.
+        observe(player.$pdfPageCount)
         observe(player.mediaLoadPreflight.$state)
         observe(player.$isMediaChangeBlockedNoticeVisible)
         observe(importModel.$isPresented)
@@ -313,7 +316,7 @@ final class DeckWindowRootView: DeckModelView {
 
     private func currentLayout() -> DeckLayout {
         DeckLayout(size: bounds.size, panelHeight: panelHeight, revealHeight: presentation.revealHeight,
-                   isStillImage: player.isStillImage, isPDF: player.isPDF,
+                   isStillImage: player.isStillImage, isPDF: player.isPDF, pdfPageCount: player.pdfPageCount,
                    scale: window?.backingScaleFactor ?? 2)
     }
 

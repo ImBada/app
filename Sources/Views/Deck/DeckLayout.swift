@@ -29,16 +29,16 @@ struct DeckLayout: Equatable {
     /// `panelHeight` holds the panel still while the window grows for the hot cues; `nil` fills
     /// the window. A still image or PDF has no timeline, and keeps room for its controls.
     init(size: NSSize, panelHeight: CGFloat?, revealHeight: CGFloat, isStillImage: Bool, isPDF: Bool,
-         scale: CGFloat) {
+         pdfPageCount: Int = 1, scale: CGFloat) {
         let padding = Self.padding
         let availableWidth = size.width - padding * 2
         let availableHeight = panelHeight ?? (size.height - padding * 2)
-        // Fit 16:9 video within 45% of the width and the full height, leaving a still image's
-        // or PDF's controls, and the rate fader beside them, room to fit.
-        let controlsMinimumWidth = isStillImage
-            ? max(DeckStillImageControlsView.minimumWidth, DeckControlsRowView.minimumWidth(isPDF: isPDF))
-                + Self.spacing + DeckRateFaderView.width
-            : 0
+        // Fit 16:9 video within 45% of the width and the full height, leaving the controls row
+        // (and a still image's or PDF's controls), with the rate fader beside them, room to fit.
+        let controlsMinimumWidth = (isStillImage
+            ? max(DeckStillImageControlsView.minimumWidth, DeckControlsRowView.minimumWidth(isPDF: isPDF, pdfPageCount: pdfPageCount))
+            : DeckControlsRowView.minimumWidth(isPDF: false, isStillImage: false))
+            + Self.spacing + DeckRateFaderView.width
         let videoWidth = max(0, min(availableWidth * 0.45, availableHeight * 16 / 9,
                                     availableWidth - Self.spacing - controlsMinimumWidth))
         let videoHeight = videoWidth * 9 / 16
