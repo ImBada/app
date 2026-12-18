@@ -243,7 +243,9 @@ final class MasterOutputViewModel: ObservableObject {
         Publishers.CombineLatest(PlaylistViewModel.shared.$activeDecks, MiniDeckRegistry.shared.$decks)
             .map { decks, miniDecks in Self.mergedDecks(decks, miniDecks) }
             .sink { [weak self] decks in
-                guard let self else { return }
+                // Quitting: AppKit closes the deck windows after the save at quit, and each deck
+                // unregisters. Those are not the user's closes, so A/B and the layers stay saved.
+                guard let self, !AppTermination.hasBegun else { return }
                 let current = Set(decks.keys)
                 let removed = self.knownDecks.subtracting(current)
                 let added = current.subtracting(self.knownDecks).sorted()

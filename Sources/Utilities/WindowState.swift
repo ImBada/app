@@ -1,0 +1,122 @@
+import AppKit
+
+/// Window frames saved in UserDefaults as [x, y, width, height].
+enum SavedWindowFrame {
+    static func encode(_ frame: NSRect) -> [Double] {
+        [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height]
+    }
+
+    static func decode<C: Collection>(_ values: C) -> NSRect? where C.Element == Double {
+        guard values.count >= 4 else { return nil }
+        let v = Array(values.prefix(4))
+        return NSRect(x: v[0], y: v[1], width: v[2], height: v[3])
+    }
+
+    static func load(forKey key: String) -> NSRect? {
+        (UserDefaults.standard.array(forKey: key) as? [Double]).flatMap { decode($0) }
+    }
+
+    static func store(_ frame: NSRect, forKey key: String) {
+        UserDefaults.standard.set(encode(frame), forKey: key)
+    }
+
+    /// Whether some screen shows part of `frame`: a frame saved on a display that is gone is not.
+    static func isOnScreen(_ frame: NSRect) -> Bool {
+        NSScreen.screens.contains { $0.visibleFrame.intersects(frame) }
+    }
+}
+
+/// Whether the app is quitting. After `applicationWillTerminate` returns, AppKit closes every
+/// window (`-[NSApplication terminate:]` → `-[NSWindow _closeForTermination]`), so each one's
+/// `windowWillClose` runs. Those closes are not the user's: a window that forgets its saved
+/// state on close must keep it then, or it never comes back at the next launch.
+@MainActor
+enum AppTermination {
+    /// Set first in `applicationWillTerminate` (`begin()`); tests set it back.
+    static var hasBegun = false
+
+    static func begin() { hasBegun = true }
+}
+
+/// Saves the restorable windows' state as soon as it changes, not only at quit.
+///
+/// Every restorable window (decks, mini decks, Playlist, Master Output, Layers, Web Browser) saves
+/// what it needs to come back at quit, in `applicationWillTerminate`. A crash or a forced quit
+/// skips that, so the windows also save through a recorder: when one opens (its controller calls
+/// `setNeedsSave()`), closes, minimizes or comes back, enters or leaves full screen, and once a
+/// move or resize settles. The next launch then brings back what was on screen, whichever way
+/// the app ended. The save at quit still runs last, so a clean quit decides as before.
+///
+/// Saves run on a later main-queue turn: a closing window still reports `isVisible` while it
+/// closes, and a burst of changes (windows restored together, a header drag) saves once. While
+/// the app is hidden every window reports `!isVisible`, so a save then waits until it unhides.
+@MainActor
+final class WindowStateRecorder {
+    /// How long moves and resizes settle before they are saved: a header drag moves the window on
+    /// every mouse event, and a live resize resizes it on every one.
+    static let settleDelay: TimeInterval = 0.3
+
+    private let matches: @MainActor (NSWindow) -> Bool
+    private let save: @MainActor () -> Void
+    private var observers: [NSObjectProtocol] = []
+    private var pendingSave: DispatchWorkItem?
+    private var savesWhenUnhidden = false
+
+    /// `matches` picks the windows this recorder saves for; `save` writes their state.
+    init(matching matches: @escaping @MainActor (NSWindow) -> Bool, save: @escaping @MainActor () -> Void) {
+        self.matches = matches
+        self.save = save
+        let settling: [NSNotification.Name] = [NSWindow.didMoveNotification, NSWindow.didResizeNotification]
+        let immediate: [NSNotification.Name] = [
+            NSWindow.willCloseNotification,
+            NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+            NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+        ]
+        for name in settling + immediate {
+            let delay = settling.contains(name) ? Self.settleDelay : 0
+            observers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self, let window = notification.object as? NSWindow, self.matches(window) else { return }
+                    self.setNeedsSave(after: delay)
+                }
+            })
+        }
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.didUnhideNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.savesWhenUnhidden else { return }
+                self.savesWhenUnhidden = false
+                self.setNeedsSave()
+            }
+        })
+    }
+
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        pendingSave?.cancel()
+    }
+
+    /// Saves on a later main-queue turn, after `delay`; a newer request replaces a pending one.
+    /// Window controllers call it when a window opens, which posts no notification.
+    func setNeedsSave(after delay: TimeInterval = 0) {
+        pendingSave?.cancel()
+        // The save at quit has run; the windows AppKit closes after it must not undo it.
+        guard !AppTermination.hasBegun else { return }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pendingSave = nil
+                if NSApp?.isHidden == true {
+                    self.savesWhenUnhidden = true
+                } else {
+                    self.save()
+                }
+            }
+        }
+        pendingSave = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+}

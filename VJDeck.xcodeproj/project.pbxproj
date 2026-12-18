@@ -118,6 +118,7 @@
 		2B21836353DD716DABC7DFBB /* AudioQueryWindowAccumulator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9DD9DEC83A140E68D13B8CD /* AudioQueryWindowAccumulator.swift */; };
 		2B6503A9807DE77530F560E2 /* MediaPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E501694265433BF96A56DDE /* MediaPresentationTests.swift */; };
 		2BB5DA6F08AC8658EB0346B2 /* WaveformViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF478B49371721B404C0B58 /* WaveformViewModel.swift */; };
+		2BBC4EABC3164592AD8293BE /* WindowState.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFE70CEAFBB342FFEF06DA26 /* WindowState.swift */; };
 		2BF9B88F600D420B529387DD /* MediaLoadPreflightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F1D36589CA36629CCD5669F /* MediaLoadPreflightView.swift */; };
 		2C249F394E3298F3188C156F /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88E425768AB54C96FBFDF153 /* AppSettings.swift */; };
 		2CB2191534C1F71095D1773B /* WindowChromeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B00A802C80C4208C8D3B1BD /* WindowChromeTests.swift */; };
@@ -263,6 +264,7 @@
 		613D4C7B011F298FDBB963A3 /* HotCuePalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8E0A260B05317990EA6B0A3 /* HotCuePalette.swift */; };
 		615BE3621778739D18051837 /* PlaylistSearchNativeReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DC49EF69AE3BCDF247C0E6B /* PlaylistSearchNativeReviewTests.swift */; };
 		61775274F846E7F17F6108D8 /* WebBrowserCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05914A92657851554C686548 /* WebBrowserCaptureService.swift */; };
+		61AB9CD8892232BBF7F7519C /* WindowState.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFE70CEAFBB342FFEF06DA26 /* WindowState.swift */; };
 		61FEAE1904E4E1826CF0FCED /* StandardEditMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3851D6A2A9850A7BC413E0D8 /* StandardEditMenuTests.swift */; };
 		62780542F078F74D31354D5C /* ShazamSignatureBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2DEECBCDD019B7E4109FA25 /* ShazamSignatureBuilder.swift */; };
 		6280B3F46F1E6C08B45F177F /* DeckAudioOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A6249ABE3719526C3E751F9 /* DeckAudioOutput.swift */; };
@@ -679,6 +681,7 @@
 		F4DB3D89865297CF2403FEA1 /* thirty-minutes.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = AEE27C022B47546735F0DD19 /* thirty-minutes.mp4 */; };
 		F4E7F83ECD8349B4AD324EB6 /* XcodeDebugMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25FB22942B5D63C6A5E6578F /* XcodeDebugMode.swift */; };
 		F5392812C72C61CE4480E921 /* WebBrowserViewModel+Bookmarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A4FEB6C5A77CD90D853976B /* WebBrowserViewModel+Bookmarks.swift */; };
+		F6018DC94073DC6A2315AC59 /* WindowStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4FF221165CED8024EF82317 /* WindowStateTests.swift */; };
 		F619B27888568FA40FDDF6C8 /* DeckMIDIHoldState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51EA20F30C0A26FE93862A93 /* DeckMIDIHoldState.swift */; };
 		F73E4009C81D3AF10275532F /* DeckControlsRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AFCC64C0BC0E60852EBD187 /* DeckControlsRowView.swift */; };
 		F748F81361F8208B14E46D62 /* DeckStatusLineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E40FE5823C4FEFF04E34562 /* DeckStatusLineView.swift */; };
@@ -1160,6 +1163,7 @@
 		D3183E67B87171A39258AEA1 /* MiniDeckRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniDeckRegistry.swift; sourceTree = "<group>"; };
 		D4014B4A27E887A6A70DB8A9 /* WebBrowserViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserViewModel.swift; sourceTree = "<group>"; };
 		D4751ADF9A0F0D2B4834DE60 /* FXCommon.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = FXCommon.h; sourceTree = "<group>"; };
+		D4FF221165CED8024EF82317 /* WindowStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowStateTests.swift; sourceTree = "<group>"; };
 		D50DC09F067442A53E93D38B /* VJDeckCEFBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VJDeckCEFBridge.h; sourceTree = "<group>"; };
 		D54FC5D7595970F7E869814D /* AppDisplayLinkDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDisplayLinkDriver.swift; sourceTree = "<group>"; };
 		D69DA940D58EBCDC726CF22C /* MiniDeckWindows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniDeckWindows.swift; sourceTree = "<group>"; };
@@ -1250,6 +1254,7 @@
 		FDE63FCA11570759284E0D67 /* ControlButtons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlButtons.swift; sourceTree = "<group>"; };
 		FE5BFE6AF638CFF504C24ADC /* PlaylistWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistWindowController.swift; sourceTree = "<group>"; };
 		FEA5E267C0D07A8728FD0878 /* WebVideoImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebVideoImportView.swift; sourceTree = "<group>"; };
+		FFE70CEAFBB342FFEF06DA26 /* WindowState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowState.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1474,6 +1479,7 @@
 				3851D6A2A9850A7BC413E0D8 /* StandardEditMenuTests.swift */,
 				2B00A802C80C4208C8D3B1BD /* WindowChromeTests.swift */,
 				2ED69273D56B1BB7599A8BAF /* WindowHeaderDragTests.swift */,
+				D4FF221165CED8024EF82317 /* WindowStateTests.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -1906,6 +1912,7 @@
 				55D9FC3F869001028671841D /* TimeFormatter.swift */,
 				6EE3F55CDDB3E48DE6F989CA /* WindowChrome.swift */,
 				B8A35E95D7BD8ADEE244AE99 /* WindowHeaderDrag.swift */,
+				FFE70CEAFBB342FFEF06DA26 /* WindowState.swift */,
 				25FB22942B5D63C6A5E6578F /* XcodeDebugMode.swift */,
 			);
 			path = Utilities;
@@ -2853,6 +2860,7 @@
 				F9FE2EEB414DC9D2B297AA39 /* WindowCloseDelegate.swift in Sources */,
 				A0CCA4CCA50C13802DF0812B /* WindowDragArea.swift in Sources */,
 				8FF81A97EF0EBC68AE389303 /* WindowHeaderDrag.swift in Sources */,
+				61AB9CD8892232BBF7F7519C /* WindowState.swift in Sources */,
 				F4E7F83ECD8349B4AD324EB6 /* XcodeDebugMode.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -3221,6 +3229,8 @@
 				2CB2191534C1F71095D1773B /* WindowChromeTests.swift in Sources */,
 				3625C5487DEA422647A45B37 /* WindowHeaderDrag.swift in Sources */,
 				EDCD2591A5FC6EE6E835DBE2 /* WindowHeaderDragTests.swift in Sources */,
+				2BBC4EABC3164592AD8293BE /* WindowState.swift in Sources */,
+				F6018DC94073DC6A2315AC59 /* WindowStateTests.swift in Sources */,
 				9231E2B184F97BE48EF1F33B /* XcodeDebugMode.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

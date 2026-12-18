@@ -13,6 +13,10 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
     let onNewDeck: () -> Void
     let onNewMiniDeck: () -> Void
     private var window: NSWindow?
+    private lazy var stateRecorder = WindowStateRecorder(
+        matching: { [weak self] in $0 === self?.window },
+        save: { [weak self] in self?.saveState() }
+    )
 
     init(viewModel: MasterOutputViewModel, maxDecks: Int = 4, onNewDeck: @escaping () -> Void = {},
          onNewMiniDeck: @escaping () -> Void = {}) {
@@ -23,20 +27,10 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    private static func savedFrame(forKey key: String) -> NSRect? {
-        guard let saved = UserDefaults.standard.array(forKey: key) as? [Double],
-              saved.count == 4 else { return nil }
-        return NSRect(x: saved[0], y: saved[1], width: saved[2], height: saved[3])
-    }
-
-    private static func storeFrame(_ frame: NSRect, forKey key: String) {
-        UserDefaults.standard.set([frame.origin.x, frame.origin.y, frame.size.width, frame.size.height], forKey: key)
-    }
-
     func restoreIfNeeded() {
-        guard let rect = Self.savedFrame(forKey: Self.stateKey) else { return }
+        guard let rect = SavedWindowFrame.load(forKey: Self.stateKey) else { return }
         showWindow()
-        if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) {
+        if SavedWindowFrame.isOnScreen(rect) {
             window?.setFrame(rect, display: true)
         }
     }
@@ -46,8 +40,8 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
             UserDefaults.standard.removeObject(forKey: Self.stateKey)
             return
         }
-        Self.storeFrame(w.frame, forKey: Self.stateKey)
-        Self.storeFrame(w.frame, forKey: Self.lastFrameKey)
+        SavedWindowFrame.store(w.frame, forKey: Self.stateKey)
+        SavedWindowFrame.store(w.frame, forKey: Self.lastFrameKey)
     }
 
     /// The content view, kept with the window across close/reopen (suspended while closed).
@@ -67,13 +61,14 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         let target = window ?? makeWindow()
         window = target
         layersView?.setUpdatesActive(true)
-        if let frame = lastClosedFrame ?? Self.savedFrame(forKey: Self.lastFrameKey),
-           NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+        if let frame = lastClosedFrame ?? SavedWindowFrame.load(forKey: Self.lastFrameKey),
+           SavedWindowFrame.isOnScreen(frame) {
             target.setFrame(frame, display: false)
-        } else if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(target.frame) }) {
+        } else if !SavedWindowFrame.isOnScreen(target.frame) {
             target.center()
         }
         target.makeKeyAndOrderFront(nil)
+        stateRecorder.setNeedsSave()
     }
 
     /// Closes the Layers window if open (e.g. when Master Output closes).
@@ -111,11 +106,14 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         if let frame = (notification.object as? NSWindow)?.frame ?? window?.frame {
             lastClosedFrame = frame
-            Self.storeFrame(frame, forKey: Self.lastFrameKey)
+            SavedWindowFrame.store(frame, forKey: Self.lastFrameKey)
         }
         // The window is still visible inside `windowWillClose`, so clear its persisted
-        // open-window entry directly instead of calling `saveState()`.
-        UserDefaults.standard.removeObject(forKey: Self.stateKey)
+        // open-window entry directly instead of calling `saveState()`. Not when quitting: AppKit
+        // closes every window after the save at quit (`AppTermination`).
+        if !AppTermination.hasBegun {
+            UserDefaults.standard.removeObject(forKey: Self.stateKey)
+        }
         // A closed window must not keep reconciling the table on every view-model change.
         layersView?.setUpdatesActive(false)
         viewModel.savePersistentState()
