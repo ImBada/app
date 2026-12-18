@@ -59,6 +59,72 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertNil(UserDefaults.standard.object(forKey: key), "Closed by the user, it does not reopen")
     }
 
+    /// The selected tab is saved with the open window and comes back at launch, or Master when its
+    /// deck did not come back.
+    func testWindowRestoresItsTab() throws {
+        let keys = [EffectsWindowController.stateKey, EffectsWindowController.tabKey]
+        let saved = keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
+        let previousDecks = PlaylistViewModel.shared.activeDecks
+        let player = PlayerViewModel()
+        defer {
+            for (key, value) in saved {
+                if let value { UserDefaults.standard.set(value, forKey: key) }
+                else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+            PlaylistViewModel.shared.activeDecks = previousDecks
+            player.cleanup()
+        }
+        PlaylistViewModel.shared.activeDecks = [2: player]
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first, "No screen to place the window on")
+        let frame = NSRect(x: screen.visibleFrame.minX + 50, y: screen.visibleFrame.minY + 50, width: 460, height: 520)
+        func makeController() -> EffectsWindowController {
+            EffectsWindowController(engine: FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false))
+        }
+
+        let opened = makeController()
+        let openedWindow = try XCTUnwrap(opened.window)
+        defer { openedWindow.close() }
+        func savedTab() -> String? {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            return UserDefaults.standard.string(forKey: EffectsWindowController.tabKey)
+        }
+        withExtendedLifetime(opened) {
+            opened.show(for: 2)
+            XCTAssertEqual(savedTab(), FXScope.deck(2).path)
+            // Nothing but the tab changes: the window's open save has already run.
+            opened.model.select(.master)
+            XCTAssertEqual(savedTab(), FXScope.master.path, "A tab change is saved while the window is open")
+            opened.model.select(.deck(2))
+            XCTAssertEqual(savedTab(), FXScope.deck(2).path)
+            // The deck closes: the window falls back to another tab and saves it.
+            PlaylistViewModel.shared.activeDecks = [:]
+            XCTAssertEqual(opened.model.selection, .master)
+            XCTAssertEqual(savedTab(), FXScope.master.path)
+            PlaylistViewModel.shared.activeDecks = [2: player]
+        }
+        withExtendedLifetime(opened) {
+            openedWindow.close()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertNil(UserDefaults.standard.object(forKey: EffectsWindowController.tabKey),
+                     "Closed by the user, it forgets its tab with its place")
+
+        SavedWindowFrame.store(frame, forKey: EffectsWindowController.stateKey)
+        UserDefaults.standard.set(FXScope.deck(2).path, forKey: EffectsWindowController.tabKey)
+        let restored = makeController()
+        let restoredWindow = try XCTUnwrap(restored.window)
+        defer { restoredWindow.close() }
+        restored.restoreIfNeeded()
+        XCTAssertEqual(restored.model.selection, .deck(2))
+
+        UserDefaults.standard.set(FXScope.deck(3).path, forKey: EffectsWindowController.tabKey)
+        let deckGone = makeController()
+        let deckGoneWindow = try XCTUnwrap(deckGone.window)
+        defer { deckGoneWindow.close() }
+        deckGone.restoreIfNeeded()
+        XCTAssertEqual(deckGone.model.selection, .master)
+    }
+
     /// On/Off toggles the chain's value, which a mapping may have changed since the row showed it.
     func testOnOffTogglesTheLiveValue() throws {
         let model = EffectsViewModel(master: MasterOutputViewModel())

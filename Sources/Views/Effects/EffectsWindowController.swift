@@ -4,6 +4,8 @@ import Combine
 @MainActor
 final class EffectsWindowController: NSWindowController, RestorableWindowController {
     nonisolated static let stateKey = "effectsWindowState"
+    /// The selected tab (`FXScope.path`), saved with the window while it is open.
+    nonisolated static let tabKey = "effectsWindowTab"
     let model: EffectsViewModel
     private var subscription: AnyCancellable?
     private lazy var stateRecorder = WindowStateRecorder(
@@ -47,6 +49,7 @@ final class EffectsWindowController: NSWindowController, RestorableWindowControl
                 guard let midi = engine?.midi, midi.isMappingMode else { return }
                 midi.cancelMapping()
             }
+        model.selectionDidChange = { [weak self] in self?.stateRecorder.setNeedsSave() }
         deminiaturizeSubscription = NotificationCenter.default
             .publisher(for: NSWindow.didDeminiaturizeNotification, object: window)
             .sink { [weak window] _ in (window?.contentView as? EffectsWindowView)?.showChainValuesIfPending() }
@@ -77,23 +80,30 @@ final class EffectsWindowController: NSWindowController, RestorableWindowControl
         stateRecorder.setNeedsSave()
     }
 
-    /// Reopened at launch on the Master tab, in front without becoming key: keys keep going to the
-    /// window launch made key.
+    /// Reopened at launch on its saved tab, in front without becoming key: keys keep going to the
+    /// window launch made key. Decks and mini decks are back by then; when the saved tab's deck is
+    /// not, the window opens on Master.
     func restoreWindow(at frame: NSRect?) {
         guard let window else { return }
         if let frame { window.setFrame(frame, display: false) }
+        if let path = UserDefaults.standard.string(forKey: Self.tabKey), let tab = FXScope(path: path) {
+            model.select(tab)
+        }
         (window.contentView as? EffectsWindowView)?.showChainValues()
         window.orderFront(nil)
         stateRecorder.setNeedsSave()
     }
 
-    /// Whether the window is open, and where: saved at quit and whenever it changes (`stateRecorder`).
+    /// Whether the window is open, where, and on which tab: saved at quit and whenever one of them
+    /// changes (`stateRecorder`).
     func saveState() {
         guard let window, window.isVisible || window.isMiniaturized else {
             UserDefaults.standard.removeObject(forKey: Self.stateKey)
+            UserDefaults.standard.removeObject(forKey: Self.tabKey)
             return
         }
         SavedWindowFrame.store(window.frame, forKey: Self.stateKey)
+        UserDefaults.standard.set(model.selection.path, forKey: Self.tabKey)
     }
 }
 
