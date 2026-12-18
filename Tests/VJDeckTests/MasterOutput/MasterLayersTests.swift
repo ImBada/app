@@ -2109,6 +2109,9 @@ extension MasterLayersTests {
             defer {
                 DeckFXOutput.register(deck1, as: nil)
                 DeckFXOutput.register(deck2, as: nil)
+                // Each frame source holds its deck through its frame.
+                deck1.frameSource = nil
+                deck2.frameSource = nil
             }
             let queue = try XCTUnwrap(MetalRenderer.deckCommandQueue)
             var steps: [Step] = []
@@ -2218,5 +2221,322 @@ extension MasterLayersTests {
         let recovered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: video, 4: blue],
                                                   stack: stack, time: 5)).output
         assertPixel(recovered[1, 1], Self.redBGRA)
+    }
+}
+
+// MARK: - Round 3 Track B Regression Tests
+
+extension MasterLayersTests {
+    private static let roundThreeWhite: [UInt8] = [255, 255, 255, 255]
+    private static let roundThreeDark: [UInt8] = [20, 20, 20, 255]
+    private static let roundThreeTeal: [UInt8] = [100, 80, 40, 255]
+
+    /// Moves the picture up by half its height where `deck` is white.
+    private func roundThreeDisplace(from deck: Int) -> FXChain {
+        FXChain([FXInstance(.displace, parameters: [
+            "source": .dropdown("Deck \(deck)"), "amount": .slider(0.5), "angle": .slider(90),
+        ])])
+    }
+
+    /// Two decks that displace each other, registered as Deck 1 and Deck 2
+    /// with their frame sources. `cleanup` undoes all of it.
+    private struct RoundThreeLoop {
+        let deck1: DeckFXOutput
+        let deck2: DeckFXOutput
+        let frame1: Frame
+        let frame2: Frame
+
+        func cleanup() {
+            DeckFXOutput.register(deck1, as: nil)
+            DeckFXOutput.register(deck2, as: nil)
+            deck1.frameSource = nil
+            deck2.frameSource = nil
+        }
+    }
+
+    /// Deck 1 is white over dark, Deck 2 teal over white. `still1` and
+    /// `still2` make a deck a still, which Layers draws on its alpha lane.
+    private func roundThreeLoop(still1: Bool, still2: Bool, owner: AnyObject) throws -> RoundThreeLoop {
+        let pixels1 = try roundTwoPixelBuffer(width: 8, height: 4) { _, y in
+            y < 2 ? Self.roundThreeWhite : Self.roundThreeDark
+        }
+        let pixels2 = try roundTwoPixelBuffer(width: 8, height: 4) { _, y in
+            y < 2 ? Self.roundThreeTeal : Self.roundThreeWhite
+        }
+        let deck1 = try deckFX(roundThreeDisplace(from: 2))
+        let deck2 = try deckFX(roundThreeDisplace(from: 1))
+        let frame1 = still1 ? stillFrame(pixels1, owner: owner, fx: deck1)
+            : Frame(pixelBuffer: pixels1, renderState: .identity, sourceID: nil, fxOutput: deck1)
+        let frame2 = still2 ? stillFrame(pixels2, owner: owner, fx: deck2)
+            : Frame(pixelBuffer: pixels2, renderState: .identity, sourceID: nil, fxOutput: deck2)
+        deck1.frameSource = { _ in frame1 }
+        deck2.frameSource = { _ in frame2 }
+        DeckFXOutput.register(deck1, as: 1)
+        DeckFXOutput.register(deck2, as: 2)
+        return RoundThreeLoop(deck1: deck1, deck2: deck2, frame1: frame1, frame2: frame2)
+    }
+
+    /// 60 Hz display-link times.
+    private static func roundThreeTimes(_ count: Int) -> [TimeInterval] {
+        (0..<count).map { 10 + Double($0) / 60 }
+    }
+
+    /// Encodes `frames` with `DeckFXOutput.encode(frames:...)`, then reads
+    /// back each requested result and Master picture in the same buffer.
+    private func roundThreeEncode(
+        _ frames: [Frame], reading: UInt64, at time: TimeInterval, preservingAlpha: Bool,
+        results wanted: [DeckFXOutput], pictures wantedPictures: [Int]
+    ) throws -> (results: [Pixels], pictures: [Pixels]) {
+        let queue = try XCTUnwrap(MetalRenderer.deckCommandQueue)
+        let cb = try XCTUnwrap(queue.makeCommandBuffer())
+        let (results, pictures) = DeckFXOutput.encode(frames: frames, reading: reading, at: time, into: cb,
+                                                      preservingAlpha: preservingAlpha)
+        let resultCopies = try wanted.map {
+            try sharedCopy(of: XCTUnwrap(results[ObjectIdentifier($0)], "a result at \(time)").texture, in: cb)
+        }
+        let pictureCopies = try wantedPictures.map {
+            try sharedCopy(of: XCTUnwrap(pictures[$0], "Deck \($0)'s picture at \(time)"), in: cb)
+        }
+        if cb.status == .notEnqueued { cb.enqueue() }
+        cb.commit()
+        cb.waitUntilCompleted()
+        XCTAssertEqual(cb.status, .completed)
+        return (resultCopies.map(pixels(of:)), pictureCopies.map(pixels(of:)))
+    }
+
+    // MARK: M-R3-2 — a deck on its alpha lane keeps its picture current for a loop
+
+    func testLoopAdvancesForALayersStillWhenNothingElseReadsIt() throws {
+        _ = try renderer()
+        let owner = NSObject()
+        let times = Self.roundThreeTimes(6)
+        /// Deck 1 (a still) is the only deck shown, Master's chain reads no
+        /// deck, and Deck 2 is drawn only for Deck 1.
+        func run(preservingAlpha: Bool) throws -> [Pixels] {
+            let loop = try roundThreeLoop(still1: true, still2: false, owner: owner)
+            defer { loop.cleanup() }
+            let shown = try times.map { time in
+                try roundThreeEncode([loop.frame1], reading: 0, at: time, preservingAlpha: preservingAlpha,
+                                     results: [loop.deck1], pictures: []).results[0]
+            }
+            XCTAssertEqual(loop.deck1.hasAlphaLane, preservingAlpha)
+            return shown
+        }
+
+        let layered = try run(preservingAlpha: true)
+        let opaque = try run(preservingAlpha: false)
+        for (index, (layers, plain)) in zip(layered, opaque).enumerated() {
+            roundTwoAssertSame(layers, plain, "frame \(index): Deck 1 in Layers and on the deck view")
+        }
+        // The loop moves: Deck 2 reads Deck 1 from the second frame on.
+        assertPixel(opaque[0][4, 0], Self.roundThreeWhite)
+        assertPixel(opaque[1][4, 0], Self.roundThreeDark)
+        assertPixel(layered[1][4, 0], Self.roundThreeDark, "Layers follows the loop")
+    }
+
+    // MARK: M-R3-3 — a lane in a loop reads its pictures before they are overwritten
+
+    func testLaneOfADeckInALoopMatchesItsOpaquePictureEveryFrame() throws {
+        _ = try renderer()
+        let owner = NSObject()
+        let times = Self.roundThreeTimes(4)
+        // Either deck may come first among the roots.
+        for stillFirst in [false, true] {
+            struct Step {
+                let deck1: Pixels
+                let deck2: Pixels
+                let picture1: Pixels
+                let picture2: Pixels
+            }
+            /// Deck 1 (video) and Deck 2 (a still) are both shown, and
+            /// Master's chain reads both, for their opaque pictures.
+            func run(preservingAlpha: Bool) throws -> [Step] {
+                let loop = try roundThreeLoop(still1: false, still2: true, owner: owner)
+                defer { loop.cleanup() }
+                let frames = stillFirst ? [loop.frame2, loop.frame1] : [loop.frame1, loop.frame2]
+                let steps = try times.map { time in
+                    let encoded = try roundThreeEncode(frames, reading: 1 << 1 | 1 << 2, at: time,
+                                                       preservingAlpha: preservingAlpha,
+                                                       results: [loop.deck1, loop.deck2], pictures: [1, 2])
+                    return Step(deck1: encoded.results[0], deck2: encoded.results[1],
+                                picture1: encoded.pictures[0], picture2: encoded.pictures[1])
+                }
+                XCTAssertFalse(loop.deck1.hasAlphaLane)
+                XCTAssertEqual(loop.deck2.hasAlphaLane, preservingAlpha)
+                return steps
+            }
+
+            let layered = try run(preservingAlpha: true)
+            let opaque = try run(preservingAlpha: false)
+            let order = stillFirst ? "still first" : "video first"
+            for (index, (layers, plain)) in zip(layered, opaque).enumerated() {
+                roundTwoAssertSame(layers.deck2, layers.picture2,
+                                   "\(order), frame \(index): Deck 2's lane and its opaque picture")
+                roundTwoAssertSame(layers.deck2, plain.deck2, "\(order), frame \(index): Deck 2 with and without Layers")
+                roundTwoAssertSame(layers.deck1, plain.deck1, "\(order), frame \(index): Deck 1 with and without Layers")
+                roundTwoAssertSame(layers.picture1, plain.picture1,
+                                   "\(order), frame \(index): Deck 1's picture with and without Layers")
+            }
+            // The loop moves, or the frames would match without it.
+            XCTAssertTrue(opaque.dropFirst().contains { $0.deck2.bytes != opaque[0].deck2.bytes },
+                          "\(order): Deck 2 moves with the loop")
+        }
+    }
+
+    // MARK: M-R3-4 — a pass Metal gives no encoder for drops the frame
+
+    /// A full-range NV12 frame of one gray.
+    private func roundThreeNV12(luma: UInt8, width: Int = 4, height: Int = 4) throws -> CVPixelBuffer {
+        let attributes: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+                                           kCVPixelBufferMetalCompatibilityKey: true]
+        var pb: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                                           attributes as CFDictionary, &pb), kCVReturnSuccess)
+        let buffer = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        for plane in 0..<2 {
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, plane))
+            let bytes = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) * CVPixelBufferGetHeightOfPlane(buffer, plane)
+            memset(base, plane == 0 ? Int32(luma) : 128, bytes)
+        }
+        return buffer
+    }
+
+    func testEncoderFailureOnNV12ConversionDropsTheFrameInsteadOfShowingTheLastOne() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+        let compositor = renderer.layerCompositorForTesting
+
+        let light = Frame(pixelBuffer: try roundThreeNV12(luma: 235), renderState: .identity, sourceID: nil)
+        let dark = Frame(pixelBuffer: try roundThreeNV12(luma: 20), renderState: .identity, sourceID: nil)
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        _ = stack.addRegularLayer(name: "Video", source: .deck(3))
+
+        let shown = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: light],
+                                              stack: stack, time: 1)).output
+        XCTAssertGreaterThan(shown[1, 1][1], 200)
+
+        renderer.failingEncoderPassesForTesting = [.conversion]
+        XCTAssertNil(try renderFrame(renderer, session: session, layerFrames: [3: dark], stack: stack, time: 2),
+                     "Layers drops the frame rather than show the last converted one")
+        XCTAssertEqual(compositor.allocationFailureCount, 1)
+
+        // Layers OFF shows the deck black, as for any frame it cannot convert.
+        let off = MasterLayerStack(isEnabled: false)
+        renderer.failingEncoderPassesForTesting = []
+        let offShown = try XCTUnwrap(renderFrame(renderer, session: session, frameA: light, stack: off, time: 3)).output
+        XCTAssertGreaterThan(offShown[1, 1][1], 200)
+        renderer.failingEncoderPassesForTesting = [.conversion]
+        let offFailed = try XCTUnwrap(renderFrame(renderer, session: session, frameA: dark, stack: off, time: 4)).output
+        assertPixel(offFailed[1, 1], Self.blackBGRA, accuracy: 0, "Layers OFF: black, not the last frame")
+
+        renderer.failingEncoderPassesForTesting = []
+        let recovered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: dark],
+                                                  stack: stack, time: 5)).output
+        XCTAssertLessThan(recovered[1, 1][1], 60)
+        XCTAssertEqual(recovered[1, 1][3], 255)
+    }
+
+    func testEncoderFailureOnAStillCanvasDropsTheFrameAndKeepsItsCacheKey() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+
+        let redOwner = NSObject(), greenOwner = NSObject()
+        let red = stillFrame(try columnsPixelBuffer(left: Self.redBGRA, right: Self.redBGRA), owner: redOwner)
+        let green = stillFrame(try columnsPixelBuffer(left: Self.greenBGRA, right: Self.greenBGRA), owner: greenOwner)
+        var layers = MasterLayerStack(isEnabled: true)
+        _ = layers.update(id: layers.nodes[0].id) { $0.enabled = false }
+        _ = layers.addRegularLayer(name: "Still", source: .deck(3))
+        let off = MasterLayerStack(isEnabled: false)
+
+        // Layers ON, a regular layer.
+        let first = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: red], stack: layers,
+                                              width: 6, height: 4, time: 1)).output
+        assertPixel(first[3, 1], Self.redBGRA)
+        renderer.failingEncoderPassesForTesting = [.stillCanvas]
+        XCTAssertNil(try renderFrame(renderer, session: session, layerFrames: [3: green], stack: layers,
+                                     width: 6, height: 4, time: 2))
+        renderer.failingEncoderPassesForTesting = []
+        let recovered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: green],
+                                                  stack: layers, width: 6, height: 4, time: 3)).output
+        assertPixel(recovered[3, 1], Self.greenBGRA, "Layers: the new still shows once its canvas can be drawn")
+
+        // Layers OFF, deck A.
+        let offFirst = try XCTUnwrap(renderFrame(renderer, session: session, frameA: red, stack: off,
+                                                 width: 6, height: 4, time: 4)).output
+        assertPixel(offFirst[3, 1], Self.redBGRA)
+        renderer.failingEncoderPassesForTesting = [.stillCanvas]
+        XCTAssertNil(try renderFrame(renderer, session: session, frameA: green, stack: off,
+                                     width: 6, height: 4, time: 5),
+                     "Layers OFF drops the frame rather than show the old still")
+        renderer.failingEncoderPassesForTesting = []
+        let offRecovered = try XCTUnwrap(renderFrame(renderer, session: session, frameA: green, stack: off,
+                                                     width: 6, height: 4, time: 6)).output
+        assertPixel(offRecovered[3, 1], Self.greenBGRA, "Layers OFF: the new still shows once its canvas can be drawn")
+    }
+
+    func testEncoderFailureOnACompositePassDropsTheFrame() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+        let compositor = renderer.layerCompositorForTesting
+
+        let red = syphonFrame(try solidTexture(Self.redBGRA, on: renderer.device))
+        let blue = syphonFrame(try solidTexture(Self.blueBGRA, on: renderer.device), id: 2)
+        var layers = MasterLayerStack(isEnabled: true)
+        _ = layers.update(id: layers.nodes[0].id) { $0.enabled = false }
+        _ = layers.addRegularLayer(name: "Syphon", source: .deck(3))
+        var abLayers = MasterLayerStack(isEnabled: true)
+        _ = abLayers.addRegularLayer(name: "Syphon", source: .deck(3))
+        let off = MasterLayerStack(isEnabled: false)
+
+        let first = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: red], stack: layers,
+                                              time: 1)).output
+        assertPixel(first[1, 1], Self.redBGRA)
+
+        renderer.failingEncoderPassesForTesting = [.composite]
+        XCTAssertNil(try renderFrame(renderer, session: session, layerFrames: [3: blue], stack: layers, time: 2),
+                     "Layers: a regular layer")
+        XCTAssertEqual(compositor.allocationFailureCount, 1)
+        XCTAssertNil(try renderFrame(renderer, session: session, frameA: blue, frameB: red, layerFrames: [3: red],
+                                     crossfade: 0.5, stack: abLayers, time: 3),
+                     "Layers: the A-B layer and its transition")
+        XCTAssertEqual(compositor.allocationFailureCount, 2)
+        XCTAssertNil(try renderFrame(renderer, session: session, frameA: blue, stack: off, time: 4), "Layers OFF")
+        XCTAssertNil(try renderFrame(renderer, session: session, frameA: blue, frameB: red, crossfade: 0.5,
+                                     stack: off, time: 5), "Layers OFF: a transition")
+
+        renderer.failingEncoderPassesForTesting = []
+        let recovered = try XCTUnwrap(renderFrame(renderer, session: session, layerFrames: [3: blue],
+                                                  stack: layers, time: 6)).output
+        assertPixel(recovered[1, 1], Self.blueBGRA)
+        let offRecovered = try XCTUnwrap(renderFrame(renderer, session: session, frameA: blue, stack: off,
+                                                     time: 7)).output
+        assertPixel(offRecovered[1, 1], Self.blueBGRA)
+    }
+
+    // MARK: L-R3-1 — decks reading each other are freed once their frame sources go
+
+    func testDecksReadingEachOtherAreFreedAfterCleanup() throws {
+        _ = try renderer()
+        let owner = NSObject()
+        weak var weakDeck1: DeckFXOutput?
+        weak var weakDeck2: DeckFXOutput?
+        try autoreleasepool {
+            let loop = try roundThreeLoop(still1: true, still2: false, owner: owner)
+            weakDeck1 = loop.deck1
+            weakDeck2 = loop.deck2
+            for time in Self.roundThreeTimes(2) {
+                _ = try roundThreeEncode([loop.frame1], reading: 1 << 1 | 1 << 2, at: time, preservingAlpha: true,
+                                         results: [loop.deck1], pictures: [1, 2])
+            }
+            loop.cleanup()
+        }
+        XCTAssertNil(weakDeck1, "Deck 1 is freed with its frame source cleared")
+        XCTAssertNil(weakDeck2, "Deck 2 is freed with its frame source cleared")
     }
 }

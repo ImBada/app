@@ -514,8 +514,19 @@ final class DeckFXOutput: @unchecked Sendable {
         preservingAlpha: Bool
     ) -> ([ObjectIdentifier: Result], [Int: MTLTexture]) {
         var progress: [ObjectIdentifier: Progress] = [:]
-        /// The pictures each deck drawn here was drawn with.
-        var drawnWith: [ObjectIdentifier: [Int: Result]] = [:]
+        /// Roots that Layers draws on their alpha lane.
+        let laneRoots: Set<ObjectIdentifier> = Set(roots.compactMap { root in
+            let id = ObjectIdentifier(root)
+            guard let frame = frames[id], root.usesAlphaLaneLocked(for: frame, preservingAlpha: preservingAlpha) else {
+                return nil
+            }
+            return id
+        })
+        /// Their lanes' results, once encoded.
+        var laneResults: [ObjectIdentifier: Result?] = [:]
+        /// Decks read in a loop while being drawn: their last finished
+        /// frame was handed out, and the next frame reads the one drawn now.
+        var loopedBack: Set<ObjectIdentifier> = []
         var used = false
         func sourcePictures(for output: DeckFXOutput) -> [Int: Result] {
             var pictures: [Int: Result] = [:]
@@ -527,6 +538,17 @@ final class DeckFXOutput: @unchecked Sendable {
             }
             return pictures
         }
+        /// The lane reads the very pictures the opaque result was drawn
+        /// with, so it is encoded right after it: a deck drawn later in this
+        /// buffer may draw its next frame into the texture of a picture it
+        /// handed out in a loop.
+        func encodeLane(_ output: DeckFXOutput, _ frame: Frame, pictures: [Int: Result]) {
+            let id = ObjectIdentifier(output)
+            guard laneRoots.contains(id), laneResults[id] == nil else { return }
+            let result = output.encodeAlphaLocked(frame, at: time, pictures: pictures, into: buffer)
+            laneResults[id] = .some(result)
+            used = used || result != nil
+        }
         func draw(_ output: DeckFXOutput, forReaders: Bool) -> Result? {
             let id = ObjectIdentifier(output)
             switch progress[id] {
@@ -534,6 +556,7 @@ final class DeckFXOutput: @unchecked Sendable {
                 return result
             case .drawing:
                 // Reached again in a loop: its last finished frame.
+                loopedBack.insert(id)
                 used = used || output.result != nil
                 return output.result
             default: break
@@ -547,35 +570,39 @@ final class DeckFXOutput: @unchecked Sendable {
             }
             progress[id] = .drawing
             let pictures = sourcePictures(for: output)
-            drawnWith[id] = pictures
             let result = output.encodeLocked(frame, at: time, pictures: pictures, forReaders: forReaders, into: buffer)
             progress[id] = .drawn(result, forReaders: forReaders)
             used = used || result != nil
+            encodeLane(output, frame, pictures: pictures)
             return result
         }
         var results: [ObjectIdentifier: Result] = [:]
         for root in roots {
             let id = ObjectIdentifier(root)
-            if let frame = frames[id], root.usesAlphaLaneLocked(for: frame, preservingAlpha: preservingAlpha) {
+            if laneRoots.contains(id), let frame = frames[id] {
                 // Its readers, drawn through `draw`, still get the opaque
-                // picture. The lane reads the same frames of other decks as
-                // that picture: the ones it was drawn with, or, while it is
-                // not drawn yet, those found with this deck marked as being
-                // drawn, so a loop back to it reads its last finished frame,
-                // as it would from its opaque picture. Drawn later, the
-                // opaque picture then finds those same frames.
-                let pictures: [Int: Result]
-                if case .drawn = progress[id], let drawn = drawnWith[id] {
-                    pictures = drawn
-                } else {
+                // picture, and the lane reads the same frames of other decks
+                // as that picture. Drawn already, its lane was encoded with
+                // it. Otherwise the decks it reads are found with this deck
+                // marked as being drawn, so a loop back to it reads its last
+                // finished frame, as it would from its opaque picture.
+                if laneResults[id] == nil {
                     progress[id] = .drawing
-                    pictures = sourcePictures(for: root)
-                    progress[id] = nil
+                    let pictures = sourcePictures(for: root)
+                    if loopedBack.contains(id) {
+                        // The loop reads this deck's opaque picture next
+                        // frame, whether or not anything else draws it now.
+                        // Encoded after the decks that read its last one.
+                        let opaque = root.encodeLocked(frame, at: time, pictures: pictures, forReaders: true,
+                                                       into: buffer)
+                        progress[id] = .drawn(opaque, forReaders: true)
+                        used = used || opaque != nil
+                    } else {
+                        progress[id] = nil
+                    }
+                    encodeLane(root, frame, pictures: pictures)
                 }
-                if let res = root.encodeAlphaLocked(frame, at: time, pictures: pictures, into: buffer) {
-                    results[id] = res
-                    used = true
-                }
+                if let res = laneResults[id] ?? nil { results[id] = res }
                 continue
             }
             if let res = draw(root, forReaders: false) {

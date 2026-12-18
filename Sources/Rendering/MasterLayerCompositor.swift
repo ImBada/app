@@ -21,9 +21,10 @@ final class MasterLayerCompositor {
         var lastUsedFrame: UInt64 = 0
     }
 
-    /// A texture the frame needs could not be allocated. The frame is
-    /// dropped as a whole, like Layers OFF does, instead of silently showing
-    /// a stack with layers missing.
+    /// A texture the frame needs could not be allocated, or a pass drawing
+    /// into one could not be encoded. The frame is dropped as a whole, like
+    /// Layers OFF does, instead of silently showing a stack with layers
+    /// missing or left from an earlier frame.
     enum CompositeError: Error {
         case allocationFailed(String)
     }
@@ -168,8 +169,7 @@ final class MasterLayerCompositor {
         if masterOpacity <= 0 {
             let (_, pictures) = DeckFXOutput.encode(frames: [], reading: reads, at: targetTimestamp, into: commandBuffer)
             clearStillImageResources()
-            host.clearTextureLocked(composite, commandBuffer: commandBuffer)
-            return pictures
+            return host.clearTextureLocked(composite, commandBuffer: commandBuffer) ? pictures : nil
         }
 
         let abVisible = stack.isABMixerEffectivelyVisible
@@ -214,27 +214,26 @@ final class MasterLayerCompositor {
             commandBuffer: commandBuffer
         )
 
-        let result: MTLTexture?
         do {
-            result = try compositeGroupNodes(stack.nodes, depth: 0, context: ctx)
+            if let result = try compositeGroupNodes(stack.nodes, depth: 0, context: ctx) {
+                try finalizeComposite(result, masterOpacity: masterOpacity, to: composite, host: host,
+                                      commandBuffer: commandBuffer)
+            } else if !host.clearTextureLocked(composite, commandBuffer: commandBuffer) {
+                throw CompositeError.allocationFailed("composite clear pass")
+            }
         } catch CompositeError.allocationFailed(let what) {
             #if VJDECK_TESTING
             allocationFailureCount += 1
             #endif
             if !loggedAllocationFailure {
                 loggedAllocationFailure = true
-                Self.logger.error("Could not allocate \(what, privacy: .public) at \(Int(outSize.width)) × \(Int(outSize.height)); dropping Layers frames until it succeeds")
+                Self.logger.error("Could not allocate or encode \(what, privacy: .public) at \(Int(outSize.width)) × \(Int(outSize.height)); dropping Layers frames until it succeeds")
             }
             return nil
         } catch {
             return nil
         }
         loggedAllocationFailure = false
-        guard let result else {
-            host.clearTextureLocked(composite, commandBuffer: commandBuffer)
-            return pictures
-        }
-        finalizeComposite(result, masterOpacity: masterOpacity, to: composite, commandBuffer: commandBuffer)
         return pictures
     }
 
@@ -250,28 +249,46 @@ final class MasterLayerCompositor {
     // MARK: - Transparent Presentation Helper
 
     /// Renders a layer onto a transparent canvas so pillarboxes stay transparent and source alpha is preserved.
+    /// False when the pass could not be encoded, leaving `target` as it was.
     func renderForLayer(
         _ layer: MasterMixerRenderer.Layer,
         over background: MasterMixerRenderer.Layer?,
         to target: MTLTexture,
         size: CGSize,
         host: MasterMixerRenderer,
-        commandBuffer: MTLCommandBuffer
-    ) {
+        commandBuffer: MTLCommandBuffer,
+        pass: MasterMixerRenderer.EncoderPass = .composite
+    ) -> Bool {
         let rpd = MasterMixerRenderer.makeRenderPassDescriptor(
             for: target,
             clearColor: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         )
-        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) {
-            if let background {
-                host.encodeLayerLocked(encoder, layer: background, size: size,
-                                       pipeline: background.hasSourceAlpha ? bgraPipelineState : bgraOpaquePipelineState)
-                host.encodeLayerLocked(encoder, layer: layer, size: size, pipeline: overPipelineState)
-            } else {
-                host.encodeLayerLocked(encoder, layer: layer, size: size,
-                                       pipeline: layer.hasSourceAlpha ? bgraPipelineState : bgraOpaquePipelineState)
-            }
-            encoder.endEncoding()
+        guard let encoder = host.makeRenderEncoderLocked(pass, commandBuffer: commandBuffer, descriptor: rpd) else {
+            return false
+        }
+        if let background {
+            host.encodeLayerLocked(encoder, layer: background, size: size,
+                                   pipeline: background.hasSourceAlpha ? bgraPipelineState : bgraOpaquePipelineState)
+            host.encodeLayerLocked(encoder, layer: layer, size: size, pipeline: overPipelineState)
+        } else {
+            host.encodeLayerLocked(encoder, layer: layer, size: size,
+                                   pipeline: layer.hasSourceAlpha ? bgraPipelineState : bgraOpaquePipelineState)
+        }
+        encoder.endEncoding()
+        return true
+    }
+
+    /// `renderForLayer` for a pass the frame cannot do without.
+    private func drawLayer(
+        _ layer: MasterMixerRenderer.Layer,
+        over background: MasterMixerRenderer.Layer?,
+        to target: MTLTexture,
+        context: RenderContext,
+        what: String
+    ) throws {
+        guard renderForLayer(layer, over: background, to: target, size: context.outSize,
+                             host: context.host, commandBuffer: context.commandBuffer) else {
+            throw CompositeError.allocationFailed("\(what) pass")
         }
     }
 
@@ -317,13 +334,13 @@ final class MasterLayerCompositor {
             case .abMixer(let ab):
                 guard let src = try renderABLayer(context: context) else { continue }
                 try applyLayerTexture(src, style: ab.style, depth: depth, outW: outW, outH: outH,
-                                      current: &current, usingSlotA: &usingSlotA, commandBuffer: context.commandBuffer)
+                                      current: &current, usingSlotA: &usingSlotA, context: context)
 
             case .regular(let regular):
                 guard let deck = regular.source.deckNumber,
                       let src = try renderRegularLayer(deckNumber: deck, context: context) else { continue }
                 try applyLayerTexture(src, style: regular.style, depth: depth, outW: outW, outH: outH,
-                                      current: &current, usingSlotA: &usingSlotA, commandBuffer: context.commandBuffer)
+                                      current: &current, usingSlotA: &usingSlotA, context: context)
 
             case .group(let group):
                 if Self.passesThrough(group) {
@@ -331,7 +348,7 @@ final class MasterLayerCompositor {
                                                   usingSlotA: &usingSlotA, context: context)
                 } else if let groupTex = try compositeGroupNodes(group.children, depth: depth + 1, context: context) {
                     try applyLayerTexture(groupTex, style: group.style, depth: depth, outW: outW, outH: outH,
-                                          current: &current, usingSlotA: &usingSlotA, commandBuffer: context.commandBuffer)
+                                          current: &current, usingSlotA: &usingSlotA, context: context)
                 }
             }
         }
@@ -345,7 +362,7 @@ final class MasterLayerCompositor {
         outH: Int,
         current: inout MTLTexture?,
         usingSlotA: inout Bool,
-        commandBuffer: MTLCommandBuffer
+        context: RenderContext
     ) throws {
         let (slotA, slotB) = try ensureCanvasPair(depth: depth, width: outW, height: outH)
         let dstInput: MTLTexture
@@ -359,14 +376,15 @@ final class MasterLayerCompositor {
             target = slotA
             usingSlotA = true
         }
-        compositeLayer(
+        try compositeLayer(
             dst: dstInput,
             src: src,
             to: target,
             opacity: style.opacity,
             blendMode: style.blendMode.rawValue,
             alphaMode: style.alphaMode.rawValue,
-            commandBuffer: commandBuffer
+            host: context.host,
+            commandBuffer: context.commandBuffer
         )
         current = target
     }
@@ -429,8 +447,7 @@ final class MasterLayerCompositor {
             what: "layer scratch"
         )
 
-        renderForLayer(prepared, over: nil, to: target, size: context.outSize,
-                       host: context.host, commandBuffer: context.commandBuffer)
+        try drawLayer(prepared, over: nil, to: target, context: context, what: "layer")
         return target
     }
 
@@ -469,15 +486,13 @@ final class MasterLayerCompositor {
 
         if context.crossfade <= 0 {
             guard let a else { return nil }
-            renderForLayer(a, over: a.keyed ? b : nil, to: target, size: context.outSize,
-                           host: context.host, commandBuffer: context.commandBuffer)
+            try drawLayer(a, over: a.keyed ? b : nil, to: target, context: context, what: "A-B layer")
             return target
         }
 
         if context.crossfade >= 1 {
             guard let b else { return nil }
-            renderForLayer(b, over: b.keyed ? a : nil, to: target, size: context.outSize,
-                           host: context.host, commandBuffer: context.commandBuffer)
+            try drawLayer(b, over: b.keyed ? a : nil, to: target, context: context, what: "A-B layer")
             return target
         }
 
@@ -490,8 +505,7 @@ final class MasterLayerCompositor {
             guard let outA = context.host.ensureABOutputLocked(isA: true, size: context.outSize) else {
                 throw CompositeError.allocationFailed("A-B output")
             }
-            renderForLayer(a, over: aKeyed && !addition ? b : nil, to: outA, size: context.outSize,
-                           host: context.host, commandBuffer: context.commandBuffer)
+            try drawLayer(a, over: aKeyed && !addition ? b : nil, to: outA, context: context, what: "A-B output")
             presentedA = outA
         } else {
             presentedA = transparentTexture
@@ -502,8 +516,7 @@ final class MasterLayerCompositor {
             guard let outB = context.host.ensureABOutputLocked(isA: false, size: context.outSize) else {
                 throw CompositeError.allocationFailed("A-B output")
             }
-            renderForLayer(b, over: bKeyed && !addition ? a : nil, to: outB, size: context.outSize,
-                           host: context.host, commandBuffer: context.commandBuffer)
+            try drawLayer(b, over: bKeyed && !addition ? a : nil, to: outB, context: context, what: "A-B output")
             presentedB = outB
         } else {
             presentedB = transparentTexture
@@ -516,7 +529,7 @@ final class MasterLayerCompositor {
         // own alpha), so keyed Addition reads both sides' alpha
         // (`blendLayerLocked`). Forcing an unkeyed side opaque, as Layers OFF
         // does, would turn an empty side or a margin black.
-        context.host.blendLayerLocked(
+        guard context.host.blendLayerLocked(
             textureA: presentedA,
             textureB: presentedB,
             to: target,
@@ -526,7 +539,7 @@ final class MasterLayerCompositor {
             transitionOrigin: context.transitionOrigin,
             blendMode: context.abBlendMode,
             additionKeys: addition ? (aKeyed ? 1 : 0) | (bKeyed ? 2 : 0) : 0
-        )
+        ) else { throw CompositeError.allocationFailed("A-B transition pass") }
         return target
     }
 
@@ -539,45 +552,51 @@ final class MasterLayerCompositor {
         opacity: Float,
         blendMode: Int32,
         alphaMode: Int32,
+        host: MasterMixerRenderer,
         commandBuffer: MTLCommandBuffer
-    ) {
+    ) throws {
         let rpd = MasterMixerRenderer.makeRenderPassDescriptor(
             for: target,
             clearColor: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         )
-        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) {
-            var uniforms = VideoVertexUniforms.identity
-            var op = opacity
-            var mode = blendMode
-            var alpha = alphaMode
-            encoder.setRenderPipelineState(layerCompositePipelineState)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-            encoder.setFragmentTexture(dst, index: 0)
-            encoder.setFragmentTexture(src, index: 1)
-            encoder.setFragmentBytes(&op, length: MemoryLayout<Float>.size, index: 1)
-            encoder.setFragmentBytes(&mode, length: MemoryLayout<Int32>.size, index: 2)
-            encoder.setFragmentBytes(&alpha, length: MemoryLayout<Int32>.size, index: 3)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
-            encoder.endEncoding()
+        guard let encoder = host.makeRenderEncoderLocked(.composite, commandBuffer: commandBuffer,
+                                                         descriptor: rpd) else {
+            throw CompositeError.allocationFailed("layer composite pass")
         }
+        var uniforms = VideoVertexUniforms.identity
+        var op = opacity
+        var mode = blendMode
+        var alpha = alphaMode
+        encoder.setRenderPipelineState(layerCompositePipelineState)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
+        encoder.setFragmentTexture(dst, index: 0)
+        encoder.setFragmentTexture(src, index: 1)
+        encoder.setFragmentBytes(&op, length: MemoryLayout<Float>.size, index: 1)
+        encoder.setFragmentBytes(&mode, length: MemoryLayout<Int32>.size, index: 2)
+        encoder.setFragmentBytes(&alpha, length: MemoryLayout<Int32>.size, index: 3)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        encoder.endEncoding()
     }
 
     private func finalizeComposite(
         _ texture: MTLTexture,
         masterOpacity: Float,
         to target: MTLTexture,
+        host: MasterMixerRenderer,
         commandBuffer: MTLCommandBuffer
-    ) {
+    ) throws {
         let rpd = MasterMixerRenderer.makeRenderPassDescriptor(for: target)
-        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) {
-            var uniforms = VideoVertexUniforms.identity
-            var op = masterOpacity
-            encoder.setRenderPipelineState(layerFinalizePipelineState)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-            encoder.setFragmentTexture(texture, index: 0)
-            encoder.setFragmentBytes(&op, length: MemoryLayout<Float>.size, index: 1)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
-            encoder.endEncoding()
+        guard let encoder = host.makeRenderEncoderLocked(.composite, commandBuffer: commandBuffer,
+                                                         descriptor: rpd) else {
+            throw CompositeError.allocationFailed("finalize pass")
         }
+        var uniforms = VideoVertexUniforms.identity
+        var op = masterOpacity
+        encoder.setRenderPipelineState(layerFinalizePipelineState)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
+        encoder.setFragmentTexture(texture, index: 0)
+        encoder.setFragmentBytes(&op, length: MemoryLayout<Float>.size, index: 1)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        encoder.endEncoding()
     }
 }
