@@ -77,6 +77,11 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var headerDrag: (mouse: NSPoint, origin: NSPoint)?
     private var subscriptions: Set<AnyCancellable> = []
     private var needsReconcile = false
+    /// Number of `reconcile()` passes run; lets tests confirm a closed window stays idle.
+    private(set) var reconcileCount = 0
+
+    /// False while the window is closed: no view-model subscriptions and no table reloads.
+    var isReceivingUpdates: Bool { !subscriptions.isEmpty }
 
     override var isFlipped: Bool { true }
 
@@ -204,6 +209,22 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     // MARK: - Subscriptions & Reconciliation
 
+    /// Stops (`false`) or resumes (`true`) following the view model. The window controller suspends
+    /// the view while the window is closed and resumes it, caught up to the latest state, on reopen.
+    func setUpdatesActive(_ active: Bool) {
+        if active {
+            guard !isReceivingUpdates else { return }
+            subscribe()
+            reconcile()
+        } else {
+            guard isReceivingUpdates else { return }
+            commitPendingEdit()
+            clearDropFeedback()
+            subscriptions.removeAll()
+            needsReconcile = false
+        }
+    }
+
     private func subscribe() {
         let refresh: (Any) -> Void = { [weak self] _ in self?.setNeedsReconcile() }
         viewModel.$layerStack.dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
@@ -224,6 +245,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     func reconcile() {
         needsReconcile = false
+        reconcileCount += 1
         let stack = viewModel.layerStack
         modeSwitch.isOn = stack.isEnabled
         bypassBanner.isHidden = stack.isEnabled

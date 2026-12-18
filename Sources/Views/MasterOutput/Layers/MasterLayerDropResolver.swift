@@ -5,6 +5,8 @@ enum MasterLayerDropHighlight: Equatable, Sendable {
     case none
     case before
     case after
+    /// Insertion line under an expanded group's header, indented one level: the drop becomes the group's first child.
+    case firstChild
     case intoGroup
 }
 
@@ -29,6 +31,8 @@ enum MasterLayerDropResolver {
         relativeY: Double,
         isBelowLastRow: Bool
     ) -> MasterLayerDropProposal? {
+        // The dragged layer can vanish mid-drag (its deck closed, or it moved into A-B Mix).
+        guard stack.node(for: sourceID) != nil else { return nil }
         guard let rowIndex else {
             guard isBelowLastRow, !rows.isEmpty else { return nil }
             return MasterLayerDropProposal(
@@ -54,6 +58,17 @@ enum MasterLayerDropResolver {
                     atBottom: false
                 )
             } else if relativeY > 0.75 {
+                // An expanded group's children are drawn right below its header, so `.after(group)`
+                // (which lands past every descendant) would not match a line under the header.
+                // There the bottom quarter inserts the layer as the group's first child instead.
+                if case .group(let group) = target.node, group.isExpanded, target.childCount > 0 {
+                    return MasterLayerDropProposal(
+                        destination: .intoGroup(target.id, at: 0),
+                        highlightedRowID: target.id,
+                        highlight: .firstChild,
+                        atBottom: false
+                    )
+                }
                 return MasterLayerDropProposal(
                     destination: .after(target.id),
                     highlightedRowID: target.id,
