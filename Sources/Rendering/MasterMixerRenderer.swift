@@ -238,8 +238,8 @@ final class MasterMixerRenderer {
     /// then holds if that view shares.
     func renderBlended(
         renderSessionID: UInt64,
-        frameA: PlayerViewModel.MediaFrameSnapshot?,
-        frameB: PlayerViewModel.MediaFrameSnapshot?,
+        frameA: MediaFrameSnapshot?,
+        frameB: MediaFrameSnapshot?,
         targetTimestamp: CFTimeInterval,
         crossfade: Float,
         transitionDirection: Float = 1.0,
@@ -251,7 +251,7 @@ final class MasterMixerRenderer {
         viewSize: CGSize,
         sharing: Bool = false,
         layerStack: MasterLayerStack? = nil,
-        layerFrames: [Int: PlayerViewModel.MediaFrameSnapshot] = [:]
+        layerFrames: [Int: MediaFrameSnapshot] = [:]
     ) -> (MTLCommandBuffer, MTLTexture)? {
         renderLock.lock()
         defer { renderLock.unlock() }
@@ -644,7 +644,7 @@ final class MasterMixerRenderer {
     /// `dropsUnconvertedInput` (Layers), when the deck has a frame that could
     /// not be converted. Layers OFF shows that deck black instead.
     private func prepareLayer(
-        _ frame: PlayerViewModel.MediaFrameSnapshot?,
+        _ frame: MediaFrameSnapshot?,
         fx: DeckFXOutput.Result?,
         offscreen: inout MTLTexture?,
         target: inout MTLTexture?,
@@ -718,7 +718,7 @@ final class MasterMixerRenderer {
     }
 
     func prepareLayerLocked(
-        _ frame: PlayerViewModel.MediaFrameSnapshot?,
+        _ frame: MediaFrameSnapshot?,
         fx: DeckFXOutput.Result?,
         offscreen: inout MTLTexture?,
         target: inout MTLTexture?,
@@ -733,7 +733,7 @@ final class MasterMixerRenderer {
 
     func prepareABSideLocked(
         isA: Bool,
-        frame: PlayerViewModel.MediaFrameSnapshot?,
+        frame: MediaFrameSnapshot?,
         fx: DeckFXOutput.Result?,
         commandBuffer: MTLCommandBuffer,
         preserveStillAlpha: Bool

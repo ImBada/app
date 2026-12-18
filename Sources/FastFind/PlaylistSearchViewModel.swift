@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import Combine
 
 @MainActor
@@ -109,24 +109,17 @@ final class PlaylistSearchViewModel: ObservableObject {
     }
 
     func chooseDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = directory
-        panel.message = "Choose a path to search"
-        panel.prompt = "Select"
-        panel.begin { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            Task { @MainActor in
-                guard let self else { return }
-                do {
-                    try self.saveDirectory(url)
-                    self.directory = url
-                    self.rebuildIndex()
-                } catch { self.errorMessage = error.localizedDescription }
-            }
+        FilePanels.chooseSearchDirectory(startingIn: directory) { [weak self] url in
+            self?.searchDirectory(url)
         }
+    }
+
+    func searchDirectory(_ url: URL) {
+        do {
+            try saveDirectory(url)
+            directory = url
+            rebuildIndex()
+        } catch { errorMessage = error.localizedDescription }
     }
 
     private func saveDirectory(_ url: URL) throws {

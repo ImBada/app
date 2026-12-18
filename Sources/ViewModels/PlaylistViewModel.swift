@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 import Combine
 
 @MainActor
@@ -408,22 +408,9 @@ final class PlaylistViewModel: ObservableObject {
               library.playlists[playlistID] != nil,
               !library.isHistoryPlaylist(playlistID) else { return }
 
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = MediaFileSupport.pickerContentTypes
-        panel.allowsOtherFileTypes = true
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.message = "Select videos, images, or PDFs to add to playlist"
-
-        guard panel.runModal() == .OK else { return }
-        guard !isLibraryReadOnly else { return }
-
-        for url in panel.urls {
-            if let item = try? PlaylistItem(url: url) {
-                library.playlists[playlistID]?.items.append(item)
-            }
-        }
-        save()
+        let urls = FilePanels.chooseMediaFiles()
+        guard !urls.isEmpty else { return }
+        addDroppedURLs(urls, to: playlistID)
     }
 
     func removeItems(ids: Set<UUID>) {
@@ -482,14 +469,12 @@ final class PlaylistViewModel: ObservableObject {
 
     func exportPlaylist(id: UUID) {
         let playlist = library.isAllPlaylist(id) ? allPlaylist : library.playlist(for: id)
-        guard let playlist else { return }
+        guard let playlist,
+              let url = FilePanels.chooseM3UExportDestination(playlistName: playlist.name) else { return }
+        exportPlaylist(playlist, to: url)
+    }
 
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.init(filenameExtension: "m3u")!]
-        panel.nameFieldStringValue = "\(playlist.name).m3u"
-        panel.message = "Export playlist as M3U"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
+    func exportPlaylist(_ playlist: Playlist, to url: URL) {
         var lines = ["#EXTM3U"]
         for item in playlist.items {
             guard let fileURL = item.resolveURL() else { continue }
@@ -501,14 +486,12 @@ final class PlaylistViewModel: ObservableObject {
     }
 
     func importPlaylist() {
-        guard !isLibraryReadOnly else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.init(filenameExtension: "m3u")!]
-        panel.allowsMultipleSelection = false
-        panel.message = "Import M3U playlist"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard !isLibraryReadOnly else { return }
+        guard !isLibraryReadOnly, let url = FilePanels.chooseM3UToImport() else { return }
+        importPlaylist(from: url)
+    }
 
+    func importPlaylist(from url: URL) {
+        guard !isLibraryReadOnly else { return }
         guard let content = try? String(contentsOf: url, encoding: .utf8) else { return }
 
         let baseName = url.deletingPathExtension().lastPathComponent
@@ -774,11 +757,6 @@ final class PlaylistViewModel: ObservableObject {
         } else if isLibraryReadOnly {
             persistenceErrorMessage = "Playlist changes cannot be saved. Editing remains disabled."
         }
-    }
-
-    func revealRecoveryBackup() {
-        guard let recoveryBackupURL else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([recoveryBackupURL])
     }
 
     func startNewLibraryAfterRecovery() {

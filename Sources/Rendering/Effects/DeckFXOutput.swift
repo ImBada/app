@@ -7,7 +7,7 @@ import Synchronization
 /// the effects of decks that read its picture (Displace).
 /// The lock protects the value snapshot, Metal resources and last encoded frame.
 final class DeckFXOutput: @unchecked Sendable {
-    typealias Frame = PlayerViewModel.MediaFrameSnapshot
+    typealias Frame = MediaFrameSnapshot
 
     struct Result {
         let texture: MTLTexture

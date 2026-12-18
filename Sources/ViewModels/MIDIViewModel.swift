@@ -1,7 +1,6 @@
 import AppKit
-import CoreMIDI
-import SwiftUI
 import Combine
+import CoreMIDI
 
 private struct MIDIControlKey: Hashable {
     let sourceID: Int32
