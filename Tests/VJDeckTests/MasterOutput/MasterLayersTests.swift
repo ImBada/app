@@ -2928,4 +2928,105 @@ extension MasterLayersTests {
         assertPixel(recovered[1, 1], Self.redBGRA, accuracy: 8,
                     "Master Feedback history must survive a failed drawable pass")
     }
+
+    // MARK: M-R5-1 — enabling Layers mid-loop (or after idle release) matches the deck view on the very first frame
+
+    func testDelayedLayersActivationMidLoopMatchesDeckViewFromFirstFrame() throws {
+        _ = try renderer()
+        let owner = NSObject()
+        let times = Self.roundThreeTimes(8)
+
+        for warmupFrames in [1, 2, 4] {
+            for bothInLayers in [true, false] {
+                for masterOffset in [0.0, 0.001] {
+                    let loop = try roundThreeLoop(still1: false, still2: true, owner: owner)
+                    defer { loop.cleanup() }
+                    let label = "warmup=\(warmupFrames), both=\(bothInLayers), offset=\(masterOffset)"
+
+                    for (index, time) in times.enumerated() {
+                        _ = try roundThreeEncode([loop.frame1], reading: 0, at: time, preservingAlpha: false,
+                                                 results: [loop.deck1], pictures: [])
+                        let deck2View = try roundThreeEncode([loop.frame2], reading: 0, at: time, preservingAlpha: false,
+                                                             results: [loop.deck2], pictures: []).results[0]
+                        if index >= warmupFrames {
+                            let layerFrames = bothInLayers ? [loop.frame1, loop.frame2] : [loop.frame2]
+                            let layersDeck2 = try roundThreeEncode(layerFrames, reading: 0, at: time + masterOffset,
+                                                                   preservingAlpha: true,
+                                                                   results: [loop.deck2], pictures: []).results[0]
+                            roundTwoAssertSame(layersDeck2, deck2View,
+                                               "\(label), frame \(index): Layers must match deck view on delayed start")
+                        }
+                    }
+                    XCTAssertTrue(loop.deck2.hasAlphaLane, "\(label): Deck 2 created alpha lane")
+
+                    // Idle release after 30s, then reactivate mid-loop: first frame after reactivation must still match.
+                    let later = times.last! + FXProcessor.idleRelease + 1.0
+                    loop.deck1.releaseIdleTextures(at: later)
+                    loop.deck2.releaseIdleTextures(at: later)
+                    XCTAssertFalse(loop.deck2.hasAlphaLane, "\(label): alpha lane released when idle")
+
+                    _ = try roundThreeEncode([loop.frame1], reading: 0, at: later, preservingAlpha: false,
+                                             results: [loop.deck1], pictures: [])
+                    let deck2After = try roundThreeEncode([loop.frame2], reading: 0, at: later, preservingAlpha: false,
+                                                          results: [loop.deck2], pictures: []).results[0]
+                    let layerFrames = bothInLayers ? [loop.frame1, loop.frame2] : [loop.frame2]
+                    let layersAfter = try roundThreeEncode(layerFrames, reading: 0, at: later + masterOffset,
+                                                           preservingAlpha: true,
+                                                           results: [loop.deck2], pictures: []).results[0]
+                    roundTwoAssertSame(layersAfter, deck2After,
+                                       "\(label): Layers must match deck view immediately after idle reactivation")
+                }
+            }
+        }
+    }
+
+    // MARK: M-R5-2 — forceStep still enforces Feedback chronological ordering on the alpha lane
+
+    func testForceStepDoesNotFeedEarlierTimestampIntoAlphaLaneFeedback() throws {
+        let renderer = try renderer()
+        let device = renderer.device
+
+        let blackTex = try solidTexture(Self.blackBGRA, on: device)
+        let redTex = try solidTexture(Self.redBGRA, on: device)
+        let sourceTex = try solidTexture([128, 128, 128, 255], on: device)
+
+        // Deck 2 is the Displace source (non-zero amount so FXChain keeps the step and
+        // `sourceDecks != 0` genuinely triggers `forceStep`); Deck 1 reads Deck 2 via Displace + Feedback.
+        let sourceDeck = try deckFX(FXChain([]))
+        let fxChain = FXChain([
+            FXInstance(.displace, parameters: ["amount": .slider(0.25), "source": .dropdown("Deck 2")]),
+            FXInstance(.feedback, parameters: ["amount": .slider(1), "zoom": .slider(0)]),
+        ])
+        XCTAssertNotEqual(fxChain.sourceDecks, 0, "Displace step must stay active so forceStep runs")
+        let fxDeck = try deckFX(fxChain)
+        let sourceFrame = syphonFrame(sourceTex, id: 1, fx: sourceDeck)
+        let blackFrame = syphonFrame(blackTex, id: 10, fx: fxDeck)
+        let redFrame = syphonFrame(redTex, id: 11, fx: fxDeck)
+
+        DeckFXOutput.register(sourceDeck, as: 2)
+        DeckFXOutput.register(fxDeck, as: 1)
+        sourceDeck.frameSource = { _ in sourceFrame }
+        fxDeck.frameSource = { _ in blackFrame }
+        defer {
+            sourceDeck.frameSource = nil
+            fxDeck.frameSource = nil
+            DeckFXOutput.register(sourceDeck, as: nil)
+            DeckFXOutput.register(fxDeck, as: nil)
+        }
+
+        // 1. Layers processes a black frame at t = 10.000 (creates alphaLane with Feedback history at 10.000).
+        let first = try roundThreeEncode([blackFrame], reading: 0, at: 10.000, preservingAlpha: true,
+                                         results: [fxDeck], pictures: []).results[0]
+        assertPixel(first[1, 1], Self.blackBGRA, accuracy: 2, "t=10.000 Layers starts black")
+
+        // 2. Deck view arrives late with an earlier timestamp (t = 9.999) carrying a red frame.
+        _ = try roundThreeEncode([redFrame], reading: 0, at: 9.999, preservingAlpha: false,
+                                 results: [fxDeck], pictures: [])
+
+        // 3. Layers processes the next black frame at t = 10.017 — must NOT contain red Feedback residue from t = 9.999.
+        let next = try roundThreeEncode([blackFrame], reading: 0, at: 10.017, preservingAlpha: true,
+                                        results: [fxDeck], pictures: []).results[0]
+        assertPixel(next[1, 1], Self.blackBGRA, accuracy: 2,
+                    "t=9.999 out-of-order deck frame must not pollute alphaLane Feedback history")
+    }
 }

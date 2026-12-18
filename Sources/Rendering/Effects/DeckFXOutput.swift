@@ -114,6 +114,12 @@ final class DeckFXOutput: @unchecked Sendable {
     private var revision: UInt64 = 0
     /// The other decks' pictures `result` was drawn with.
     private var pictureKeys: [Int: PictureKey] = [:]
+    /// Copy of the previous opaque frame saved right before a cyclic step
+    /// overwrites it, so an alpha lane enabled mid-tick (or after idle
+    /// release) can still read the exact picture the opaque pass used.
+    private var loopSnapshot: MTLTexture?
+    private var loopSnapshotResult: Result?
+    private var loopSnapshotTime: TimeInterval = 0
 
     /// Master Layers composites a still's or Syphon frame's own alpha, so for
     /// it the chain runs on that alpha. Everything else (the deck view,
@@ -137,6 +143,9 @@ final class DeckFXOutput: @unchecked Sendable {
         var stillID: MediaRenderSourceID?
         var pictureKeys: [Int: PictureKey] = [:]
         var lastTime: TimeInterval = 0
+        /// Latest timestamp processed by `processor`, kept distinct from
+        /// tick-aligned `lastTime` so Feedback/history never runs backwards.
+        var lastHistoryTime: TimeInterval = -TimeInterval.infinity
         var lastUsed: TimeInterval
 
         init(loader: FXPipelines.Loader, sharingClocksWith deck: FXProcessor, at time: TimeInterval) {
@@ -151,6 +160,7 @@ final class DeckFXOutput: @unchecked Sendable {
         func forget() {
             result = nil
             pixels = nil
+            lastHistoryTime = -TimeInterval.infinity
         }
     }
     private var alphaLane: AlphaLane?
@@ -269,12 +279,23 @@ final class DeckFXOutput: @unchecked Sendable {
             let left = alphaLane.lastUsed + FXProcessor.idleRelease - now
             if left > 0 { laneWait = left } else { self.alphaLane = nil }
         }
+        if loopSnapshot != nil {
+            let left = loopSnapshotTime + FXProcessor.idleRelease - now
+            if left > 0 {
+                laneWait = min(laneWait ?? left, left)
+            } else {
+                loopSnapshot = nil
+                loopSnapshotResult = nil
+            }
+        }
         // An edit that leaves no steps schedules the next check.
         guard chain.steps.isEmpty else {
             if let laneWait { scheduleReleaseLocked(after: laneWait) }
             return
         }
         alphaLane = nil
+        loopSnapshot = nil
+        loopSnapshotResult = nil
         var wait = processor.releaseIdleTextures(at: now)
         if conversion != nil || preparedConversion != nil {
             let left = conversionUsed + FXProcessor.idleRelease - now
@@ -321,6 +342,8 @@ final class DeckFXOutput: @unchecked Sendable {
 
     private func forgetFrameLocked() {
         alphaLane?.forget()
+        loopSnapshot = nil
+        loopSnapshotResult = nil
         // Master shows an empty deck every tick: flush once.
         guard result != nil || pixels != nil else { return }
         result = nil
@@ -538,6 +561,15 @@ final class DeckFXOutput: @unchecked Sendable {
             }
             return pictures
         }
+        func loopSnapshots(for output: DeckFXOutput) -> [Int: Result] {
+            var snapshots: [Int: Result] = [:]
+            for deck in bits(output.chain.sourceDecks) {
+                if let source = numbers[deck], source !== output, let snap = source.loopSnapshotResult {
+                    snapshots[deck] = snap
+                }
+            }
+            return snapshots
+        }
         /// The lane reads the very pictures the opaque result was drawn
         /// with, so it is encoded right after it: a deck drawn later in this
         /// buffer may draw its next frame into the texture of a picture it
@@ -545,7 +577,8 @@ final class DeckFXOutput: @unchecked Sendable {
         func encodeLane(_ output: DeckFXOutput, _ frame: Frame, pictures: [Int: Result]) {
             let id = ObjectIdentifier(output)
             guard laneRoots.contains(id), laneResults[id] == nil else { return }
-            let result = output.encodeAlphaLocked(frame, at: time, pictures: pictures, into: buffer)
+            let result = output.encodeAlphaLocked(frame, at: time, pictures: pictures,
+                                                  loopSnapshots: loopSnapshots(for: output), into: buffer)
             laneResults[id] = .some(result)
             used = used || result != nil
         }
@@ -570,7 +603,8 @@ final class DeckFXOutput: @unchecked Sendable {
             }
             progress[id] = .drawing
             let pictures = sourcePictures(for: output)
-            let result = output.encodeLocked(frame, at: time, pictures: pictures, forReaders: forReaders, into: buffer)
+            let result = output.encodeLocked(frame, at: time, pictures: pictures, forReaders: forReaders,
+                                             savePreviousForLoop: loopedBack.contains(id), into: buffer)
             progress[id] = .drawn(result, forReaders: forReaders)
             used = used || result != nil
             encodeLane(output, frame, pictures: pictures)
@@ -594,7 +628,7 @@ final class DeckFXOutput: @unchecked Sendable {
                         // frame, whether or not anything else draws it now.
                         // Encoded after the decks that read its last one.
                         let opaque = root.encodeLocked(frame, at: time, pictures: pictures, forReaders: true,
-                                                       into: buffer)
+                                                       savePreviousForLoop: true, into: buffer)
                         progress[id] = .drawn(opaque, forReaders: true)
                         used = used || opaque != nil
                     } else {
@@ -624,7 +658,8 @@ final class DeckFXOutput: @unchecked Sendable {
     }
 
     private func encodeLocked(_ frame: Frame, at time: TimeInterval, pictures: [Int: Result] = [:],
-                              forReaders: Bool = false, into buffer: MTLCommandBuffer) -> Result? {
+                              forReaders: Bool = false, savePreviousForLoop: Bool = false,
+                              into buffer: MTLCommandBuffer) -> Result? {
         // Callers applied the pending edit before reading the decks the chain
         // reads. One arriving since waits for the next frame, with its decks.
         if let alphaLane, time - alphaLane.lastUsed > FXProcessor.idleRelease { self.alphaLane = nil }
@@ -700,6 +735,9 @@ final class DeckFXOutput: @unchecked Sendable {
             return Result(texture: input, revision: revision, producesAlpha: false)
         }
 
+        if savePreviousForLoop, let previous = result {
+            saveLoopSnapshotLocked(previous, at: time, into: buffer)
+        }
         let own = number.load(ordering: .relaxed)
         let texture = processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer,
                                         sources: pictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own)
@@ -736,11 +774,46 @@ final class DeckFXOutput: @unchecked Sendable {
         preservingAlpha && !chain.steps.isEmpty && Self.keepsAlpha(frame)
     }
 
+    /// Copies `previous` before `processor.process` overwrites its texture so
+    /// a newly created alpha lane in the same tick can still read that exact frame.
+    private func saveLoopSnapshotLocked(_ previous: Result, at time: TimeInterval, into buffer: MTLCommandBuffer) {
+        let src = previous.texture
+        let needsAlloc = loopSnapshot == nil
+            || loopSnapshot?.width != src.width
+            || loopSnapshot?.height != src.height
+            || loopSnapshot?.pixelFormat != src.pixelFormat
+            || loopSnapshot?.mipmapLevelCount != src.mipmapLevelCount
+        if needsAlloc {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: src.pixelFormat,
+                width: src.width,
+                height: src.height,
+                mipmapped: src.mipmapLevelCount > 1
+            )
+            desc.storageMode = .private
+            desc.usage = [.shaderRead]
+            loopSnapshot = renderer.device.makeTexture(descriptor: desc)
+        }
+        guard let dst = loopSnapshot, let blit = buffer.makeBlitCommandEncoder() else { return }
+        for level in 0..<src.mipmapLevelCount {
+            let w = max(1, src.width >> level)
+            let h = max(1, src.height >> level)
+            blit.copy(from: src, sourceSlice: 0, sourceLevel: level, sourceOrigin: MTLOrigin(),
+                      sourceSize: MTLSize(width: w, height: h, depth: 1),
+                      to: dst, destinationSlice: 0, destinationLevel: level, destinationOrigin: MTLOrigin())
+        }
+        blit.endEncoding()
+        loopSnapshotResult = Result(texture: dst, revision: previous.revision, producesAlpha: previous.producesAlpha)
+        loopSnapshotTime = max(loopSnapshotTime, time)
+        scheduleReleaseLocked(after: FXProcessor.idleRelease)
+    }
+
     /// `encodeLocked` for Master Layers on the alpha lane: the same reuse
     /// rules, on the source with its alpha instead of the opaque input.
     /// Revisions come from the deck's one counter, so a lane's result never
     /// shares a revision with an opaque one in a still's canvas key.
     private func encodeAlphaLocked(_ frame: Frame, at time: TimeInterval, pictures: [Int: Result] = [:],
+                                   loopSnapshots: [Int: Result] = [:],
                                    touchLastUsed: Bool = true, forceStep: Bool = false,
                                    into buffer: MTLCommandBuffer) -> Result? {
         guard frame.pixelBuffer != nil || frame.syphonTexture != nil else { return nil }
@@ -758,7 +831,9 @@ final class DeckFXOutput: @unchecked Sendable {
             scheduleReleaseLocked(after: FXProcessor.idleRelease)
         }
         let limit = chain.magnifies ? 0 : sizeLimit
-        if !forceStep, let result = lane.result, time < lane.lastTime, chain.keepsHistory,
+        // Never feed an earlier timestamp into a stateful history chain, even
+        // when another display link steps the opaque pass (`forceStep`).
+        if let result = lane.result, time < lane.lastHistoryTime, chain.keepsHistory,
            lane.resultVersion == chain.version, limit == lane.resultLimit {
             lane.processor.noteActive(at: time)
             return result
@@ -768,9 +843,25 @@ final class DeckFXOutput: @unchecked Sendable {
         let sameTick = time - lane.lastTime < Self.tick
         let syncedWithOpaqueTick = !forceStep && result != nil && resultVersion == chain.version
             && time - lastTime < Self.tick
-        let effectivePictures = syncedWithOpaqueTick
-            ? pictures.filter { self.pictureKeys[$0.key] != nil }
-            : pictures
+        let effectivePictures: [Int: Result]
+        if syncedWithOpaqueTick {
+            // Match the exact source revisions the opaque pass used this tick:
+            // omit decks absent then (e.g. loop frame 0) and substitute a
+            // saved pre-overwrite loop snapshot when the deck already stepped.
+            var matched: [Int: Result] = [:]
+            for (deck, key) in self.pictureKeys {
+                if let pic = pictures[deck], pic.revision == key.revision {
+                    matched[deck] = pic
+                } else if let snap = loopSnapshots[deck], snap.revision == key.revision {
+                    matched[deck] = snap
+                } else if let pic = pictures[deck] {
+                    matched[deck] = pic
+                }
+            }
+            effectivePictures = matched
+        } else {
+            effectivePictures = pictures
+        }
         let pictureKeys = effectivePictures.mapValues {
             PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
         }
@@ -816,6 +907,7 @@ final class DeckFXOutput: @unchecked Sendable {
         lane.syphonFrameID = syphon
         lane.stillID = still
         lane.pictureKeys = pictureKeys
+        lane.lastHistoryTime = max(lane.lastHistoryTime, time)
         lane.lastTime = syncedWithOpaqueTick ? min(time, lastTime) : time
         return result
     }
