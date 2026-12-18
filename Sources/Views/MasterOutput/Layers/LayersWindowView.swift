@@ -42,6 +42,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
     let viewModel: MasterOutputViewModel
     private let maxDecks: Int
     private let onNewDeck: () -> Void
+    private let onNewMiniDeck: () -> Void
     private(set) var rows: [MasterLayerRow] = []
 
     private let titleLabel = NSTextField(labelWithString: "Layers")
@@ -89,10 +90,12 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     override var isFlipped: Bool { true }
 
-    init(viewModel: MasterOutputViewModel, maxDecks: Int = 4, onNewDeck: @escaping () -> Void = {}) {
+    init(viewModel: MasterOutputViewModel, maxDecks: Int = 4, onNewDeck: @escaping () -> Void = {},
+         onNewMiniDeck: @escaping () -> Void = {}) {
         self.viewModel = viewModel
         self.maxDecks = maxDecks
         self.onNewDeck = onNewDeck
+        self.onNewMiniDeck = onNewMiniDeck
         super.init(frame: NSRect(x: 0, y: 0, width: 380, height: 320))
         appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
@@ -521,6 +524,12 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
             let newDeck = LayerClosureMenuItem(title: "New Deck") { [weak self] in self?.openNewDeck() }
             newDeck.isEnabled = viewModel.availableDeckNumbers.count < maxDecks
             menu.addItem(newDeck)
+            let newMiniDeck = LayerClosureMenuItem(title: "New Mini Deck") { [weak self] in
+                self?.commitPendingEdit()
+                self?.onNewMiniDeck()
+            }
+            newMiniDeck.isEnabled = MiniDeckRegistry.shared.canOpenMore
+            menu.addItem(newMiniDeck)
             menu.addItem(LayerClosureMenuItem(title: "Add Group") { [weak self] in self?.addGroupInline(into: nil) })
             return
         }
@@ -546,9 +555,10 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
                 self?.viewModel.toggleLayerEnabled(id: id)
             })
             menu.addItem(LayerClosureMenuItem(title: "Rename") { [weak self] in self?.beginEditing(id: id, name: regular.name) })
-            if let deck = regular.source.deckNumber, regular.name != "Deck \(deck)" {
-                menu.addItem(LayerClosureMenuItem(title: "Reset Name to Deck \(deck)") { [weak self] in
-                    _ = self?.viewModel.renameLayer(id: id, to: "Deck \(deck)")
+            if let deck = regular.source.deckNumber, regular.name != MiniDeckNumbers.title(for: deck) {
+                let defaultName = MiniDeckNumbers.title(for: deck)
+                menu.addItem(LayerClosureMenuItem(title: "Reset Name to \(defaultName)") { [weak self] in
+                    _ = self?.viewModel.renameLayer(id: id, to: defaultName)
                 })
             }
             menu.addItem(.separator())

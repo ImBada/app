@@ -6,7 +6,7 @@ import SwiftUI
 /// still image controls, the web importer or the preflight, the timeline, the controls, the rate
 /// fader and the hot cue row. The deck starts with its window and stops when the window closes.
 final class DeckWindowRootView: DeckModelView {
-    static let background = NSColor(srgbRed: 0.07, green: 0.07, blue: 0.09, alpha: 1)
+    static let background = DeckLayout.background
     private static let sceneTransitionDuration: TimeInterval = 0.22
 
     let deck: DeckController
@@ -88,6 +88,7 @@ final class DeckWindowRootView: DeckModelView {
             },
             showWebBrowserWindow: { WebBrowserWindowController.shared.showWindow() },
             newDeck: { AppDelegate.openNewDeck() },
+            newMiniDeck: { AppDelegate.openNewMiniDeck() },
             showPlaylist: { PlaylistWindowController.shared.showWindow() },
             showEffects: { [weak player] in EffectsWindowController.shared.show(for: player?.syphonInstanceNumber) },
             showMasterOutput: { MasterOutputWindowController.shared.showWindow() },

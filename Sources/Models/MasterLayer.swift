@@ -422,7 +422,7 @@ struct MasterRememberedDeckLayer: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         deck = try c.decode(Int.self, forKey: .deck)
         id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
-        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "Deck \(deck)"
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? MiniDeckNumbers.title(for: deck)
         style = try MasterLayerStyle.decode(from: decoder)
         parentGroupID = (try? c.decodeIfPresent(UUID.self, forKey: .parentGroupID)) ?? nil
     }
@@ -668,6 +668,25 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
                 )
             }
         }
+    }
+
+    /// The layer that shows `deck`, wherever it is in the tree.
+    func regularLayer(forDeck deck: Int) -> MasterRegularLayer? {
+        Self.findRegularLayer(forDeck: deck, in: nodes)
+    }
+
+    private static func findRegularLayer(forDeck deck: Int, in list: [MasterLayerNode]) -> MasterRegularLayer? {
+        for node in list {
+            switch node {
+            case .regular(let layer) where layer.source.deckNumber == deck:
+                return layer
+            case .group(let group):
+                if let found = findRegularLayer(forDeck: deck, in: group.children) { return found }
+            default:
+                break
+            }
+        }
+        return nil
     }
 
     /// Deck numbers referenced by effectively visible regular layers (enabled & opacity > 0).
@@ -966,7 +985,7 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
             }
         }
         for deck in missing where !keptDecks.contains(deck) {
-            nodes.append(.regular(MasterRegularLayer(name: "Deck \(deck)", source: .deck(deck))))
+            nodes.append(.regular(MasterRegularLayer(name: MiniDeckNumbers.title(for: deck), source: .deck(deck))))
             keptDecks.insert(deck)
         }
 

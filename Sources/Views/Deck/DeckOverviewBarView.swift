@@ -14,7 +14,8 @@ final class DeckOverviewBarView: NSView {
     private static let hintShownKey = DeckTutorialState.shownKey
 
     private let player: PlayerViewModel
-    private let sync: SyncViewModel
+    /// Nil for a mini deck, which has no Auto Sync.
+    private let sync: SyncViewModel?
     private var waveform: WaveformData?
     private var subscriptions: Set<AnyCancellable> = []
     private var needsReconcile = false
@@ -63,7 +64,13 @@ final class DeckOverviewBarView: NSView {
     private var hoveredRangeEdge: PlaybackRange.Edge?
     private var trackingArea: NSTrackingArea?
 
-    init(player: PlayerViewModel, sync: SyncViewModel, waveform: AnyPublisher<WaveformData?, Never>) {
+    /// Off on a mini deck: its first-use hint belongs to the deck's tutorial, which a mini deck
+    /// would end for the deck's other controls.
+    private let showsHint: Bool
+
+    init(player: PlayerViewModel, sync: SyncViewModel?, waveform: AnyPublisher<WaveformData?, Never>,
+         showsHint: Bool = true) {
+        self.showsHint = showsHint
         self.player = player
         self.sync = sync
         super.init(frame: NSRect(x: 0, y: 0, width: 100, height: Self.height))
@@ -87,7 +94,7 @@ final class DeckOverviewBarView: NSView {
         ]))
         hint.onClick = { [weak self] in self?.dismissHint() }
         addSubview(hint)
-        hint.setShown(!UserDefaults.standard.bool(forKey: Self.hintShownKey), animated: false)
+        hint.setShown(showsHint && !UserDefaults.standard.bool(forKey: Self.hintShownKey), animated: false)
 
         subscribe(waveform: waveform)
         reconcile()
@@ -118,8 +125,10 @@ final class DeckOverviewBarView: NSView {
         player.$browserInputActive.sink(receiveValue: changed).store(in: &subscriptions)
         player.$browserVideoLinked.sink(receiveValue: changed).store(in: &subscriptions)
         player.$browserVideoSeekable.sink(receiveValue: changed).store(in: &subscriptions)
-        sync.$state.sink(receiveValue: changed).store(in: &subscriptions)
-        sync.$syncedPositionSeconds.sink(receiveValue: changed).store(in: &subscriptions)
+        if let sync {
+            sync.$state.sink(receiveValue: changed).store(in: &subscriptions)
+            sync.$syncedPositionSeconds.sink(receiveValue: changed).store(in: &subscriptions)
+        }
         player.$playbackState.sink { [weak self] state in
             // A pause ends a preview seek the drag started.
             if state != .playing { self?.commitPreviewSeekIfNeeded() }
@@ -128,7 +137,8 @@ final class DeckOverviewBarView: NSView {
 
         let center = NotificationCenter.default
         center.publisher(for: .showWaveformHint).sink { [weak self] _ in
-            self?.hint.setShown(true, animated: true)
+            guard let self, self.showsHint else { return }
+            self.hint.setShown(true, animated: true)
         }.store(in: &subscriptions)
         center.publisher(for: .dismissWaveformHint).sink { [weak self] _ in
             self?.hint.setShown(false, animated: true)
@@ -150,7 +160,7 @@ final class DeckOverviewBarView: NSView {
         var next = Content()
         if let waveform, !waveform.isEmpty { next.samples = waveform.samples }
         let duration = player.durationSeconds
-        if let seconds = sync.syncedPositionSeconds, duration > 0 {
+        if let sync, let seconds = sync.syncedPositionSeconds, duration > 0 {
             // Audio past the end shows at the end of the bar.
             let position = min(1, seconds / duration)
             let width = 10.0 / duration

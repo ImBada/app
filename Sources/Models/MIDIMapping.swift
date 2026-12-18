@@ -29,6 +29,11 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
     case playbackRateReset = "Rate Reset"
     case seekBackward = "Back 5s"
     case seekForward = "Forward 5s"
+    /// A mini deck's jump to the start of its playback range.
+    case restart = "Restart"
+    /// A mini deck's Master Layers layer: its opacity and whether it shows.
+    case layerOpacity = "Layer Opacity"
+    case layerVisible = "Layer Show/Hide"
     case playlistNext = "Next"
     case playlistPrev = "Prev"
     case playlistLoadDeck1 = "→ Deck 1"
@@ -56,7 +61,7 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
     /// All others are treated as momentary buttons (press on value>0, release on value==0).
     var isContinuous: Bool {
         switch self {
-        case .volume, .playbackRate, .masterCrossfade, .masterOpacity:
+        case .volume, .playbackRate, .masterCrossfade, .masterOpacity, .layerOpacity:
             return true
         default:
             return false
@@ -96,6 +101,7 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
         case playlist = "Playlist"
         case master = "Master"
         case browser = "Browser"
+        case miniDeck = "Mini Deck"
 
         var actions: [MIDIAction] {
             switch self {
@@ -114,6 +120,10 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
                     .nudgeSlow, .playbackRateReset, .nudgeFast, .playbackRate,
                     .muteToggle, .volume,
                 ]
+            // The mini deck's mappable controls: the controls row, the audio over the video, then
+            // its layer beside the video.
+            case .miniDeck:
+                return [.playPause, .restart, .playbackRate, .muteToggle, .volume, .layerOpacity, .layerVisible]
             }
         }
     }
@@ -749,7 +759,8 @@ final class MIDIMappingStore: ObservableObject {
     static let browserDeck = 6
     static let effectsDeck = 7
 
-    /// Per-deck stores (deck 0=playlist, 1-4=decks, 5=master output, 6=web browser, 7=effects)
+    /// Per-deck stores (deck 0=playlist, 1-4=decks, 5=master output, 6=web browser, 7=effects,
+    /// 101-108=mini decks)
     static let shared: [Int: MIDIMappingStore] = {
         var stores: [Int: MIDIMappingStore] = [:]
         stores[0] = MIDIMappingStore(deck: 0) // Playlist
@@ -757,6 +768,7 @@ final class MIDIMappingStore: ObservableObject {
         stores[masterDeck] = MIDIMappingStore(deck: masterDeck)
         stores[browserDeck] = MIDIMappingStore(deck: browserDeck)
         stores[effectsDeck] = MIDIMappingStore(deck: effectsDeck)
+        for i in MiniDeckNumbers.all { stores[i] = MIDIMappingStore(deck: i) }
         deduplicateMappings(in: stores)
         return stores
     }()
@@ -1035,10 +1047,12 @@ final class MIDIMappingStore: ObservableObject {
         }
     }
 
-    /// Lower deck numbers win, so actions keep an input over an effect.
+    /// Lower deck numbers win, and the effects store comes last, after the mini decks' too, so
+    /// actions keep an input over an effect.
     private static func deduplicateMappings(in stores: [Int: MIDIMappingStore]) {
         var claimedMaps: [MIDIMap] = []
-        for deck in stores.keys.sorted() {
+        let order = { (deck: Int) in deck == effectsDeck ? Int.max : deck }
+        for deck in stores.keys.sorted(by: { order($0) < order($1) }) {
             guard let store = stores[deck] else { continue }
             store.removeDuplicateMappings(claimedBy: &claimedMaps)
         }

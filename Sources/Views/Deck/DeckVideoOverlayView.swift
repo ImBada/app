@@ -31,15 +31,18 @@ final class DeckVideoOverlayView: DeckModelView {
     /// Makes the audio output picker; it calls its argument once a choice closes it.
     var makeAudioOutputPicker: (_ dismiss: @escaping () -> Void) -> NSViewController? = { _ in nil }
 
+    /// A mini deck's: no number in the corner, as its title row shows it, and smaller buttons.
+    let isCompact: Bool
     private(set) var isHovering = false
     private var hoverArea: NSTrackingArea?
     private var faderShown = false
     private var controlsShown = false
     private var outputShown = false
 
-    init(player: PlayerViewModel, midi: MIDIViewModel) {
+    init(player: PlayerViewModel, midi: MIDIViewModel, compact: Bool = false) {
         self.player = player
         self.midi = midi
+        isCompact = compact
         previewDriver = VideoPreviewView.Coordinator(playerViewModel: player)
         volumeFader = DeckVolumeFaderView(player: player, midi: midi)
         muteButton = MappableControlButton(action: .muteToggle, midi: midi) { [weak player] in
@@ -66,6 +69,7 @@ final class DeckVideoOverlayView: DeckModelView {
                              font: .systemFont(ofSize: 9, weight: .medium), color: .systemGreen)
 
         muteButton.activeBorderColor = .white
+        numberView.isHidden = compact
         outputButton.onPress = { [weak self] in self?.toggleOutputPopover() }
 
         addSubview(preview)
@@ -266,8 +270,10 @@ final class DeckVideoOverlayView: DeckModelView {
     /// The fader above the mute row, centered on the video's height, 8 points from its trailing edge.
     /// Views in `sliding` animate there; a view still fading out stays where it is.
     private func layoutAudioControls(sliding: Set<ObjectIdentifier> = []) {
-        let faderHeight = min(bounds.height * 0.55, 100)
-        let rowHeight: CGFloat = 26
+        let faderHeight = min(bounds.height * (isCompact ? 0.45 : 0.55), 100)
+        let rowHeight: CGFloat = isCompact ? 20 : 26
+        let muteWidth: CGFloat = isCompact ? 26 : 32
+        let outputWidth = isCompact ? DeckAudioOutputButton.compactWidth : DeckAudioOutputButton.size.width
         let stackHeight = faderShown ? faderHeight + (controlsShown ? 4 + rowHeight : 0)
                                      : (controlsShown ? rowHeight : 0)
         let trailing = bounds.width - 8
@@ -275,9 +281,8 @@ final class DeckVideoOverlayView: DeckModelView {
         let faderFrame = NSRect(x: trailing - DeckVolumeFaderView.width, y: y,
                                 width: DeckVolumeFaderView.width, height: faderHeight)
         if faderShown { y += faderHeight + 4 }
-        let muteFrame = NSRect(x: trailing - 32, y: y, width: 32, height: rowHeight)
-        let outputFrame = NSRect(x: muteFrame.minX - 2 - DeckAudioOutputButton.size.width, y: y,
-                                 width: DeckAudioOutputButton.size.width, height: rowHeight)
+        let muteFrame = NSRect(x: trailing - muteWidth, y: y, width: muteWidth, height: rowHeight)
+        let outputFrame = NSRect(x: muteFrame.minX - 2 - outputWidth, y: y, width: outputWidth, height: rowHeight)
         let frames = [faderFrame, muteFrame, outputFrame]
         for ((view, shown), frame) in zip(audioControlStates, frames) where shown || view.isHidden {
             var aligned = pixelAlignedFrame(frame)
@@ -634,6 +639,8 @@ final class DeckVolumeFaderView: DeckModelView {
 /// Opens the deck's audio output picker: a speaker and a chevron, blue once the deck has its own output.
 final class DeckAudioOutputButton: RoundedControlButton {
     static let size = NSSize(width: 35, height: 26)
+    /// The width on a mini deck, whose audio row is 20 points tall.
+    static let compactWidth: CGFloat = 32
 
     var isCustomOutput = false { didSet { if isCustomOutput != oldValue { refresh() } } }
     var isPopoverShown = false { didSet { if isPopoverShown != oldValue { refresh() } } }

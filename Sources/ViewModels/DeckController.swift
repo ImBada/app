@@ -176,7 +176,7 @@ final class DeckController: ObservableObject {
              .playlistLoadDeck3, .playlistLoadDeck4,
              .masterCrossfade, .masterCrossfadeA, .masterCrossfadeB,
              .masterOpacity, .masterToggle,
-             .seekBackward, .seekForward:
+             .seekBackward, .seekForward, .restart, .layerOpacity, .layerVisible:
             break // Handled by respective controllers
         }
     }

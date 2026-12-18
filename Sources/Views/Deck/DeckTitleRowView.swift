@@ -17,6 +17,7 @@ final class DeckTitleRowView: DeckModelView {
         /// More → Web Browser: brings the window forward as it is.
         var showWebBrowserWindow: () -> Void = {}
         var newDeck: () -> Void = {}
+        var newMiniDeck: () -> Void = {}
         var showPlaylist: () -> Void = {}
         var showEffects: () -> Void = {}
         var showMasterOutput: () -> Void = {}
@@ -206,8 +207,8 @@ final class DeckWindowDragLabel: NSTextField {
 
 /// Ejects what the deck holds: a file, a Syphon input or a Web Browser tab.
 final class DeckEjectButton: ToolbarControlButton {
-    init() {
-        super.init(symbol: "eject", pointSize: 11, weight: .medium)
+    init(pointSize: CGFloat = 11, size: NSSize = ToolbarControlButton.size) {
+        super.init(symbol: "eject", pointSize: pointSize, weight: .medium, size: size)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -443,6 +444,7 @@ final class DeckMoreMenuButton: ToolbarControlButton {
         }
         let actions = actions()
         menu.addItem(item("New Deck", symbol: "plus.rectangle", perform: actions.newDeck))
+        menu.addItem(item("New Mini Deck", symbol: "plus.rectangle.on.rectangle", perform: actions.newMiniDeck))
         menu.addItem(item("Playlist", symbol: "list.bullet", perform: actions.showPlaylist))
         menu.addItem(item("Effects", symbol: "slider.horizontal.3", perform: actions.showEffects))
         menu.addItem(item("Master Output", symbol: "tv", perform: actions.showMasterOutput))

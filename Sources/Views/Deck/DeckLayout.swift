@@ -6,6 +6,8 @@ import AppKit
 struct DeckLayout: Equatable {
     /// The window's edge inset, the Web Browser chrome's (`WebBrowserView.chromeInset`).
     static let padding: CGFloat = 8
+    /// The deck window's background, also the mini deck's.
+    static let background = NSColor(srgbRed: 0.07, green: 0.07, blue: 0.09, alpha: 1)
     static let spacing: CGFloat = 10
     static let rowSpacing: CGFloat = 5
     static let minimumPanelWidth: CGFloat = 200

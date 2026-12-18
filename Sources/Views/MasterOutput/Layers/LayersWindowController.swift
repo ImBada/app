@@ -11,12 +11,15 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
     let viewModel: MasterOutputViewModel
     let maxDecks: Int
     let onNewDeck: () -> Void
+    let onNewMiniDeck: () -> Void
     private var window: NSWindow?
 
-    init(viewModel: MasterOutputViewModel, maxDecks: Int = 4, onNewDeck: @escaping () -> Void = {}) {
+    init(viewModel: MasterOutputViewModel, maxDecks: Int = 4, onNewDeck: @escaping () -> Void = {},
+         onNewMiniDeck: @escaping () -> Void = {}) {
         self.viewModel = viewModel
         self.maxDecks = maxDecks
         self.onNewDeck = onNewDeck
+        self.onNewMiniDeck = onNewMiniDeck
         super.init()
     }
 
@@ -98,7 +101,8 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         newWindow.isReleasedWhenClosed = false
         newWindow.isRestorable = false
         newWindow.contentMinSize = Self.minimumContentSize
-        newWindow.contentView = LayersWindowView(viewModel: viewModel, maxDecks: maxDecks, onNewDeck: onNewDeck)
+        newWindow.contentView = LayersWindowView(viewModel: viewModel, maxDecks: maxDecks, onNewDeck: onNewDeck,
+                                                  onNewMiniDeck: onNewMiniDeck)
         newWindow.delegate = self
         newWindow.center()
         return newWindow

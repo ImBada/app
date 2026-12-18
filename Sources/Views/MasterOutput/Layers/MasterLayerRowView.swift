@@ -245,12 +245,12 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
             folderIcon.isHidden = true
             colorDot.isHidden = false
             colorDot.layer?.backgroundColor = Self.dotColor(for: regular).cgColor
-            let defaultTitle = regular.source.deckNumber.map { "Deck \($0)" } ?? ""
+            let defaultTitle = regular.source.deckNumber.map(MiniDeckNumbers.title(for:)) ?? ""
             let isCustomName = !defaultTitle.isEmpty && regular.name != defaultTitle
             if isCustomName, let deck = regular.source.deckNumber {
                 subBadgeView.isHidden = false
                 subBadgeView.configure(
-                    text: "D\(deck)",
+                    text: MiniDeckNumbers.badge(for: deck),
                     textColor: .white.withAlphaComponent(effective ? 0.6 : 0.3),
                     fillColor: .white.withAlphaComponent(0.07)
                 )

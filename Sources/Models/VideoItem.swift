@@ -56,9 +56,9 @@ struct MediaRenderSourceID: Hashable, Sendable {
 }
 
 enum MediaFileSupport {
-    static let pickerContentTypes: [UTType] = [
-        .movie, .video, .mpeg4Movie, .quickTimeMovie, .avi, .image, .pdf
-    ]
+    static let pickerContentTypes: [UTType] = videoContentTypes + [.image, .pdf]
+    /// What a mini deck opens: video only.
+    static let videoContentTypes: [UTType] = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .avi]
 
     /// Uses the file's declared type first, with an extension lookup as a
     /// fallback for files whose metadata is unavailable (for example a URL

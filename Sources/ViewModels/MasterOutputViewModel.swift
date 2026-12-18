@@ -193,6 +193,21 @@ final class MasterOutputViewModel: ObservableObject {
 
     @Published private(set) var availableDeckNumbers: [Int] = []
 
+    /// The decks layers can show: decks 1–4 and the mini decks.
+    private var layerDecks: [Int: PlayerViewModel] {
+        Self.mergedDecks(PlaylistViewModel.shared.activeDecks, MiniDeckRegistry.shared.decks)
+    }
+
+    private static func mergedDecks(_ decks: [Int: PlayerViewModel],
+                                    _ miniDecks: [Int: PlayerViewModel]) -> [Int: PlayerViewModel] {
+        decks.merging(miniDecks) { deck, _ in deck }
+    }
+
+    /// The layer that shows a deck or mini deck, if it is in the tree.
+    func regularLayer(forDeck deck: Int) -> MasterRegularLayer? {
+        layerStack.regularLayer(forDeck: deck)
+    }
+
     init() {
         // Read saved values — store as pending until decks actually register
         pendingDeckA = Self.savedDeck(forKey: Self.deckAKey, default: 1)
@@ -224,7 +239,9 @@ final class MasterOutputViewModel: ObservableObject {
         }
 
         // Watch deck registration — apply pending assignments when decks appear
-        PlaylistViewModel.shared.$activeDecks
+        // Mini decks show only as layers; A/B and its menus keep to decks 1–4.
+        Publishers.CombineLatest(PlaylistViewModel.shared.$activeDecks, MiniDeckRegistry.shared.$decks)
+            .map { decks, miniDecks in Self.mergedDecks(decks, miniDecks) }
             .sink { [weak self] decks in
                 guard let self else { return }
                 let current = Set(decks.keys)
@@ -257,7 +274,7 @@ final class MasterOutputViewModel: ObservableObject {
                 }
 
                 // Use the sink's decks param — activeDecks hasn't updated yet (@Published uses willSet)
-                self.availableDeckNumbers = decks.keys.sorted()
+                self.availableDeckNumbers = decks.keys.filter { !MiniDeckNumbers.isMini($0) }.sorted()
                 self.observeDeckSubtitles(decks)
                 self.applyDeckChange(decks)
             }
@@ -287,7 +304,7 @@ final class MasterOutputViewModel: ObservableObject {
     func finishInitialDeckRestore() {
         guard initialDeckRestore != .finished else { return }
         initialDeckRestore = .finished
-        applyDeckChange(PlaylistViewModel.shared.activeDecks)
+        applyDeckChange(layerDecks)
     }
 
     private func observeDeckSubtitles(_ decks: [Int: PlayerViewModel]) {
@@ -393,13 +410,13 @@ final class MasterOutputViewModel: ObservableObject {
     func setDeckA(_ number: Int?) {
         pendingDeckA = nil
         deckA = number
-        applyDeckChange(PlaylistViewModel.shared.activeDecks)
+        applyDeckChange(layerDecks)
     }
 
     func setDeckB(_ number: Int?) {
         pendingDeckB = nil
         deckB = number
-        applyDeckChange(PlaylistViewModel.shared.activeDecks)
+        applyDeckChange(layerDecks)
     }
 
     // MARK: - Master Layers
@@ -486,7 +503,7 @@ final class MasterOutputViewModel: ObservableObject {
         // Layers already out of the tree stay remembered, in their slots, unless the new stack
         // brings its own.
         normalized.adoptRememberedLayers(from: layerStack)
-        let decks = PlaylistViewModel.shared.activeDecks
+        let decks = layerDecks
         syncDecks(in: &normalized, with: decks)
         applyLayerStack(normalized, decks: decks, debounceSave: false)
     }
@@ -532,7 +549,7 @@ final class MasterOutputViewModel: ObservableObject {
         var updated = layerStack
         guard updated.update(id: id, mutate) else { return }
         if updated.isABMixerEnabled != layerStack.isABMixerEnabled {
-            syncDecks(in: &updated, with: PlaylistViewModel.shared.activeDecks)
+            syncDecks(in: &updated, with: layerDecks)
         }
         applyLayerStack(updated, debounceSave: debounceSave)
     }
@@ -543,7 +560,7 @@ final class MasterOutputViewModel: ObservableObject {
         debounceSave: Bool
     ) {
         layerStack = updated
-        let d = decks ?? PlaylistViewModel.shared.activeDecks
+        let d = decks ?? layerDecks
         let players = Self.resolvedLayerPlayers(for: updated, from: d)
         updateRenderState { state in
             state.layerStack = updated
@@ -581,7 +598,7 @@ final class MasterOutputViewModel: ObservableObject {
 
     func activate() {
         isActive = true
-        publishDeckRenderState(stack: layerStack, decks: PlaylistViewModel.shared.activeDecks)
+        publishDeckRenderState(stack: layerStack, decks: layerDecks)
     }
 
     func deactivate() {

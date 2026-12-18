@@ -65,7 +65,7 @@ enum HotCueSlots {
 
 /// Normalized (0–1) section of the media that playback is limited to.
 /// Playback starts at `start` and ends or loops at `end`.
-struct PlaybackRange: Codable, Equatable {
+struct PlaybackRange: Codable, Equatable, Sendable {
     enum Edge {
         case start, end
     }

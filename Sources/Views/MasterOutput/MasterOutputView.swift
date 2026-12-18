@@ -141,19 +141,9 @@ struct MasterOutputView: View {
                 .allowsHitTesting(false)
                 .padding(.trailing, 6 - ToolbarButtonLook.spacing)
 
-            ToolbarMenuButton(style: ToolbarPillButtonStyle(), makeMenu: blendModeMenu) {
-                HStack(spacing: 5) {
-                    // As wide as the longest mode, so the pill and its chevron hold still.
-                    ZStack(alignment: .leading) {
-                        ForEach(MasterBlendMode.allCases) { Text($0.label).hidden() }
-                        Text(viewModel.blendMode.label)
-                    }
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                }
+            BlendModePillButton(modes: MasterBlendMode.allCases, title: \.label, selection: viewModel.blendMode) {
+                viewModel.blendMode = $0
             }
-            .help("Blend Mode")
 
             MasterLayersButton(
                 isActive: viewModel.isLayersModeEnabled,
@@ -197,16 +187,6 @@ struct MasterOutputView: View {
                 .fill(Color(nsColor: FXLook.hairline))
                 .frame(height: 1)
         }
-    }
-
-    private func blendModeMenu() -> NSMenu {
-        let menu = NSMenu()
-        for mode in MasterBlendMode.allCases {
-            let item = NSMenuItem.webBrowserAction(mode.label) { viewModel.blendMode = mode }
-            item.state = viewModel.blendMode == mode ? .on : .off
-            menu.addItem(item)
-        }
-        return menu
     }
 
     private func fullscreenMenu() -> NSMenu {
