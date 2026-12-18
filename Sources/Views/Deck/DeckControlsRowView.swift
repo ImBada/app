@@ -79,6 +79,7 @@ final class DeckControlsRowView: DeckModelView {
         hotCueButton.onPress = { [weak self] in self?.onToggleHotCues() }
         effectsButton.toolTip = "Effects (⌘E)"
         effectsButton.onPress = { [weak self] in self?.onShowEffects() }
+        effectsButton.isHidden = !Ver2Features.isEnabled
         lockButton.onPress = { [weak player] in player?.toggleMediaLoadLock() }
         syncButton.addSubview(syncIcon)
 
@@ -190,9 +191,10 @@ final class DeckControlsRowView: DeckModelView {
     }
     private static var pageLabelWidths: [Int: CGFloat] = [:]
 
-    /// Auto Sync, then Effects, the lock and input mapping side by side as in a toolbar.
+    /// Auto Sync, then Effects (Debug builds only), the lock and input mapping side by side as in a toolbar.
+    private static let toolbarButtonCount: CGFloat = Ver2Features.isEnabled ? 3 : 2
     static let trailingWidth = RoundedControlButton.defaultSize.width + spacing
-        + ToolbarControlButton.size.width * 3 + ToolbarButtonLook.spacing * 2
+        + ToolbarControlButton.size.width * toolbarButtonCount + ToolbarButtonLook.spacing * (toolbarButtonCount - 1)
 
     override func layout() {
         super.layout()
@@ -223,7 +225,7 @@ final class DeckControlsRowView: DeckModelView {
         x = max(x + Self.spacing * 2, bounds.width - Self.trailingWidth)
         place(syncButton, width: size.width)
         let toolbar = ToolbarControlButton.size.width
-        for (index, button) in [effectsButton, lockButton, mappingButton].enumerated() {
+        for (index, button) in [effectsButton, lockButton, mappingButton].filter({ !$0.isHidden }).enumerated() {
             if index > 0 { x += ToolbarButtonLook.spacing - Self.spacing }
             place(button, width: toolbar)
         }

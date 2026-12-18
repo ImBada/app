@@ -438,9 +438,13 @@ final class DeckMoreMenuButton: ToolbarControlButton {
         }
         let actions = actions()
         menu.addItem(item("New Deck", symbol: "plus.rectangle", perform: actions.newDeck))
-        menu.addItem(item("New Mini Deck", symbol: "plus.rectangle.on.rectangle", perform: actions.newMiniDeck))
+        if Ver2Features.isEnabled {
+            menu.addItem(item("New Mini Deck", symbol: "plus.rectangle.on.rectangle", perform: actions.newMiniDeck))
+        }
         menu.addItem(item("Playlist", symbol: "list.bullet", perform: actions.showPlaylist))
-        menu.addItem(item("Effects", symbol: "slider.horizontal.3", perform: actions.showEffects))
+        if Ver2Features.isEnabled {
+            menu.addItem(item("Effects", symbol: "slider.horizontal.3", perform: actions.showEffects))
+        }
         menu.addItem(item("Master Output", symbol: "tv", perform: actions.showMasterOutput))
         menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowserWindow))
         menu.addItem(.separator())
