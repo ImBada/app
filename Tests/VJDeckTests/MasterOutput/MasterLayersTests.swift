@@ -2540,3 +2540,303 @@ extension MasterLayersTests {
         XCTAssertNil(weakDeck2, "Deck 2 is freed with its frame source cleared")
     }
 }
+
+// MARK: - Round 3 Track A Regression Tests
+
+extension MasterLayersTests {
+    /// Deterministic generator, so a failing random run can be replayed from its seed.
+    private struct SplitMix64: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    // H-R3-1: A cycling 1 → 4 → 3 → 4 → 1 brings the layers back as A-B Mix → 3 → 4, in memory and saved.
+    @MainActor
+    func testRound3RepeatedABSwapsKeepLayerOrder() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let decks = makeDecks(4)
+        defer { cleanup(decks) }
+        PlaylistViewModel.shared.activeDecks = decks
+        let vm = MasterOutputViewModel()
+        vm.setLayersModeEnabled(true)
+        let ab = vm.layerStack.nodes.first(where: \.isABMixer)!.id
+        let d3 = try XCTUnwrap(deckLayerID(3, in: vm.layerStack))
+        let d4 = try XCTUnwrap(deckLayerID(4, in: vm.layerStack))
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [ab, d3, d4])
+
+        vm.setDeckA(4)
+        XCTAssertEqual(vm.layerStack.nodes.map(\.displayName), ["A-B Mix", "Deck 3", "Deck 1"])
+        vm.setDeckA(3)
+        XCTAssertEqual(vm.layerStack.nodes.map(\.displayName), ["A-B Mix", "Deck 4", "Deck 1"])
+        vm.setDeckA(4)
+        XCTAssertEqual(vm.layerStack.nodes.map(\.displayName), ["A-B Mix", "Deck 3", "Deck 1"])
+        vm.setDeckA(1)
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [ab, d3, d4])
+        XCTAssertEqual(vm.layerStack.nodes.map(\.displayName), ["A-B Mix", "Deck 3", "Deck 4"])
+
+        let saved = try loadSavedStack()
+        XCTAssertEqual(saved.nodes.map(\.id), [ab, d3, d4])
+        XCTAssertEqual(saved, vm.layerStack)
+
+        // The same again from the saved stack after a relaunch.
+        let relaunched = MasterOutputViewModel()
+        for deck in [4, 3, 4, 1] { relaunched.setDeckA(deck) }
+        XCTAssertEqual(relaunched.layerStack.nodes.map(\.id), [ab, d3, d4])
+        XCTAssertEqual(try loadSavedStack().nodes.map(\.id), [ab, d3, d4])
+    }
+
+    // H-R3-1: a layer moved while another is in A/B does not take that layer's slot with it.
+    @MainActor
+    func testRound3MovedLayerDoesNotCarryRememberedSlot() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let decks = makeDecks(4)
+        defer { cleanup(decks) }
+        PlaylistViewModel.shared.activeDecks = decks
+        let vm = MasterOutputViewModel()
+        vm.setLayersModeEnabled(true)
+        let ab = vm.layerStack.nodes.first(where: \.isABMixer)!.id
+        let d3 = try XCTUnwrap(deckLayerID(3, in: vm.layerStack))
+        let d4 = try XCTUnwrap(deckLayerID(4, in: vm.layerStack))
+
+        vm.setDeckA(4)
+        let d1 = try XCTUnwrap(deckLayerID(1, in: vm.layerStack))
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [ab, d3, d1])
+        XCTAssertTrue(vm.moveLayer(id: d3, to: .before(ab)))
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [d3, ab, d1])
+        vm.setDeckA(1)
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [d3, ab, d4])
+        XCTAssertEqual(try loadSavedStack().nodes.map(\.id), [d3, ab, d4])
+
+        // Same with a top-level index drop and a save/load while deck 4 is out.
+        XCTAssertTrue(vm.moveLayer(id: d3, to: .after(ab)))
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [ab, d3, d4])
+        vm.setDeckA(4)
+        XCTAssertTrue(vm.moveLayer(id: d3, to: .topLevel(at: 0)))
+        let relaunched = MasterOutputViewModel()
+        XCTAssertEqual(relaunched.layerStack.nodes.map(\.id), [d3, ab, d1])
+        relaunched.setDeckA(1)
+        XCTAssertEqual(relaunched.layerStack.nodes.map(\.id), [d3, ab, d4])
+    }
+
+    // H-R3-1: random mixes of A/B changes (one side, both at once, A↔B swaps), layer and group
+    // moves, collapses and save/load: the tree always shows the reference order — every layer
+    // that is out keeps its slot, and a move changes only the moved layer's slot.
+    func testRound3RandomABSwapsMovesAndCodableKeepSlots() throws {
+        for seed in 1...150 {
+            try runRandomSlotScenario(seed: UInt64(seed), steps: 60)
+        }
+    }
+
+    /// The deck's layer anywhere in the tree, collapsed groups included.
+    private func treeDeckLayerID(_ deck: Int, in list: [MasterLayerNode]) -> UUID? {
+        for node in list {
+            switch node {
+            case .regular(let layer) where layer.source.deckNumber == deck:
+                return layer.id
+            case .group(let group):
+                if let found = treeDeckLayerID(deck, in: group.children) { return found }
+            default:
+                break
+            }
+        }
+        return nil
+    }
+
+    private func runRandomSlotScenario(seed: UInt64, steps: Int) throws {
+        var rng = SplitMix64(state: seed)
+        let open = [1, 2, 3, 4]
+        var stack = MasterLayerStack(isEnabled: true)
+        let ab = stack.nodes[0].id
+        let groupID = stack.addGroupLayer(name: "Group")
+        var abDecks: Set<Int> = [1, 2]
+        stack.syncDecks(openDecks: open, abDecks: abDecks)
+
+        var layerIDs: [Int: UUID] = [:]
+        for deck in open { layerIDs[deck] = treeDeckLayerID(deck, in: stack.nodes) }
+        // Reference: every parent's full order, layers that are out included.
+        var reference: [UUID?: [UUID]] = [nil: [ab, groupID, layerIDs[3]!, layerIDs[4]!], groupID: []]
+        var expanded = true
+
+        func isOut(_ id: UUID) -> Bool {
+            abDecks.contains { layerIDs[$0] == id }
+        }
+        func parentInReference(_ id: UUID) -> UUID?? {
+            reference.first { $0.value.contains(id) }.map(\.key)
+        }
+        func check(_ context: String) {
+            XCTAssertEqual(stack.nodes.map(\.id), reference[nil]!.filter { !isOut($0) }, context)
+            let group = group(groupID, in: stack)
+            XCTAssertEqual(group?.children.map(\.id), reference[groupID]!.filter { !isOut($0) }, context)
+            XCTAssertEqual(group?.isExpanded, expanded, context)
+            let out = Set(abDecks.filter { layerIDs[$0] != nil })
+            XCTAssertEqual(Set(stack.rememberedDeckLayers.keys), out, context)
+            for (deck, id) in layerIDs where !abDecks.contains(deck) {
+                XCTAssertEqual(treeDeckLayerID(deck, in: stack.nodes), id, "\(context) deck \(deck) id")
+            }
+        }
+        check("seed \(seed) start")
+
+        for step in 0..<steps {
+            let context = "seed \(seed) step \(step)"
+            switch Int.random(in: 0..<10, using: &rng) {
+            case 0..<4:
+                // A/B change: one side, both at once, or A and B swapped (no change to the set).
+                let choices: [Int?] = [nil, 1, 2, 3, 4]
+                var a = abDecks.sorted().first
+                var b = abDecks.count > 1 ? abDecks.sorted().last : nil
+                switch Int.random(in: 0..<3, using: &rng) {
+                case 0: a = choices.randomElement(using: &rng)!
+                case 1:
+                    a = choices.randomElement(using: &rng)!
+                    b = choices.randomElement(using: &rng)!
+                default: swap(&a, &b)
+                }
+                abDecks = Set([a, b].compactMap { $0 })
+                stack.syncDecks(openDecks: open, abDecks: abDecks)
+                // A deck leaving A/B for the first time gets a new layer at the bottom.
+                for deck in open where layerIDs[deck] == nil && !abDecks.contains(deck) {
+                    let id = try XCTUnwrap(treeDeckLayerID(deck, in: stack.nodes), context)
+                    layerIDs[deck] = id
+                    reference[nil]!.append(id)
+                }
+            case 4..<8:
+                // Move a live layer, the A-B Mix or the group.
+                let live = stack.flattenedRows().map(\.id) + group(groupID, in: stack)!.children.map(\.id)
+                let movable = Array(Set(live)).sorted { $0.uuidString < $1.uuidString }
+                let source = movable.randomElement(using: &rng)!
+                let targets = movable.filter { !stack.isSameOrDescendant($0, of: source) }
+                var destinations: [MasterLayerStack.MoveDestination] = [.topLevel(at: 0)]
+                if source != groupID { destinations.append(.intoGroup(groupID, at: nil)) }
+                for target in targets {
+                    destinations.append(.before(target))
+                    destinations.append(.after(target))
+                }
+                let destination = destinations.randomElement(using: &rng)!
+                XCTAssertTrue(stack.move(id: source, destination: destination), "\(context) \(destination)")
+                let oldParent = try XCTUnwrap(parentInReference(source), context)
+                reference[oldParent]!.removeAll { $0 == source }
+                switch destination {
+                case .before(let target):
+                    let parent = try XCTUnwrap(parentInReference(target), context)
+                    reference[parent]!.insert(source, at: reference[parent]!.firstIndex(of: target)!)
+                case .after(let target):
+                    let parent = try XCTUnwrap(parentInReference(target), context)
+                    reference[parent]!.insert(source, at: reference[parent]!.firstIndex(of: target)! + 1)
+                case .intoGroup:
+                    reference[groupID]!.append(source)
+                    expanded = true
+                case .topLevel:
+                    let first = reference[nil]!.firstIndex { !isOut($0) } ?? reference[nil]!.count
+                    reference[nil]!.insert(source, at: first)
+                }
+            case 8:
+                XCTAssertTrue(stack.toggleGroupExpanded(id: groupID), context)
+                expanded.toggle()
+            default:
+                let decoded = try JSONDecoder().decode(MasterLayerStack.self, from: JSONEncoder().encode(stack))
+                XCTAssertEqual(decoded, stack, context)
+                stack = decoded
+            }
+            check(context)
+        }
+
+        // Everything back out of A/B: every layer in its reference place.
+        abDecks = []
+        stack.syncDecks(openDecks: open, abDecks: abDecks)
+        for deck in open where layerIDs[deck] == nil {
+            let id = try XCTUnwrap(treeDeckLayerID(deck, in: stack.nodes))
+            layerIDs[deck] = id
+            reference[nil]!.append(id)
+        }
+        check("seed \(seed) end")
+        XCTAssertTrue(stack.slotOrders.isEmpty, "seed \(seed) end")
+    }
+
+    // H-R3-1: a stack saved before slot orders existed still decodes, and its remembered layers
+    // come back next to their old neighbours.
+    func testRound3LegacyRememberedLayersBuildSlots() throws {
+        let ab = "11111111-1111-1111-1111-111111111111"
+        let d3 = "33333333-3333-3333-3333-333333333333"
+        let d4 = "44444444-4444-4444-4444-444444444444"
+        let d5 = "55555555-5555-5555-5555-555555555555"
+        let json = Data("""
+        {
+          "schemaVersion": 1, "isEnabled": true,
+          "nodes": [
+            { "abMixer": { "_0": { "id": "\(ab)" } } },
+            { "regular": { "_0": { "id": "\(d5)", "name": "Deck 5", "source": { "deck": { "_0": 5 } } } } }
+          ],
+          "rememberedDecks": [
+            { "deck": 3, "id": "\(d3)", "name": "Deck 3", "index": 1,
+              "previousSiblingID": "\(ab)", "nextSiblingID": "\(d4)" },
+            { "deck": 4, "id": "\(d4)", "name": "Deck 4", "index": 1,
+              "previousSiblingID": "\(d3)", "nextSiblingID": "\(d5)" }
+          ]
+        }
+        """.utf8)
+        var stack = try JSONDecoder().decode(MasterLayerStack.self, from: json)
+        XCTAssertEqual(Set(stack.rememberedDeckLayers.keys), [3, 4])
+        let reencoded = try JSONDecoder().decode(MasterLayerStack.self, from: JSONEncoder().encode(stack))
+        XCTAssertEqual(reencoded, stack)
+        stack.syncDecks(openDecks: [3, 4, 5], abDecks: [3])
+        stack.syncDecks(openDecks: [3, 4, 5], abDecks: [])
+        XCTAssertEqual(stack.nodes.map(\.id.uuidString), [ab, d3, d4, d5])
+    }
+
+    // M-R3-1: on a first launch with only deck 1 open, B's default (deck 2) is saved, not None;
+    // an explicit None for B is still saved as None.
+    @MainActor
+    func testRound3UnregisteredDefaultDeckBSurvivesQuit() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "masterOutputDeckA")
+        defaults.removeObject(forKey: "masterOutputDeckB")
+        let decks = makeDecks(2)
+        defer { cleanup(decks) }
+
+        /// One app run: decks register, `body` runs, the app quits; the view model is released.
+        func launch(opening open: Set<Int>, _ body: (MasterOutputViewModel) -> Void) {
+            PlaylistViewModel.shared.activeDecks = [:]
+            weak var released: MasterOutputViewModel?
+            do {
+                let vm = MasterOutputViewModel()
+                released = vm
+                PlaylistViewModel.shared.activeDecks = decks.filter { open.contains($0.key) }
+                body(vm)
+                vm.savePersistentState()
+            }
+            XCTAssertNil(released, "a previous run must not react to later deck changes")
+        }
+
+        launch(opening: [1]) { vm in
+            XCTAssertEqual(vm.deckA, 1)
+            XCTAssertNil(vm.deckB)
+        }
+        XCTAssertEqual(defaults.object(forKey: "masterOutputDeckB") as? Int, 2)
+        launch(opening: [1, 2]) { vm in
+            XCTAssertEqual(vm.deckA, 1)
+            XCTAssertEqual(vm.deckB, 2)
+            vm.setDeckB(nil)
+        }
+        XCTAssertEqual(defaults.object(forKey: "masterOutputDeckB") as? Int, 0)
+        launch(opening: [1, 2]) { vm in
+            XCTAssertEqual(vm.deckA, 1)
+            XCTAssertNil(vm.deckB)
+        }
+
+        // None chosen while the default deck had not registered yet stays None too.
+        defaults.removeObject(forKey: "masterOutputDeckB")
+        launch(opening: [1]) { vm in vm.setDeckB(nil) }
+        XCTAssertEqual(defaults.object(forKey: "masterOutputDeckB") as? Int, 0)
+        launch(opening: [1, 2]) { vm in XCTAssertNil(vm.deckB) }
+    }
+}
