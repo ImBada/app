@@ -190,7 +190,7 @@ struct MasterOutputView: View {
         // below the title bar to its hairline, as the Layers header does.
         .frame(height: barHeight)
         .padding(.bottom, 2)
-        .background(MasterTitleRowDragArea())
+        .background(WindowDragBackground())
         .background(Color(nsColor: FXLook.background))
         .overlay(alignment: .bottom) {
             Rectangle()
@@ -226,35 +226,6 @@ struct MasterOutputView: View {
             menu.addItem(item)
         }
         return menu
-    }
-}
-
-/// Free space of Master Output's title row: drags the window, and a double-click runs the
-/// system's title-bar action, as the Layers header does. It takes the first click so a drag
-/// coming from another app moves the window at once.
-private struct MasterTitleRowDragArea: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { DragView() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    private final class DragView: NSView {
-        private var drag = WindowHeaderDrag()
-
-        override var mouseDownCanMoveWindow: Bool { true }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-        override func mouseDown(with event: NSEvent) {
-            guard let window else { return }
-            drag.mouseDown(with: event, in: window)
-        }
-
-        override func mouseDragged(with event: NSEvent) {
-            guard let window else { return }
-            _ = drag.mouseDragged(with: event, in: window)
-        }
-
-        override func mouseUp(with event: NSEvent) {
-            _ = drag.mouseUp()
-        }
     }
 }
 

@@ -82,6 +82,9 @@ final class PlaylistWindowView: NSView {
         return isInHeader(convert(event.locationInWindow, from: nil))
     }
 
+    /// A Command-press moves the window without bringing it forward, as the title bar does.
+    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
+
     /// The toolbars' free space moves the window as the title bar does, and a double-click
     /// there runs the system's title-bar action.
     override func mouseDown(with event: NSEvent) {

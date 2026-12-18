@@ -328,6 +328,9 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
         return isInHeader(convert(event.locationInWindow, from: nil))
     }
 
+    /// A Command-press moves the window without bringing it forward, as the title bar does.
+    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
+
     /// The title and the header's hairline take no presses: the header beneath moves the window.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)

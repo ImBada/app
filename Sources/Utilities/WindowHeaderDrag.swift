@@ -8,9 +8,10 @@ import AppKit
 /// beginning"), and inside it the system's snap is weaker than this one, so one header would
 /// snap two ways. So the window doesn't move by its title bar at all (`takeOverMoving(_:)`), and
 /// its header views take the first click, as the title bar did.
+@MainActor
 struct WindowHeaderDrag {
     /// How close an edge has to come to another edge to snap to it, in points.
-    static let snapDistance: CGFloat = 6
+    nonisolated static let snapDistance: CGFloat = 6
 
     /// A header-moved drag: where it started (the mouse and the window's origin, in screen
     /// points), and what the window snaps to, read once when it starts.
@@ -22,14 +23,10 @@ struct WindowHeaderDrag {
         // A full-screen window has no title bar to stand in for.
         guard !window.styleMask.contains(.fullScreen) else { return }
         // Command-dragging moves a window behind others without bringing it forward, as the
-        // title bar does.
+        // title bar does; the header views delay the ordering for it (`delaysOrdering`).
         if event.modifierFlags.contains(.command) { NSApp.preventWindowOrdering() }
         if event.clickCount == 2 {
-            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
-            case "Minimize": window.performMiniaturize(nil)
-            case "None": break
-            default: window.performZoom(nil)
-            }
+            Self.performDoubleClickAction(in: window)
             return
         }
         // The app's other windows with a title bar in this Space: decks, Playlist, Effects,
@@ -74,7 +71,7 @@ struct WindowHeaderDrag {
     /// - another window's facing edge, so the two sit flush side by side or one above the other;
     /// - the same edge of a window it sits flush against, so the two line up;
     /// - the inside edge of a screen's visible frame it is on.
-    static func snapped(_ frame: NSRect, to windows: [NSRect], screens: [NSRect]) -> NSRect {
+    nonisolated static func snapped(_ frame: NSRect, to windows: [NSRect], screens: [NSRect]) -> NSRect {
         let d = snapDistance
         var dx: CGFloat?
         var dy: CGFloat?
@@ -113,17 +110,59 @@ struct WindowHeaderDrag {
     }
 }
 
+// MARK: - Title-Bar Behavior
+
+extension WindowHeaderDrag {
+    /// For a header view's `shouldDelayWindowOrdering(for:)`: a Command-press it takes (as a
+    /// first click) leaves the window where it is in the stack, so `mouseDown` can keep it there.
+    static func delaysOrdering(for event: NSEvent, in view: NSView) -> Bool {
+        event.modifierFlags.contains(.command) && view.acceptsFirstMouse(for: event)
+    }
+
+    /// Frames windows had before Fill, to go back to on the next Fill.
+    private static let framesBeforeFill = NSMapTable<NSWindow, NSValue>.weakToStrongObjects()
+
+    /// The title-bar double-click action set in System Settings > Desktop & Dock: Fill
+    /// (macOS 15), Zoom ("Maximize"), Minimize or nothing. Before macOS 15 only the older
+    /// minimize setting may be set.
+    static func performDoubleClickAction(in window: NSWindow) {
+        let defaults = UserDefaults.standard
+        let action = defaults.string(forKey: "AppleActionOnDoubleClick")
+            ?? (defaults.bool(forKey: "AppleMiniaturizeOnDoubleClick") ? "Minimize" : "Maximize")
+        switch action {
+        case "Minimize": window.performMiniaturize(nil)
+        case "None": break
+        case "Fill": toggleFill(window)
+        default: window.performZoom(nil)
+        }
+    }
+
+    /// Fills the screen's visible frame, or puts back the frame from before when it fills it
+    /// already, as the system's Fill does.
+    private static func toggleFill(_ window: NSWindow) {
+        guard let screen = window.screen else { return }
+        let fill = window.constrainFrameRect(screen.visibleFrame, to: screen)
+        if window.frame.integral == fill.integral, let previous = framesBeforeFill.object(forKey: window)?.rectValue {
+            framesBeforeFill.removeObject(forKey: window)
+            window.setFrame(previous, display: true, animate: true)
+        } else {
+            framesBeforeFill.setObject(NSValue(rect: window.frame), forKey: window)
+            window.setFrame(fill, display: true, animate: true)
+        }
+    }
+}
+
 // MARK: - Windows Moved by Their Header
 
 extension WindowHeaderDrag {
     /// Windows whose header moves them, for the sheet observers.
-    @MainActor private static let headerMovedWindows = NSHashTable<NSWindow>.weakObjects()
-    @MainActor private static var sheetObservers: [NSObjectProtocol] = []
+    private static let headerMovedWindows = NSHashTable<NSWindow>.weakObjects()
+    private static var sheetObservers: [NSObjectProtocol] = []
 
     /// Stops `window` moving by its title bar, which would move it alongside the header with
     /// the system's weaker snap. While a sheet is attached the header gets no clicks, so the
     /// title bar moves the window again until the sheet ends.
-    @MainActor static func takeOverMoving(_ window: NSWindow) {
+    static func takeOverMoving(_ window: NSWindow) {
         window.isMovable = false
         headerMovedWindows.add(window)
         guard sheetObservers.isEmpty else { return }
@@ -138,7 +177,7 @@ extension WindowHeaderDrag {
         ]
     }
 
-    @MainActor private static func setMovable(_ movable: Bool, for object: Any?) {
+    private static func setMovable(_ movable: Bool, for object: Any?) {
         guard let window = object as? NSWindow, headerMovedWindows.contains(window) else { return }
         window.isMovable = movable
     }
