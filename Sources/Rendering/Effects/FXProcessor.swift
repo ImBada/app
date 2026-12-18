@@ -64,8 +64,14 @@ final class FXProcessor {
     /// or a deck that drew nothing while unloaded or faded out. Feedback
     /// starts fresh instead of bringing the old picture back.
     static let staleHistoryAge: TimeInterval = 1
-    /// When each `timeFromAppearance` step was first drawn.
-    private var clockStarts: [UUID: TimeInterval] = [:]
+    /// When each `timeFromAppearance` step was first drawn, by step.
+    /// Processors that draw one chain for different consumers share it, so
+    /// a Strobe flashes in step on all of them whichever drew it first.
+    private final class Clocks {
+        var starts: [UUID: TimeInterval] = [:]
+    }
+    /// Shared with `init(loader:sharingClocksWith:)`, under the owners' lock.
+    private let clocks: Clocks
 
     /// The stored past inputs of one step with `FXChain.Step.frames`.
     private final class FrameRing {
@@ -239,8 +245,12 @@ final class FXProcessor {
         self.init(loader: FXPipelines.Loader(pipelines))
     }
 
-    init(loader: FXPipelines.Loader) {
+    /// With `other`, both processors share when each Strobe-like step
+    /// appeared (`Clocks`). Both must then be called under one lock, with
+    /// the same chain edits.
+    init(loader: FXPipelines.Loader, sharingClocksWith other: FXProcessor? = nil) {
         self.loader = loader
+        clocks = other?.clocks ?? Clocks()
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
     }
@@ -266,8 +276,8 @@ final class FXProcessor {
         // Effects removed from the chain free their storage.
         let unused = histories.count + spareHistories.count - chain.historyCount
         if unused > 0 { spareHistories.removeLast(min(unused, spareHistories.count)) }
-        for id in clockStarts.keys where !chain.steps.contains(where: { $0.clockID == id }) {
-            clockStarts.removeValue(forKey: id)
+        for id in clocks.starts.keys where !chain.steps.contains(where: { $0.clockID == id }) {
+            clocks.starts.removeValue(forKey: id)
         }
         // Past inputs follow the same rules: removal frees them, and bypass
         // keeps the storage but forgets the frames.
@@ -352,10 +362,10 @@ final class FXProcessor {
             uniforms.level = UInt32(level)
             if let id = step.clockID {
                 // Another display link may sample slightly before the first frame.
-                if let start = clockStarts[id] {
+                if let start = clocks.starts[id] {
                     uniforms.time = Self.shaderTime(targetTimestamp, since: start)
                 } else {
-                    clockStarts[id] = targetTimestamp
+                    clocks.starts[id] = targetTimestamp
                     uniforms.time = FXTime()
                 }
             }

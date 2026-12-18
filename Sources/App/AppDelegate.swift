@@ -47,10 +47,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Edit menu that exists when the main menu is assigned, so the hidden Edit menu goes in afterwards.
         StandardEditMenu.install(in: mainMenu)
 
+        // Decks register one by one while they reopen; Master Layers keeps the saved places of
+        // the ones still to come, then drops the layers of decks that did not come back.
+        let master = MasterOutputWindowController.shared.viewModel
+        master.beginInitialDeckRestore()
         restoreDecks()
+        master.finishInitialDeckRestore()
         DispatchQueue.main.async {
             PlaylistWindowController.shared.restoreIfNeeded()
             MasterOutputWindowController.shared.restoreIfNeeded()
+            LayersWindowController.shared.restoreIfNeeded()
             WebBrowserWindowController.shared.restoreIfNeeded()
             self.hasRestoredWindows = true
             self.importPresetFiles([])
@@ -123,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         saveDecks()
         PlaylistWindowController.shared.saveState()
         MasterOutputWindowController.shared.saveState()
+        LayersWindowController.shared.saveState()
         WebBrowserWindowController.shared.saveState()
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
@@ -334,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openMenu.addItem(menuItem("Playlist", action: #selector(openPlaylist), key: "p"))
         openMenu.addItem(menuItem("Effects", action: #selector(openEffects), key: "e"))
         openMenu.addItem(menuItem("Master Output", action: #selector(openMasterOutput), key: "m"))
+        openMenu.addItem(menuItem("Master Layers", action: #selector(openMasterLayers), key: "l"))
         openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openItem.submenu = openMenu
@@ -371,6 +379,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MasterOutputWindowController.shared.showWindow()
     }
 
+    @objc private func openMasterLayers() {
+        LayersWindowController.shared.showWindow()
+    }
+
     @objc private func openWebBrowser() {
         WebBrowserWindowController.shared.showWindow()
     }
@@ -389,6 +401,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 extension EffectsWindowController {
     static let shared = EffectsWindowController(engine: .shared)
+}
+
+@MainActor
+extension LayersWindowController {
+    static let shared = LayersWindowController(
+        viewModel: MasterOutputWindowController.shared.viewModel,
+        maxDecks: AppDelegate.maxDeckWindows,
+        onNewDeck: { AppDelegate.openNewDeck() }
+    )
 }
 
 @MainActor

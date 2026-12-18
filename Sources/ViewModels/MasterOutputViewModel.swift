@@ -68,6 +68,8 @@ final class MasterOutputViewModel: ObservableObject {
         let fxChain: FXChain
         let playerA: PlayerViewModel?
         let playerB: PlayerViewModel?
+        let layerStack: MasterLayerStack
+        let layerPlayers: [Int: PlayerViewModel]
     }
 
     private struct RenderState {
@@ -79,12 +81,15 @@ final class MasterOutputViewModel: ObservableObject {
         var fxChain = FXChain()
         var playerA: PlayerViewModel?
         var playerB: PlayerViewModel?
+        var layerStack = MasterLayerStack()
+        var layerPlayers: [Int: PlayerViewModel] = [:]
     }
 
     private static let deckAKey = "masterOutputDeckA"
     private static let deckBKey = "masterOutputDeckB"
     private static let crossfadeKey = "masterOutputCrossfade"
     private static let blendModeKey = "masterOutputBlendMode"
+    private static let layerStackKey = "masterOutputLayerStack"
 
     /// Saved deck numbers to apply once decks register (survives Picker resets)
     private var pendingDeckA: Int?
@@ -135,6 +140,14 @@ final class MasterOutputViewModel: ObservableObject {
         didSet { updateRenderState { $0.masterOpacity = masterOpacity } }
     }
     @Published var isActive: Bool = false
+    @Published private(set) var layerStack: MasterLayerStack = MasterLayerStack()
+    /// Live display subtitle per open deck (loaded file, Syphon server, Browser title, or "Empty"),
+    /// so Layers UI reads everything from this view model without touching `PlaylistViewModel.shared`.
+    @Published private(set) var deckSubtitles: [Int: String] = [:]
+
+    var isLayersModeEnabled: Bool {
+        layerStack.isEnabled
+    }
 
     /// Render-thread state — written from main, snapshotted by the display-link queue.
     nonisolated(unsafe) private var renderState = RenderState()
@@ -143,8 +156,28 @@ final class MasterOutputViewModel: ObservableObject {
     private static let transitionGestureResetInterval: TimeInterval = 0.18
     private var lastCrossfadeChangeTime: TimeInterval = 0
     private var cancellables = Set<AnyCancellable>()
+    private var deckSubtitleCancellables = Set<AnyCancellable>()
     private var crossfadeSaveWork: DispatchWorkItem?
+    private var layerStackSaveWork: DispatchWorkItem?
     private var knownDecks = Set<Int>()
+    /// Tracks decks in the order they were opened so newly created decks append at the bottom.
+    private var deckCreationOrder: [Int] = []
+
+    /// Until the decks saved last session have reopened, layers of decks that have not opened yet
+    /// stay in the saved tree instead of being taken out (and later re-added at the bottom).
+    private enum InitialDeckRestore {
+        /// Ends at the first deck list that is not empty (view models made after launch, tests).
+        case automatic
+        /// The app is reopening its decks one by one; ends at `finishInitialDeckRestore()`.
+        case explicit
+        case finished
+    }
+    private var initialDeckRestore: InitialDeckRestore = .automatic
+    /// The layer list changed while the initial deck restore held its save back; it is saved
+    /// when the restore finishes even if that last sync changes nothing more.
+    private var layerStackChangedDuringInitialDeckRestore = false
+
+    var isAwaitingInitialDeckRestore: Bool { initialDeckRestore != .finished }
     private struct WeakRenderer { weak var value: MasterMixerRenderer? }
     private var fxRenderers: [WeakRenderer] = []
 
@@ -162,11 +195,8 @@ final class MasterOutputViewModel: ObservableObject {
 
     init() {
         // Read saved values — store as pending until decks actually register
-        let savedA = UserDefaults.standard.integer(forKey: Self.deckAKey)
-        let savedB = UserDefaults.standard.integer(forKey: Self.deckBKey)
-        // Deck numbers start at 1. A pre-release build saved its removed Browser source as -1.
-        pendingDeckA = savedA > 0 ? savedA : 1
-        pendingDeckB = savedB > 0 ? savedB : 2
+        pendingDeckA = Self.savedDeck(forKey: Self.deckAKey, default: 1)
+        pendingDeckB = Self.savedDeck(forKey: Self.deckBKey, default: 2)
 
         let savedCrossfade = UserDefaults.standard.object(forKey: Self.crossfadeKey) != nil
             ? UserDefaults.standard.float(forKey: Self.crossfadeKey)
@@ -178,11 +208,19 @@ final class MasterOutputViewModel: ObservableObject {
             ? MasterBlendMode(rawValue: Int32(UserDefaults.standard.integer(forKey: Self.blendModeKey))) ?? .crossfade
             : .crossfade
 
+        if let data = UserDefaults.standard.data(forKey: Self.layerStackKey),
+           let decoded = try? JSONDecoder().decode(MasterLayerStack.self, from: data) {
+            self.layerStack = decoded
+        } else {
+            self.layerStack = MasterLayerStack()
+        }
+
         updateRenderState { state in
             state.crossfade = crossfade
             state.transitionOrigin = crossfade
             state.blendMode = blendMode.rawValue
             state.masterOpacity = masterOpacity
+            state.layerStack = layerStack
         }
 
         // Watch deck registration — apply pending assignments when decks appear
@@ -191,7 +229,10 @@ final class MasterOutputViewModel: ObservableObject {
                 guard let self else { return }
                 let current = Set(decks.keys)
                 let removed = self.knownDecks.subtracting(current)
+                let added = current.subtracting(self.knownDecks).sorted()
                 self.knownDecks = current
+                self.deckCreationOrder.removeAll { !current.contains($0) }
+                self.deckCreationOrder.append(contentsOf: added)
 
                 // Clear A/B only for decks that were registered then removed
                 if let a = self.deckA, removed.contains(a) {
@@ -211,11 +252,117 @@ final class MasterOutputViewModel: ObservableObject {
                     self.pendingDeckB = nil
                 }
 
+                if self.initialDeckRestore == .automatic && !decks.isEmpty {
+                    self.initialDeckRestore = .finished
+                }
+
                 // Use the sink's decks param — activeDecks hasn't updated yet (@Published uses willSet)
                 self.availableDeckNumbers = decks.keys.sorted()
-                self.syncLivePlayers(from: decks)
+                self.observeDeckSubtitles(decks)
+                self.applyDeckChange(decks)
             }
             .store(in: &cancellables)
+    }
+
+    /// The deck saved for A or B: `defaultDeck` when nothing was saved yet, nil for a saved `None`
+    /// (0). A pre-release build saved its removed Browser source as -1, which also falls back to
+    /// `defaultDeck`; deck numbers start at 1.
+    private static func savedDeck(forKey key: String, default defaultDeck: Int) -> Int? {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: key) != nil else { return defaultDeck }
+        let saved = defaults.integer(forKey: key)
+        if saved > 0 { return saved }
+        return saved == 0 ? nil : defaultDeck
+    }
+
+    /// Call before the app reopens last session's decks: layers of decks that have not reopened
+    /// yet keep their place, id and group state until `finishInitialDeckRestore()`.
+    func beginInitialDeckRestore() {
+        guard initialDeckRestore == .automatic else { return }
+        initialDeckRestore = .explicit
+    }
+
+    /// Call once last session's decks have reopened: layers of decks that did not come back are
+    /// taken out (and remembered), and the layer list is saved.
+    func finishInitialDeckRestore() {
+        guard initialDeckRestore != .finished else { return }
+        initialDeckRestore = .finished
+        applyDeckChange(PlaylistViewModel.shared.activeDecks)
+    }
+
+    private func observeDeckSubtitles(_ decks: [Int: PlayerViewModel]) {
+        deckSubtitleCancellables.removeAll()
+        refreshDeckSubtitles(from: decks)
+        for (number, player) in decks {
+            // @Published emits in willSet: build the subtitle from the emitted values,
+            // not from the player's properties, which still hold the previous ones.
+            Self.subtitlePublisher(for: player)
+                .sink { [weak self] next in
+                    guard let self, self.deckSubtitles[number] != next else { return }
+                    self.deckSubtitles[number] = next
+                }
+                .store(in: &deckSubtitleCancellables)
+        }
+    }
+
+    private static func subtitlePublisher(for player: PlayerViewModel) -> AnyPublisher<String, Never> {
+        let syphon = Publishers.CombineLatest(player.$syphonInputActive, player.$syphonInputServerName)
+        let browser = Publishers.CombineLatest(player.$browserInputActive, player.$browserInputTitle)
+        let file = Publishers.CombineLatest(player.$isVideoLoaded, player.$videoTitle)
+        return Publishers.CombineLatest3(syphon, browser, file)
+            .map { syphon, browser, file in
+                subtitle(
+                    syphonActive: syphon.0,
+                    syphonServerName: syphon.1,
+                    browserActive: browser.0,
+                    browserTitle: browser.1,
+                    isVideoLoaded: file.0,
+                    videoTitle: file.1
+                )
+            }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+
+    private func refreshDeckSubtitles(from decks: [Int: PlayerViewModel]) {
+        var next: [Int: String] = [:]
+        for (number, player) in decks {
+            next[number] = Self.subtitle(for: player)
+        }
+        if deckSubtitles != next {
+            deckSubtitles = next
+        }
+    }
+
+    private static func subtitle(for player: PlayerViewModel) -> String {
+        subtitle(
+            syphonActive: player.syphonInputActive,
+            syphonServerName: player.syphonInputServerName,
+            browserActive: player.browserInputActive,
+            browserTitle: player.browserInputTitle,
+            isVideoLoaded: player.isVideoLoaded,
+            videoTitle: player.videoTitle
+        )
+    }
+
+    private static func subtitle(
+        syphonActive: Bool,
+        syphonServerName: String?,
+        browserActive: Bool,
+        browserTitle: String,
+        isVideoLoaded: Bool,
+        videoTitle: String
+    ) -> String {
+        if syphonActive {
+            return "[Syphon] \(syphonServerName ?? "")"
+        }
+        if browserActive {
+            return browserTitle.isEmpty ? "[Browser]" : "[Browser] \(browserTitle)"
+        }
+        if isVideoLoaded && !videoTitle.isEmpty {
+            return videoTitle
+        }
+        return "Empty"
     }
 
     var fxChain: FXChain { renderState.fxChain }
@@ -246,13 +393,181 @@ final class MasterOutputViewModel: ObservableObject {
     func setDeckA(_ number: Int?) {
         pendingDeckA = nil
         deckA = number
-        syncLivePlayers()
+        applyDeckChange(PlaylistViewModel.shared.activeDecks)
     }
 
     func setDeckB(_ number: Int?) {
         pendingDeckB = nil
         deckB = number
-        syncLivePlayers()
+        applyDeckChange(PlaylistViewModel.shared.activeDecks)
+    }
+
+    // MARK: - Master Layers
+
+    func setLayersModeEnabled(_ enabled: Bool) {
+        guard layerStack.isEnabled != enabled else { return }
+        var updated = layerStack
+        updated.isEnabled = enabled
+        applyLayerStack(updated, debounceSave: false)
+    }
+
+    func toggleLayersMode() {
+        setLayersModeEnabled(!layerStack.isEnabled)
+    }
+
+    @discardableResult
+    func addGroupLayer(intoGroup groupID: UUID? = nil) -> UUID {
+        var updated = layerStack
+        let id = updated.addGroupLayer(intoGroup: groupID)
+        applyLayerStack(updated, debounceSave: false)
+        return id
+    }
+
+    /// Removes a group layer by promoting its children back into the parent list.
+    /// Live deck layers and the A-B Mixer layer are never deleted here (close a deck window to remove it).
+    @discardableResult
+    func removeGroupLayer(id: UUID) -> Bool {
+        guard case .group = layerStack.node(for: id) else { return false }
+        var updated = layerStack
+        guard updated.remove(id: id, deleteChildren: false) else { return false }
+        applyLayerStack(updated, debounceSave: false)
+        return true
+    }
+
+    @discardableResult
+    func moveLayer(id: UUID, to destination: MasterLayerStack.MoveDestination) -> Bool {
+        var updated = layerStack
+        guard updated.move(id: id, destination: destination) else { return false }
+        applyLayerStack(updated, debounceSave: false)
+        return true
+    }
+
+    func setLayerEnabled(id: UUID, enabled: Bool) {
+        updateLayer(id: id, debounceSave: false) { $0.enabled = enabled }
+    }
+
+    func toggleLayerEnabled(id: UUID) {
+        updateLayer(id: id, debounceSave: false) { $0.enabled.toggle() }
+    }
+
+    func setLayerOpacity(id: UUID, opacity: Float) {
+        updateLayer(id: id, debounceSave: true) { $0.opacity = opacity }
+    }
+
+    func setLayerBlendMode(id: UUID, blendMode: MasterLayerBlendMode) {
+        updateLayer(id: id, debounceSave: false) { $0.blendMode = blendMode }
+    }
+
+    func setLayerAlphaMode(id: UUID, alphaMode: MasterLayerAlphaMode) {
+        updateLayer(id: id, debounceSave: false) { $0.alphaMode = alphaMode }
+    }
+
+    func toggleLayerAlphaMode(id: UUID) {
+        updateLayer(id: id, debounceSave: false) { $0.alphaMode = $0.alphaMode.toggled }
+    }
+
+    func toggleGroupExpanded(id: UUID) {
+        var updated = layerStack
+        guard updated.toggleGroupExpanded(id: id) else { return }
+        applyLayerStack(updated, debounceSave: false)
+    }
+
+    @discardableResult
+    func renameLayer(id: UUID, to name: String) -> Bool {
+        var updated = layerStack
+        guard updated.rename(id: id, to: name) else { return false }
+        applyLayerStack(updated, debounceSave: false)
+        return true
+    }
+
+    func replaceLayerStack(_ stack: MasterLayerStack) {
+        var normalized = stack
+        normalized.ensureABLayerExists()
+        // Layers already out of the tree stay remembered, in their slots, unless the new stack
+        // brings its own.
+        normalized.adoptRememberedLayers(from: layerStack)
+        let decks = PlaylistViewModel.shared.activeDecks
+        syncDecks(in: &normalized, with: decks)
+        applyLayerStack(normalized, decks: decks, debounceSave: false)
+    }
+
+    private func activeABDeckNumbers(for stack: MasterLayerStack) -> Set<Int> {
+        guard stack.isABMixerEnabled else { return [] }
+        var abDecks = Set<Int>()
+        if let a = deckA { abDecks.insert(a) }
+        if let b = deckB { abDecks.insert(b) }
+        return abDecks
+    }
+
+    /// Mirrors open decks and the A/B assignment into `stack`, keeping layers of decks that have
+    /// not reopened yet while the initial deck restore runs.
+    @discardableResult
+    private func syncDecks(in stack: inout MasterLayerStack, with decks: [Int: PlayerViewModel]) -> Bool {
+        let ordered = deckCreationOrder.filter { decks[$0] != nil }
+        let openDecks = ordered.count == decks.count ? ordered : decks.keys.sorted()
+        return stack.syncDecks(
+            openDecks: openDecks,
+            abDecks: activeABDeckNumbers(for: stack),
+            keepUnopenedDecks: isAwaitingInitialDeckRestore
+        )
+    }
+
+    /// A deck opened or closed, or A/B changed: the layer list, the A/B players and the layer
+    /// players reach the renderer together, so no frame sees a deck in both or in neither.
+    private func applyDeckChange(_ decks: [Int: PlayerViewModel]) {
+        var updated = layerStack
+        let changed = syncDecks(in: &updated, with: decks)
+        if changed {
+            layerStack = updated
+        }
+        publishDeckRenderState(stack: updated, decks: decks)
+        if isAwaitingInitialDeckRestore {
+            if changed { layerStackChangedDuringInitialDeckRestore = true }
+        } else if changed || layerStackChangedDuringInitialDeckRestore {
+            saveLayerStackNow()
+        }
+    }
+
+    private func updateLayer(id: UUID, debounceSave: Bool, _ mutate: (inout MasterLayerNode) -> Void) {
+        var updated = layerStack
+        guard updated.update(id: id, mutate) else { return }
+        if updated.isABMixerEnabled != layerStack.isABMixerEnabled {
+            syncDecks(in: &updated, with: PlaylistViewModel.shared.activeDecks)
+        }
+        applyLayerStack(updated, debounceSave: debounceSave)
+    }
+
+    private func applyLayerStack(
+        _ updated: MasterLayerStack,
+        decks: [Int: PlayerViewModel]? = nil,
+        debounceSave: Bool
+    ) {
+        layerStack = updated
+        let d = decks ?? PlaylistViewModel.shared.activeDecks
+        let players = Self.resolvedLayerPlayers(for: updated, from: d)
+        updateRenderState { state in
+            state.layerStack = updated
+            state.layerPlayers = players
+        }
+        if debounceSave {
+            debounceLayerStackSave()
+        } else {
+            saveLayerStackNow()
+        }
+    }
+
+    private static func resolvedLayerPlayers(
+        for stack: MasterLayerStack,
+        from decks: [Int: PlayerViewModel]
+    ) -> [Int: PlayerViewModel] {
+        guard stack.isEnabled else { return [:] }
+        var result: [Int: PlayerViewModel] = [:]
+        for number in stack.activeRegularDeckNumbers() {
+            if let player = decks[number] {
+                result[number] = player
+            }
+        }
+        return result
     }
 
     @Published var availableScreens: [NSScreen] = NSScreen.screens
@@ -266,7 +581,7 @@ final class MasterOutputViewModel: ObservableObject {
 
     func activate() {
         isActive = true
-        syncLivePlayers()
+        publishDeckRenderState(stack: layerStack, decks: PlaylistViewModel.shared.activeDecks)
     }
 
     func deactivate() {
@@ -274,24 +589,38 @@ final class MasterOutputViewModel: ObservableObject {
         updateRenderState { state in
             state.playerA = nil
             state.playerB = nil
+            state.layerPlayers = [:]
         }
     }
 
     func savePersistentState() {
         crossfadeSaveWork?.cancel()
         crossfadeSaveWork = nil
-        UserDefaults.standard.set(deckA ?? 0, forKey: Self.deckAKey)
-        UserDefaults.standard.set(deckB ?? 0, forKey: Self.deckBKey)
+        layerStackSaveWork?.cancel()
+        layerStackSaveWork = nil
+        // A deck still waiting to register (saved choice or the default 1/2 on a first launch)
+        // stays the choice; only an explicit None (`setDeckA/B(nil)` clears pending) saves 0.
+        UserDefaults.standard.set(deckA ?? pendingDeckA ?? 0, forKey: Self.deckAKey)
+        UserDefaults.standard.set(deckB ?? pendingDeckB ?? 0, forKey: Self.deckBKey)
         UserDefaults.standard.set(crossfade, forKey: Self.crossfadeKey)
         UserDefaults.standard.set(blendMode.rawValue, forKey: Self.blendModeKey)
+        saveLayerStackNow()
     }
 
     // MARK: - Private
 
+    #if VJDECK_TESTING
+    /// Sees every render-state write, so tests can check no frame reads a half-applied change.
+    nonisolated(unsafe) var renderStateWriteObserver: ((RenderSnapshot) -> Void)?
+    #endif
+
     nonisolated private func updateRenderState(_ update: (inout RenderState) -> Void) {
         renderStateLock.lock()
-        defer { renderStateLock.unlock() }
         update(&renderState)
+        renderStateLock.unlock()
+        #if VJDECK_TESTING
+        if let observer = renderStateWriteObserver { observer(renderSnapshot()) }
+        #endif
     }
 
     nonisolated func renderSnapshot() -> RenderSnapshot {
@@ -306,16 +635,23 @@ final class MasterOutputViewModel: ObservableObject {
             masterOpacity: state.masterOpacity,
             fxChain: state.fxChain,
             playerA: state.playerA,
-            playerB: state.playerB
+            playerB: state.playerB,
+            layerStack: state.layerStack,
+            layerPlayers: state.layerPlayers
         )
     }
 
-    /// Sync live player refs. Pass `from:` inside $activeDecks sink (willSet timing).
-    private func syncLivePlayers(from decks: [Int: PlayerViewModel]? = nil) {
-        let d = decks ?? PlaylistViewModel.shared.activeDecks
+    /// Writes the layer list with the A/B and layer players resolved from `decks` in one step.
+    /// Pass the $activeDecks sink's decks there (willSet timing).
+    private func publishDeckRenderState(stack: MasterLayerStack, decks: [Int: PlayerViewModel]) {
+        let layerPlayers = Self.resolvedLayerPlayers(for: stack, from: decks)
+        let playerA = deckA.flatMap { decks[$0] }
+        let playerB = deckB.flatMap { decks[$0] }
         updateRenderState { state in
-            state.playerA = deckA.flatMap { d[$0] }
-            state.playerB = deckB.flatMap { d[$0] }
+            state.layerStack = stack
+            state.layerPlayers = layerPlayers
+            state.playerA = playerA
+            state.playerB = playerB
         }
     }
 
@@ -327,5 +663,23 @@ final class MasterOutputViewModel: ObservableObject {
         }
         crossfadeSaveWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func debounceLayerStackSave() {
+        layerStackSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.saveLayerStackNow()
+        }
+        layerStackSaveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func saveLayerStackNow() {
+        layerStackSaveWork?.cancel()
+        layerStackSaveWork = nil
+        layerStackChangedDuringInitialDeckRestore = false
+        if let data = try? JSONEncoder().encode(layerStack) {
+            UserDefaults.standard.set(data, forKey: Self.layerStackKey)
+        }
     }
 }

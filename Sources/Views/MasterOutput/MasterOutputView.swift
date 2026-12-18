@@ -25,6 +25,12 @@ struct MasterOutputView: View {
                 }
                 .help("Blend Mode")
 
+                MasterLayersButton(
+                    isActive: viewModel.isLayersModeEnabled,
+                    openLayers: { LayersWindowController.shared.showWindow() },
+                    toggleMode: { viewModel.toggleLayersMode() }
+                )
+
                 Spacer()
 
                 ToolbarMenuButton(
@@ -179,6 +185,61 @@ struct MasterOutputView: View {
             menu.addItem(item)
         }
         return menu
+    }
+}
+
+/// Pill button in Master Output's top bar that opens the Layers window and shows
+/// whether Layers Mode is active. Option-click or right-click toggles Layers Mode directly.
+private struct MasterLayersButton: View {
+    let isActive: Bool
+    let openLayers: () -> Void
+    let toggleMode: () -> Void
+    @State private var isHovering = false
+
+    private var fillColor: Color {
+        if isActive {
+            return Color.cyan.opacity(isHovering ? 0.24 : 0.16)
+        }
+        return isHovering ? WebBrowserChromePalette.controlHover : WebBrowserChromePalette.control
+    }
+
+    private var borderColor: Color {
+        isActive ? Color.cyan.opacity(0.38) : Color.clear
+    }
+
+    var body: some View {
+        Button {
+            if NSEvent.modifierFlags.contains(.option) {
+                toggleMode()
+            } else {
+                openLayers()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "square.3.layers.3d")
+                    .font(.system(size: 11, weight: .medium))
+                Text("Layers")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundColor(isActive ? .cyan : .white.opacity(0.82))
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(
+                WebBrowserChromePalette.shape
+                    .fill(fillColor)
+                    .overlay(WebBrowserChromePalette.shape.stroke(borderColor, lineWidth: 1))
+            )
+            .contentShape(WebBrowserChromePalette.shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .contextMenu {
+            Button("Open Layers Window") { openLayers() }
+            Button(isActive ? "Turn Off Layers Mode" : "Turn On Layers Mode") { toggleMode() }
+        }
+        .help(isActive
+              ? "Master Layers (ON) — Click to open, Option-click to turn off"
+              : "Master Layers (OFF) — Click to open, Option-click to turn on")
     }
 }
 
