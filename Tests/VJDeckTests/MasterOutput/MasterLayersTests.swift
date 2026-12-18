@@ -3012,10 +3012,9 @@ extension MasterLayersTests {
         // Deck 2 is the Displace source (non-zero amount so FXChain keeps the step and
         // `sourceDecks != 0` genuinely triggers `forceStep`); Deck 1 reads Deck 2 via Displace + Feedback.
         let sourceDeck = try deckFX(FXChain([]))
-        let fxChain = FXChain([
-            FXInstance(.displace, parameters: ["amount": .slider(0.25), "source": .dropdown("Deck 2")]),
-            FXInstance(.feedback, parameters: ["amount": .slider(1), "zoom": .slider(0)]),
-        ])
+        var displace = FXInstance(.displace, parameters: ["amount": .slider(0.25), "source": .dropdown("Deck 2")])
+        let feedback = FXInstance(.feedback, parameters: ["amount": .slider(1), "zoom": .slider(0)])
+        let fxChain = FXChain([displace, feedback])
         XCTAssertNotEqual(fxChain.sourceDecks, 0, "Displace step must stay active so forceStep runs")
         let fxDeck = try deckFX(fxChain)
         let sourceFrame = syphonFrame(sourceTex, id: 1, fx: sourceDeck)
@@ -3038,7 +3037,10 @@ extension MasterLayersTests {
                                          results: [fxDeck], pictures: []).results[0]
         assertPixel(first[1, 1], Self.blackBGRA, accuracy: 2, "t=10.000 Layers starts black")
 
-        // 2. Deck view arrives late with an earlier timestamp (t = 9.999) carrying a red frame.
+        // 2. Edit Displace slider while preserving Feedback's instance ID (bumps chain.version without resetting
+        //    Feedback history), then a deck view arrives late with an earlier timestamp (t = 9.999) carrying red.
+        displace.parameters["amount"] = .slider(0.30)
+        fxDeck.setChain(FXChain([displace, feedback]))
         _ = try roundThreeEncode([redFrame], reading: 0, at: 9.999, preservingAlpha: false,
                                  results: [fxDeck], pictures: [])
 
@@ -3046,7 +3048,7 @@ extension MasterLayersTests {
         let next = try roundThreeEncode([blackFrame], reading: 0, at: 10.017, preservingAlpha: true,
                                         results: [fxDeck], pictures: []).results[0]
         assertPixel(next[1, 1], Self.blackBGRA, accuracy: 2,
-                    "t=9.999 out-of-order deck frame must not pollute alphaLane Feedback history")
+                    "t=9.999 out-of-order deck frame after a parameter edit must not pollute alphaLane Feedback history")
     }
 
     // MARK: Loop snapshot scoping, idle release, and sync window polish

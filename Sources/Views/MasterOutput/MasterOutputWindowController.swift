@@ -123,6 +123,8 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
+        // Its header moves it, not the title bar.
+        WindowHeaderDrag.takeOverMoving(window)
         window.contentView = NSHostingView(rootView: contentView.preferredColorScheme(.dark))
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 480, height: 310)

@@ -230,45 +230,30 @@ struct MasterOutputView: View {
 }
 
 /// Free space of Master Output's title row: drags the window, and a double-click runs the
-/// system's title-bar action, as the Layers header does. It moves the window itself, since
-/// `performDrag(with:)` does nothing in the 2 pt below the title bar, and takes the first
-/// click so a drag coming from another app moves the window at once.
+/// system's title-bar action, as the Layers header does. It takes the first click so a drag
+/// coming from another app moves the window at once.
 private struct MasterTitleRowDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DragView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
 
     private final class DragView: NSView {
-        /// Where the drag started: the mouse and the window's origin, in screen points.
-        private var drag: (mouse: NSPoint, origin: NSPoint)?
+        private var drag = WindowHeaderDrag()
 
         override var mouseDownCanMoveWindow: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
-            drag = nil
-            // A full-screen window has no title bar to stand in for.
-            guard let window, !window.styleMask.contains(.fullScreen) else { return }
-            guard event.clickCount == 2 else {
-                drag = (window.convertPoint(toScreen: event.locationInWindow), window.frame.origin)
-                return
-            }
-            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
-            case "Minimize": window.performMiniaturize(nil)
-            case "None": break
-            default: window.performZoom(nil)
-            }
+            guard let window else { return }
+            drag.mouseDown(with: event, in: window)
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard let window, let drag else { return }
-            let mouse = window.convertPoint(toScreen: event.locationInWindow)
-            let origin = NSPoint(x: drag.origin.x + mouse.x - drag.mouse.x, y: drag.origin.y + mouse.y - drag.mouse.y)
-            let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? window.screen
-            window.setFrameOrigin(window.constrainFrameRect(NSRect(origin: origin, size: window.frame.size), to: screen).origin)
+            guard let window else { return }
+            _ = drag.mouseDragged(with: event, in: window)
         }
 
         override func mouseUp(with event: NSEvent) {
-            drag = nil
+            _ = drag.mouseUp()
         }
     }
 }

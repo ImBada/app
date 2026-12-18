@@ -17,6 +17,7 @@ final class DeckWindowRootView: DeckModelView {
     private let resizer = DeckHotCueWindowResizer()
     private let videoOverlay: DeckVideoOverlayView
     private let titleRow: DeckTitleRowView
+    private var windowDrag = WindowHeaderDrag()
     private let sceneView = DeckSceneView()
     private let waveformStrip: DeckWaveformStripView
     private var stillControls: DeckStillImageControlsView?
@@ -380,6 +381,39 @@ private final class DeckSceneView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var isFlipped: Bool { true }
+}
+
+// MARK: - Window Dragging
+
+extension DeckWindowRootView {
+    /// Whether a point is in the margin under the title bar, which moves the window as the
+    /// title bar did before the window stopped moving by it. The video preview reaching up
+    /// there is not margin.
+    private func isUnderTitleBar(_ point: NSPoint) -> Bool {
+        guard let window, !videoOverlay.frame.contains(point) else { return false }
+        return point.y < window.frame.height - window.contentLayoutRect.height
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        return isUnderTitleBar(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window, isUnderTitleBar(convert(event.locationInWindow, from: nil)) else {
+            windowDrag.cancel()
+            return super.mouseDown(with: event)
+        }
+        windowDrag.mouseDown(with: event, in: window)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window, windowDrag.mouseDragged(with: event, in: window) else { return super.mouseDragged(with: event) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard windowDrag.mouseUp() else { return super.mouseUp(with: event) }
+    }
 }
 
 // MARK: - Web importer

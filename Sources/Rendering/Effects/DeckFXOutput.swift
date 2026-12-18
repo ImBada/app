@@ -284,7 +284,7 @@ final class DeckFXOutput: @unchecked Sendable {
             let left = alphaLane.lastUsed + FXProcessor.idleRelease - now
             if left > 0 { laneWait = left } else { self.alphaLane = nil }
         }
-        if loopSnapshot != nil {
+        if loopSnapshot != nil || loopSnapshotResult != nil {
             let left = loopSnapshotTime + FXProcessor.idleRelease - now
             if left > 0 {
                 laneWait = min(laneWait ?? left, left)
@@ -808,6 +808,7 @@ final class DeckFXOutput: @unchecked Sendable {
             desc.storageMode = .private
             desc.usage = [.shaderRead]
             loopSnapshot = renderer.device.makeTexture(descriptor: desc)
+            if loopSnapshot == nil { loopSnapshotResult = nil }
         }
         guard let dst = loopSnapshot, let blit = buffer.makeBlitCommandEncoder() else { return }
         for level in 0..<src.mipmapLevelCount {
@@ -847,9 +848,10 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         let limit = chain.magnifies ? 0 : sizeLimit
         // Never feed an earlier timestamp into a stateful history chain, even
-        // when another display link steps the opaque pass (`forceStep`).
+        // when another display link steps the opaque pass (`forceStep`) right
+        // after a parameter edit bumped `chain.version`.
         if let result = lane.result, time < lane.lastHistoryTime, chain.keepsHistory,
-           lane.resultVersion == chain.version, limit == lane.resultLimit {
+           forceStep || (lane.resultVersion == chain.version && limit == lane.resultLimit) {
             lane.processor.noteActive(at: time)
             return result
         }

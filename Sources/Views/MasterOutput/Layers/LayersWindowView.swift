@@ -78,7 +78,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var editingInitialName = ""
     private var dropTarget: (id: UUID, highlight: MasterLayerDropHighlight)?
     private var dropAtBottom = false
-    private var headerDrag: (mouse: NSPoint, origin: NSPoint)?
+    private var headerDrag = WindowHeaderDrag()
     private var subscriptions: Set<AnyCancellable> = []
     private var needsReconcile = false
     /// Number of `reconcile()` passes run; lets tests confirm a closed window stays idle.
@@ -328,33 +328,26 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
         return isInHeader(convert(event.locationInWindow, from: nil))
     }
 
+    /// The title and the header's hairline take no presses: the header beneath moves the window.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === titleLabel || hit === headerSeparator ? self : hit
+    }
+
     override func mouseDown(with event: NSEvent) {
-        headerDrag = nil
         guard let window, isInHeader(convert(event.locationInWindow, from: nil)) else {
+            headerDrag.cancel()
             return super.mouseDown(with: event)
         }
-        if event.clickCount == 2 {
-            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
-            case "Minimize": window.performMiniaturize(nil)
-            case "None": break
-            default: window.performZoom(nil)
-            }
-            return
-        }
-        headerDrag = (window.convertPoint(toScreen: event.locationInWindow), window.frame.origin)
+        headerDrag.mouseDown(with: event, in: window)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let window, let drag = headerDrag else { return super.mouseDragged(with: event) }
-        let mouse = window.convertPoint(toScreen: event.locationInWindow)
-        let origin = NSPoint(x: drag.origin.x + mouse.x - drag.mouse.x, y: drag.origin.y + mouse.y - drag.mouse.y)
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? window.screen
-        window.setFrameOrigin(window.constrainFrameRect(NSRect(origin: origin, size: window.frame.size), to: screen).origin)
+        guard let window, headerDrag.mouseDragged(with: event, in: window) else { return super.mouseDragged(with: event) }
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard headerDrag != nil else { return super.mouseUp(with: event) }
-        headerDrag = nil
+        guard headerDrag.mouseUp() else { return super.mouseUp(with: event) }
     }
 
     // MARK: - Layout
