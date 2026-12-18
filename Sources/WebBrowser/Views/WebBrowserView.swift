@@ -20,8 +20,9 @@ struct WebBrowserView: View {
     /// The top area's spacing: the side inset of the tab strip and routing row, and the gap above
     /// the address bar and below each row.
     private static let chromeInset: CGFloat = 8
-    /// Room for the traffic lights (with the unified compact toolbar they end at x = 72).
-    private static let trafficLightsInset: CGFloat = 72 + chromeInset
+    /// Room for the traffic lights: with the unified compact toolbar they end at x = 72, one
+    /// sooner as the zoom button is hidden.
+    private static let trafficLightsInset: CGFloat = 72 - WindowChrome.trafficLightPitch + chromeInset
     /// Toolbar row height in full screen, where the titlebar is hidden.
     private static let fullScreenToolbarHeight: CGFloat = 40
     private static let tabHeight: CGFloat = 24

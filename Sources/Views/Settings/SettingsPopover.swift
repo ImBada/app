@@ -38,6 +38,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         WindowHeaderDrag.takeOverMoving(window)
         window.toolbar = NSToolbar(identifier: "SettingsToolbar")
         window.toolbarStyle = .unifiedCompact
+        WindowChrome.hideZoomButton(window)
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = .windowBackgroundColor
 

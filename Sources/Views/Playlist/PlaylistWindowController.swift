@@ -53,9 +53,7 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
         newWindow.isMovableByWindowBackground = false
         // Its header moves it, not the title bar.
         WindowHeaderDrag.takeOverMoving(newWindow)
-        // The green button zooms instead of entering full screen, which would hide the
-        // traffic lights while the toolbar still leaves room for them.
-        newWindow.collectionBehavior.insert(.fullScreenNone)
+        WindowChrome.hideZoomButton(newWindow)
         newWindow.appearance = NSAppearance(named: .darkAqua)
         newWindow.contentView = PlaylistWindowView(vm: .shared)
         newWindow.isReleasedWhenClosed = false

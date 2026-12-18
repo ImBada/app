@@ -8,7 +8,7 @@ struct MasterOutputView: View {
 
     /// Leading space the traffic lights take, as in the Layers window. Kept in native full
     /// screen too, where the title bar slides down over the row when the menu bar shows.
-    private static let trafficLightInset: CGFloat = 78
+    private static let trafficLightInset = WindowChrome.trafficLightInset
     /// Title bar height in native full screen, where the title bar hides with the menu bar.
     private static let fullScreenTitlebarHeight: CGFloat = 28
 

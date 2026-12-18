@@ -75,18 +75,20 @@ final class EffectsWindowTests: XCTestCase {
         let tabs = descendants(view).compactMap { $0 as? FXTabButton }
         XCTAssertEqual(tabs.map(\.scope.title), ["Deck 1", "Deck 2", "Deck 3", "Deck 4", "Master"])
         let zoom = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        let minimize = try XCTUnwrap(window.standardWindowButton(.miniaturizeButton))
+        XCTAssertTrue(zoom.isHidden, "no window uses the zoom button")
         func inWindow(_ view: NSView) -> NSRect {
             frameView.layoutSubtreeIfNeeded()
             return view.convert(view.bounds, to: nil)
         }
         window.setContentSize(EffectsWindowController.minimumContentSize)
-        XCTAssertGreaterThan(inWindow(tabs[0]).minX, inWindow(zoom).maxX + 8)
+        XCTAssertGreaterThan(inWindow(tabs[0]).minX, inWindow(minimize).maxX + 8)
         XCTAssertLessThanOrEqual(inWindow(tabs[4]).maxX, window.frame.width - FXLook.padding)
 
         window.setContentSize(NSSize(width: 440, height: 580))
         let first = inWindow(tabs[0])
         let last = inWindow(tabs[4])
-        XCTAssertEqual(first.midY, inWindow(zoom).midY, accuracy: 1.5)
+        XCTAssertEqual(first.midY, inWindow(minimize).midY, accuracy: 1.5)
         XCTAssertGreaterThan(first.minY, window.contentLayoutRect.maxY, "the tabs are in the title bar")
         let hit = try XCTUnwrap(frameView.hitTest(NSPoint(x: first.midX, y: first.midY)))
         XCTAssertTrue(hit === tabs[0] || hit.isDescendant(of: tabs[0]), "\(hit)")
