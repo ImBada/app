@@ -2,7 +2,7 @@ import AppKit
 
 /// Manages the singleton playlist window.
 @MainActor
-final class PlaylistWindowController: NSObject, NSWindowDelegate {
+final class PlaylistWindowController: NSObject, NSWindowDelegate, RestorableWindowController {
     static let shared = PlaylistWindowController()
     nonisolated static let windowTitle = "Playlist"
     nonisolated static let stateKey = "playlistWindowState"
@@ -15,12 +15,8 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
         save: { [weak self] in self?.saveState() }
     )
 
-    func restoreIfNeeded() {
-        guard let rect = SavedWindowFrame.load(forKey: Self.stateKey) else { return }
-        showWindow()
-        if SavedWindowFrame.isOnScreen(rect) {
-            window?.setFrame(rect, display: true)
-        }
+    func restoreWindow(at frame: NSRect?) {
+        showWindow(frame: frame)
     }
 
     func saveState() {
@@ -31,7 +27,8 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
         SavedWindowFrame.store(w.frame, forKey: Self.stateKey)
     }
 
-    func showWindow() {
+    /// Shows the window. Opening, it goes to `frame` (launch restore), else centered.
+    func showWindow(frame: NSRect? = nil) {
         // A minimized window reports !isVisible; reuse it instead of building a second one.
         if let window = window, window.isVisible || window.isMiniaturized {
             if window.isMiniaturized {
@@ -61,7 +58,11 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate {
         // The smallest size the SwiftUI window allowed.
         newWindow.contentMinSize = NSSize(width: 500, height: 333)
         newWindow.delegate = self
-        newWindow.center()
+        if let frame {
+            newWindow.setFrame(frame, display: false)
+        } else {
+            newWindow.center()
+        }
         newWindow.makeKeyAndOrderFront(nil)
 
         self.window = newWindow

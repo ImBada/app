@@ -2,7 +2,7 @@ import AppKit
 
 /// Manages the Master Layers floating tool window lifecycle and frame persistence.
 @MainActor
-final class LayersWindowController: NSObject, NSWindowDelegate {
+final class LayersWindowController: NSObject, NSWindowDelegate, RestorableWindowController {
     nonisolated static let windowTitle = "Layers"
     nonisolated static let stateKey = "masterLayersWindowState"
     nonisolated static let lastFrameKey = "masterLayersLastWindowFrame"
@@ -27,12 +27,8 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    func restoreIfNeeded() {
-        guard let rect = SavedWindowFrame.load(forKey: Self.stateKey) else { return }
-        showWindow()
-        if SavedWindowFrame.isOnScreen(rect) {
-            window?.setFrame(rect, display: true)
-        }
+    func restoreWindow(at frame: NSRect?) {
+        showWindow(frame: frame)
     }
 
     func saveState() {
@@ -50,7 +46,8 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
     /// Frame the window had when it last closed, restored on the next `showWindow()`.
     private(set) var lastClosedFrame: NSRect?
 
-    func showWindow() {
+    /// Shows the window. Opening, it goes to `frame` (launch restore), else where it last closed.
+    func showWindow(frame: NSRect? = nil) {
         if let window, window.isVisible || window.isMiniaturized {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
@@ -61,7 +58,9 @@ final class LayersWindowController: NSObject, NSWindowDelegate {
         let target = window ?? makeWindow()
         window = target
         layersView?.setUpdatesActive(true)
-        if let frame = lastClosedFrame ?? SavedWindowFrame.load(forKey: Self.lastFrameKey),
+        if let frame {
+            target.setFrame(frame, display: false)
+        } else if let frame = lastClosedFrame ?? SavedWindowFrame.load(forKey: Self.lastFrameKey),
            SavedWindowFrame.isOnScreen(frame) {
             target.setFrame(frame, display: false)
         } else if !SavedWindowFrame.isOnScreen(target.frame) {
