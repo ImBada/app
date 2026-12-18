@@ -9,9 +9,13 @@ enum WindowChrome {
     /// where header content beside the traffic lights starts.
     static let trafficLightInset: CGFloat = 78 - trafficLightPitch
 
-    /// Hides the zoom (green) button. A header double-click still zooms, as the system's
-    /// title-bar setting asks.
+    /// Hides the zoom (green) button and turns native full screen off with it: with no button,
+    /// full screen could be entered only by shortcut and not left by the title bar, and
+    /// headers already lay out for the visible traffic lights. A header double-click still
+    /// zooms, as the system's title-bar setting asks. Call it after any toolbar is set, which
+    /// rebuilds the title bar's buttons.
     @MainActor static func hideZoomButton(_ window: NSWindow) {
+        window.collectionBehavior.insert(.fullScreenNone)
         window.standardWindowButton(.zoomButton)?.isHidden = true
     }
 }

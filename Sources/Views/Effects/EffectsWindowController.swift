@@ -25,8 +25,6 @@ final class EffectsWindowController: NSWindowController {
         // Its header moves it, not the title bar.
         WindowHeaderDrag.takeOverMoving(window)
         WindowChrome.hideZoomButton(window)
-        // The green button zooms: full screen would hide the traffic lights the tabs leave room for.
-        window.collectionBehavior.insert(.fullScreenNone)
         window.appearance = NSAppearance(named: .darkAqua)
         window.tabbingMode = .disallowed
         window.isReleasedWhenClosed = false

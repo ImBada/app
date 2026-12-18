@@ -195,11 +195,11 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate {
         newWindow.titlebarSeparatorStyle = .none
         // Its header moves it, not the title bar.
         WindowHeaderDrag.takeOverMoving(newWindow)
-        WindowChrome.hideZoomButton(newWindow)
         // An empty unified compact toolbar makes the titlebar 40 pt and centers the traffic lights in
         // it, which gives the toolbar row the same 8 pt inset as the tab strip.
         newWindow.toolbar = NSToolbar(identifier: "WebBrowserToolbar")
         newWindow.toolbarStyle = .unifiedCompact
+        WindowChrome.hideZoomButton(newWindow)
         newWindow.backgroundColor = WebBrowserChromePalette.backgroundNSColor
         let hostingView = NSHostingView(rootView: contentView)
         // Only the minimum size: an intrinsic size would pull the window to the content's ideal size.
