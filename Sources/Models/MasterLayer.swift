@@ -278,7 +278,7 @@ struct MasterGroupLayer: Codable, Equatable, Sendable {
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "Group"
         style = try MasterLayerStyle.decode(from: decoder)
         isExpanded = (try? c.decodeIfPresent(Bool.self, forKey: .isExpanded)) ?? true
-        children = (try? c.decodeIfPresent([MasterLayerNode].self, forKey: .children)) ?? []
+        children = c.decodeLossyArray(MasterLayerNode.self, forKey: .children)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -377,11 +377,86 @@ struct MasterLayerRow: Equatable, Sendable {
     var id: UUID { node.id }
 }
 
-/// Saved per-deck layer preferences remembered when a deck temporarily enters A/B or closes.
-struct MasterRememberedDeckLayer: Equatable, Sendable {
+/// Decodes one element on its own, so a node from a newer app version (or a corrupt one)
+/// is skipped instead of failing — and emptying — the whole list it sits in.
+private struct LossyDecoded<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// Decodes an array element by element, dropping the elements that fail to decode.
+    func decodeLossyArray<Value: Decodable>(_ type: Value.Type, forKey key: Key) -> [Value] {
+        guard let elements = try? decodeIfPresent([LossyDecoded<Value>].self, forKey: key) else { return [] }
+        return elements.compactMap(\.value)
+    }
+}
+
+/// A deck layer taken out of the tree while its deck sits in A/B or is closed: everything needed
+/// to put it back as the same layer (same id, name and style) in the same place.
+struct MasterRememberedDeckLayer: Codable, Equatable, Sendable {
+    var deck: Int
+    var id: UUID
     var name: String
     var style: MasterLayerStyle
+    /// Group the layer sat in; nil for the top level.
     var parentGroupID: UUID?
+    /// Position among its siblings when it was taken out.
+    var index: Int
+    /// Siblings directly above and below it when it was taken out.
+    var previousSiblingID: UUID?
+    var nextSiblingID: UUID?
+
+    private enum CodingKeys: String, CodingKey {
+        case deck, id, name, parentGroupID, index, previousSiblingID, nextSiblingID
+    }
+
+    init(
+        deck: Int,
+        id: UUID,
+        name: String,
+        style: MasterLayerStyle,
+        parentGroupID: UUID?,
+        index: Int,
+        previousSiblingID: UUID?,
+        nextSiblingID: UUID?
+    ) {
+        self.deck = deck
+        self.id = id
+        self.name = name
+        self.style = style
+        self.parentGroupID = parentGroupID
+        self.index = index
+        self.previousSiblingID = previousSiblingID
+        self.nextSiblingID = nextSiblingID
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deck = try c.decode(Int.self, forKey: .deck)
+        id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "Deck \(deck)"
+        style = try MasterLayerStyle.decode(from: decoder)
+        parentGroupID = (try? c.decodeIfPresent(UUID.self, forKey: .parentGroupID)) ?? nil
+        index = max(0, (try? c.decodeIfPresent(Int.self, forKey: .index)) ?? Int.max)
+        previousSiblingID = (try? c.decodeIfPresent(UUID.self, forKey: .previousSiblingID)) ?? nil
+        nextSiblingID = (try? c.decodeIfPresent(UUID.self, forKey: .nextSiblingID)) ?? nil
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(deck, forKey: .deck)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try style.encodeFields(into: encoder)
+        try c.encodeIfPresent(parentGroupID, forKey: .parentGroupID)
+        try c.encode(index, forKey: .index)
+        try c.encodeIfPresent(previousSiblingID, forKey: .previousSiblingID)
+        try c.encodeIfPresent(nextSiblingID, forKey: .nextSiblingID)
+    }
 }
 
 /// Complete Master Layers configuration (mode toggle + ordered node tree).
@@ -399,21 +474,40 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
     var isEnabled: Bool
     /// Top-to-bottom (front-to-back) tree of layers. Always contains exactly one `.abMixer` node.
     var nodes: [MasterLayerNode]
+    /// Deck layers currently out of the tree (deck in A/B or closed), keyed by deck number,
+    /// so they come back as the same layer in the same place — also after a relaunch.
+    var rememberedDeckLayers: [Int: MasterRememberedDeckLayer]
+    /// Schema the stack was decoded from (`currentSchemaVersion` for new stacks). A newer
+    /// version means some nodes may have been skipped; encoding always writes the current one,
+    /// because only what this version understood is written back.
+    private(set) var schemaVersion: Int
+
+    var isFromNewerSchema: Bool { schemaVersion > Self.currentSchemaVersion }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, isEnabled, nodes
+        case schemaVersion, isEnabled, nodes, rememberedDecks
     }
 
     init(isEnabled: Bool = false, nodes: [MasterLayerNode]? = nil) {
         self.isEnabled = isEnabled
         self.nodes = nodes ?? [.abMixer(MasterABLayer())]
+        self.rememberedDeckLayers = [:]
+        self.schemaVersion = Self.currentSchemaVersion
         ensureABLayerExists()
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        // A missing, malformed or non-positive version is treated as the current schema.
+        let version = (try? container.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? nil
+        schemaVersion = version.flatMap { $0 >= 1 ? $0 : nil } ?? Self.currentSchemaVersion
         isEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .isEnabled)) ?? false
-        nodes = (try? container.decodeIfPresent([MasterLayerNode].self, forKey: .nodes)) ?? []
+        nodes = container.decodeLossyArray(MasterLayerNode.self, forKey: .nodes)
+        var remembered: [Int: MasterRememberedDeckLayer] = [:]
+        for entry in container.decodeLossyArray(MasterRememberedDeckLayer.self, forKey: .rememberedDecks) {
+            remembered[entry.deck] = entry
+        }
+        rememberedDeckLayers = remembered
         ensureABLayerExists()
     }
 
@@ -422,6 +516,17 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
         try container.encode(Self.currentSchemaVersion, forKey: .schemaVersion)
         try container.encode(isEnabled, forKey: .isEnabled)
         try container.encode(nodes, forKey: .nodes)
+        if !rememberedDeckLayers.isEmpty {
+            let entries = rememberedDeckLayers.keys.sorted().compactMap { rememberedDeckLayers[$0] }
+            try container.encode(entries, forKey: .rememberedDecks)
+        }
+    }
+
+    /// The decoded schema version is bookkeeping, not layer content.
+    static func == (lhs: MasterLayerStack, rhs: MasterLayerStack) -> Bool {
+        lhs.isEnabled == rhs.isEnabled
+            && lhs.nodes == rhs.nodes
+            && lhs.rememberedDeckLayers == rhs.rememberedDeckLayers
     }
 
     /// Ensures exactly one `.abMixer` node exists in the tree. If missing, inserts one at index 0.
@@ -680,97 +785,255 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
     /// any nested A-B Mixer is preserved at the group's position.
     @discardableResult
     mutating func remove(id: UUID, deleteChildren: Bool = false) -> Bool {
+        let location = Self.location(of: id, in: nodes, parentID: nil)
+        let removedGroup: MasterGroupLayer?
+        if case .group(let group) = node(for: id) { removedGroup = group } else { removedGroup = nil }
         let removed = Self.removeNode(id: id, deleteChildren: deleteChildren, from: &nodes)
-        if removed { ensureABLayerExists() }
-        return removed
+        guard removed else { return false }
+        if let removedGroup, let location {
+            rehomeRememberedLayers(afterRemoving: removedGroup, at: location, childrenPromoted: !deleteChildren)
+        }
+        ensureABLayerExists()
+        return true
+    }
+
+    /// Where a node sits: its parent group (nil for the top level), its index and its siblings.
+    private struct NodeLocation {
+        let parentID: UUID?
+        let index: Int
+        let siblings: [MasterLayerNode]
+    }
+
+    private static func location(of id: UUID, in list: [MasterLayerNode], parentID: UUID?) -> NodeLocation? {
+        for (idx, node) in list.enumerated() {
+            if node.id == id { return NodeLocation(parentID: parentID, index: idx, siblings: list) }
+            if case .group(let group) = node,
+               let found = location(of: id, in: group.children, parentID: group.id) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    /// Remembered deck layers that pointed into (or at) a removed group follow its children:
+    /// to the group's former position when they were promoted, next to it when they were deleted.
+    private mutating func rehomeRememberedLayers(
+        afterRemoving group: MasterGroupLayer,
+        at location: NodeLocation,
+        childrenPromoted: Bool
+    ) {
+        let before = location.index > 0 ? location.siblings[location.index - 1].id : nil
+        let after = location.index + 1 < location.siblings.count ? location.siblings[location.index + 1].id : nil
+        let firstPromoted = childrenPromoted ? group.children.first?.id : nil
+        let lastPromoted = childrenPromoted ? group.children.last?.id : nil
+        for (deck, var entry) in rememberedDeckLayers {
+            if entry.parentGroupID == group.id {
+                entry.parentGroupID = location.parentID
+                if childrenPromoted {
+                    entry.index = location.index + min(entry.index, group.children.count)
+                    if entry.previousSiblingID == nil { entry.previousSiblingID = before }
+                    if entry.nextSiblingID == nil { entry.nextSiblingID = after }
+                } else {
+                    entry.index = location.index
+                    entry.previousSiblingID = before
+                    entry.nextSiblingID = after
+                }
+            } else {
+                if entry.previousSiblingID == group.id { entry.previousSiblingID = lastPromoted ?? before }
+                if entry.nextSiblingID == group.id { entry.nextSiblingID = firstPromoted ?? after }
+            }
+            rememberedDeckLayers[deck] = entry
+        }
     }
 
     /// Synchronizes deck-backed regular layers so they mirror `openDecks` excluding `abDecks`.
+    /// Layers leaving the tree are remembered and come back with the same id, name, style and
+    /// place. With `keepUnopenedDecks` (while decks are still being restored at launch) layers of
+    /// decks that have not opened yet stay where they are instead of being taken out.
     /// Non-deck regular layers (for future independent sources) are left untouched.
     @discardableResult
     mutating func syncDecks(
         openDecks: [Int],
         abDecks: Set<Int>,
-        remembered: inout [Int: MasterRememberedDeckLayer]
+        keepUnopenedDecks: Bool = false
     ) -> Bool {
-        let before = nodes
+        let beforeNodes = nodes
+        let beforeRemembered = rememberedDeckLayers
         let eligibleOrdered = openDecks.filter { !abDecks.contains($0) }
         let eligibleSet = Set(eligibleOrdered)
+        let openSet = Set(openDecks)
 
         var keptDecks = Set<Int>()
         Self.pruneDeckLayers(
             in: &nodes,
             parentGroupID: nil,
-            eligible: eligibleSet,
+            shouldKeep: { deck in eligibleSet.contains(deck) || (keepUnopenedDecks && !openSet.contains(deck)) },
             keptDecks: &keptDecks,
-            remembered: &remembered
+            remembered: &rememberedDeckLayers
         )
+        for deck in keptDecks {
+            rememberedDeckLayers.removeValue(forKey: deck)
+        }
 
-        for deck in eligibleOrdered where !keptDecks.contains(deck) {
-            let saved = remembered[deck]
-            var layer = MasterRegularLayer(name: saved?.name ?? "Deck \(deck)", source: .deck(deck))
-            if let style = saved?.style { layer.style = style }
-            let node = MasterLayerNode.regular(layer)
-            if let groupID = saved?.parentGroupID,
-               Self.appendNode(node, intoGroup: groupID, in: &nodes) {
-                // Restored into its previous group
-            } else {
-                nodes.append(node)
-            }
+        let missing = eligibleOrdered.filter { !keptDecks.contains($0) }
+        var pendingRemembered = missing.compactMap { rememberedDeckLayers[$0] }
+        while !pendingRemembered.isEmpty {
+            // Anchored layers first, so adjacent layers coming back together keep their order;
+            // otherwise the one that sat highest goes back by index and becomes an anchor itself.
+            let pick = pendingRemembered.firstIndex { anchorPlacement(for: $0) != nil }
+                ?? pendingRemembered.indices.min { pendingRemembered[$0].index < pendingRemembered[$1].index }!
+            let entry = pendingRemembered.remove(at: pick)
+            restoreRememberedLayer(entry)
+            rememberedDeckLayers.removeValue(forKey: entry.deck)
+            keptDecks.insert(entry.deck)
+        }
+        for deck in missing where !keptDecks.contains(deck) {
+            nodes.append(.regular(MasterRegularLayer(name: "Deck \(deck)", source: .deck(deck))))
             keptDecks.insert(deck)
         }
 
         ensureABLayerExists()
-        return nodes != before
+        return nodes != beforeNodes || rememberedDeckLayers != beforeRemembered
+    }
+
+    private enum AnchorPlacement {
+        case after(UUID)
+        case before(UUID)
+    }
+
+    /// The remembered layer's parent group still exists (or it sat at the top level).
+    private func isParentAvailable(_ entry: MasterRememberedDeckLayer) -> Bool {
+        guard let parentID = entry.parentGroupID else { return true }
+        if case .group = node(for: parentID) { return true }
+        return false
+    }
+
+    private func siblings(inGroup parentID: UUID?) -> [MasterLayerNode]? {
+        guard let parentID else { return nodes }
+        if case .group(let group) = node(for: parentID) { return group.children }
+        return nil
+    }
+
+    /// A neighbour the layer can go back next to: in its own parent when that still exists,
+    /// anywhere in the tree when the parent is gone.
+    private func anchorPlacement(for entry: MasterRememberedDeckLayer) -> AnchorPlacement? {
+        let candidates: [(UUID?, (UUID) -> AnchorPlacement)] = [
+            (entry.previousSiblingID, AnchorPlacement.after),
+            (entry.nextSiblingID, AnchorPlacement.before),
+        ]
+        if isParentAvailable(entry) {
+            let list = siblings(inGroup: entry.parentGroupID) ?? []
+            for (anchor, placement) in candidates {
+                if let anchor, list.contains(where: { $0.id == anchor }) { return placement(anchor) }
+            }
+            return nil
+        }
+        for (anchor, placement) in candidates {
+            if let anchor, node(for: anchor) != nil { return placement(anchor) }
+        }
+        return nil
+    }
+
+    private mutating func restoreRememberedLayer(_ entry: MasterRememberedDeckLayer) {
+        let id = node(for: entry.id) == nil ? entry.id : UUID()
+        var layer = MasterRegularLayer(id: id, name: entry.name, source: .deck(entry.deck))
+        layer.style = entry.style
+        let node = MasterLayerNode.regular(layer)
+
+        switch anchorPlacement(for: entry) {
+        case .after(let anchor):
+            if Self.insertNode(node, relativeTo: anchor, after: true, in: &nodes) { return }
+        case .before(let anchor):
+            if Self.insertNode(node, relativeTo: anchor, after: false, in: &nodes) { return }
+        case nil:
+            break
+        }
+        // No neighbour left: back at its old index, without expanding a collapsed group.
+        if isParentAvailable(entry) {
+            if let parentID = entry.parentGroupID {
+                if Self.withChildren(ofGroup: parentID, in: &nodes, { children in
+                    children.insert(node, at: min(entry.index, children.count))
+                }) { return }
+            } else {
+                nodes.insert(node, at: min(entry.index, nodes.count))
+                return
+            }
+        }
+        nodes.append(node)
+    }
+
+    /// Runs `body` on a group's children in place, leaving the group's expanded state alone.
+    private static func withChildren(
+        ofGroup groupID: UUID,
+        in list: inout [MasterLayerNode],
+        _ body: (inout [MasterLayerNode]) -> Void
+    ) -> Bool {
+        for idx in list.indices {
+            guard case .group(var group) = list[idx] else { continue }
+            if group.id == groupID {
+                body(&group.children)
+                list[idx] = .group(group)
+                return true
+            }
+            if withChildren(ofGroup: groupID, in: &group.children, body) {
+                list[idx] = .group(group)
+                return true
+            }
+        }
+        return false
     }
 
     private static func pruneDeckLayers(
         in list: inout [MasterLayerNode],
         parentGroupID: UUID?,
-        eligible: Set<Int>,
+        shouldKeep: (Int) -> Bool,
         keptDecks: inout Set<Int>,
         remembered: inout [Int: MasterRememberedDeckLayer]
     ) {
-        var idx = 0
-        while idx < list.count {
-            switch list[idx] {
+        // Neighbours are read from the list as it was, so layers leaving together can anchor
+        // to each other and come back in their original order.
+        let original = list
+        var removeIndices = IndexSet()
+        for idx in original.indices {
+            switch original[idx] {
             case .abMixer:
-                idx += 1
+                break
             case .regular(let layer):
-                guard layer.source.isDeckManaged else {
-                    idx += 1
-                    continue
-                }
+                guard layer.source.isDeckManaged else { break }
                 guard let deck = layer.source.deckNumber else {
-                    list.remove(at: idx)
-                    continue
-                }
-                if !eligible.contains(deck) {
-                    remembered[deck] = MasterRememberedDeckLayer(
-                        name: layer.name,
-                        style: layer.style,
-                        parentGroupID: parentGroupID
-                    )
-                    list.remove(at: idx)
-                    continue
+                    removeIndices.insert(idx)
+                    break
                 }
                 if keptDecks.contains(deck) {
-                    list.remove(at: idx)
-                    continue
+                    removeIndices.insert(idx)
+                } else if !shouldKeep(deck) {
+                    remembered[deck] = MasterRememberedDeckLayer(
+                        deck: deck,
+                        id: layer.id,
+                        name: layer.name,
+                        style: layer.style,
+                        parentGroupID: parentGroupID,
+                        index: idx,
+                        previousSiblingID: idx > 0 ? original[idx - 1].id : nil,
+                        nextSiblingID: idx + 1 < original.count ? original[idx + 1].id : nil
+                    )
+                    removeIndices.insert(idx)
+                } else {
+                    keptDecks.insert(deck)
                 }
-                keptDecks.insert(deck)
-                idx += 1
             case .group(var group):
                 pruneDeckLayers(
                     in: &group.children,
                     parentGroupID: group.id,
-                    eligible: eligible,
+                    shouldKeep: shouldKeep,
                     keptDecks: &keptDecks,
                     remembered: &remembered
                 )
                 list[idx] = .group(group)
-                idx += 1
             }
+        }
+        for idx in removeIndices.reversed() {
+            list.remove(at: idx)
         }
     }
 

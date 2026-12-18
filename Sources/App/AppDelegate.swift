@@ -47,7 +47,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Edit menu that exists when the main menu is assigned, so the hidden Edit menu goes in afterwards.
         StandardEditMenu.install(in: mainMenu)
 
+        // Decks register one by one while they reopen; Master Layers keeps the saved places of
+        // the ones still to come, then drops the layers of decks that did not come back.
+        let master = MasterOutputWindowController.shared.viewModel
+        master.beginInitialDeckRestore()
         restoreDecks()
+        master.finishInitialDeckRestore()
         DispatchQueue.main.async {
             PlaylistWindowController.shared.restoreIfNeeded()
             MasterOutputWindowController.shared.restoreIfNeeded()

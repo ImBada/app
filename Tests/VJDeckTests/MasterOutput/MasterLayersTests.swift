@@ -589,3 +589,361 @@ final class MasterLayersTests: XCTestCase {
         }
     }
 }
+
+// MARK: - Track 1 Regression Tests
+
+extension MasterLayersTests {
+    private static let persistedKeys = ["masterOutputLayerStack", "masterOutputDeckA", "masterOutputDeckB"]
+
+    /// Saves Master's persisted keys and the registered decks; the returned closure puts them back.
+    @MainActor
+    private func isolateMasterState() -> () -> Void {
+        let defaults = UserDefaults.standard
+        let saved = Self.persistedKeys.map { ($0, defaults.object(forKey: $0)) }
+        let previousDecks = PlaylistViewModel.shared.activeDecks
+        defaults.removeObject(forKey: "masterOutputLayerStack")
+        defaults.set(1, forKey: "masterOutputDeckA")
+        defaults.set(2, forKey: "masterOutputDeckB")
+        PlaylistViewModel.shared.activeDecks = [:]
+        return {
+            PlaylistViewModel.shared.activeDecks = previousDecks
+            for (key, value) in saved {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+    }
+
+    @MainActor
+    private func makeDecks(_ count: Int) -> [Int: PlayerViewModel] {
+        var decks: [Int: PlayerViewModel] = [:]
+        for number in 1...count {
+            decks[number] = PlayerViewModel()
+        }
+        return decks
+    }
+
+    @MainActor
+    private func cleanup(_ decks: [Int: PlayerViewModel]) {
+        for deck in decks.values { deck.cleanup() }
+    }
+
+    private func saveStack(_ stack: MasterLayerStack) throws {
+        UserDefaults.standard.set(try JSONEncoder().encode(stack), forKey: "masterOutputLayerStack")
+    }
+
+    private func loadSavedStack() throws -> MasterLayerStack {
+        let data = try XCTUnwrap(UserDefaults.standard.data(forKey: "masterOutputLayerStack"))
+        return try JSONDecoder().decode(MasterLayerStack.self, from: data)
+    }
+
+    private func deckLayerID(_ deck: Int, in stack: MasterLayerStack) -> UUID? {
+        stack.flattenedRows().first {
+            if case .regular(let layer) = $0.node { return layer.source.deckNumber == deck }
+            return false
+        }?.id
+    }
+
+    private func group(_ id: UUID, in stack: MasterLayerStack) -> MasterGroupLayer? {
+        if case .group(let group) = stack.node(for: id) { return group }
+        return nil
+    }
+
+    /// Last session's tree: [Logo (Deck 3), A-B Mix, Group (collapsed) { Strobe (Deck 4) }].
+    private struct SavedTree {
+        let stack: MasterLayerStack
+        let logo: UUID
+        let ab: UUID
+        let group: UUID
+        let strobe: UUID
+    }
+
+    private func makeSavedTree() -> SavedTree {
+        var stack = MasterLayerStack(isEnabled: true)
+        let ab = stack.nodes[0].id
+        let logo = stack.addRegularLayer(name: "Logo", source: .deck(3))
+        XCTAssertTrue(stack.move(id: logo, destination: .before(ab)))
+        let group = stack.addGroupLayer(name: "Group")
+        let strobe = stack.addRegularLayer(name: "Strobe", source: .deck(4), intoGroup: group)
+        XCTAssertTrue(stack.toggleGroupExpanded(id: group))
+        return SavedTree(stack: stack, logo: logo, ab: ab, group: group, strobe: strobe)
+    }
+
+    private func assertSavedTreeIntact(_ stack: MasterLayerStack, _ tree: SavedTree, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(stack.nodes.map(\.id), [tree.logo, tree.ab, tree.group], file: file, line: line)
+        XCTAssertEqual(stack.nodes.map(\.displayName), ["Logo", "A-B Mix", "Group"], file: file, line: line)
+        let group = group(tree.group, in: stack)
+        XCTAssertEqual(group?.isExpanded, false, file: file, line: line)
+        XCTAssertEqual(group?.children.map(\.id), [tree.strobe], file: file, line: line)
+    }
+
+    // H1: decks reopen one by one at launch; the saved tree must keep order, ids and collapsed groups.
+    @MainActor
+    func testTrack1InitialDeckRestoreKeepsSavedOrderIDsAndCollapsedGroup() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let tree = makeSavedTree()
+        try saveStack(tree.stack)
+        let decks = makeDecks(4)
+        defer { cleanup(decks) }
+
+        // Like launch: the view model exists (FXMappingEngine) before any deck registers.
+        let vm = MasterOutputViewModel()
+        assertSavedTreeIntact(vm.layerStack, tree)
+        vm.beginInitialDeckRestore()
+        for count in 1...4 {
+            PlaylistViewModel.shared.activeDecks = decks.filter { $0.key <= count }
+            assertSavedTreeIntact(vm.layerStack, tree)
+        }
+        vm.finishInitialDeckRestore()
+        XCTAssertFalse(vm.isAwaitingInitialDeckRestore)
+        assertSavedTreeIntact(vm.layerStack, tree)
+        assertSavedTreeIntact(try loadSavedStack(), tree)
+    }
+
+    // H1: a deck that does not reopen is taken out at the end of the restore and comes back in place
+    // later, without expanding the collapsed group it sat in.
+    @MainActor
+    func testTrack1DeckMissingAfterRestoreReturnsIntoCollapsedGroup() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let tree = makeSavedTree()
+        try saveStack(tree.stack)
+        let decks = makeDecks(4)
+        defer { cleanup(decks) }
+
+        let vm = MasterOutputViewModel()
+        vm.beginInitialDeckRestore()
+        PlaylistViewModel.shared.activeDecks = decks.filter { $0.key <= 3 }
+        XCTAssertEqual(group(tree.group, in: vm.layerStack)?.children.map(\.id), [tree.strobe])
+        vm.finishInitialDeckRestore()
+        XCTAssertNil(vm.layerStack.node(for: tree.strobe))
+        XCTAssertEqual(vm.layerStack.rememberedDeckLayers[4]?.parentGroupID, tree.group)
+        XCTAssertEqual(try loadSavedStack().rememberedDeckLayers[4]?.id, tree.strobe)
+
+        PlaylistViewModel.shared.activeDecks = decks
+        assertSavedTreeIntact(vm.layerStack, tree)
+        XCTAssertTrue(vm.layerStack.rememberedDeckLayers.isEmpty)
+    }
+
+    // H1: view models made without an explicit restore keep the saved tree through the empty first
+    // deck list and sync at the first real one.
+    @MainActor
+    func testTrack1AutomaticRestoreIgnoresInitialEmptyDeckList() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let tree = makeSavedTree()
+        try saveStack(tree.stack)
+        let decks = makeDecks(4)
+        defer { cleanup(decks) }
+
+        let vm = MasterOutputViewModel()
+        XCTAssertTrue(vm.isAwaitingInitialDeckRestore)
+        assertSavedTreeIntact(vm.layerStack, tree)
+        PlaylistViewModel.shared.activeDecks = decks
+        XCTAssertFalse(vm.isAwaitingInitialDeckRestore)
+        assertSavedTreeIntact(vm.layerStack, tree)
+
+        // After the restore, closing a deck takes its layer out as before.
+        PlaylistViewModel.shared.activeDecks = decks.filter { $0.key != 3 }
+        XCTAssertNil(vm.layerStack.node(for: tree.logo))
+    }
+
+    // M1: no render snapshot may show a deck in both A/B and the layer list, or in neither.
+    @MainActor
+    func testTrack1DeckSwapReachesRendererAtomically() {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let decks = makeDecks(4)
+        defer { cleanup(decks) }
+        PlaylistViewModel.shared.activeDecks = decks
+        let vm = MasterOutputViewModel()
+        vm.setLayersModeEnabled(true)
+        vm.activate()
+        defer { vm.deactivate() }
+
+        var snapshots: [MasterOutputViewModel.RenderSnapshot] = []
+        vm.renderStateWriteObserver = { snapshots.append($0) }
+        defer { vm.renderStateWriteObserver = nil }
+
+        vm.setDeckA(3)
+        vm.setDeckB(4)
+        vm.setDeckA(1)
+        XCTAssertFalse(snapshots.isEmpty)
+        for snapshot in snapshots {
+            let players = [snapshot.playerA, snapshot.playerB].compactMap { $0 }
+                + Array(snapshot.layerPlayers.values)
+            let unique = Set(players.map(ObjectIdentifier.init))
+            XCTAssertEqual(unique.count, players.count, "a deck rendered twice")
+            XCTAssertEqual(unique.count, 4, "a deck missing from the frame")
+        }
+        let final = vm.renderSnapshot()
+        XCTAssertTrue(final.playerA === decks[1])
+        XCTAssertTrue(final.playerB === decks[4])
+        XCTAssertEqual(Set(final.layerPlayers.keys), [2, 3])
+    }
+
+    // M2: a layer that enters A/B and comes back keeps its id, name and place — also after a relaunch.
+    @MainActor
+    func testTrack1ABSwapRestoresSameLayerInPlaceAcrossRelaunch() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let decks = makeDecks(4)
+        defer { cleanup(decks) }
+        PlaylistViewModel.shared.activeDecks = decks
+        let vm = MasterOutputViewModel()
+        let ab = vm.layerStack.nodes.first(where: \.isABMixer)!.id
+        let d3 = try XCTUnwrap(deckLayerID(3, in: vm.layerStack))
+        let d4 = try XCTUnwrap(deckLayerID(4, in: vm.layerStack))
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [ab, d3, d4])
+        XCTAssertTrue(vm.renameLayer(id: d3, to: "Logo"))
+
+        vm.setDeckA(3)
+        XCTAssertNil(vm.layerStack.node(for: d3))
+        vm.setDeckA(1)
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [ab, d3, d4])
+        XCTAssertEqual(vm.layerStack.node(for: d3)?.displayName, "Logo")
+
+        // Deck 3 goes into A/B, then the app relaunches.
+        vm.setDeckA(3)
+        let relaunched = MasterOutputViewModel()
+        XCTAssertEqual(relaunched.deckA, 3)
+        XCTAssertNil(relaunched.layerStack.node(for: d3))
+        relaunched.setDeckA(1)
+        XCTAssertEqual(relaunched.layerStack.nodes.map(\.id), [ab, d3, d4])
+        XCTAssertEqual(relaunched.layerStack.node(for: d3)?.displayName, "Logo")
+    }
+
+    // M2: when the group a remembered layer sat in is deleted, it returns where the group's children went.
+    @MainActor
+    func testTrack1RememberedLayerFollowsDeletedGroup() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let decks = makeDecks(4)
+        defer { cleanup(decks) }
+        PlaylistViewModel.shared.activeDecks = decks
+        let vm = MasterOutputViewModel()
+        let ab = vm.layerStack.nodes.first(where: \.isABMixer)!.id
+        let d3 = try XCTUnwrap(deckLayerID(3, in: vm.layerStack))
+        let d4 = try XCTUnwrap(deckLayerID(4, in: vm.layerStack))
+        let groupID = vm.addGroupLayer()
+        XCTAssertTrue(vm.moveLayer(id: d3, to: .intoGroup(groupID, at: nil)))
+        XCTAssertTrue(vm.moveLayer(id: d4, to: .intoGroup(groupID, at: nil)))
+        XCTAssertEqual(group(groupID, in: vm.layerStack)?.children.map(\.id), [d3, d4])
+
+        vm.setDeckA(3)
+        XCTAssertTrue(vm.removeGroupLayer(id: groupID))
+        vm.setDeckA(1)
+        XCTAssertEqual(vm.layerStack.nodes.map(\.id), [ab, d3, d4])
+    }
+
+    // M2: a layer alone in a deleted group returns to the group's old place; an old format without
+    // remembered layers still decodes.
+    func testTrack1RememberedLayerAloneInDeletedGroupReturnsToGroupPlace() throws {
+        var stack = MasterLayerStack()
+        let ab = stack.nodes[0].id
+        let groupID = stack.addGroupLayer(name: "Solo")
+        let d3 = stack.addRegularLayer(name: "Logo", source: .deck(3), intoGroup: groupID)
+        let d4 = stack.addRegularLayer(name: "Deck 4", source: .deck(4))
+        XCTAssertTrue(stack.toggleGroupExpanded(id: groupID))
+
+        stack.syncDecks(openDecks: [3, 4], abDecks: [3])
+        XCTAssertEqual(group(groupID, in: stack)?.children, [])
+        XCTAssertEqual(group(groupID, in: stack)?.isExpanded, false)
+        stack.syncDecks(openDecks: [3, 4], abDecks: [])
+        XCTAssertEqual(group(groupID, in: stack)?.children.map(\.id), [d3])
+        XCTAssertEqual(group(groupID, in: stack)?.isExpanded, false)
+
+        stack.syncDecks(openDecks: [3, 4], abDecks: [3])
+        XCTAssertTrue(stack.remove(id: groupID))
+        let decoded = try JSONDecoder().decode(MasterLayerStack.self, from: JSONEncoder().encode(stack))
+        XCTAssertEqual(decoded, stack)
+        stack = decoded
+        stack.syncDecks(openDecks: [3, 4], abDecks: [])
+        XCTAssertEqual(stack.nodes.map(\.id), [ab, d3, d4])
+        XCTAssertEqual(stack.node(for: d3)?.displayName, "Logo")
+
+        let legacy = Data(#"{"schemaVersion":1,"isEnabled":true,"nodes":[{"abMixer":{"_0":{"id":"11111111-1111-1111-1111-111111111111"}}}]}"#.utf8)
+        XCTAssertTrue(try JSONDecoder().decode(MasterLayerStack.self, from: legacy).rememberedDeckLayers.isEmpty)
+    }
+
+    // M3: @Published emits before the property changes; subtitles must use the emitted values.
+    @MainActor
+    func testTrack1DeckSubtitleFollowsLatestPublishedValues() {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let decks = makeDecks(1)
+        defer { cleanup(decks) }
+        let deck = decks[1]!
+        PlaylistViewModel.shared.activeDecks = decks
+        let vm = MasterOutputViewModel()
+        XCTAssertEqual(vm.deckSubtitles[1], "Empty")
+
+        deck.isVideoLoaded = true
+        deck.videoTitle = "Clip.mov"
+        XCTAssertEqual(vm.deckSubtitles[1], "Clip.mov")
+        deck.videoTitle = "Next.mov"
+        XCTAssertEqual(vm.deckSubtitles[1], "Next.mov")
+
+        deck.browserInputTitle = "Visuals"
+        deck.browserInputActive = true
+        XCTAssertEqual(vm.deckSubtitles[1], "[Browser] Visuals")
+        deck.browserInputTitle = "Other"
+        XCTAssertEqual(vm.deckSubtitles[1], "[Browser] Other")
+        deck.browserInputActive = false
+
+        deck.syphonInputActive = true
+        deck.syphonInputServerName = "Resolume"
+        XCTAssertEqual(vm.deckSubtitles[1], "[Syphon] Resolume")
+        deck.syphonInputActive = false
+        XCTAssertEqual(vm.deckSubtitles[1], "Next.mov")
+
+        deck.isVideoLoaded = false
+        XCTAssertEqual(vm.deckSubtitles[1], "Empty")
+    }
+
+    // L1: one node of an unknown (future) type is skipped on its own, at any depth.
+    func testTrack1UnknownNodeIsSkippedWithoutDroppingTheRest() throws {
+        let json = Data("""
+        {
+          "schemaVersion": 2,
+          "isEnabled": true,
+          "nodes": [
+            { "regular": { "_0": { "id": "33333333-3333-3333-3333-333333333333", "name": "Logo",
+                               "source": { "deck": { "_0": 3 } } } } },
+            { "camera": { "_0": { "id": "44444444-4444-4444-4444-444444444444" } } },
+            { "abMixer": { "_0": { "id": "11111111-1111-1111-1111-111111111111" } } },
+            { "group": { "_0": { "id": "55555555-5555-5555-5555-555555555555", "name": "FX",
+                                 "isExpanded": false,
+                                 "children": [
+                                   { "text": { "_0": { "id": "66666666-6666-6666-6666-666666666666" } } },
+                                   { "regular": { "_0": { "id": "77777777-7777-7777-7777-777777777777",
+                                                          "name": "Strobe", "source": { "deck": { "_0": 4 } } } } }
+                                 ] } } }
+          ],
+          "rememberedDecks": [
+            { "deck": 2, "id": "88888888-8888-8888-8888-888888888888", "name": "Kept", "index": 1 },
+            { "id": "99999999-9999-9999-9999-999999999999" }
+          ]
+        }
+        """.utf8)
+
+        let stack = try JSONDecoder().decode(MasterLayerStack.self, from: json)
+        XCTAssertEqual(stack.nodes.map(\.displayName), ["Logo", "A-B Mix", "FX"])
+        let fx = try XCTUnwrap(group(UUID(uuidString: "55555555-5555-5555-5555-555555555555")!, in: stack))
+        XCTAssertFalse(fx.isExpanded)
+        XCTAssertEqual(fx.children.map(\.displayName), ["Strobe"])
+        XCTAssertEqual(Array(stack.rememberedDeckLayers.keys), [2])
+        XCTAssertEqual(stack.schemaVersion, 2)
+        XCTAssertTrue(stack.isFromNewerSchema)
+
+        // Written back as the schema this version understands.
+        let reencoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(stack)) as? [String: Any]
+        XCTAssertEqual(reencoded?["schemaVersion"] as? Int, MasterLayerStack.currentSchemaVersion)
+
+        // A malformed version falls back to the current one.
+        let malformed = Data(#"{"schemaVersion":"x","isEnabled":false,"nodes":[]}"#.utf8)
+        let healed = try JSONDecoder().decode(MasterLayerStack.self, from: malformed)
+        XCTAssertEqual(healed.schemaVersion, MasterLayerStack.currentSchemaVersion)
+        XCTAssertFalse(healed.isFromNewerSchema)
+    }
+}
