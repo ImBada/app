@@ -215,15 +215,11 @@ private struct MasterLayersButton: View {
                 openLayers()
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: "square.3.layers.3d")
                     .font(.system(size: 11, weight: .medium))
                 Text("Layers")
                     .font(.system(size: 11, weight: .medium))
-                Circle()
-                    .fill(isActive ? Color.cyan : Color.white.opacity(0.3))
-                    .frame(width: 6, height: 6)
-                    .shadow(color: isActive ? Color.cyan.opacity(0.75) : .clear, radius: 3)
             }
             .foregroundColor(isActive ? .cyan : .white.opacity(0.82))
             .padding(.horizontal, 9)

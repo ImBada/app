@@ -17,7 +17,7 @@ final class LayerClosureMenuItem: NSMenuItem {
     }
 }
 
-/// Segmented `OFF | ● ON` switch for Layers Mode in the titlebar header.
+/// Segmented `OFF | ON` switch for Layers Mode in the titlebar header.
 final class LayersModeSwitch: NSView {
     var isOn = false { didSet { if isOn != oldValue { refresh() } } }
     var onToggle: (Bool) -> Void = { _ in }
@@ -67,20 +67,11 @@ final class LayersModeSwitch: NSView {
         )
 
         onButton.fillColor = isOn ? .systemCyan.withAlphaComponent(0.18) : .clear
-        let text = NSMutableAttributedString()
-        if isOn {
-            text.append(NSAttributedString(string: "●", attributes: [
-                .font: NSFont.systemFont(ofSize: 7),
-                .foregroundColor: NSColor.systemCyan,
-                .baselineOffset: 1.0,
-            ]))
-            text.append(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: 5)]))
-        }
-        text.append(NSAttributedString(string: "ON", attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
-            .foregroundColor: isOn ? NSColor.systemCyan : .white.withAlphaComponent(0.45),
-        ]))
-        onButton.attributedTitle = text
+        onButton.setText(
+            "ON",
+            font: .systemFont(ofSize: 10, weight: .semibold),
+            color: isOn ? .systemCyan : .white.withAlphaComponent(0.45)
+        )
     }
 }
 
