@@ -4,10 +4,7 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let savedFramesKey = "savedDeckWindowFrames"
-    /// Each open mini deck as [number, x, y, width, height].
-    private static let savedMiniDecksKey = "savedMiniDeckWindows"
     static let deckWindowTag = NSUserInterfaceItemIdentifier("VJDeck.deck")
-    static let miniDeckWindowTag = NSUserInterfaceItemIdentifier("VJDeck.miniDeck")
     static let deckMinWidth: CGFloat = 578
     static let deckMinHeight: CGFloat = 132
     static let deckDefaultWidth: CGFloat = 578
@@ -55,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let master = MasterOutputWindowController.shared.viewModel
         master.beginInitialDeckRestore()
         restoreDecks()
-        restoreMiniDecks()
+        MiniDeckWindows.restore()
         master.finishInitialDeckRestore()
         DispatchQueue.main.async {
             PlaylistWindowController.shared.restoreIfNeeded()
@@ -93,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Clicking the Dock icon after every deck window was closed opens a new deck.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard (Self.deckWindows() + Self.miniDeckWindows()).allSatisfy({ !$0.isVisible && !$0.isMiniaturized }) else {
+        guard (Self.deckWindows() + MiniDeckWindows.all()).allSatisfy({ !$0.isVisible && !$0.isMiniaturized }) else {
             return true
         }
         Self.openDeckWindow(frame: Self.defaultDeckFrame())
@@ -135,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         saveDecks()
-        saveMiniDecks()
+        MiniDeckWindows.save()
         PlaylistWindowController.shared.saveState()
         MasterOutputWindowController.shared.saveState()
         LayersWindowController.shared.saveState()
@@ -171,36 +168,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Every deck window is created here: launch restore, Open > New Deck, the deck toolbar and Dock reopen.
     @discardableResult
     static func openDeckWindow(frame: NSRect) -> NSWindow {
-        let window = NSWindow(
-            contentRect: frame,
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = AppUpdater.appName
-        window.identifier = deckWindowTag
-        window.isReleasedWhenClosed = false
-        window.delegate = WindowCloseDelegate.shared
-        window.standardWindowButton(.closeButton)?.isHidden = true
-        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        let window = makeDeckStyleWindow(frame: frame, identifier: deckWindowTag, title: AppUpdater.appName)
         window.standardWindowButton(.zoomButton)?.isHidden = true
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.styleMask.insert(.fullSizeContentView)
-        // Its header moves it, not the title bar.
-        WindowHeaderDrag.takeOverMoving(window)
-        window.tabbingMode = .disallowed
-        window.isRestorable = false
-        window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = DeckWindowRootView(deck: DeckController())
-        let minimum = deckMinimumSize(for: window)
-        window.minSize = minimum
-        // A frame from before the minimum, or the default one, grows down to it.
-        var frame = frame
-        frame.size.width = max(frame.width, minimum.width)
-        frame.origin.y -= max(0, minimum.height - frame.height)
-        frame.size.height = max(frame.height, minimum.height)
-        window.setFrame(frame, display: false)
+        setFrame(frame, of: window, minimum: deckMinimumSize(for: window))
         window.makeKeyAndOrderFront(nil)
         return window
     }
@@ -215,11 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Opens another deck offset from the key (or frontmost) deck, up to `maxDeckWindows`.
     static func openNewDeck() {
         guard deckWindows().count < maxDeckWindows else { return }
-        let keyDeck = NSApplication.shared.keyWindow.flatMap { $0.identifier == deckWindowTag ? $0 : nil }
-        let anchor = keyDeck ?? NSApplication.shared.orderedWindows.first {
-            $0.identifier == deckWindowTag && $0.isVisible
-        }
-        guard let anchor else {
+        guard let anchor = frontWindow(deckWindowTag) else {
             openDeckWindow(frame: defaultDeckFrame())
             return
         }
@@ -233,35 +200,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Default deck size, centered on the main screen.
     static func defaultDeckFrame() -> NSRect {
-        let size = NSSize(width: deckDefaultWidth, height: deckDefaultHeight)
-        guard let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else {
-            return NSRect(origin: .zero, size: size)
-        }
-        return NSRect(
-            x: visible.midX - size.width / 2,
-            y: visible.midY - size.height / 2,
-            width: size.width,
-            height: size.height
-        )
+        centeredFrame(size: NSSize(width: deckDefaultWidth, height: deckDefaultHeight))
     }
 
-    // MARK: - Mini Deck Windows
+    // MARK: - Deck-Style Windows
 
-    /// Every mini deck window is made here: launch restore, Open > New Mini Deck, a deck's More
-    /// menu and Master Layers. `number` asks for a mini deck number, as on restore. Nil when
-    /// every mini deck is open.
-    /// `makeKey` is off when restoring at launch, so the deck restored before stays key.
-    @discardableResult
-    static func openMiniDeckWindow(frame: NSRect, number: Int? = nil, makeKey: Bool = true) -> NSWindow? {
-        guard let number = MiniDeckRegistry.shared.reserveNumber(preferred: number) else { return nil }
+    /// The window decks and mini decks share: dark, its content reaching under a transparent
+    /// title bar whose close and minimize buttons are hidden (the content has its own close),
+    /// moved by its header, with no tabs and no system restoration. The caller sets its content
+    /// and its frame.
+    static func makeDeckStyleWindow(frame: NSRect, identifier: NSUserInterfaceItemIdentifier,
+                                    title: String) -> NSWindow {
         let window = NSWindow(
             contentRect: frame,
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "\(AppUpdater.appName) \(MiniDeckNumbers.title(for: number))"
-        window.identifier = miniDeckWindowTag
+        window.title = title
+        window.identifier = identifier
         window.isReleasedWhenClosed = false
         window.delegate = WindowCloseDelegate.shared
         window.standardWindowButton(.closeButton)?.isHidden = true
@@ -269,65 +226,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.styleMask.insert(.fullSizeContentView)
+        // Its header moves it, not the title bar.
         WindowHeaderDrag.takeOverMoving(window)
         window.tabbingMode = .disallowed
         window.isRestorable = false
         window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = MiniDeckWindowRootView(deck: MiniDeckController(number: number),
-                                                    master: MasterOutputWindowController.shared.viewModel)
-        let minimum = MiniDeckWindowRootView.minimumSize
+        return window
+    }
+
+    /// Gives `window` its minimum size and `frame`; a frame smaller than the minimum (saved from
+    /// before it, or a default) grows down to it.
+    static func setFrame(_ frame: NSRect, of window: NSWindow, minimum: NSSize) {
         window.minSize = minimum
         var frame = frame
         frame.size.width = max(frame.width, minimum.width)
         frame.origin.y -= max(0, minimum.height - frame.height)
         frame.size.height = max(frame.height, minimum.height)
         window.setFrame(frame, display: false)
-        // No full screen either, so it never saves a full-screen frame (#178).
-        WindowChrome.hideZoomButton(window)
-        if makeKey {
-            window.makeKeyAndOrderFront(nil)
-        } else {
-            window.orderFront(nil)
-        }
-        return window
     }
 
-    /// Opens another mini deck offset from the key (or frontmost) mini deck, or centered.
-    static func openNewMiniDeck() {
-        guard MiniDeckRegistry.shared.canOpenMore else { return }
-        let keyMini = NSApplication.shared.keyWindow.flatMap { $0.identifier == miniDeckWindowTag ? $0 : nil }
-        let anchor = keyMini ?? NSApplication.shared.orderedWindows.first {
-            $0.identifier == miniDeckWindowTag && $0.isVisible
-        }
-        guard let anchor else {
-            openMiniDeckWindow(frame: centeredFrame(size: MiniDeckWindowRootView.defaultSize))
-            return
-        }
-        openMiniDeckWindow(frame: anchor.frame.offsetBy(dx: 30, dy: -30))
-    }
-
-    static func miniDeckWindows() -> [NSWindow] {
-        NSApplication.shared.windows.filter { $0.identifier == miniDeckWindowTag }
-    }
-
-    private func saveMiniDecks() {
-        let saved = Self.miniDeckWindows().compactMap { window -> [Double]? in
-            guard let number = (window.contentView as? MiniDeckWindowRootView)?.deck.number else { return nil }
-            let f = window.frame
-            return [Double(number), f.origin.x, f.origin.y, f.size.width, f.size.height]
-        }.sorted { $0[0] < $1[0] }
-        UserDefaults.standard.set(saved, forKey: Self.savedMiniDecksKey)
-    }
-
-    private func restoreMiniDecks() {
-        let saved = UserDefaults.standard.array(forKey: Self.savedMiniDecksKey) as? [[Double]] ?? []
-        for (i, entry) in saved.prefix(MiniDeckNumbers.count).enumerated() where entry.count >= 5 {
-            var rect = NSRect(x: entry[1], y: entry[2], width: entry[3], height: entry[4])
-            if !isOnScreen(rect) {
-                rect.origin = NSPoint(x: 140 + CGFloat(i) * 30, y: 140)
-            }
-            Self.openMiniDeckWindow(frame: rect, number: Int(entry[0]), makeKey: false)
-        }
+    /// The key window with `identifier`, else the frontmost visible one: where a new one opens beside.
+    static func frontWindow(_ identifier: NSUserInterfaceItemIdentifier) -> NSWindow? {
+        if let key = NSApplication.shared.keyWindow, key.identifier == identifier { return key }
+        return NSApplication.shared.orderedWindows.first { $0.identifier == identifier && $0.isVisible }
     }
 
     /// A frame of `size` centered on the main screen.
@@ -337,6 +258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
                       width: size.width, height: size.height)
+    }
+
+    static func isOnScreen(_ frame: NSRect) -> Bool {
+        NSScreen.screens.contains { $0.visibleFrame.intersects(frame) }
     }
 
     // MARK: - Deck State Save/Restore
@@ -373,7 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         for (i, frame) in frames.enumerated() {
             var rect = frame
-            if !isOnScreen(rect) {
+            if !Self.isOnScreen(rect) {
                 rect.origin = NSPoint(x: 100 + CGFloat(i) * 30, y: 100)
             }
             Self.openDeckWindow(frame: rect)
@@ -389,10 +314,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rectFrom(_ f: [Double]) -> NSRect? {
         guard f.count >= 4 else { return nil }
         return NSRect(x: f[0], y: f[1], width: f[2], height: f[3])
-    }
-
-    private func isOnScreen(_ frame: NSRect) -> Bool {
-        NSScreen.screens.contains { $0.visibleFrame.intersects(frame) }
     }
 
     // MARK: - Main Menu
@@ -499,7 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openNewMiniDeck() {
-        Self.openNewMiniDeck()
+        MiniDeckWindows.openNew()
     }
 
     @objc private func openBugReport() {
@@ -520,7 +441,7 @@ extension LayersWindowController {
         viewModel: MasterOutputWindowController.shared.viewModel,
         maxDecks: AppDelegate.maxDeckWindows,
         onNewDeck: { AppDelegate.openNewDeck() },
-        onNewMiniDeck: { AppDelegate.openNewMiniDeck() }
+        onNewMiniDeck: { MiniDeckWindows.openNew() }
     )
 }
 

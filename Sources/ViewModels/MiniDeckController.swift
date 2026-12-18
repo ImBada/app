@@ -1,44 +1,6 @@
 import Combine
 import Foundation
 
-/// The open mini decks by number, for Master Layers. Numbers are taken when a mini deck window
-/// is made, before its deck registers, so two windows never share one.
-@MainActor
-final class MiniDeckRegistry: ObservableObject {
-    static let shared = MiniDeckRegistry()
-
-    /// Registered (started) mini decks.
-    @Published private(set) var decks: [Int: PlayerViewModel] = [:]
-    /// Numbers held by mini deck windows, registered or not yet.
-    private(set) var reservedNumbers = Set<Int>()
-
-    var canOpenMore: Bool { reservedNumbers.count < MiniDeckNumbers.count }
-
-    /// Takes `preferred` when it is a free mini deck number, else the lowest free one; nil when
-    /// every number is taken.
-    func reserveNumber(preferred: Int? = nil) -> Int? {
-        if let preferred, MiniDeckNumbers.isMini(preferred), !reservedNumbers.contains(preferred) {
-            reservedNumbers.insert(preferred)
-            return preferred
-        }
-        guard let number = MiniDeckNumbers.all.first(where: { !reservedNumbers.contains($0) }) else { return nil }
-        reservedNumbers.insert(number)
-        return number
-    }
-
-    func releaseNumber(_ number: Int) {
-        reservedNumbers.remove(number)
-    }
-
-    func register(_ number: Int, player: PlayerViewModel) {
-        decks[number] = player
-    }
-
-    func unregister(_ number: Int) {
-        decks.removeValue(forKey: number)
-    }
-}
-
 /// One mini deck's models: a player that only shows video and plays its audio, and its own
 /// input mappings for play, restart, rate, mute, volume and its Master Layers layer's opacity
 /// and show/hide. The window starts it and stops it.
@@ -141,6 +103,28 @@ final class MiniDeckController {
         let playbackRange: PlaybackRange?
     }
 
+    // MARK: Layer
+
+    /// The mini deck's Master Layers layer, wherever it is in the tree; nil while it has none.
+    var layer: MasterRegularLayer? { master?.regularLayer(forDeck: number) }
+
+    func toggleLayerVisible() {
+        guard let master, let id = layer?.id else { return }
+        master.toggleLayerEnabled(id: id)
+    }
+
+    func setLayerOpacity(_ opacity: Float) {
+        guard let master, let id = layer?.id else { return }
+        master.setLayerOpacity(id: id, opacity: min(1, max(0, opacity)))
+    }
+
+    func setLayerBlendMode(_ mode: MasterLayerBlendMode) {
+        guard let master, let id = layer?.id else { return }
+        master.setLayerBlendMode(id: id, blendMode: mode)
+    }
+
+    // MARK: Actions
+
     /// Back to the start of the playback range (or the file), playing on if it was playing.
     func restart() {
         guard player.hasPlayableTimeline else { return }
@@ -154,8 +138,7 @@ final class MiniDeckController {
         case .playbackRateReset: player.setBasePlaybackRate(DeckPlaybackRate.defaultRate)
         case .loopToggle: if !player.isStillImage { player.isLooping.toggle() }
         case .muteToggle: if !player.isStillImage { player.isMuted.toggle() }
-        case .layerVisible:
-            if let master, let id = master.regularLayer(forDeck: number)?.id { master.toggleLayerEnabled(id: id) }
+        case .layerVisible: toggleLayerVisible()
         default: break
         }
     }
@@ -169,9 +152,7 @@ final class MiniDeckController {
                 DeckPlaybackRate.rate(forNormalizedPosition: value, in: player.rateRange)
             )
         case .layerOpacity:
-            if let master, let id = master.regularLayer(forDeck: number)?.id {
-                master.setLayerOpacity(id: id, opacity: min(1, max(0, value)))
-            }
+            setLayerOpacity(value)
         default:
             break
         }
@@ -180,7 +161,6 @@ final class MiniDeckController {
     private func syncFeedback() {
         midi.updateFeedback(action: .playPause, isOn: player.playbackState == .playing)
         midi.updateFeedback(action: .muteToggle, isOn: player.isMuted)
-        midi.updateFeedback(action: .layerVisible,
-                            isOn: master?.layerStack.regularLayer(forDeck: number)?.enabled == true)
+        midi.updateFeedback(action: .layerVisible, isOn: layer?.enabled == true)
     }
 }
