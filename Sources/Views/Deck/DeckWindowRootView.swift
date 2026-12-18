@@ -88,7 +88,7 @@ final class DeckWindowRootView: DeckModelView {
             },
             showWebBrowserWindow: { WebBrowserWindowController.shared.showWindow() },
             newDeck: { AppDelegate.openNewDeck() },
-            newMiniDeck: { AppDelegate.openNewMiniDeck() },
+            newMiniDeck: { MiniDeckWindows.openNew() },
             showPlaylist: { PlaylistWindowController.shared.showWindow() },
             showEffects: { [weak player] in EffectsWindowController.shared.show(for: player?.syphonInstanceNumber) },
             showMasterOutput: { MasterOutputWindowController.shared.showWindow() },

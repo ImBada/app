@@ -187,7 +187,7 @@ final class DeckController: ObservableObject {
             player.volume = value
         case .playbackRate:
             player.setBasePlaybackRate(
-                DeckPlaybackRate.rate(forNormalizedPosition: value, in: AppSettings.shared.playbackRateRange)
+                DeckPlaybackRate.rate(forNormalizedPosition: value, in: player.rateRange)
             )
         default:
             break

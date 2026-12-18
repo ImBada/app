@@ -221,6 +221,13 @@ final class MiniDeckTests: XCTestCase {
         XCTAssertEqual(master.regularLayer(forDeck: 102)?.enabled, false)
         controller.perform(.layerVisible)
         XCTAssertEqual(master.regularLayer(forDeck: 102)?.enabled, true)
+
+        // The window's controls go through the same calls.
+        XCTAssertEqual(controller.layer?.id, layer.id)
+        controller.setLayerOpacity(1.4)
+        XCTAssertEqual(controller.layer?.opacity, 1)
+        controller.setLayerBlendMode(.screen)
+        XCTAssertEqual(master.regularLayer(forDeck: 102)?.blendMode, .screen)
     }
 
     func testWindowLayoutFitsAtTheMinimumAndDefaultSizes() {
