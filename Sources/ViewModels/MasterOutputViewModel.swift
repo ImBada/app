@@ -483,8 +483,9 @@ final class MasterOutputViewModel: ObservableObject {
     func replaceLayerStack(_ stack: MasterLayerStack) {
         var normalized = stack
         normalized.ensureABLayerExists()
-        // Layers already out of the tree stay remembered unless the new stack brings its own.
-        normalized.rememberedDeckLayers.merge(layerStack.rememberedDeckLayers) { incoming, _ in incoming }
+        // Layers already out of the tree stay remembered, in their slots, unless the new stack
+        // brings its own.
+        normalized.adoptRememberedLayers(from: layerStack)
         let decks = PlaylistViewModel.shared.activeDecks
         syncDecks(in: &normalized, with: decks)
         applyLayerStack(normalized, decks: decks, debounceSave: false)
@@ -597,8 +598,10 @@ final class MasterOutputViewModel: ObservableObject {
         crossfadeSaveWork = nil
         layerStackSaveWork?.cancel()
         layerStackSaveWork = nil
-        UserDefaults.standard.set(deckA ?? 0, forKey: Self.deckAKey)
-        UserDefaults.standard.set(deckB ?? 0, forKey: Self.deckBKey)
+        // A deck still waiting to register (saved choice or the default 1/2 on a first launch)
+        // stays the choice; only an explicit None (`setDeckA/B(nil)` clears pending) saves 0.
+        UserDefaults.standard.set(deckA ?? pendingDeckA ?? 0, forKey: Self.deckAKey)
+        UserDefaults.standard.set(deckB ?? pendingDeckB ?? 0, forKey: Self.deckBKey)
         UserDefaults.standard.set(crossfade, forKey: Self.crossfadeKey)
         UserDefaults.standard.set(blendMode.rawValue, forKey: Self.blendModeKey)
         saveLayerStackNow()
