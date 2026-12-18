@@ -176,8 +176,10 @@ final class FXFrameHistoryTests: XCTestCase {
                        "the old ring draws while the new size allocates")
         XCTAssertEqual(processor.ringCount, 3)
         XCTAssertEqual(processor.ringBytes, bytes)
-        // A window being dragged: later sizes wait for this allocation.
-        let larger = try texture(width: 32, height: 32, pixel: [50, 0, 0, 255])
+        // A window being dragged: later sizes wait for this allocation. Big
+        // enough that its ring outgrows the 1 × 1 one even where allocations
+        // round up to 16 KB, as on the paravirtual GPU of CI runners.
+        let larger = try texture(width: 128, height: 128, pixel: [50, 0, 0, 255])
         _ = try run(try texture(width: 48, height: 48, pixel: [50, 0, 0, 255]), [effect], at: 40.71)
         _ = try run(larger, [effect], at: 40.72)
         XCTAssertEqual(processor.ringCount, 3)

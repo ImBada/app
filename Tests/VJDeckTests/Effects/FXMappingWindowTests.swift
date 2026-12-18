@@ -175,8 +175,15 @@ final class FXMappingWindowTests: XCTestCase {
         }
 
         // Mapped controls are green, the rest orange.
-        XCTAssertEqual(view.rows[0].markers[1].borderColor, .systemGreen.withAlphaComponent(0.6))
-        XCTAssertEqual(second.markers[1].borderColor, .systemOrange.withAlphaComponent(0.4))
+        // On macOS 15 (CI) the marker's color comes out resolved in the
+        // window's dark appearance, so the expected one is resolved there too.
+        func inWindow(_ color: () -> NSColor) -> NSColor {
+            var resolved = NSColor.clear
+            view.effectiveAppearance.performAsCurrentDrawingAppearance { resolved = color() }
+            return resolved
+        }
+        XCTAssertEqual(view.rows[0].markers[1].borderColor, inWindow { .systemGreen.withAlphaComponent(0.6) })
+        XCTAssertEqual(second.markers[1].borderColor, inWindow { .systemOrange.withAlphaComponent(0.4) })
         XCTAssertTrue(view.rows[0].markers[1].toolTip?.contains("CC 21") ?? false)
 
         second.markers[0].performClick(nil)
