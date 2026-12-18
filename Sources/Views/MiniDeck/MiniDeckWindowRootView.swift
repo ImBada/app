@@ -5,7 +5,7 @@ import SwiftUI
 /// A mini deck window's content, top to bottom: the title row (number, what is loaded, the
 /// Master Layers blend mode, eject, open, close), the video with the layer's opacity and
 /// show/hide beside it, then the timeline, the time and the controls row (play, restart, loop,
-/// rate, input mapping). As on a deck, the volume fader, mute and audio output show over the
+/// rate, Effects, input mapping). As on a deck, the volume fader, mute and audio output show over the
 /// video under the pointer. Its buttons are smaller than a deck's.
 /// The deck starts with its window and stops when the window closes.
 final class MiniDeckWindowRootView: DeckModelView {
@@ -37,6 +37,10 @@ final class MiniDeckWindowRootView: DeckModelView {
     let restartButton: MappableControlButton
     let loopButton = ToolbarControlButton(symbol: "repeat", pointSize: 11, weight: .medium, size: toolbarButtonSize)
     let rateBar: MiniDeckRateBarView
+    /// Opens the Effects window on this mini deck's chain; cyan while an effect is on.
+    let effectsButton = ToolbarControlButton(symbol: "fx", pointSize: 11, size: toolbarButtonSize)
+    /// Opens the Effects window on a mini deck's tab; the app sets it.
+    var showEffects: (Int) -> Void = { _ in }
     /// Input mapping is a borderless toolbar button in every window, even among mappable ones.
     let mappingButton = ToolbarControlButton(symbol: "link", pointSize: 11, size: toolbarButtonSize)
     private var preflightHost: NSView?
@@ -79,11 +83,16 @@ final class MiniDeckWindowRootView: DeckModelView {
             guard let player, !player.isStillImage else { return }
             player.isLooping.toggle()
         }
+        effectsButton.toolTip = "Effects (⌘E)"
+        effectsButton.onPress = { [weak self] in
+            guard let self else { return }
+            self.showEffects(self.deck.number)
+        }
         mappingButton.activeColor = .systemOrange
         mappingButton.onPress = { [weak midi = deck.midi] in midi?.toggleMappingMode() }
 
         for view in [titleRow, videoOverlay, opacityView, overviewBar, statusLine,
-                     playButton, restartButton, loopButton, rateBar, mappingButton] as [NSView] {
+                     playButton, restartButton, loopButton, rateBar, effectsButton, mappingButton] as [NSView] {
             addSubview(view)
         }
 
@@ -92,6 +101,7 @@ final class MiniDeckWindowRootView: DeckModelView {
         observe(player.$isLooping)
         observe(player.$isVideoLoaded)
         observe(player.$isStillImage)
+        observe(player.$hasActiveFX)
         observe(player.mediaLoadPreflight.$state)
         observe(deck.midi.mappingChanges)
         reconcile()
@@ -124,6 +134,9 @@ final class MiniDeckWindowRootView: DeckModelView {
 
         loopButton.isEnabled = !isStill
         loopButton.isActive = player.isLooping
+        effectsButton.isActive = player.hasActiveFX
+        effectsButton.setText("FX", font: .systemFont(ofSize: 10, weight: .bold),
+                              color: player.hasActiveFX ? .systemCyan : .white.withAlphaComponent(0.86))
         mappingButton.isActive = deck.midi.isMappingMode
         mappingButton.toolTip = "Input Mapping (MIDI, OSC, keys)"
 
@@ -190,8 +203,9 @@ final class MiniDeckWindowRootView: DeckModelView {
         place(playButton, width: size.width, height: size.height, gap: 3)
         place(restartButton, width: size.width, height: size.height, gap: 5)
         place(loopButton, width: toolbarSize.width, height: toolbarSize.height, gap: 4)
-        let rateWidth = max(40, padding + width - x - 4 - toolbarSize.width)
+        let rateWidth = max(40, padding + width - x - 4 - toolbarSize.width * 2 - ToolbarButtonLook.spacing)
         place(rateBar, width: rateWidth, height: MiniDeckRateBarView.height, gap: 4)
+        place(effectsButton, width: toolbarSize.width, height: toolbarSize.height, gap: ToolbarButtonLook.spacing)
         place(mappingButton, width: toolbarSize.width, height: toolbarSize.height, gap: 0)
     }
 

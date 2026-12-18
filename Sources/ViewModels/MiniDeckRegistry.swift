@@ -38,3 +38,14 @@ final class MiniDeckRegistry: ObservableObject {
         decks.removeValue(forKey: number)
     }
 }
+
+extension MiniDeckRegistry {
+    /// Decks 1–4 and the open mini decks by number, as effects see them: each has a chain.
+    /// Sends whenever either changes, with the values about to be stored (`@Published`).
+    static func decksAndMiniDecks(_ playlist: PlaylistViewModel? = nil,
+                                  _ registry: MiniDeckRegistry? = nil) -> AnyPublisher<[Int: PlayerViewModel], Never> {
+        Publishers.CombineLatest((playlist ?? .shared).$activeDecks, (registry ?? .shared).$decks)
+            .map { decks, miniDecks in decks.merging(miniDecks) { deck, _ in deck } }
+            .eraseToAnyPublisher()
+    }
+}

@@ -141,7 +141,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
         PlaylistStore.flushPendingWrites()
-        // Mapped values not yet published belong in the saved chains.
+        // Hold buttons still down give back the state from before their press, and mapped
+        // values not yet published belong in the saved chains.
+        FXMappingEngine.shared.midi.cancelMapping()
         FXMappingEngine.shared.flush()
         FXChainAutosave.shared.flush()
         WebBrowserWaveformService.shared.diskStore?.flushPendingCues()
@@ -398,8 +400,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openEffects() {
-        let deck = (NSApp.keyWindow?.contentView as? DeckWindowRootView)?.deck
-        EffectsWindowController.shared.show(for: deck?.player.syphonInstanceNumber)
+        let content = NSApp.keyWindow?.contentView
+        let deck = (content as? DeckWindowRootView)?.deck.player.syphonInstanceNumber
+            ?? (content as? MiniDeckWindowRootView)?.deck.number
+        EffectsWindowController.shared.show(for: deck)
     }
 
     @objc private func openMasterOutput() {
@@ -447,16 +451,16 @@ extension LayersWindowController {
 
 @MainActor
 extension FXMappingEngine {
-    /// Follows the app's decks from launch, so effect mappings work before the
-    /// Effects window first opens. Restores Master's saved chain before its
-    /// first frame, and each deck's when its player registers.
+    /// Follows the app's decks and mini decks from launch, so effect mappings
+    /// work before the Effects window first opens. Restores Master's saved
+    /// chain before its first frame, and each deck's when its player registers.
     static let shared: FXMappingEngine = {
         let engine = FXMappingEngine(
             master: MasterOutputWindowController.shared.viewModel,
             presets: .shared,
             autosave: .shared
         )
-        engine.deckSubscription = PlaylistViewModel.shared.$activeDecks.sink { [weak engine] decks in
+        engine.deckSubscription = MiniDeckRegistry.decksAndMiniDecks().sink { [weak engine] decks in
             engine?.updateDecks(decks)
         }
         return engine
