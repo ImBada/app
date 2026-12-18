@@ -165,6 +165,10 @@ final class DeckFXOutput: @unchecked Sendable {
     }
     private var alphaLane: AlphaLane?
 
+    /// How long after Layers last requested the alpha lane a deck view keeps
+    /// proactively stepping it in lockstep for mutual-Displace loops.
+    private static let alphaLaneSyncWindow: TimeInterval = 0.5
+
     /// How long after `lastTime` a request still gets `result` when its frame
     /// is the same, even from a chain that moves. Views draw at most 60 times
     /// a second, 1/60 s apart on 60 and 120 Hz displays, so one view alone
@@ -216,7 +220,7 @@ final class DeckFXOutput: @unchecked Sendable {
     /// Bytes of the effects' textures and the conversion texture held now.
     var heldBytes: Int {
         lock.withLock {
-            var bytes = processor.heldBytes + (conversion?.allocatedSize ?? 0)
+            var bytes = processor.heldBytes + (conversion?.allocatedSize ?? 0) + (loopSnapshot?.allocatedSize ?? 0)
             if case .ready(let textures) = preparedConversion?.texture.state { bytes += textures[0].allocatedSize }
             if let alphaLane {
                 bytes += alphaLane.processor.heldBytes + (alphaLane.conversion?.allocatedSize ?? 0)
@@ -225,6 +229,7 @@ final class DeckFXOutput: @unchecked Sendable {
         }
     }
     var hasAlphaLane: Bool { lock.withLock { alphaLane != nil } }
+    var hasLoopSnapshot: Bool { lock.withLock { loopSnapshot != nil } }
     /// Waits for the textures being prepared. The next frame uses them.
     func waitForPreparedTextures() {
         processor.waitForPreparedTextures()
@@ -550,12 +555,19 @@ final class DeckFXOutput: @unchecked Sendable {
         /// Decks read in a loop while being drawn: their last finished
         /// frame was handed out, and the next frame reads the one drawn now.
         var loopedBack: Set<ObjectIdentifier> = []
+        /// Subset of `loopedBack` read by a deck whose frame can use an alpha
+        /// lane (Syphon or BGRA still): only those need a pre-overwrite copy.
+        var loopedBackForAlpha: Set<ObjectIdentifier> = []
         var used = false
         func sourcePictures(for output: DeckFXOutput) -> [Int: Result] {
             var pictures: [Int: Result] = [:]
+            let readerCanUseAlpha = frames[ObjectIdentifier(output)].map {
+                output.usesAlphaLaneLocked(for: $0, preservingAlpha: true)
+            } ?? false
             // By identity: a deck closing meanwhile no longer has its number.
             for deck in bits(output.chain.sourceDecks) {
-                if let source = numbers[deck], source !== output, let picture = draw(source, forReaders: true) {
+                if let source = numbers[deck], source !== output,
+                   let picture = draw(source, forReaders: true, forAlphaReader: readerCanUseAlpha) {
                     pictures[deck] = picture
                 }
             }
@@ -582,7 +594,7 @@ final class DeckFXOutput: @unchecked Sendable {
             laneResults[id] = .some(result)
             used = used || result != nil
         }
-        func draw(_ output: DeckFXOutput, forReaders: Bool) -> Result? {
+        func draw(_ output: DeckFXOutput, forReaders: Bool, forAlphaReader: Bool = false) -> Result? {
             let id = ObjectIdentifier(output)
             switch progress[id] {
             case .drawn(let result, let drawnForReaders) where result != nil || drawnForReaders || !forReaders:
@@ -590,6 +602,7 @@ final class DeckFXOutput: @unchecked Sendable {
             case .drawing:
                 // Reached again in a loop: its last finished frame.
                 loopedBack.insert(id)
+                if forAlphaReader { loopedBackForAlpha.insert(id) }
                 used = used || output.result != nil
                 return output.result
             default: break
@@ -604,7 +617,7 @@ final class DeckFXOutput: @unchecked Sendable {
             progress[id] = .drawing
             let pictures = sourcePictures(for: output)
             let result = output.encodeLocked(frame, at: time, pictures: pictures, forReaders: forReaders,
-                                             savePreviousForLoop: loopedBack.contains(id), into: buffer)
+                                             savePreviousForLoop: loopedBackForAlpha.contains(id), into: buffer)
             progress[id] = .drawn(result, forReaders: forReaders)
             used = used || result != nil
             encodeLane(output, frame, pictures: pictures)
@@ -628,7 +641,8 @@ final class DeckFXOutput: @unchecked Sendable {
                         // frame, whether or not anything else draws it now.
                         // Encoded after the decks that read its last one.
                         let opaque = root.encodeLocked(frame, at: time, pictures: pictures, forReaders: true,
-                                                       savePreviousForLoop: true, into: buffer)
+                                                       savePreviousForLoop: loopedBackForAlpha.contains(id),
+                                                       into: buffer)
                         progress[id] = .drawn(opaque, forReaders: true)
                         used = used || opaque != nil
                     } else {
@@ -755,7 +769,8 @@ final class DeckFXOutput: @unchecked Sendable {
         // pictures before any cyclic partner overwrites its previous-frame
         // texture in this buffer. `touchLastUsed: false` leaves idle release
         // driven solely by Layers' own requests.
-        if alphaLane != nil, chain.sourceDecks != 0, usesAlphaLaneLocked(for: frame, preservingAlpha: true) {
+        if let alphaLane, time - alphaLane.lastUsed <= Self.alphaLaneSyncWindow,
+           chain.sourceDecks != 0, usesAlphaLaneLocked(for: frame, preservingAlpha: true) {
             _ = encodeAlphaLocked(frame, at: time, pictures: pictures,
                                   touchLastUsed: false, forceStep: true, into: buffer)
         }

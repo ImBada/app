@@ -3029,4 +3029,65 @@ extension MasterLayersTests {
         assertPixel(next[1, 1], Self.blackBGRA, accuracy: 2,
                     "t=9.999 out-of-order deck frame must not pollute alphaLane Feedback history")
     }
+
+    // MARK: Loop snapshot scoping, idle release, and sync window polish
+
+    func testLoopSnapshotOnlyAllocatesForAlphaReadersAndReleasesWhenIdle() throws {
+        _ = try renderer()
+        let owner = NSObject()
+        let times = Self.roundThreeTimes(4)
+
+        // 1. Plain video ↔ video loop: neither deck can use an alpha lane -> zero loopSnapshot allocation.
+        do {
+            let videoLoop = try roundThreeLoop(still1: false, still2: false, owner: owner)
+            defer { videoLoop.cleanup() }
+            for time in times {
+                _ = try roundThreeEncode([videoLoop.frame1], reading: 0, at: time, preservingAlpha: false,
+                                         results: [videoLoop.deck1], pictures: [])
+                _ = try roundThreeEncode([videoLoop.frame2], reading: 0, at: time, preservingAlpha: false,
+                                         results: [videoLoop.deck2], pictures: [])
+            }
+            XCTAssertFalse(videoLoop.deck1.hasLoopSnapshot, "video-only loop needs no loopSnapshot")
+            XCTAssertFalse(videoLoop.deck2.hasLoopSnapshot, "video-only loop needs no loopSnapshot")
+        }
+
+        // 2. Video ↔ still loop: only Deck 1 (read by still Deck 2) allocates loopSnapshot,
+        // accounts for it in heldBytes, releases it after idleRelease, and mid-window Layers
+        // reactivation (between 0.5s sync cutoff and 30s idle release) still matches deck view.
+        do {
+            let loop = try roundThreeLoop(still1: false, still2: true, owner: owner)
+            defer { loop.cleanup() }
+
+            // Start with Layers ON, then pause Layers for 2 seconds (> 0.5s sync window, < 30s idle release).
+            for (index, time) in times.enumerated() {
+                _ = try roundThreeEncode([loop.frame1], reading: 0, at: time, preservingAlpha: false,
+                                         results: [loop.deck1], pictures: [])
+                let deck2View = try roundThreeEncode([loop.frame2], reading: 0, at: time, preservingAlpha: false,
+                                                     results: [loop.deck2], pictures: []).results[0]
+                if index == 0 {
+                    let layers = try roundThreeEncode([loop.frame2], reading: 0, at: time, preservingAlpha: true,
+                                                      results: [loop.deck2], pictures: []).results[0]
+                    roundTwoAssertSame(layers, deck2View, "initial tick matches")
+                }
+            }
+            XCTAssertTrue(loop.deck1.hasLoopSnapshot, "Deck 1 saves loopSnapshot for still reader Deck 2")
+            XCTAssertFalse(loop.deck2.hasLoopSnapshot, "Deck 2 is read only by video Deck 1 -> no loopSnapshot")
+
+            // Resume Layers 2s later (past sync window, alphaLane still alive): first frame matches via loopSnapshot.
+            let midTime = times.last! + 2.0
+            _ = try roundThreeEncode([loop.frame1], reading: 0, at: midTime, preservingAlpha: false,
+                                     results: [loop.deck1], pictures: [])
+            let deck2Mid = try roundThreeEncode([loop.frame2], reading: 0, at: midTime, preservingAlpha: false,
+                                                results: [loop.deck2], pictures: []).results[0]
+            XCTAssertTrue(loop.deck2.hasAlphaLane)
+            let layersMid = try roundThreeEncode([loop.frame2], reading: 0, at: midTime + 0.001, preservingAlpha: true,
+                                                 results: [loop.deck2], pictures: []).results[0]
+            roundTwoAssertSame(layersMid, deck2Mid, "reactivating Layers past sync window still matches first frame")
+
+            let bytesWithSnapshot = loop.deck1.heldBytes
+            loop.deck1.releaseIdleTextures(at: midTime + FXProcessor.idleRelease + 1.0)
+            XCTAssertFalse(loop.deck1.hasLoopSnapshot, "loopSnapshot freed after idleRelease")
+            XCTAssertLessThan(loop.deck1.heldBytes, bytesWithSnapshot, "heldBytes tracks loopSnapshot memory")
+        }
+    }
 }
