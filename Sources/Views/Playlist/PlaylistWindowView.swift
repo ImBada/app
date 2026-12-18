@@ -228,7 +228,8 @@ final class PlaylistWindowView: NSView {
             vm.dismissPersistenceError()
             if hasBackup {
                 switch response {
-                case .alertFirstButtonReturn: vm.revealRecoveryBackup()
+                case .alertFirstButtonReturn:
+                    if let url = vm.recoveryBackupURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 case .alertSecondButtonReturn: vm.startNewLibraryAfterRecovery()
                 default: break
                 }

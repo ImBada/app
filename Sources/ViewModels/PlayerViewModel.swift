@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import Combine
 import CoreAudio
 import CoreMedia
@@ -600,20 +600,8 @@ final class PlayerViewModel: ObservableObject {
 
     /// `videoOnly` is a mini deck's: no images or PDFs.
     func openFile(videoOnly: Bool = false) {
-        guard permitMediaChangeOrPresentNotice() else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = videoOnly ? MediaFileSupport.videoContentTypes : MediaFileSupport.pickerContentTypes
-        // Also allow selecting by extension for formats without UTType
-        panel.allowsOtherFileTypes = true
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = videoOnly ? "Select a video file" : "Select a video, image, or PDF file"
-
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        if videoOnly, MediaFileSupport.kind(for: url) != .video {
-            NSSound.beep()
-            return
-        }
+        guard permitMediaChangeOrPresentNotice(),
+              let url = FilePanels.chooseMediaFile(videoOnly: videoOnly) else { return }
         loadVideo(url: url)
     }
 
