@@ -153,6 +153,25 @@ final class MiniDeckTests: XCTestCase {
         XCTAssertNotEqual(third.instanceNumber, number)
     }
 
+    /// A layout preset reopens its decks under their saved numbers; a taken one falls back to the
+    /// lowest free number.
+    func testDeckTakesItsPreferredNumberWhenFree() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let preferred = SyphonOutputService(device: device)
+        defer { preferred.stop(); preferred.releaseNumber() }
+        _ = preferred.startWithAutoName(preferredNumber: 4)
+        XCTAssertEqual(preferred.instanceNumber, 4)
+        let taken = SyphonOutputService(device: device)
+        defer { taken.stop(); taken.releaseNumber() }
+        _ = taken.startWithAutoName(preferredNumber: 4)
+        XCTAssertNotEqual(taken.instanceNumber, 4)
+        XCTAssertTrue((1...3).contains(taken.instanceNumber))
+
+        let player = PlayerViewModel(deckNumber: 3)
+        defer { player.cleanup() }
+        if taken.instanceNumber != 3 { XCTAssertEqual(player.syphonInstanceNumber, 3) }
+    }
+
     func testCleanupRetiresTheSyphonServerRightAway() throws {
         let player = PlayerViewModel(miniDeckNumber: 104)
         let service = try XCTUnwrap(player.syphonService)

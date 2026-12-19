@@ -1131,6 +1131,48 @@ final class MIDIViewModel: ObservableObject {
             )
     }
 
+    // MARK: Layout presets
+
+    /// The MIDI inputs of the actions whose LED shows a state (play, loop, Master on/off, hot
+    /// cues…), taken before a layout preset replaces the store's mappings (`releaseReplacedInputs(from:)`).
+    /// Faders are left out: they get no LED, and a value sent to one could move it.
+    func stateFeedbackInputs() -> [MIDIAction: MIDIMap] {
+        var inputs: [MIDIAction: MIDIMap] = [:]
+        for action in MIDIAction.allCases where action.usesStateFeedback {
+            inputs[action] = store.midiMapping(for: action)
+        }
+        return inputs
+    }
+
+    /// After a layout preset replaced the store's mappings: an input that changed or went has its
+    /// LED turned off. Only a state action whose input stayed the same keeps its learned route, so an
+    /// unchanged All Devices mapping still reaches its controller, while a new one (or one whose old
+    /// mapping was deleted before) learns its controller again.
+    /// Call `requestFeedbackSync()` once every handler has done this: an input can move from one
+    /// handler to another, and its new owner's LED must come after the old owner's off.
+    func releaseReplacedInputs(from before: [MIDIAction: MIDIMap]) {
+        for action in MIDIAction.allCases where action.usesStateFeedback {
+            let old = before[action]
+            if let old, let new = store.midiMapping(for: action), new.hasSameMIDIInput(as: old) { continue }
+            if let old { sendFeedback(for: action, map: old, velocity: 0) }
+            feedbackRoutes[action] = nil
+            lastHotCueFeedback[action] = nil
+        }
+    }
+
+    /// Has the owner show the current state on the mapped LEDs again.
+    func requestFeedbackSync() {
+        onFeedbackSyncRequested?()
+    }
+
+    /// Turns off every state LED (`stateFeedbackInputs()`): the deck is closing for a layout preset,
+    /// and the deck that may open in its place starts stopped and empty.
+    func turnOffStateFeedback() {
+        for (action, map) in stateFeedbackInputs() {
+            sendFeedback(for: action, map: map, velocity: 0)
+        }
+    }
+
     /// Update LED state for mapped actions after app state changes.
     func updateFeedback(action: MIDIAction, isOn: Bool) {
         if action.hotCueIndex != nil { desiredHotCueFeedback[action] = isOn }
@@ -1155,6 +1197,11 @@ final class MIDIViewModel: ObservableObject {
         velocity: UInt8
     ) {
         guard let map = store.midiMapping(for: action) else { return }
+        sendFeedback(for: action, map: map, velocity: velocity)
+    }
+
+    /// `map` is the action's input: the stored one, or one a layout preset just replaced.
+    private func sendFeedback(for action: MIDIAction, map: MIDIMap, velocity: UInt8) {
         let route = feedbackRoutes[action]
         let packet = FeedbackPacket(
             number: map.noteOrCC, velocity: velocity,

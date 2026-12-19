@@ -39,6 +39,10 @@ protocol RestorableWindowController: AnyObject {
     /// Opens the window at `frame`, or at its usual place when `frame` is nil (it was saved on a
     /// display that is gone).
     func restoreWindow(at frame: NSRect?)
+    /// The window while it is open, shown or minimized.
+    var openWindow: NSWindow? { get }
+    /// The frame a layout preset keeps for the open window, as saved for launch; nil when closed.
+    var layoutFrame: NSRect? { get }
 }
 
 extension RestorableWindowController {
@@ -46,6 +50,32 @@ extension RestorableWindowController {
     func restoreIfNeeded() {
         guard let frame = SavedWindowFrame.load(forKey: Self.stateKey) else { return }
         restoreWindow(at: SavedWindowFrame.isOnScreen(frame) ? frame : nil)
+    }
+
+    var layoutFrame: NSRect? { openWindow?.frame }
+
+    /// Puts the window where a layout preset has it: closed when `frame` is nil, else open at
+    /// `frame`. When `frame` is on a display that is gone, a closed window opens at its usual place
+    /// as at launch, and an open one moves to the middle of the main screen. A window in full
+    /// screen stays in it.
+    func applyLayout(frame: NSRect?) {
+        guard let frame else {
+            openWindow?.close()
+            return
+        }
+        guard let window = openWindow else {
+            restoreWindow(at: SavedWindowFrame.isOnScreen(frame) ? frame : nil)
+            return
+        }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        if !window.styleMask.contains(.fullScreen) {
+            if SavedWindowFrame.isOnScreen(frame) {
+                window.setFrame(frame, display: true)
+            } else {
+                window.center()
+            }
+        }
+        window.orderFront(nil)
     }
 }
 

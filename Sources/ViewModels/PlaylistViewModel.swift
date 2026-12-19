@@ -682,6 +682,11 @@ final class PlaylistViewModel: ObservableObject {
         playerVM.loadVideo(url: fileURL)
     }
 
+    /// Links still waiting for their deck are dropped: a layout preset reopens its decks empty.
+    func discardPendingDeepLinks() {
+        pendingDeepLinks.removeAll()
+    }
+
     // MARK: - Persistence
 
     var isSelectedPlaylistHistory: Bool {

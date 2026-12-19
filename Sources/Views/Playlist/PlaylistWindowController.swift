@@ -19,6 +19,8 @@ final class PlaylistWindowController: NSObject, NSWindowDelegate, RestorableWind
         showWindow(frame: frame)
     }
 
+    var openWindow: NSWindow? { window.flatMap { $0.isVisible || $0.isMiniaturized ? $0 : nil } }
+
     func saveState() {
         guard let w = window, w.isVisible || w.isMiniaturized else {
             UserDefaults.standard.removeObject(forKey: Self.stateKey)

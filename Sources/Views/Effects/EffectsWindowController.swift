@@ -84,15 +84,44 @@ final class EffectsWindowController: NSWindowController, RestorableWindowControl
     /// window launch made key. Decks and mini decks are back by then; when the saved tab's deck is
     /// not, the window opens on Master.
     func restoreWindow(at frame: NSRect?) {
+        restoreWindow(at: frame, tab: UserDefaults.standard.string(forKey: Self.tabKey))
+    }
+
+    private func restoreWindow(at frame: NSRect?, tab path: String?) {
         guard let window else { return }
-        if let frame { window.setFrame(frame, display: false) }
-        if let path = UserDefaults.standard.string(forKey: Self.tabKey), let tab = FXScope(path: path) {
+        if let frame {
+            window.setFrame(frame, display: false)
+        } else if !window.isVisible {
+            // A window closed this session keeps its last place; without a frame it opens at its
+            // usual place, as on a launch.
+            window.center()
+        }
+        if let path, let tab = FXScope(path: path) {
             model.select(tab)
         }
         (window.contentView as? EffectsWindowView)?.showChainValues()
         window.orderFront(nil)
         stateRecorder.setNeedsSave()
     }
+
+    /// A layout preset's Effects window: open at `frame` on tab `path` (`FXScope.path`), as at
+    /// launch, or closed when `frame` is nil (`applyLayout(frame:)`).
+    func applyLayout(frame: NSRect?, tab path: String?) {
+        guard let frame else {
+            applyLayout(frame: nil)
+            return
+        }
+        if openWindow == nil {
+            restoreWindow(at: SavedWindowFrame.isOnScreen(frame) ? frame : nil, tab: path)
+            return
+        }
+        applyLayout(frame: frame)
+        if let path, let tab = FXScope(path: path) {
+            model.select(tab)
+        }
+    }
+
+    var openWindow: NSWindow? { window.flatMap { $0.isVisible || $0.isMiniaturized ? $0 : nil } }
 
     /// Whether the window is open, where, and on which tab: saved at quit and whenever one of them
     /// changes (`stateRecorder`).

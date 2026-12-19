@@ -123,6 +123,8 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate, RestorableWi
         })
     }
 
+    var openWindow: NSWindow? { window.flatMap { $0.isVisible || $0.isMiniaturized ? $0 : nil } }
+
     func saveState() {
         // Tabs come back only with the window: closing it resets the browser to one tab.
         if isWindowShown {
