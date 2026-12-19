@@ -33,6 +33,13 @@ class ReleaseTests(unittest.TestCase):
         (self.repo / "scripts").mkdir()
         for name in ["release.sh", "build-dmg.sh"]:
             shutil.copy2(SOURCE_ROOT / "scripts" / name, self.repo / "scripts" / name)
+        # The weak-link check reads the executables' load commands, and the fixture app has none.
+        check = self.repo / "scripts/check-weak-frameworks.sh"
+        check.write_text("#!/bin/bash\n"
+                         "printf 'check-weak-frameworks %s\\n' \"$*\" >> \"$TEST_LOG\"\n"
+                         "[ \"${TEST_STRONG_LINK:-0}\" != 1 ] || "
+                         "{ echo 'MusicUnderstanding: strongly linked' >&2; exit 1; }\n")
+        check.chmod(0o755)
         (self.repo / "Resources").mkdir()
         self.info = self.repo / "Resources/Info.plist"
         self.info.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.5.4", "CFBundleVersion": "1.5.4"}))
@@ -275,6 +282,22 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertIn("invalid code signature", result.stderr)
         log = self.log.read_text()
         self.assertNotIn("codesign --force", log)
+        self.assertNotIn("hdiutil", log)
+        self.assertFalse((self.root / "out.dmg").exists())
+
+    def test_packaging_a_strongly_linked_app_fails_before_signing(self):
+        app = self.root / "Supplied/VJDeck.app"
+        libraries = app / "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries"
+        libraries.mkdir(parents=True)
+        (libraries / "libcef_sandbox.dylib").write_text("fixture")
+        result = subprocess.run(["bash", "scripts/build-dmg.sh", "--app", str(app), "--output", str(self.root / "out.dmg")],
+                                cwd=self.repo, env=dict(self.env, TEST_STRONG_LINK="1"),
+                                capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MusicUnderstanding", result.stderr)
+        log = self.log.read_text()
+        self.assertIn(f"check-weak-frameworks {app}", log)
+        self.assertNotIn("codesign", log)
         self.assertNotIn("hdiutil", log)
         self.assertFalse((self.root / "out.dmg").exists())
 

@@ -1,9 +1,9 @@
 import CryptoKit
 import Foundation
 
-/// Keeps web videos' waveforms and cue state on disk, like `WaveformCache` does for files, so a
-/// video opened again after a relaunch shows its waveform at once and gets back its cue point,
-/// hot cues, markers and playback range.
+/// Keeps web videos' waveforms, beat grids and cue state on disk, like `WaveformCache` does for
+/// files, so a video opened again after a relaunch shows its waveform and grid at once and gets
+/// back its cue point, hot cues, markers and playback range.
 ///
 /// Files are named by a SHA-256 of `WebBrowserVideoIdentity` and hold no address, but anyone who
 /// knows an address can still tell whether it was saved. Clearing the Web Browser cache removes
@@ -11,7 +11,8 @@ import Foundation
 final class WebBrowserVideoStore: @unchecked Sendable {
     static let shared = WebBrowserVideoStore(directory: defaultDirectory)
 
-    /// The oldest-used files beyond these are removed (a waveform is ~80 KB, cues well under 1 KB).
+    /// The oldest-used files beyond these are removed (a waveform is ~80 KB, a beat grid ~20 KB,
+    /// cues well under 1 KB). Beat grids keep as many as waveforms.
     static let maxWaveformFiles = 300
     static let maxCueFiles = 2_000
 
@@ -71,6 +72,7 @@ final class WebBrowserVideoStore: @unchecked Sendable {
 
     private static let waveformExtension = "waveform"
     private static let cuesExtension = "cues.json"
+    private static let beatGridExtension = "beats"
 
     let directory: URL?
     private let waveformLimit: Int
@@ -133,6 +135,46 @@ final class WebBrowserVideoStore: @unchecked Sendable {
             guard createDirectory() else { return }
             try? data.write(to: file, options: .atomic)
             prune(extension: Self.waveformExtension, keeping: waveformLimit)
+        }
+    }
+
+    // MARK: - Beat Grids
+
+    /// A video's beat grid, and the fingerprint of the audio it was found in
+    /// (`WebBrowserWaveformService.audioFingerprint`): a video's identity can also name another
+    /// video, so the grid is trusted for audio that matches.
+    struct StoredBeatGrid: Codable, Equatable {
+        var audioFingerprint: String
+        var record: BeatGridRecord
+    }
+
+    /// The first beat grid saved under `keys` that was found in audio with `audioFingerprint`
+    /// (any, when nil); one in another format counts as none. Waits for queued writes and reads
+    /// the disk: call it off the main thread.
+    func beatGrid(forKeys keys: [String], audioFingerprint: String? = nil) -> StoredBeatGrid? {
+        let files = keys.compactMap { fileURL(forKey: $0, extension: Self.beatGridExtension) }
+        return ioQueue.sync {
+            for file in files {
+                guard let data = try? Data(contentsOf: file),
+                      let stored = try? JSONDecoder().decode(StoredBeatGrid.self, from: data),
+                      stored.record.version == BeatGridRecord.formatVersion,
+                      audioFingerprint == nil || stored.audioFingerprint == audioFingerprint else {
+                    continue
+                }
+                Self.touch(file)
+                return stored
+            }
+            return nil
+        }
+    }
+
+    func saveBeatGrid(_ grid: StoredBeatGrid, forKey key: String) {
+        guard let file = fileURL(forKey: key, extension: Self.beatGridExtension),
+              let data = try? JSONEncoder().encode(grid) else { return }
+        ioQueue.async { [self] in
+            guard createDirectory() else { return }
+            try? data.write(to: file, options: .atomic)
+            prune(extension: Self.beatGridExtension, keeping: waveformLimit)
         }
     }
 
@@ -257,7 +299,7 @@ final class WebBrowserVideoStore: @unchecked Sendable {
 
     // MARK: - Clearing and Size
 
-    /// Removes every saved waveform and cue state. Writes queued earlier are removed too.
+    /// Removes every saved waveform, beat grid and cue state. Writes queued earlier are removed too.
     func removeAll() {
         lock.lock()
         cuesByName.removeAll()

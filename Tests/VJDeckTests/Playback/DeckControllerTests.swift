@@ -102,6 +102,22 @@ final class DeckControllerTests: XCTestCase {
         XCTAssertNil(deck.waveform.waveformData)
     }
 
+    func testALoadThatReplacesAnUnfinishedOneClearsItsWaveform() {
+        let deck = makeController()
+        deck.start()
+        let audio = URL(string: "vjdeck-audio:///\(UUID().uuidString)")!
+        deck.player.earlyAudioURL = audio
+        nextTurn()
+        XCTAssertEqual(deck.waveform.currentSourceURL, audio, "the clip's audio came before the clip loaded")
+
+        // A still image replaces it before the clip reported itself loaded: `isVideoLoaded` only rises.
+        deck.player.earlyAudioURL = nil
+        deck.player.isVideoLoaded = true
+        nextTurn()
+        XCTAssertNil(deck.waveform.currentSourceURL)
+        XCTAssertNil(deck.waveform.waveformData)
+    }
+
     func testANewSyphonNumberMovesTheDecksRegistration() {
         let deck = makeController()
         deck.start()

@@ -55,3 +55,5 @@ jobs:
           xcodebuild -project VJDeck.xcodeproj -scheme VJDeck -configuration Release \
             -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/VJDeck-DerivedData" \
             CODE_SIGNING_ALLOWED=NO build
+      - name: Weak-linked frameworks
+        run: scripts/check-weak-frameworks.sh "$RUNNER_TEMP/VJDeck-DerivedData/Build/Products/Release/VJDeck.app"

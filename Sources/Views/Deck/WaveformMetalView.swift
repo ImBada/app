@@ -36,6 +36,11 @@ private struct WaveformUniforms {
     var cueX: Float        // -WaveformMetalDriver.offscreen when there is no cue
     var rangeStartX: Float // ±offscreen when the range has no edge there
     var rangeEndX: Float
+    var gridCount: Int32   // beat-grid lines in their buffer
+    var gridBeatAlpha: Float
+    var gridBarAlpha: Float
+    var gridBeatHalfWidth: Float
+    var gridBarHalfWidth: Float
 }
 
 /// The scrolling waveform: a Metal layer drawn on a display-link queue, off the main thread.
@@ -146,6 +151,8 @@ final class WaveformMetalDriver {
         let markers: MTLBuffer
         // Eight float4 entries: RGB color and pixel x (-WaveformMetalDriver.offscreen when unset).
         let hotCues: MTLBuffer
+        // Up to maxGridLines float2 entries, ascending: pixel x, and 1 for a bar line.
+        let gridLines: MTLBuffer
     }
 
     private var waveformPipeline: MTLRenderPipelineState?
@@ -154,6 +161,11 @@ final class WaveformMetalDriver {
     private static let maxFramesInFlight = 3
     private let inFlightSemaphore = DispatchSemaphore(value: WaveformMetalDriver.maxFramesInFlight)
     private let maxMarkers = 16
+    /// Must match the shader's limit. Lines are at least `gridMinimumSpacing` apart,
+    /// so this covers a strip about 3000 points wide.
+    private static let maxGridLines = 512
+    /// Beats or bars closer than this many points are left out.
+    static let gridMinimumSpacing: Double = 6
     /// A pixel position the shader draws nothing at.
     static let offscreen: Float = 1e9
 
@@ -352,6 +364,30 @@ final class WaveformMetalDriver {
             hotCuePtr[index] = SIMD4(HotCuePalette.rgb(for: index), x ?? -Self.offscreen)
         }
 
+        // The beat grid's lines on screen, ascending, as strongly as the zoom leaves them.
+        // Beats are 1 pixel wide and bars 1.3 on a Retina display, no thinner on others.
+        let pointScale = max(Double(layer.contentsScale), 1)
+        var gridCount = 0
+        var gridStrength = (beats: 0.0, bars: 0.0)
+        if let grid = waveform?.beatGrid {
+            gridStrength = grid.visibility(secondsPerPoint: secondsPerPixel * pointScale,
+                                           minimumSpacing: Self.gridMinimumSpacing)
+            if gridStrength.beats > 0 || gridStrength.bars > 0 {
+                let lines = buffers.gridLines.contents().bindMemory(to: SIMD2<Float>.self, capacity: Self.maxGridLines)
+                let margin = 2 * secondsPerPixel
+                let rightSeconds = leftSeconds + span + margin
+                var index = grid.firstIndex(atOrAfter: leftSeconds - margin)
+                while index < grid.times.count, gridCount < Self.maxGridLines, grid.times[index] <= rightSeconds {
+                    let isBar = grid.startsBar[index]
+                    if (isBar ? gridStrength.bars : gridStrength.beats) > 0 {
+                        lines[gridCount] = SIMD2(pixelX(seconds: grid.times[index]), isBar ? 1 : 0)
+                        gridCount += 1
+                    }
+                    index += 1
+                }
+            }
+        }
+
         let cueX = (canPlaceMarks && curCuePointRaw >= 0) ? pixelX(seconds: curCuePointRaw) : -Self.offscreen
         var rangeStartX = -Self.offscreen
         var rangeEndX = Self.offscreen
@@ -378,7 +414,12 @@ final class WaveformMetalDriver {
             audioEndX: pixelX(seconds: detail?.duration ?? 0),
             cueX: cueX,
             rangeStartX: rangeStartX,
-            rangeEndX: rangeEndX
+            rangeEndX: rangeEndX,
+            gridCount: Int32(gridCount),
+            gridBeatAlpha: Float(0.22 * gridStrength.beats),
+            gridBarAlpha: Float(0.6 * gridStrength.bars),
+            gridBeatHalfWidth: Float(max(1, 0.5 * pointScale) / 2),
+            gridBarHalfWidth: Float(max(1.3, 0.65 * pointScale) / 2)
         )
 
         // Render directly to drawable
@@ -393,6 +434,7 @@ final class WaveformMetalDriver {
         enc.setFragmentBuffer(binsBuffer, offset: 0, index: 1)
         enc.setFragmentBuffer(buffers.markers, offset: 0, index: 3)
         enc.setFragmentBuffer(buffers.hotCues, offset: 0, index: 4)
+        enc.setFragmentBuffer(buffers.gridLines, offset: 0, index: 5)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
         enc.endEncoding()
         cb.addCompletedHandler { _ in
@@ -433,10 +475,12 @@ final class WaveformMetalDriver {
         let newFrameBuffers = (0..<Self.maxFramesInFlight).compactMap { _ -> WaveformFrameBuffers? in
             guard let uniforms = device.makeBuffer(length: MemoryLayout<WaveformUniforms>.size, options: .storageModeShared),
                   let markers = device.makeBuffer(length: maxMarkers * MemoryLayout<Float>.size, options: .storageModeShared),
-                  let hotCues = device.makeBuffer(length: HotCuePalette.slotCount * MemoryLayout<SIMD4<Float>>.stride, options: .storageModeShared) else {
+                  let hotCues = device.makeBuffer(length: HotCuePalette.slotCount * MemoryLayout<SIMD4<Float>>.stride, options: .storageModeShared),
+                  let gridLines = device.makeBuffer(length: Self.maxGridLines * MemoryLayout<SIMD2<Float>>.stride,
+                                                    options: .storageModeShared) else {
                 return nil
             }
-            return WaveformFrameBuffers(uniforms: uniforms, markers: markers, hotCues: hotCues)
+            return WaveformFrameBuffers(uniforms: uniforms, markers: markers, hotCues: hotCues, gridLines: gridLines)
         }
         guard newFrameBuffers.count == Self.maxFramesInFlight,
               let noBins = device.makeBuffer(length: MemoryLayout<WaveformDetail.Bin>.stride, options: .storageModeShared)

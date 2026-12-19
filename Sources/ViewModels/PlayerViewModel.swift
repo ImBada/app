@@ -192,6 +192,8 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var browserWaveformDebugSource: String?
     #endif
     private var rawBrowserWaveformData: WaveformData?
+    /// The routed video's beat grid, put on `browserWaveformData`.
+    private var browserBeatGrid: BeatGrid?
     private var appliedBrowserWaveformRevision: Int = -1
     private var browserWaveformNormalizeObserver: AnyCancellable?
     /// Published so views showing the timeline's edit controls follow it.
@@ -1318,6 +1320,9 @@ final class PlayerViewModel: ObservableObject {
         didSet { syncRenderTempo() }
     }
     @Published private(set) var activeNudgeRate: Float?
+    /// The rate the waveform's scale follows (see `syncRenderTempo`): the deck's
+    /// tempo readout multiplies a track's BPM by it.
+    @Published private(set) var sustainedTempo: Double = 1
     @Published var volume: Float = 1.0 {
         didSet {
             if let tab = linkedBrowserTab {
@@ -1370,8 +1375,9 @@ final class PlayerViewModel: ObservableObject {
     /// itself active and is released before the sustained rate comes back.
     private func syncRenderTempo() {
         guard activeNudgeRate == nil, !isNudging else { return }
-        let tempo = autoSyncPlaybackRate != nil ? autoSyncTempo ?? currentRate : currentRate
-        updateRenderState { $0.tempo = Double(abs(tempo)) }
+        let tempo = Double(abs(autoSyncPlaybackRate != nil ? autoSyncTempo ?? currentRate : currentRate))
+        updateRenderState { $0.tempo = tempo }
+        if sustainedTempo != tempo { sustainedTempo = tempo }
     }
 
     private var sustainedPlaybackRate: Float {
@@ -1894,6 +1900,7 @@ final class PlayerViewModel: ObservableObject {
         browserVideoLinked = false
         if browserVideoSeekable { browserVideoSeekable = false }
         rawBrowserWaveformData = nil
+        browserBeatGrid = nil
         appliedBrowserWaveformRevision = -1
         if browserWaveformData != nil { browserWaveformData = nil }
         if isBrowserWaveformLoading { isBrowserWaveformLoading = false }
@@ -1978,10 +1985,11 @@ final class PlayerViewModel: ObservableObject {
             playbackRange = state.playbackRange
             updateRenderState { $0.playbackRange = state.playbackRange }
         }
-        if appliedBrowserWaveformRevision != state.waveformRevision {
+        if appliedBrowserWaveformRevision != state.waveformRevision || browserBeatGrid !== state.beatGrid {
             appliedBrowserWaveformRevision = state.waveformRevision
             rawBrowserWaveformData = state.waveformData
-            let nextWaveform = state.waveformData.map(Self.normalizedWaveform)
+            browserBeatGrid = state.beatGrid
+            let nextWaveform = state.waveformData.map { Self.normalizedWaveform($0, beatGrid: state.beatGrid) }
             if nextWaveform != nil || browserWaveformData != nil {
                 browserWaveformData = nextWaveform
             }
@@ -1991,7 +1999,7 @@ final class PlayerViewModel: ObservableObject {
                     .sink { [weak self] _ in
                         Task { @MainActor [weak self] in
                             guard let self, let raw = self.rawBrowserWaveformData else { return }
-                            self.browserWaveformData = Self.normalizedWaveform(raw)
+                            self.browserWaveformData = Self.normalizedWaveform(raw, beatGrid: self.browserBeatGrid)
                         }
                     }
             }
@@ -2059,24 +2067,22 @@ final class PlayerViewModel: ObservableObject {
         return playerService.seek(to: time)
     }
 
-    private static func normalizedWaveform(_ data: WaveformData) -> WaveformData {
+    private static func normalizedWaveform(_ data: WaveformData, beatGrid: BeatGrid?) -> WaveformData {
         let clamped = data.samples.map { min(abs($0), 1.0) }
+        var samples = clamped
         if AppSettings.shared.normalizeAudio,
            let peak = clamped.max(), peak > 1e-6, peak < 1.0 - 1e-6 {
             let scale = 1.0 / peak
-            return WaveformData(
-                samples: clamped.map { $0 * scale },
-                bands: data.bands,
-                sampleRate: data.sampleRate,
-                duration: data.duration
-            )
+            samples = clamped.map { $0 * scale }
         }
-        return WaveformData(
-            samples: clamped,
+        var waveform = WaveformData(
+            samples: samples,
             bands: data.bands,
             sampleRate: data.sampleRate,
             duration: data.duration
         )
+        waveform.beatGrid = beatGrid
+        return waveform
     }
 
     /// Slow/Fast and jog bends on a routed tab: a rate change while playing, like a file, and a
