@@ -2,7 +2,7 @@
 
 `main.png`, `master-output.png` and `playlist.png` come from the same run of
 `scripts/site-screenshots/capture.sh` that made the vjdeck.github.io images, on
-2026-12-13 with the VJDeck 1.10.0 release build. See that folder's README for how the
+2026-12-19 with the VJDeck 1.10.1 release build. See that folder's README for how the
 app copy is isolated and driven.
 
 - `main.png`: Deck 1 with its waveform, RATE fader and the eight hot cue slots open.

@@ -230,8 +230,8 @@ wait_synced() { # deck window x y: until the Auto Sync glyph turns green
 import sys
 from PIL import Image
 im = Image.open(sys.argv[1]).convert('RGB')
-# The Auto Sync button sits at the right end of the transport row.
-box = im.crop((958, 258, 1046, 318))
+# The Auto Sync button sits in the transport row, left of the lock and 🔗 buttons.
+box = im.crop((846, 258, 930, 318))
 green = sum(1 for r, g, b in zip(*[iter(box.tobytes())] * 3) if g > 150 and r < 120 and b < 150)
 sys.exit(0 if green > 25 else 1)
 PY
@@ -294,10 +294,10 @@ session_decks() {
   hot_cue 1 5
   sleep 2
   pause_deck 1
-  ax pressin $P "$(deck 1)" 436 143 >/dev/null   # the 🔗 mapping button
+  ax pressin $P "$(deck 1)" 508 144 >/dev/null   # the 🔗 mapping button
   sleep 1
   shoot ${D1[1]} ${D1[2]} midi
-  ax pressin $P "$(deck 1)" 436 143 >/dev/null
+  ax pressin $P "$(deck 1)" 508 144 >/dev/null
   sleep 0.5
 
   log "master-output.png: Wipe between Deck 1 and Deck 2"
