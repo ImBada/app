@@ -146,7 +146,7 @@ OSC를 사용하려면 설정의 **Mapping → OSC Input**에서 **Receive OSC**
 
 ## 빌드
 
-소스에서 빌드하려면 Apple Silicon Mac(arm64), macOS **15.4 이상**, Xcode **16.3 이상**, [XcodeGen](https://github.com/yonaskolb/XcodeGen) **2.40 이상**이 필요합니다. 최초 준비에는 웹 영상 도구 다운로드를 위한 네트워크 연결이 필요합니다.
+소스에서 빌드하려면 Apple Silicon Mac(arm64), Xcode **27.3 이상**(그 Xcode가 지원하는 macOS), [XcodeGen](https://github.com/yonaskolb/XcodeGen) **2.40 이상**이 필요합니다. 빌드한 앱은 macOS 15.4 이상에서 실행됩니다. 최초 준비에는 웹 영상 도구 다운로드를 위한 네트워크 연결이 필요합니다.
 
 ```bash
 git clone https://github.com/vjdeck/app.git VJDeck
