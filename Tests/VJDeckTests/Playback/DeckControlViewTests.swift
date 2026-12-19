@@ -524,6 +524,10 @@ final class DeckControlViewTests: XCTestCase {
         overlay.outputButton.isCustomOutput = true
         XCTAssertEqual(overlay.outputButton.borderWidth, 0, "its own output turns the icon cyan, not a border")
         overlay.outputButton.isCustomOutput = false
+        // The mute button can be mapped: it keeps a border, on the same dark backing.
+        XCTAssertEqual(overlay.muteButton.borderWidth, 1)
+        XCTAssertEqual(overlay.muteButton.borderColor, .white.withAlphaComponent(0.15))
+        XCTAssertEqual(overlay.muteButton.fillColor, .black.withAlphaComponent(0.5))
 
         overlay.muteButton.performClick(nil)
         XCTAssertTrue(player.isMuted)

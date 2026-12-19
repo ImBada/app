@@ -374,6 +374,10 @@ final class MappableControlButton: RoundedControlButton {
     var activeBorderColor: NSColor = .systemCyan {
         didSet { if activeBorderColor != oldValue { refresh() } }
     }
+    /// Over the video, at rest it takes the volume fader's dark backing and edge so it reads on bright frames.
+    var isOverVideo = false {
+        didSet { if isOverVideo != oldValue { refresh() } }
+    }
     /// The tooltip outside input mapping mode, in place of the action's name and mapping.
     var help: String? {
         didSet { if help != oldValue { refresh() } }
@@ -431,6 +435,8 @@ final class MappableControlButton: RoundedControlButton {
             fillColor = .systemOrange.withAlphaComponent(isHovering ? 0.15 : 0.08)
         } else if isActive {
             fillColor = .black.withAlphaComponent(isHovering ? 0.82 : 0.72)
+        } else if isOverVideo {
+            fillColor = .black.withAlphaComponent(isHovering ? 0.65 : 0.5)
         } else {
             fillColor = .white.withAlphaComponent(isHovering ? 0.12 : 0.06)
         }
@@ -444,7 +450,7 @@ final class MappableControlButton: RoundedControlButton {
         } else if isActive {
             borderColor = activeBorderColor.withAlphaComponent(isHovering ? 0.95 : 0.75)
         } else {
-            borderColor = .white.withAlphaComponent(0.08)
+            borderColor = .white.withAlphaComponent(isOverVideo ? 0.15 : 0.08)
         }
         borderWidth = isPending ? 2 : 1
 

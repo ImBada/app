@@ -69,6 +69,7 @@ final class DeckVideoOverlayView: DeckModelView {
                              font: .systemFont(ofSize: 9, weight: .medium), color: .systemGreen)
 
         muteButton.activeBorderColor = .white
+        muteButton.isOverVideo = true
         numberView.isHidden = compact
         outputButton.onPress = { [weak self] in self?.toggleOutputPopover() }
 
@@ -684,7 +685,7 @@ enum DeckShadowedSymbols {
 
     static func mute(_ muted: Bool) -> NSImage {
         image(key: "mute-\(muted)", size: NSSize(width: 18, height: 14)) {
-            draw(muted ? "speaker.slash.fill" : "speaker.fill", pointSize: 11, weight: .semibold,
+            draw(muted ? "speaker.slash.fill" : "speaker.fill", pointSize: 12, weight: .semibold,
                  color: muted ? .systemRed.withAlphaComponent(0.95) : .white.withAlphaComponent(0.85),
                  in: NSRect(x: 0, y: 0, width: 18, height: 14))
         }
@@ -692,7 +693,7 @@ enum DeckShadowedSymbols {
 
     static func output(custom: Bool) -> NSImage {
         image(key: "output-\(custom)", size: NSSize(width: 27, height: 14)) {
-            draw(custom ? "hifispeaker.fill" : "hifispeaker", pointSize: 11, weight: .semibold,
+            draw(custom ? "hifispeaker.fill" : "hifispeaker", pointSize: 10, weight: .semibold,
                  color: custom ? .systemCyan.withAlphaComponent(0.95) : .white.withAlphaComponent(0.85),
                  in: NSRect(x: 0, y: 0, width: 18, height: 14))
             draw("chevron.down", pointSize: 7, weight: .bold,
