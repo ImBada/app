@@ -244,8 +244,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// `miniDeckNumber` makes a mini deck's player: it takes that number and publishes its Syphon
-    /// server as "<base> M1"…, outside the decks' numbers 1–4.
-    init(webVideoDownloadService: WebVideoDownloadService = WebVideoDownloadService(), miniDeckNumber: Int? = nil) {
+    /// server as "<base> M1"…, outside the decks' numbers 1–4. A deck's player takes `deckNumber`
+    /// when it is free, else the lowest free deck number.
+    init(webVideoDownloadService: WebVideoDownloadService = WebVideoDownloadService(), miniDeckNumber: Int? = nil,
+         deckNumber: Int? = nil) {
         self.webVideoDownloadService = webVideoDownloadService
         let renderer = MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue)
         self.renderer = renderer
@@ -258,7 +260,7 @@ final class PlayerViewModel: ObservableObject {
             if let miniDeckNumber {
                 _ = service.start(miniDeckNumber: miniDeckNumber, baseName: AppSettings.shared.syphonBaseName)
             } else {
-                _ = service.startWithAutoName(baseName: AppSettings.shared.syphonBaseName)
+                _ = service.startWithAutoName(baseName: AppSettings.shared.syphonBaseName, preferredNumber: deckNumber)
             }
             self.syphonInstanceNumber = service.instanceNumber
         } else if let miniDeckNumber {

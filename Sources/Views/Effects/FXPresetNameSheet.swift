@@ -1,7 +1,7 @@
 import AppKit
 
-/// Asks for a preset name. The confirm button stays off while the name is
-/// empty or another preset has it, so the sheet never returns one.
+/// Asks for a preset name: an effect preset's, or a layout preset's. The confirm button stays
+/// off while the name is empty or another preset has it, so the sheet never returns one.
 @MainActor
 final class FXPresetNameSheet: NSObject, NSTextFieldDelegate {
     let alert = NSAlert()
@@ -9,13 +9,14 @@ final class FXPresetNameSheet: NSObject, NSTextFieldDelegate {
     let problemLabel = NSTextField(labelWithString: "")
     private let problem: (String) -> FXPresetNameProblem?
 
-    init(title: String, confirm: String, name: String, problem: @escaping (String) -> FXPresetNameProblem?) {
+    init(title: String, confirm: String, name: String, placeholder: String = "Preset Name",
+         problem: @escaping (String) -> FXPresetNameProblem?) {
         self.problem = problem
         super.init()
         alert.messageText = title
         alert.addButton(withTitle: confirm)
         alert.addButton(withTitle: "Cancel")
-        field.placeholderString = "Preset Name"
+        field.placeholderString = placeholder
         field.stringValue = name
         field.frame = NSRect(x: 0, y: 20, width: 260, height: 22)
         field.delegate = self
@@ -48,5 +49,12 @@ final class FXPresetNameSheet: NSObject, NSTextFieldDelegate {
             guard response == .alertFirstButtonReturn, self.problem(self.field.stringValue) == nil else { return }
             completion(self.field.stringValue)
         }
+    }
+
+    /// As a window of its own, for a menu bar command: the name, or nil when cancelled.
+    func runModal() -> String? {
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn, problem(field.stringValue) == nil else { return nil }
+        return field.stringValue
     }
 }

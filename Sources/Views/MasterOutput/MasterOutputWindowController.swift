@@ -63,22 +63,34 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
 
     /// Whether the window is open, and where: saved at quit and whenever it changes (`stateRecorder`).
     private func saveWindowState() {
-        guard let w = window, w.isVisible || w.isMiniaturized else {
+        guard let w = openWindow, let frameToSave = layoutFrame else {
             UserDefaults.standard.removeObject(forKey: Self.stateKey)
             return
         }
-        let frameToSave: NSRect
-        if w.styleMask.contains(.fullScreen) {
-            frameToSave = lastClosedFrame ?? SavedWindowFrame.load(forKey: Self.lastFrameKey) ?? w.frame
-        } else {
-            frameToSave = w.frame
+        if !w.styleMask.contains(.fullScreen) {
             SavedWindowFrame.store(w.frame, forKey: Self.lastFrameKey)
         }
         SavedWindowFrame.store(frameToSave, forKey: Self.stateKey)
         UserDefaults.standard.removeObject(forKey: Self.reopenLayersKey)
     }
 
+    var openWindow: NSWindow? { window.flatMap { $0.isVisible || $0.isMiniaturized ? $0 : nil } }
+
+    /// In full screen, the frame it had before.
+    var layoutFrame: NSRect? {
+        guard let w = openWindow else { return nil }
+        guard w.styleMask.contains(.fullScreen) else { return w.frame }
+        return lastClosedFrame ?? SavedWindowFrame.load(forKey: Self.lastFrameKey) ?? w.frame
+    }
+
     var isWindowOpen: Bool { window.map { $0.isVisible || $0.isMiniaturized } ?? false }
+
+    /// Opening the window next does not bring Layers back with it: a layout preset decides
+    /// whether Layers opens, and where.
+    func forgetLayersReopen() {
+        reopenLayersWithMaster = false
+        UserDefaults.standard.removeObject(forKey: Self.reopenLayersKey)
+    }
 
     /// Shows the window. Opening, it goes to `frame` (launch restore), else where it last closed.
     func showWindow(frame: NSRect? = nil) {

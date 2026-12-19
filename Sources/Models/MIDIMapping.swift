@@ -491,6 +491,12 @@ struct MIDIMap: Codable, Identifiable {
         inputKind == .osc
     }
 
+    /// Whether both take the same MIDI note or CC from the same device scope.
+    func hasSameMIDIInput(as other: MIDIMap) -> Bool {
+        isMIDI && other.isMIDI && noteOrCC == other.noteOrCC && isCC == other.isCC
+            && channel == other.channel && group == other.group && deviceID == other.deviceID
+    }
+
     var isKeyboard: Bool {
         !isOSC && (inputKind == .keyboard || keyboardInput != nil)
     }
@@ -1252,6 +1258,52 @@ final class MIDIMappingStore: ObservableObject {
         oscAddresses = Set(mappings.values.joined().compactMap(\.oscAddress))
             .union(effectMappings.values.joined().compactMap(\.oscAddress))
             .union(presetMappings.values.joined().compactMap(\.oscAddress))
+    }
+
+    // MARK: - Layout presets
+
+    /// Every store's mappings by store number, as a layout preset keeps them. Stores without any
+    /// are left out.
+    static func allMappings() -> [Int: [MIDIMap]] {
+        shared.compactMapValues { store in
+            let maps = MIDIAction.allCases.flatMap { store.mappings(for: $0) }
+                + store.sortedEffectMappings + store.sortedPresetMappings
+            return maps.isEmpty ? nil : maps
+        }
+    }
+
+    /// Replaces every store's mappings with `maps` (a layout preset's), after ending mapping
+    /// mode everywhere. A store missing from `maps` ends up with none. Inputs that load an effect
+    /// preset that is gone (`hasPreset` false) are left out, as deleting the preset would have.
+    static func replaceAllMappings(with maps: [Int: [MIDIMap]], hasPreset: (UUID) -> Bool) {
+        for store in shared.values {
+            store.clearPendingTargets()
+            store.isMappingMode = false
+        }
+        for (deck, store) in shared {
+            store.replaceMappings(with: maps[deck] ?? [], hasPreset: hasPreset)
+        }
+        // One input drives one target, as when mappings load at launch.
+        deduplicateMappings(in: shared)
+    }
+
+    private func replaceMappings(with maps: [MIDIMap], hasPreset: (UUID) -> Bool) {
+        var actions: [MIDIAction: [MIDIMap]] = [:]
+        var effects: [FXMappingTarget: [MIDIMap]] = [:]
+        var presets: [FXPresetTarget: [MIDIMap]] = [:]
+        for map in maps where canStore(map) {
+            switch map.target {
+            case .action: upsert(map, into: &actions)
+            case .effect: upsert(map, into: &effects)
+            case .preset(let preset): if hasPreset(preset.id) { upsert(map, into: &presets) }
+            }
+        }
+        if deck == Self.effectsDeck {
+            effectMappings = effects
+            presetMappings = presets
+        } else {
+            mappings = actions
+        }
     }
 
     // MARK: - Persistence

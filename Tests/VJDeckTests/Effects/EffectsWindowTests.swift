@@ -125,6 +125,60 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(deckGone.model.selection, .master)
     }
 
+    /// A layout preset opens the window on its tab, moves it while it is open, and closes it.
+    func testLayoutOpensMovesAndClosesTheWindow() throws {
+        let keys = [EffectsWindowController.stateKey, EffectsWindowController.tabKey]
+        let saved = keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
+        let previousDecks = PlaylistViewModel.shared.activeDecks
+        let player = PlayerViewModel()
+        defer {
+            for (key, value) in saved {
+                if let value { UserDefaults.standard.set(value, forKey: key) }
+                else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+            PlaylistViewModel.shared.activeDecks = previousDecks
+            player.cleanup()
+        }
+        PlaylistViewModel.shared.activeDecks = [2: player]
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first, "No screen to place the window on")
+        let frame = NSRect(x: screen.visibleFrame.minX + 50, y: screen.visibleFrame.minY + 50, width: 460, height: 520)
+        let controller = EffectsWindowController(engine: FXMappingEngine(master: MasterOutputViewModel(),
+                                                                         liveInputsEnabled: false))
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+
+        withExtendedLifetime(controller) {
+            XCTAssertNil(controller.layoutFrame, "A closed window has no frame in a layout")
+            controller.applyLayout(frame: frame, tab: FXScope.deck(2).path)
+            XCTAssertTrue(window.isVisible)
+            XCTAssertEqual(window.frame, frame)
+            XCTAssertEqual(controller.model.selection, .deck(2))
+            XCTAssertEqual(controller.layoutFrame, frame)
+
+            let moved = frame.offsetBy(dx: 30, dy: 20)
+            controller.applyLayout(frame: moved, tab: FXScope.master.path)
+            XCTAssertEqual(window.frame, moved)
+            XCTAssertEqual(controller.model.selection, .master)
+
+            // A frame on a display that is gone moves the open window to its usual place.
+            controller.applyLayout(frame: NSRect(x: -100_000, y: -100_000, width: 460, height: 520), tab: nil)
+            XCTAssertNotEqual(window.frame, moved)
+            XCTAssertTrue(SavedWindowFrame.isOnScreen(window.frame))
+
+            controller.applyLayout(frame: nil, tab: nil)
+            XCTAssertFalse(window.isVisible)
+            XCTAssertNil(controller.layoutFrame)
+
+            // Closed in a corner, it reopens at its usual place for a frame on a display that is gone.
+            let corner = NSRect(x: screen.visibleFrame.minX, y: screen.visibleFrame.minY, width: 460, height: 520)
+            window.setFrame(corner, display: false)
+            controller.applyLayout(frame: NSRect(x: -100_000, y: -100_000, width: 460, height: 520), tab: nil)
+            XCTAssertTrue(window.isVisible)
+            XCTAssertNotEqual(window.frame.origin, corner.origin)
+            XCTAssertTrue(SavedWindowFrame.isOnScreen(window.frame))
+        }
+    }
+
     /// On/Off toggles the chain's value, which a mapping may have changed since the row showed it.
     func testOnOffTogglesTheLiveValue() throws {
         let model = EffectsViewModel(master: MasterOutputViewModel())

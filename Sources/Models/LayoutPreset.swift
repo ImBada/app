@@ -1,0 +1,187 @@
+import Foundation
+
+/// Which windows a layout preset opens, and where. Settings is not part of it.
+struct WindowLayout: Codable, Equatable {
+    /// One open deck or mini deck: its number (1–4, or 101–108) and frame.
+    struct Deck: Codable, Equatable {
+        /// Nil for a deck saved for launch, which reopens under the lowest free number.
+        var number: Int?
+        var frame: NSRect
+    }
+
+    /// Decks in number order. They reopen as new, empty decks under the same numbers.
+    var decks: [Deck] = []
+    /// Mini decks in number order, reopened under the same numbers.
+    var miniDecks: [Deck] = []
+    /// Each single window's frame, or nil when it is closed.
+    var playlist: NSRect?
+    var masterOutput: NSRect?
+    /// Opens only with Master Output, as at launch.
+    var layers: NSRect?
+    var effects: NSRect?
+    /// The Effects window's tab (`FXScope.path`), as saved at quit.
+    var effectsTab: String?
+    var webBrowser: NSRect?
+
+    /// No window at all: nothing a layout could bring back.
+    var isEmpty: Bool {
+        decks.isEmpty && miniDecks.isEmpty
+            && [playlist, masterOutput, layers, effects, webBrowser].allSatisfy { $0 == nil }
+    }
+}
+
+/// A named layout: the windows and every input mapping (MIDI, OSC and keyboard) of every
+/// mapping store, by store number (`MIDIMappingStore.shared`'s keys).
+struct LayoutPreset: Identifiable {
+    static let formatVersion = 1
+
+    let id: UUID
+    var name: String
+    var windows: WindowLayout
+    var mappings: [Int: [MIDIMap]]
+}
+
+extension LayoutPreset: Codable {
+    private enum CodingKeys: String, CodingKey { case formatVersion, id, name, windows, mappings }
+
+    /// A mapping this build cannot read, such as a later build's action, is left out instead of
+    /// failing the whole preset.
+    private struct LossyMap: Decodable {
+        let map: MIDIMap?
+        init(from decoder: Decoder) throws { map = try? MIDIMap(from: decoder) }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        windows = try container.decode(WindowLayout.self, forKey: .windows)
+        let stored = try container.decodeIfPresent([Int: [LossyMap]].self, forKey: .mappings) ?? [:]
+        mappings = stored.mapValues { $0.compactMap(\.map) }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(Self.formatVersion, forKey: .formatVersion)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(windows, forKey: .windows)
+        try container.encode(mappings, forKey: .mappings)
+    }
+}
+
+/// The saved layout presets, all in one file (`layouts.json` beside the effect chains), read
+/// once and written on every change. A preset this build cannot read, such as one a later build
+/// wrote, is not listed but is kept in the file as it was. A listed preset is written back as it
+/// was read until it is overwritten, so what this build skipped in it (a later build's mapping)
+/// survives saving, renaming and deleting other presets; a rename changes only its name.
+final class LayoutPresetLibrary {
+    static let shared = LayoutPresetLibrary(url: FXStorage.directory.appendingPathComponent("layouts.json"))
+
+    let url: URL
+    /// In `localizedStandardCompare` order, as the Layout menu lists them.
+    private(set) var presets: [LayoutPreset] = []
+    private var unreadableRecords: [Any] = []
+    /// Each listed preset's record as read, kept until the preset is overwritten.
+    private var records: [UUID: [String: Any]] = [:]
+
+    init(url: URL) {
+        self.url = url
+        load()
+    }
+
+    func preset(id: UUID) -> LayoutPreset? {
+        presets.first { $0.id == id }
+    }
+
+    /// Why `name` cannot name a new preset, or `renaming` one, or nil if it can. Names compare as
+    /// effect preset names do: trimmed, Unicode-normalized and case-folded.
+    func problem(with name: String, renaming id: UUID? = nil) -> FXPresetNameProblem? {
+        let key = FXPreset.key(for: name)
+        guard !key.isEmpty else { return .empty }
+        if let taken = presets.first(where: { $0.id != id && FXPreset.key(for: $0.name) == key }) {
+            return .taken(taken.name)
+        }
+        return nil
+    }
+
+    @discardableResult
+    func save(named name: String, windows: WindowLayout, mappings: [Int: [MIDIMap]]) throws -> LayoutPreset {
+        if let problem = problem(with: name) { throw problem }
+        let preset = LayoutPreset(id: UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  windows: windows, mappings: mappings)
+        presets = Self.sorted(presets + [preset])
+        write()
+        return preset
+    }
+
+    func overwrite(_ id: UUID, windows: WindowLayout, mappings: [Int: [MIDIMap]]) {
+        guard let index = presets.firstIndex(where: { $0.id == id }) else { return }
+        presets[index].windows = windows
+        presets[index].mappings = mappings
+        records[id] = nil
+        write()
+    }
+
+    func rename(_ id: UUID, to name: String) throws {
+        if let problem = problem(with: name, renaming: id) { throw problem }
+        guard let index = presets.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var renamed = presets
+        renamed[index].name = trimmed
+        presets = Self.sorted(renamed)
+        records[id]?["name"] = trimmed
+        write()
+    }
+
+    func delete(_ id: UUID) {
+        guard presets.contains(where: { $0.id == id }) else { return }
+        presets.removeAll { $0.id == id }
+        records[id] = nil
+        write()
+    }
+
+    // MARK: - File
+
+    private func load() {
+        guard let data = try? Data(contentsOf: url) else { return }
+        guard let records = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
+            print("[Layout] Skipped unreadable \(url.lastPathComponent)")
+            return
+        }
+        var loaded: [LayoutPreset] = []
+        for record in records {
+            let version = (record as? [String: Any])?["formatVersion"] as? Int ?? 0
+            guard version <= LayoutPreset.formatVersion,
+                  JSONSerialization.isValidJSONObject(record),
+                  let recordData = try? JSONSerialization.data(withJSONObject: record),
+                  let preset = try? JSONDecoder().decode(LayoutPreset.self, from: recordData),
+                  !loaded.contains(where: { $0.id == preset.id }) else {
+                unreadableRecords.append(record)
+                continue
+            }
+            self.records[preset.id] = record as? [String: Any]
+            loaded.append(preset)
+        }
+        presets = Self.sorted(loaded)
+    }
+
+    /// Off the main thread, one write after another (`FXStorage`), so the newest list lands last.
+    private func write() {
+        do {
+            let written = try presets.map { preset -> Any in
+                if let record = records[preset.id] { return record }
+                return try JSONSerialization.jsonObject(with: JSONEncoder().encode(preset))
+            }
+            let data = try JSONSerialization.data(withJSONObject: written + unreadableRecords,
+                                                  options: [.prettyPrinted, .sortedKeys])
+            FXStorage.write(data, to: url)
+        } catch {
+            print("[Layout] Could not save layouts: \(error)")
+        }
+    }
+
+    private static func sorted(_ presets: [LayoutPreset]) -> [LayoutPreset] {
+        presets.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}

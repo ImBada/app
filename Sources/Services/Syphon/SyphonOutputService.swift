@@ -22,12 +22,13 @@ final class SyphonOutputService {
         self.device = device
     }
 
-    /// Start with auto-assigned instance number (1-4).
+    /// Start with auto-assigned instance number (1-4): `preferredNumber` when it is free (a layout
+    /// preset reopening its decks), else the lowest free one.
     /// Instance number is fixed once assigned — only base name changes on restart.
-    func startWithAutoName(baseName: String = "VJDeck") -> String {
+    func startWithAutoName(baseName: String = "VJDeck", preferredNumber: Int? = nil) -> String {
         // Only auto-pick number on first start
         if instanceNumber == 0 {
-            instanceNumber = Self.allocateNumber()
+            instanceNumber = Self.allocateNumber(preferred: preferredNumber)
             holdsPoolNumber = true
         }
 
@@ -110,9 +111,13 @@ final class SyphonOutputService {
     }
 
     /// Atomically allocate the first available instance number (1-4).
-    private static func allocateNumber() -> Int {
+    private static func allocateNumber(preferred: Int? = nil) -> Int {
         allocLock.lock()
         defer { allocLock.unlock() }
+        if let preferred, (1...4).contains(preferred), !allocatedNumbers.contains(preferred) {
+            allocatedNumbers.insert(preferred)
+            return preferred
+        }
         for n in 1...4 {
             if !allocatedNumbers.contains(n) {
                 allocatedNumbers.insert(n)

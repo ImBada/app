@@ -51,23 +51,44 @@ enum MiniDeckWindows {
         NSApplication.shared.windows.filter { $0.identifier == tag }
     }
 
-    /// A closed mini deck window, listed until it is released, has no deck (`WindowCloseDelegate`).
-    static func save() {
-        let saved = all().compactMap { window -> [Double]? in
+    /// The open mini decks by number. A closed mini deck window, listed until it is released, has
+    /// no deck (`WindowCloseDelegate`).
+    static func openMiniDecks() -> [WindowLayout.Deck] {
+        all().compactMap { window -> WindowLayout.Deck? in
             guard let number = (window.contentView as? MiniDeckWindowRootView)?.deck.number else { return nil }
-            return [Double(number)] + SavedWindowFrame.encode(window.frame)
-        }.sorted { $0[0] < $1[0] }
+            return WindowLayout.Deck(number: number, frame: window.frame)
+        }.sorted { ($0.number ?? 0) < ($1.number ?? 0) }
+    }
+
+    static func save() {
+        let saved = openMiniDecks().map { [Double($0.number ?? 0)] + SavedWindowFrame.encode($0.frame) }
         UserDefaults.standard.set(saved, forKey: savedKey)
     }
 
     static func restore() {
         let saved = UserDefaults.standard.array(forKey: savedKey) as? [[Double]] ?? []
-        for (i, entry) in saved.prefix(MiniDeckNumbers.count).enumerated() where entry.count >= 5 {
-            guard var rect = SavedWindowFrame.decode(entry.dropFirst()) else { continue }
+        open(saved.compactMap { entry in
+            guard entry.count >= 5, let frame = SavedWindowFrame.decode(entry.dropFirst()) else { return nil }
+            return WindowLayout.Deck(number: Int(entry[0]), frame: frame)
+        }, makeKey: false)
+    }
+
+    /// Opens each mini deck under its number; a frame on a display that is gone becomes a
+    /// cascade from the bottom left.
+    static func open(_ miniDecks: [WindowLayout.Deck], makeKey: Bool) {
+        for (i, miniDeck) in miniDecks.prefix(MiniDeckNumbers.count).enumerated() {
+            var rect = miniDeck.frame
             if !SavedWindowFrame.isOnScreen(rect) {
                 rect.origin = NSPoint(x: 140 + CGFloat(i) * 30, y: 140)
             }
-            open(frame: rect, number: Int(entry[0]), makeKey: false)
+            open(frame: rect, number: miniDeck.number, makeKey: makeKey)
+        }
+    }
+
+    /// Closes every mini deck window. Each mini deck stops and gives its number back as it closes.
+    static func closeAll() {
+        for window in all() where window.contentView != nil {
+            window.close()
         }
     }
 }

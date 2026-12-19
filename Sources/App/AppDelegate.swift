@@ -171,19 +171,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        visibleDeckWindows().isEmpty
+        // Loading a layout closes every deck before it opens the layout's.
+        !WindowLayouts.isApplying && visibleDeckWindows().isEmpty
     }
 
     // MARK: - Deck Windows
 
     static let maxDeckWindows = 4
 
-    /// Every deck window is created here: launch restore, Open > New Deck, the deck toolbar and Dock reopen.
+    /// Every deck window is created here: launch restore, Open > New Deck, the deck toolbar, Dock
+    /// reopen and layout presets. `number` asks for a deck number, as a layout preset does; without
+    /// it, or when it is taken, the deck takes the lowest free one.
     @discardableResult
-    static func openDeckWindow(frame: NSRect) -> NSWindow {
+    static func openDeckWindow(frame: NSRect, number: Int? = nil) -> NSWindow {
         let window = makeDeckStyleWindow(frame: frame, identifier: deckWindowTag, title: AppUpdater.appName)
         window.standardWindowButton(.zoomButton)?.isHidden = true
-        window.contentView = DeckWindowRootView(deck: DeckController())
+        window.contentView = DeckWindowRootView(deck: DeckController(player: number.map { PlayerViewModel(deckNumber: $0) }))
         setFrame(frame, of: window, minimum: deckMinimumSize(for: window))
         window.makeKeyAndOrderFront(nil)
         deckStateRecorder.setNeedsSave()
@@ -297,17 +300,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Only windows tagged as decks are saved (`deckWindows()`), so a deck with the same
         // frame as Playlist (both filled on one screen) is a deck.
         let saved = UserDefaults.standard.array(forKey: Self.savedFramesKey) as? [[Double]] ?? []
-        let frames = saved.compactMap { SavedWindowFrame.decode($0) }.prefix(Self.maxDeckWindows)
+        let frames = saved.compactMap { SavedWindowFrame.decode($0) }
         guard !frames.isEmpty else {
             Self.openDeckWindow(frame: Self.defaultDeckFrame())
             return
         }
-        for (i, frame) in frames.enumerated() {
-            var rect = frame
+        Self.openDecks(frames.map { WindowLayout.Deck(number: nil, frame: $0) })
+    }
+
+    /// Opens a deck at each frame, up to `maxDeckWindows`, under its number when it has one; a
+    /// frame on a display that is gone becomes a cascade from the bottom left.
+    static func openDecks(_ decks: [WindowLayout.Deck]) {
+        for (i, deck) in decks.prefix(maxDeckWindows).enumerated() {
+            var rect = deck.frame
             if !SavedWindowFrame.isOnScreen(rect) {
                 rect.origin = NSPoint(x: 100 + CGFloat(i) * 30, y: 100)
             }
-            Self.openDeckWindow(frame: rect)
+            openDeckWindow(frame: rect, number: deck.number)
+        }
+    }
+
+    /// The open decks by number, with their frames as saved for launch.
+    static func openDecks() -> [WindowLayout.Deck] {
+        deckWindows()
+            .compactMap { window -> WindowLayout.Deck? in
+                guard let root = window.contentView as? DeckWindowRootView else { return nil }
+                return WindowLayout.Deck(
+                    number: root.deck.player.syphonInstanceNumber,
+                    frame: DeckWindowGeometry.frameForPersistence(of: window, minimumHeight: deckMinHeight)
+                )
+            }
+            .sorted { ($0.number ?? 0) < ($1.number ?? 0) }
+    }
+
+    /// Closes every deck window. Each deck stops and gives its number back as it closes.
+    static func closeAllDecks() {
+        for window in deckWindows() where window.contentView != nil {
+            window.close()
         }
     }
 
@@ -381,6 +410,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openItem.submenu = openMenu
         mainMenu.addItem(openItem)
 
+        let layoutItem = NSMenuItem(title: "Layout", action: nil, keyEquivalent: "")
+        layoutItem.submenu = layoutMenu.menu
+        mainMenu.addItem(layoutItem)
+
         let supportMenu = NSMenu(title: "Support")
         supportMenu.addItem(menuItem("Bug Report...", action: #selector(openBugReport), key: ""))
         let supportItem = NSMenuItem(title: "Support", action: nil, keyEquivalent: "")
@@ -389,6 +422,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         return mainMenu
     }
+
+    private lazy var layoutMenu = LayoutMenuController()
 
     private func menuItem(_ title: String, action: Selector, key: String) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
