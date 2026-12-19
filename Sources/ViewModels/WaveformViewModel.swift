@@ -13,6 +13,12 @@ final class WaveformViewModel: ObservableObject {
     /// them on every load would not save them either, so they draw their peaks.
     private static let unsavedLevels = OSAllocatedUnfairLock(initialState: Set<URL>())
     private var settingsObserver: AnyCancellable?
+    /// Finds a track's beats when its cache has none; nil where the system has no
+    /// analysis, and the deck draws no grid.
+    var beatAnalyzer: (any BeatAnalyzing)? = BeatAnalyzers.system
+    private var beatTask: Task<Void, Never>?
+    /// The loaded track's grid, given to every waveform shown for it.
+    private var beatGrid: BeatGrid?
 
     /// Currently loaded source URL (for marker save)
     private(set) var currentSourceURL: URL?
@@ -44,6 +50,9 @@ final class WaveformViewModel: ObservableObject {
         loadGeneration += 1
         loadTask?.cancel()
         loadTask = nil
+        beatTask?.cancel()
+        beatTask = nil
+        beatGrid = nil
         waveformData = nil
         rawWaveformData = nil
         isLoading = false
@@ -55,11 +64,15 @@ final class WaveformViewModel: ObservableObject {
         let cacheURL = originalURL ?? url
         // The same track again, its audio now from another file: its levels stay.
         let loadedLevels = currentSourceURL == cacheURL ? rawWaveformData?.detail : nil
+        let loadedGrid = currentSourceURL == cacheURL ? beatGrid : nil
         print("[Waveform] loadWaveform called for: \(url.lastPathComponent) (cache key: \(cacheURL.lastPathComponent))")
         loadGeneration += 1
         let generation = loadGeneration
         loadTask?.cancel()
         loadTask = nil
+        beatTask?.cancel()
+        beatTask = nil
+        beatGrid = loadedGrid
         waveformData = nil
         rawWaveformData = nil
         isLoading = true
@@ -82,6 +95,7 @@ final class WaveformViewModel: ObservableObject {
             waveformData = applyNormalize(peaks)
             if loadedLevels != nil {
                 isLoading = false
+                loadBeatGrid(from: url, cacheURL: cacheURL, generation: generation, after: nil)
                 return
             }
         } else {
@@ -135,6 +149,47 @@ final class WaveformViewModel: ObservableObject {
             }
             await self?.show(shown, generation: generation, cacheURL: cacheURL, finished: true)
         }
+        loadBeatGrid(from: url, cacheURL: cacheURL, generation: generation, after: loadTask)
+    }
+
+    /// Reads the track's beats from the cache, or finds them once its levels are
+    /// done: the two read the same decoded audio, and the levels come first.
+    private func loadBeatGrid(from url: URL, cacheURL: URL, generation: Int, after levels: Task<Void, Never>?) {
+        guard let analyzer = beatAnalyzer, beatGrid == nil else { return }
+        beatTask = Task.detached(priority: .utility) { [weak self, url, cacheURL, generation] in
+            let file = WaveformCache.beatGridFile(for: cacheURL)
+            switch WaveformCache.loadBeatGrid(from: file) {
+            case .grid(let grid):
+                await self?.showBeatGrid(grid, generation: generation, cacheURL: cacheURL)
+                return
+            case .noRhythm:
+                return
+            case .missing:
+                break
+            }
+            await levels?.value
+            guard !Task.isCancelled, let audio = await AudioUtils.analysisAudio(from: url) else { return }
+            let record = try? await BeatGridAnalysis.record(for: audio, analyzer: analyzer)
+            // As after the levels: only the player evicts a synthetic URL's PCM.
+            if !AudioUtils.isSyntheticPCMURL(url) {
+                AudioUtils.clearPCMCache(for: url)
+            }
+            // A failed analysis is not saved, so the next load tries again.
+            guard let record, !Task.isCancelled else { return }
+            WaveformCache.saveBeatGrid(record, to: file)
+            guard let grid = BeatGrid(record) else { return }
+            print("[Waveform] beat grid: \(String(format: "%.2f", grid.bpm)) BPM, \(grid.times.count) lines")
+            await self?.showBeatGrid(grid, generation: generation, cacheURL: cacheURL)
+        }
+    }
+
+    private func showBeatGrid(_ grid: BeatGrid, generation: Int, cacheURL: URL) {
+        guard loadGeneration == generation, currentSourceURL == cacheURL else { return }
+        beatGrid = grid
+        beatTask = nil
+        if let raw = rawWaveformData {
+            waveformData = applyNormalize(raw)
+        }
     }
 
     private func show(_ data: WaveformData?, generation: Int, cacheURL: URL, finished: Bool) {
@@ -159,9 +214,10 @@ final class WaveformViewModel: ObservableObject {
             let scale = 1.0 / peak
             return WaveformData(samples: clamped.map { $0 * scale }, bands: data.bands, sampleRate: data.sampleRate,
                                 duration: data.duration, detail: data.detail, detailGain: detailGain,
-                                detailPending: data.detailPending)
+                                detailPending: data.detailPending, beatGrid: beatGrid)
         }
         return WaveformData(samples: clamped, bands: data.bands, sampleRate: data.sampleRate, duration: data.duration,
-                            detail: data.detail, detailGain: detailGain, detailPending: data.detailPending)
+                            detail: data.detail, detailGain: detailGain, detailPending: data.detailPending,
+                            beatGrid: beatGrid)
     }
 }

@@ -36,6 +36,8 @@ final class WebBrowserDeckLink {
         var isLoadingWaveform = false
         /// The decoded audio behind `waveformData`, for Auto Sync.
         var referenceAudio: WebBrowserReferenceAudio?
+        /// The video's beat grid, drawn over `waveformData`.
+        var beatGrid: BeatGrid?
         #if DEBUG
         var waveformDebugSource: String?
         #endif
@@ -59,7 +61,8 @@ final class WebBrowserDeckLink {
                 lhs.playbackRange == rhs.playbackRange &&
                 lhs.waveformRevision == rhs.waveformRevision &&
                 lhs.isLoadingWaveform == rhs.isLoadingWaveform &&
-                lhs.referenceAudio === rhs.referenceAudio
+                lhs.referenceAudio === rhs.referenceAudio &&
+                lhs.beatGrid === rhs.beatGrid
             #if DEBUG
             return coreEqual && lhs.waveformDebugSource == rhs.waveformDebugSource
             #else
@@ -171,6 +174,7 @@ final class WebBrowserDeckLink {
         next.waveformRevision = hasVideo ? tab.waveformRevision : 0
         next.isLoadingWaveform = hasVideo && tab.isLoadingWaveform
         next.referenceAudio = hasVideo ? tab.referenceAudio : nil
+        next.beatGrid = hasVideo ? tab.beatGrid : nil
         #if DEBUG
         next.waveformDebugSource = hasVideo ? tab.waveformDebugSource : nil
         #endif

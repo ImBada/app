@@ -76,6 +76,8 @@ targets:
           - "-framework CoreMedia"
           - "-framework CoreVideo"
           - "-framework Security"
+          # macOS 27 and later; used behind #available (scripts/check-weak-frameworks.sh).
+          - "-weak_framework MusicUnderstanding"
     preBuildScripts:
       - name: Embed open-source license notices
         outputFiles:
@@ -381,6 +383,7 @@ targets:
           - "-lswscale"
           - "-lswresample"
           - "-framework Syphon"
+          - "-weak_framework MusicUnderstanding"
         LD_RUNPATH_SEARCH_PATHS:
           - "$(PROJECT_DIR)/Frameworks/FFmpeg/lib"
           - "$(PROJECT_DIR)/Frameworks"

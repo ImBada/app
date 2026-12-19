@@ -502,6 +502,53 @@ final class DeckControlViewTests: XCTestCase {
         midi.toggleMappingMode()
     }
 
+    func testRateFaderShowsTheTrackTempoAtTheDeckRate() {
+        let player = makePlayer()
+        let midi = makeMIDI()
+        let grids = CurrentValueSubject<BeatGrid?, Never>(nil)
+        let fader = DeckRateFaderView(player: player, midi: midi, settings: .shared,
+                                      beatGrid: grids.eraseToAnyPublisher(), showsTempo: true)
+        fader.frame = NSRect(x: 0, y: 0, width: DeckRateFaderView.width, height: 100)
+        nextTurn()
+        fader.layoutSubtreeIfNeeded()
+        XCTAssertTrue(fader.bpmLabel.isHidden, "no tempo before the beats are found")
+        let trackFrame = fader.track.frame
+
+        grids.send(BeatGrid(bpm: 120, beats: [0, 0.5, 1, 1.5], bars: [0]))
+        nextTurn()
+        fader.layoutSubtreeIfNeeded()
+        XCTAssertFalse(fader.bpmLabel.isHidden)
+        XCTAssertEqual(fader.bpmLabel.stringValue, "120.0")
+        XCTAssertEqual(fader.track.frame, trackFrame, "the tempo's line was kept for it")
+        XCTAssertLessThanOrEqual(fader.bpmLabel.frame.maxY, trackFrame.minY)
+
+        player.setBasePlaybackRate(1.04)
+        nextTurn()
+        XCTAssertEqual(fader.bpmLabel.stringValue, "124.8")
+
+        midi.toggleMappingMode()
+        nextTurn()
+        XCTAssertTrue(fader.bpmLabel.isHidden)
+        midi.toggleMappingMode()
+        nextTurn()
+        XCTAssertFalse(fader.bpmLabel.isHidden)
+
+        grids.send(nil)
+        nextTurn()
+        XCTAssertTrue(fader.bpmLabel.isHidden, "another track without beats")
+    }
+
+    func testRateFaderWithoutTempoKeepsItsOneLineHeader() {
+        let tempo = DeckRateFaderView(player: makePlayer(), midi: makeMIDI(), settings: .shared, showsTempo: true)
+        let plain = DeckRateFaderView(player: makePlayer(), midi: makeMIDI(), settings: .shared, showsTempo: false)
+        for fader in [tempo, plain] {
+            fader.frame = NSRect(x: 0, y: 0, width: DeckRateFaderView.width, height: 100)
+            fader.layoutSubtreeIfNeeded()
+        }
+        XCTAssertGreaterThan(tempo.track.frame.minY, plain.track.frame.minY, "a line is kept for the tempo")
+        XCTAssertTrue(plain.bpmLabel.isHidden)
+    }
+
     // MARK: Video overlay
 
     func testAudioControlsShowUnderThePointerAndStayWhileMuted() {

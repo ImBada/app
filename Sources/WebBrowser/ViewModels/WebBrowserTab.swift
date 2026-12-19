@@ -131,6 +131,12 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     /// The decoded audio `waveformData` was drawn from, for a routed Deck's Auto Sync. In RAM only;
     /// nil until it is decoded (a cached waveform can show first) or when it could not be.
     @Published private(set) var referenceAudio: WebBrowserReferenceAudio?
+    /// The beat grid of the video `waveformData` shows, for a routed Deck's waveform and tempo
+    /// (macOS 27 and later). Found by the service or analyzed from `referenceAudio`; it outlasts
+    /// waveform swaps of the same video.
+    @Published private(set) var beatGrid: BeatGrid?
+    /// Analyzes beat grids; nil where the system has none (tests set their own).
+    var beatAnalyzer: (any BeatAnalyzing)? = BeatAnalyzers.system
     #if DEBUG
     @Published var waveformDebugSource: String?
     #endif
@@ -168,6 +174,18 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private var activeWaveformDuration: Double = 0
     private var lastAttemptedWaveformBaseKey: String?
     private var lastAttemptedWaveformDuration: Double = 0
+    /// The video `beatGrid` belongs to, and its lookup or analysis with the audio it checks.
+    private var beatGridVideo: BeatGridVideo?
+    private var beatGridTask: Task<Void, Never>?
+    private weak var beatGridTaskAudio: WebBrowserReferenceAudio?
+    private var beatGridGeneration: Int = 0
+    /// The audio the grid (or its absence) was checked against: a grid found without audio can be
+    /// another video's, so it is checked once the audio comes. A failed analysis is not retried
+    /// for the same audio.
+    private weak var beatGridCheckedAudio: WebBrowserReferenceAudio?
+    /// A lookup without audio ran for the video: media reports come several times a second, and
+    /// each would otherwise read the disk again. Routing the tab again allows one more.
+    private var didLookUpBeatGridWithoutAudio = false
     /// Where the cue state is saved. `cueIdentity` is the video the tab's cue state belongs to
     /// (nil until one is identified); `cueStoreKey` is nil while edits are not saved.
     private var cueStore: WebBrowserVideoStore?
@@ -953,6 +971,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         lastAttemptedWaveformBaseKey = nil
         lastAttemptedWaveformDuration = 0
         activeRequestManifestVersion = 0
+        resetBeatGrid()
     }
 
     func cancelWaveformAnalysis() {
@@ -975,6 +994,10 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             if isLoadingWaveform || waveformTask != nil {
                 cancelWaveformAnalysis()
             }
+            cancelBeatGridAnalysis()
+            // Another tab may have analyzed the video meanwhile: routing the tab again looks once more.
+            beatGridCheckedAudio = nil
+            didLookUpBeatGridWithoutAudio = false
             // Only a routed Deck syncs to it, and the service cache keeps recent videos' audio.
             // Routing the tab again looks the video up anew.
             if referenceAudio != nil {
@@ -1010,6 +1033,14 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             mediaSrc: media.mediaSrc,
             activeSourceID: media.activeSourceID
         )
+        let beatVideo = BeatGridVideo(
+            baseKey: baseKey,
+            pageURL: pageURL,
+            mediaSrc: media.mediaSrc.isEmpty ? nil : media.mediaSrc,
+            duration: media.duration,
+            activeSourceID: media.activeSourceID,
+            sourceCount: media.sourceCount
+        )
 
         if Self.isSameWaveformVideo(
             baseKey: baseKey,
@@ -1017,6 +1048,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             targetBaseKey: activeWaveformBaseKey,
             targetDuration: activeWaveformDuration
         ) && (referenceAudio != nil || waveformTask != nil) {
+            // A lookup that stopped while the tab was not routed goes on.
+            updateBeatGrid(for: beatVideo, audio: referenceAudio, service: service)
             return
         }
         if Self.isSameWaveformVideo(
@@ -1025,6 +1058,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             targetBaseKey: lastAttemptedWaveformBaseKey,
             targetDuration: lastAttemptedWaveformDuration
         ) {
+            updateBeatGrid(for: beatVideo, audio: referenceAudio, service: service)
             return
         }
 
@@ -1055,6 +1089,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             #if DEBUG
             waveformDebugSource = "WF: Cache"
             #endif
+            updateBeatGrid(for: beatVideo, audio: cachedAudio, service: service)
             return
         }
 
@@ -1084,6 +1119,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         lastAttemptedWaveformBaseKey = baseKey
         lastAttemptedWaveformDuration = launchDuration
         activeRequestManifestVersion = launchManifestVersion
+        // A grid kept for the video shows with its waveform; analyzing one waits for the audio.
+        updateBeatGrid(for: beatVideo, audio: nil, service: service)
 
         let controller = pageController
         let fetcher: WebBrowserInMemoryFetcher? = controller.map { pageController in
@@ -1176,6 +1213,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
                 if let result {
                     self.waveformData = result.waveform
                     self.referenceAudio = result.referenceAudio
+                    self.updateBeatGrid(for: beatVideo, audio: result.referenceAudio, service: service)
                 } else if !keepsShownWaveform && self.waveformData != nil {
                     self.waveformData = nil
                 }
@@ -1198,5 +1236,109 @@ final class WebBrowserTab: Identifiable, ObservableObject {
                 #endif
             }
         }
+    }
+
+    // MARK: - Beat Grid
+
+    /// The video a beat grid is looked up for, as the service names it.
+    private struct BeatGridVideo {
+        let baseKey: String
+        let pageURL: URL
+        let mediaSrc: String?
+        let duration: Double
+        let activeSourceID: Int
+        let sourceCount: Int
+    }
+
+    /// Looks up the beat grid of the video the waveform shows, and analyzes `audio` (its
+    /// reference audio) when none is kept. Moving to another video drops the previous grid.
+    /// Without audio a kept grid is shown at once; when the audio comes, the grid is checked
+    /// against it once and found again if it was kept for other audio under the same identity.
+    private func updateBeatGrid(
+        for video: BeatGridVideo,
+        audio: WebBrowserReferenceAudio?,
+        service: WebBrowserWaveformService
+    ) {
+        if let current = beatGridVideo,
+           Self.isSameWaveformVideo(
+            baseKey: video.baseKey,
+            duration: video.duration,
+            targetBaseKey: current.baseKey,
+            targetDuration: current.duration
+           ) {
+            // The same video: keep its grid, or the lookup under way.
+        } else {
+            resetBeatGrid()
+            beatGridVideo = video
+        }
+        guard let analyzer = beatAnalyzer else { return }
+        if let audio {
+            guard audio !== beatGridCheckedAudio, audio !== beatGridTaskAudio else { return }
+        } else {
+            // Without audio only a kept grid can be found, once.
+            guard beatGridCheckedAudio == nil, !didLookUpBeatGridWithoutAudio, beatGridTask == nil else { return }
+        }
+        beatGridTask?.cancel()
+        beatGridGeneration &+= 1
+        let generation = beatGridGeneration
+        beatGridTaskAudio = audio
+        beatGridTask = Task.detached(priority: .utility) { [weak self] in
+            let result = await service.beatGrid(
+                pageURL: video.pageURL,
+                mediaSrc: video.mediaSrc,
+                duration: video.duration,
+                activeSourceID: video.activeSourceID,
+                sourceCount: video.sourceCount,
+                audio: audio,
+                analyzer: analyzer,
+                willAnalyze: { [weak self] in
+                    // None is kept for this audio: a grid shown meanwhile was found in other audio.
+                    await MainActor.run { [weak self] in
+                        guard let self, self.beatGridGeneration == generation, self.beatGrid != nil else { return }
+                        self.beatGrid = nil
+                    }
+                }
+            )
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled, self.beatGridGeneration == generation else { return }
+                self.beatGridTask = nil
+                self.beatGridTaskAudio = nil
+                if let audio {
+                    self.beatGridCheckedAudio = audio
+                } else {
+                    self.didLookUpBeatGridWithoutAudio = true
+                }
+                switch result {
+                case .grid(let grid):
+                    if self.beatGrid !== grid { self.beatGrid = grid }
+                case .noRhythm:
+                    if self.beatGrid != nil { self.beatGrid = nil }
+                case .missing:
+                    // Nothing kept yet (the audio's analysis follows), or the analysis failed after
+                    // dropping a grid found in other audio.
+                    break
+                }
+            }
+        }
+    }
+
+    /// Whether the beat grid is being looked up or analyzed.
+    var isLookingUpBeatGrid: Bool { beatGridTask != nil }
+
+    /// Stops a lookup or analysis no Deck needs now; the grid found so far stays.
+    private func cancelBeatGridAnalysis() {
+        guard beatGridTask != nil else { return }
+        beatGridGeneration &+= 1
+        beatGridTask?.cancel()
+        beatGridTask = nil
+        beatGridTaskAudio = nil
+    }
+
+    private func resetBeatGrid() {
+        cancelBeatGridAnalysis()
+        beatGridVideo = nil
+        beatGridCheckedAudio = nil
+        didLookUpBeatGridWithoutAudio = false
+        if beatGrid != nil { beatGrid = nil }
     }
 }

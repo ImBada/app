@@ -894,6 +894,11 @@ struct WaveformUniforms {
     float cueX;         // far offscreen when there is no cue
     float rangeStartX;  // far offscreen when the range has no edge there
     float rangeEndX;
+    int gridCount;      // beat-grid lines in their buffer
+    float gridBeatAlpha;
+    float gridBarAlpha;
+    float gridBeatHalfWidth;
+    float gridBarHalfWidth;
 };
 
 vertex VertexOut waveformVertex(uint vertexID [[vertex_id]]) {
@@ -916,6 +921,30 @@ vertex VertexOut waveformVertex(uint vertexID [[vertex_id]]) {
 // fractions of a pixel instead of snapping to whole pixels.
 static inline float spanCoverage(float x, float a, float b) {
     return clamp(min(x + 0.5, b) - max(x - 0.5, a), 0.0, 1.0);
+}
+
+// Beat-grid lines over the waveform: `lines` holds each line's pixel x,
+// ascending, and 1 for a bar line. They are drawn several pixels apart, so a
+// pixel is near one line at most.
+static inline float3 drawBeatGrid(float3 color, float x, constant WaveformUniforms &u,
+                                  constant float2 *lines) {
+    int count = min(u.gridCount, 512);
+    if (count <= 0) return color;
+    float reach = max(u.gridBeatHalfWidth, u.gridBarHalfWidth) + 0.5;
+    int low = 0, high = count;
+    while (low < high) {
+        int mid = (low + high) / 2;
+        if (lines[mid].x < x - reach) low = mid + 1; else high = mid;
+    }
+    if (low >= count || lines[low].x > x + reach) return color;
+    float2 line = lines[low];
+    bool bar = line.y > 0.5;
+    float halfWidth = bar ? u.gridBarHalfWidth : u.gridBeatHalfWidth;
+    float alpha = (bar ? u.gridBarAlpha : u.gridBeatAlpha) * spanCoverage(x, line.x - halfWidth, line.x + halfWidth);
+    // As the waveform: faint outside the playback range, and only where there is audio.
+    if (x < u.rangeStartX || x > u.rangeEndX) alpha *= 0.3;
+    alpha *= spanCoverage(x, u.audioStartX, u.audioEndX);
+    return mix(color, float3(1), alpha);
 }
 
 // Draws a marker or cue bar at markerX over `base`: a vertical line with a
@@ -1108,7 +1137,8 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
                                   constant WaveformUniforms &u [[buffer(0)]],
                                   device const WaveformBin *bins [[buffer(1)]],
                                   constant float *markers [[buffer(3)]],
-                                  constant float4 *hotCues [[buffer(4)]]) {
+                                  constant float4 *hotCues [[buffer(4)]],
+                                  constant float2 *gridLines [[buffer(5)]]) {
     float x = in.texCoord.x * u.viewWidth;
     float y = in.texCoord.y * u.viewHeight;
     float midY = u.viewHeight * 0.5;
@@ -1152,7 +1182,9 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
         }
     }
 
-    // Marks over the waveform, lowest first: range edges, cue, markers, hot cues.
+    color = drawBeatGrid(color, x, u, gridLines);
+
+    // Marks over the waveform and grid, lowest first: range edges, cue, markers, hot cues.
     color = drawRangeBracket(color, x, y, u.viewHeight, u.rangeStartX, 1.0);
     color = drawRangeBracket(color, x, y, u.viewHeight, u.rangeEndX, -1.0);
     // Cue point — white bar with black edges

@@ -2,7 +2,8 @@ import AppKit
 import Combine
 
 /// The deck's pitch fader: the rate offset in percent over a vertical track, centered at 0%.
-/// A right-click resets it. In input mapping mode a RESET target replaces the readout and a
+/// Where the system finds beats, the track's tempo at that rate sits above the percent.
+/// A right-click resets it. In input mapping mode a RESET target replaces the readouts and a
 /// click on the track picks the fader for the next MIDI or OSC input.
 final class DeckRateFaderView: DeckModelView {
     static let width: CGFloat = 38
@@ -12,6 +13,12 @@ final class DeckRateFaderView: DeckModelView {
     private let midi: MIDIViewModel
     private let settings: AppSettings
     private let percentLabel = DeckPassiveLabel(font: .monospacedSystemFont(ofSize: 8, weight: .semibold), color: .white)
+    let bpmLabel = DeckPassiveLabel(font: .monospacedSystemFont(ofSize: 9, weight: .bold),
+                                    color: .white.withAlphaComponent(0.92))
+    /// Keeps a line for the tempo whether or not the track has one, so the track never
+    /// changes height when its beats arrive.
+    private let showsTempo: Bool
+    private var beatGrid: BeatGrid?
     let resetTarget: DeckRateResetMappingButton
     let track: DeckRateTrackView
     let hint = DeckHintOverlayView(cornerRadius: 0, opacity: 0.88)
@@ -21,15 +28,19 @@ final class DeckRateFaderView: DeckModelView {
                                                      border: .white.withAlphaComponent(0.07))
     private var hoverArea: NSTrackingArea?
 
-    init(player: PlayerViewModel, midi: MIDIViewModel, settings: AppSettings) {
+    init(player: PlayerViewModel, midi: MIDIViewModel, settings: AppSettings,
+         beatGrid: AnyPublisher<BeatGrid?, Never> = Just(nil).eraseToAnyPublisher(),
+         showsTempo: Bool = BeatAnalyzers.system != nil) {
         self.player = player
         self.midi = midi
         self.settings = settings
+        self.showsTempo = showsTempo
         resetTarget = DeckRateResetMappingButton(midi: midi)
         track = DeckRateTrackView(player: player, midi: midi, settings: settings)
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: 100))
 
         percentLabel.alignment = .center
+        bpmLabel.alignment = .center
         hint.setContent(Self.hintText())
         hint.onClick = { [weak self] in self?.dismissHint() }
         hint.onRightClick = { [weak self] in
@@ -37,11 +48,20 @@ final class DeckRateFaderView: DeckModelView {
             self?.dismissHint()
         }
         hintHost.addSubview(hint)
-        for view in [background, percentLabel, resetTarget, track, hintHost] as [NSView] { addSubview(view) }
+        for view in [background, bpmLabel, percentLabel, resetTarget, track, hintHost] as [NSView] { addSubview(view) }
         hint.setShown(!UserDefaults.standard.bool(forKey: Self.hintShownKey), animated: false)
 
         observe(player.$basePlaybackRate)
+        // Auto Sync moves the tempo in small steps: redraw only when the readout changes.
+        player.$sustainedTempo.sink { [weak self] tempo in
+            guard let self, self.bpmText(tempo: tempo) != self.bpmLabel.stringValue else { return }
+            self.setNeedsReconcile()
+        }.store(in: &subscriptions)
         observe(settings.$playbackRateRangePercent)
+        beatGrid.sink { [weak self] grid in
+            self?.beatGrid = grid
+            self?.setNeedsReconcile()
+        }.store(in: &subscriptions)
         observe(midi.mappingChanges)
         let center = NotificationCenter.default
         center.publisher(for: .showWaveformHint).sink { [weak self] _ in
@@ -83,6 +103,12 @@ final class DeckRateFaderView: DeckModelView {
         return stack
     }
 
+    /// The track's tempo at the deck's: empty without beats.
+    private func bpmText(tempo: Double) -> String {
+        guard showsTempo, let beatGrid else { return "" }
+        return String(format: "%.1f", beatGrid.bpm * tempo)
+    }
+
     private var pitchPercent: Float {
         (player.basePlaybackRate - DeckPlaybackRate.defaultRate) * 100
     }
@@ -94,6 +120,9 @@ final class DeckRateFaderView: DeckModelView {
         setPercentText(String(format: "%+.1f%%", percent))
         percentLabel.textColor = abs(percent) < 0.05 ? .white.withAlphaComponent(0.7) : .systemOrange
         percentLabel.isHidden = isMappingMode
+        let bpm = bpmText(tempo: player.sustainedTempo)
+        setText(bpm, of: bpmLabel, fontSize: Self.bpmFontSize, weight: .bold)
+        bpmLabel.isHidden = isMappingMode || bpm.isEmpty
         resetTarget.isHidden = !isMappingMode
         resetTarget.refresh()
         hintHost.isHidden = isMappingMode
@@ -105,17 +134,25 @@ final class DeckRateFaderView: DeckModelView {
     }
 
     private static let percentFontSize: CGFloat = 8
+    private static let bpmFontSize: CGFloat = 9
+    /// The height of a line of 9-point bold digits, whether or not one is shown.
+    private static let bpmLineHeight: CGFloat = DeckPassiveLabel(
+        "0", font: .monospacedSystemFont(ofSize: bpmFontSize, weight: .bold), color: .white).textSize.height
 
-    /// Shrinks the readout to fit the fader, down to 75%, like SwiftUI's minimum scale factor.
     private func setPercentText(_ text: String) {
-        guard text != percentLabel.stringValue else { return }
-        percentLabel.stringValue = text
+        setText(text, of: percentLabel, fontSize: Self.percentFontSize, weight: .semibold)
+    }
+
+    /// Shrinks a readout to fit the fader, down to 75%, like SwiftUI's minimum scale factor.
+    private func setText(_ text: String, of label: DeckPassiveLabel, fontSize: CGFloat, weight: NSFont.Weight) {
+        guard text != label.stringValue else { return }
+        label.stringValue = text
         let available = Self.width - 10
-        percentLabel.font = .monospacedSystemFont(ofSize: Self.percentFontSize, weight: .semibold)
-        let width = percentLabel.textSize.width
+        label.font = .monospacedSystemFont(ofSize: fontSize, weight: weight)
+        let width = label.textSize.width
         if width > available {
-            let size = max(Self.percentFontSize * 0.75, Self.percentFontSize * available / width)
-            percentLabel.font = .monospacedSystemFont(ofSize: size, weight: .semibold)
+            let size = max(fontSize * 0.75, fontSize * available / width)
+            label.font = .monospacedSystemFont(ofSize: size, weight: weight)
         }
     }
 
@@ -163,11 +200,18 @@ final class DeckRateFaderView: DeckModelView {
         let content = bounds.insetBy(dx: inset, dy: inset)
         // The readout is a line of 8-point text; the RESET target is 14 points tall.
         // SwiftUI gives this line of text a point more than AppKit and draws it that much lower
-        // (measured against the SwiftUI fader).
-        let topHeight: CGFloat = midi.isMappingMode ? 14 : ceil(percentLabel.textSize.height) + 1
+        // (measured against the SwiftUI fader). The tempo takes a line of 9-point text above it.
+        let percentHeight = ceil(percentLabel.textSize.height) + 1
+        let bpmHeight = showsTempo ? ceil(Self.bpmLineHeight) : 0
+        let topHeight: CGFloat = midi.isMappingMode ? 14 : bpmHeight + percentHeight
         resetTarget.place(in: NSRect(x: content.minX, y: content.minY, width: content.width, height: 14))
+        let bpmSize = bpmLabel.textSize
+        placeLabel(bpmLabel, textRect: NSRect(x: content.midX - min(bpmSize.width, content.width) / 2, y: content.minY,
+                                              width: min(bpmSize.width, content.width), height: bpmSize.height))
+        // Without a tempo the percent sits in the middle of both lines.
+        let percentTop = bpmLabel.isHidden ? content.minY + bpmHeight / 2 : content.minY + bpmHeight
         let size = percentLabel.textSize
-        placeLabel(percentLabel, textRect: NSRect(x: content.midX - min(size.width, content.width) / 2, y: content.minY + 1,
+        placeLabel(percentLabel, textRect: NSRect(x: content.midX - min(size.width, content.width) / 2, y: percentTop + 1,
                                                   width: min(size.width, content.width), height: size.height))
         let trackTop = content.minY + topHeight + 2
         track.frame = NSRect(x: content.minX, y: trackTop, width: content.width, height: max(0, content.maxY - trackTop))

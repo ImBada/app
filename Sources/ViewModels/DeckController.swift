@@ -132,6 +132,8 @@ final class DeckController: ObservableObject {
         PlaylistViewModel.shared.unregisterDeck(player.syphonInstanceNumber)
         player.setFXSourceNumber(nil)
         sync.stopSync()
+        // The levels and beat analyses would otherwise run on, and decode again, for no deck.
+        waveform.clear()
         player.cleanup()
     }
 
@@ -297,6 +299,12 @@ final class DeckController: ObservableObject {
             }
         }
         if new.isVideoLoaded != old.isVideoLoaded, !new.isVideoLoaded {
+            waveform.clear()
+        }
+        // The file's audio went away: another load began, or the deck was ejected. Its waveform and
+        // tempo go too, even when that file never finished loading (so `isVideoLoaded` never fell).
+        if (old.earlyAudioURL ?? old.fallbackAudioSourceURL) != nil,
+           (new.earlyAudioURL ?? new.fallbackAudioSourceURL) == nil {
             waveform.clear()
         }
         if new.fallbackAudioSourceURL != old.fallbackAudioSourceURL {

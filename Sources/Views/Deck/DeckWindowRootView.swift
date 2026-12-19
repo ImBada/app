@@ -56,7 +56,9 @@ final class DeckWindowRootView: DeckModelView {
                                           revealProgress: presentation.$revealHeight
                                               .map { $0 / HotCuePresentation.expandedHeight }
                                               .eraseToAnyPublisher())
-        rateFader = DeckRateFaderView(player: player, midi: deck.midi, settings: .shared)
+        rateFader = DeckRateFaderView(player: player, midi: deck.midi, settings: .shared,
+                                      beatGrid: waveform.map { $0?.beatGrid }.removeDuplicates(by: ===)
+                                          .eraseToAnyPublisher())
         hotCueReveal = DeckHotCueRevealView(player: player, midi: deck.midi, presentation: presentation)
         super.init(frame: NSRect(x: 0, y: 0, width: AppDelegate.deckMinWidth, height: AppDelegate.deckMinHeight))
         wantsLayer = true

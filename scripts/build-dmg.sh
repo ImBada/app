@@ -38,6 +38,9 @@ if [ ! -d "$APP_PATH" ]; then
   exit 1
 fi
 
+# A strongly linked macOS 27 framework would stop the app from launching on older systems.
+"$repo_root/scripts/check-weak-frameworks.sh" "$APP_PATH"
+
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT
 

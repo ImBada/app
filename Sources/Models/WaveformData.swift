@@ -26,6 +26,9 @@ struct WaveformData: Codable, Equatable {
     /// A file's levels are still being read from the cache: the strip waits for
     /// them instead of drawing `samples`, which look different.
     var detailPending = false
+    /// The track's beats, from their own cache file; nil until analyzed, without
+    /// a beat to draw, and for a web video.
+    var beatGrid: BeatGrid?
 
     private enum CodingKeys: String, CodingKey {
         case samples, bands, sampleRate, duration
@@ -34,7 +37,7 @@ struct WaveformData: Codable, Equatable {
     static func == (lhs: WaveformData, rhs: WaveformData) -> Bool {
         lhs.samples == rhs.samples && lhs.bands == rhs.bands && lhs.sampleRate == rhs.sampleRate
             && lhs.duration == rhs.duration && lhs.detail === rhs.detail && lhs.detailGain == rhs.detailGain
-            && lhs.detailPending == rhs.detailPending
+            && lhs.detailPending == rhs.detailPending && lhs.beatGrid === rhs.beatGrid
     }
 
     var isEmpty: Bool {
@@ -430,6 +433,31 @@ enum WaveformCache {
 
     private static func detailFileURL(for url: URL) -> URL {
         cacheDir.appendingPathComponent("\(cacheKeys(for: url)[0]).detail")
+    }
+
+    /// A track's beats live in a file of their own too: older versions rewrite
+    /// the JSON entry without the fields they do not know.
+    static func loadBeatGrid(for url: URL) -> BeatGridCacheResult {
+        loadBeatGrid(from: beatGridFile(for: url))
+    }
+
+    static func loadBeatGrid(from file: URL) -> BeatGridCacheResult {
+        guard let data = try? Data(contentsOf: file),
+              let record = try? JSONDecoder().decode(BeatGridRecord.self, from: data),
+              record.version == BeatGridRecord.formatVersion else { return .missing }
+        return BeatGrid(record).map { .grid($0) } ?? .noRhythm
+    }
+
+    @discardableResult
+    static func saveBeatGrid(_ record: BeatGridRecord, to file: URL) -> Bool {
+        guard let data = try? JSONEncoder().encode(record) else { return false }
+        return (try? data.write(to: file, options: .atomic)) != nil
+    }
+
+    /// Where a track's beats are kept, named by its content as it is now: name it when the track
+    /// loads, so beats analyzed from that audio never land on a file that replaced it meanwhile.
+    static func beatGridFile(for url: URL) -> URL {
+        cacheDir.appendingPathComponent("\(cacheKeys(for: url)[0]).beats")
     }
 
     static func saveMarkers(_ markers: [Double], for url: URL) {
