@@ -30,6 +30,13 @@ final class FXMappingWindowTests: XCTestCase {
         window.close()
         PlaylistViewModel.shared.activeDecks = previousDecks
         player.cleanup()
+        // XCTest keeps every test case alive until the suite ends: the engine's Master view model
+        // would keep following the registered decks and saving its layers over later tests' state.
+        view = nil
+        window = nil
+        controller = nil
+        engine = nil
+        player = nil
         resetStores()
         UserDefaults.standard.removeObject(forKey: MIDIMappingStore.effectStorageKey)
         try await super.tearDown()

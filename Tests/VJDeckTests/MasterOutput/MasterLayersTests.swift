@@ -712,7 +712,7 @@ final class MasterLayersTests: XCTestCase {
 
         // While open, view-model changes reach the table.
         _ = vm.addGroupLayer()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        spinMainRunLoop(until: { view.rows.count == 2 })
         XCTAssertEqual(view.rows.count, 2)
 
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first, "No screen to place the window on")
@@ -744,7 +744,7 @@ final class MasterLayersTests: XCTestCase {
         XCTAssertEqual(window.level, .normal)
 
         _ = vm.addGroupLayer()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        spinMainRunLoop(until: { view.rows.count == 5 })
         XCTAssertEqual(view.rows.count, 5)
 
         // Programmatic close (e.g. when Master Output closes) suspends updates and clears persisted open state.
@@ -951,6 +951,16 @@ final class MasterLayersTests: XCTestCase {
 // MARK: - Track 1 Regression Tests
 
 extension MasterLayersTests {
+    /// Runs the main run loop until `condition` holds or `timeout` passes. A fixed short wait can end
+    /// before a delayed main-queue update lands on a loaded CI machine.
+    @MainActor
+    private func spinMainRunLoop(until condition: () -> Bool, timeout: TimeInterval = 2) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+
     /// Saves Master's persisted keys and the registered decks; the returned closure puts them back.
     @MainActor
     private func isolateMasterState() -> () -> Void {

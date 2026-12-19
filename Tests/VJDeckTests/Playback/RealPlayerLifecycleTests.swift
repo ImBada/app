@@ -182,10 +182,14 @@ final class RealPlayerLifecycleTests: XCTestCase {
         XCTAssertFalse(player.isDecodeThreadActiveForTesting, "Expected the decoder to end at the out point")
 
         player.pause()
+        let pausedAt = player.playbackTimeForTesting()
         try await Task.sleep(for: .milliseconds(100))
 
         guard case .paused = player.state else { return XCTFail("A queued stop must not undo the pause") }
-        XCTAssertEqual(player.playbackTimeForTesting(), duration / 3, accuracy: 0.05)
+        XCTAssertEqual(player.playbackTimeForTesting(), pausedAt, accuracy: 0.001, "The pause holds its position")
+        // Paused around the out point, not sent back to the in point. The clock can run a little past
+        // the out point before the decoder ends on a slow machine, so only the lower side is bounded.
+        XCTAssertGreaterThanOrEqual(pausedAt, duration / 3 - 0.05)
     }
 
     @MainActor

@@ -153,8 +153,14 @@ final class DeckControlViewTests: XCTestCase {
         // Auto Sync, then the buttons that can't be mapped side by side, input mapping last.
         XCTAssertEqual(shape(row.mappingButton).maxX, 300)
         XCTAssertEqual(shape(row.lockButton).maxX, shape(row.mappingButton).minX - ToolbarButtonLook.spacing)
-        XCTAssertEqual(shape(row.effectsButton).maxX, shape(row.lockButton).minX - ToolbarButtonLook.spacing)
-        XCTAssertEqual(shape(row.syncButton).maxX, shape(row.effectsButton).minX - 4)
+        if Ver2Features.isEnabled {
+            XCTAssertEqual(shape(row.effectsButton).maxX, shape(row.lockButton).minX - ToolbarButtonLook.spacing)
+            XCTAssertEqual(shape(row.syncButton).maxX, shape(row.effectsButton).minX - 4)
+        } else {
+            // Release builds hold Effects back for ver2: Auto Sync sits right before the lock.
+            XCTAssertTrue(row.effectsButton.isHidden)
+            XCTAssertEqual(shape(row.syncButton).maxX, shape(row.lockButton).minX - 4)
+        }
         for button in [row.effectsButton, row.lockButton, row.mappingButton] {
             XCTAssertEqual(shape(button).size, ToolbarControlButton.size)
             XCTAssertEqual(button.borderWidth, 0)
@@ -679,9 +685,12 @@ final class DeckControlViewTests: XCTestCase {
         let more = row.moreButton.menuForPopUp()
         var effectsOpened = 0
         row.actions.showEffects = { effectsOpened += 1 }
-        let effects = try XCTUnwrap(row.moreButton.menuForPopUp().items.first { $0.title == "Effects" })
-        _ = (effects.target as? NSObject)?.perform(effects.action)
-        XCTAssertEqual(effectsOpened, 1, "Effects stay in More; their button is in the controls row")
+        let effects = row.moreButton.menuForPopUp().items.first { $0.title == "Effects" }
+        XCTAssertEqual(effects != nil, Ver2Features.isEnabled, "Release builds hold Effects back for ver2")
+        if let effects {
+            _ = (effects.target as? NSObject)?.perform(effects.action)
+            XCTAssertEqual(effectsOpened, 1, "Effects stay in More; their button is in the controls row")
+        }
         let webBrowser = try XCTUnwrap(more.items.first { $0.title == "Web Browser" })
         _ = (webBrowser.target as? NSObject)?.perform(webBrowser.action)
         XCTAssertEqual(shownWindow, 1)

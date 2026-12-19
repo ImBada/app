@@ -19,6 +19,11 @@ final class FXFixedOSCTests: XCTestCase {
     override func tearDown() async throws {
         engine.midi.cancelMapping()
         player.cleanup()
+        // XCTest keeps every test case alive until the suite ends: a Master view model left here
+        // keeps following the registered decks and saving its layers over later tests' state.
+        engine = nil
+        player = nil
+        master = nil
         resetStores()
         UserDefaults.standard.removeObject(forKey: MIDIMappingStore.effectStorageKey)
         try await super.tearDown()
