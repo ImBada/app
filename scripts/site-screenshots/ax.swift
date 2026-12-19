@@ -14,8 +14,14 @@ import ApplicationServices
 // ax raise <pid> <winIdx>               AXRaise window
 // ax pressin <pid> <winIdx> <dx> <dy>   press the smallest pressable element at a window-relative point
 // ax waitfor <pid> <winIdx> <text> <s>  wait until an element matching text exists
+// ax gone <pid> <winIdx> <text> <s>     wait until no element matches text
+// ax pressw <pid> <winIdx> <text> <s>   wait until an element matches text, then press it
+// ax waitwin <pid> <title> <s>          wait for a window whose title contains text; print its index
 // ax index <pid> <x> <y>                AX index of the window whose origin is x,y
 // ax cgid <pid> <x> <y>                 CGWindowID of the window whose origin is x,y
+//
+// <winIdx> is an AX window index, or @x,y for the window whose top-left corner is at x,y.
+// AX indexes change as windows open and take focus, so @x,y saves a separate lookup.
 
 func attr(_ e: AXUIElement, _ a: String) -> AnyObject? {
     var v: AnyObject?
@@ -54,6 +60,28 @@ func app(_ pid: Int32) -> AXUIElement {
     return a
 }
 func windows(_ pid: Int32) -> [AXUIElement] { (attr(app(pid), kAXWindowsAttribute) as? [AXUIElement]) ?? [] }
+/// The window an argument names: an AX index, or "@x,y" for the window at that origin.
+func window(_ pid: Int32, _ spec: String) -> AXUIElement? {
+    let ws = windows(pid)
+    if spec.hasPrefix("@") {
+        let xy = spec.dropFirst().split(separator: ",").compactMap { Double($0) }
+        guard xy.count == 2 else { return nil }
+        return ws.first { pos($0) == CGPoint(x: xy[0], y: xy[1]) }
+    }
+    guard let i = Int(spec), i < ws.count else { return nil }
+    return ws[i]
+}
+func root(_ pid: Int32, _ spec: String) -> AXUIElement {
+    if spec == "app" { return app(pid) }
+    guard let w = window(pid, spec) else { print("no window \(spec)"); exit(1) }
+    return w
+}
+func first(_ root: AXUIElement, _ t: String) -> AXUIElement? {
+    var found: AXUIElement?
+    walk(root, 0, 30) { e, _ in if found == nil, matches(e, t) { found = e } }
+    return found
+}
+
 func walk(_ e: AXUIElement, _ depth: Int, _ max: Int, _ f: (AXUIElement, Int) -> Void) {
     f(e, depth)
     if depth >= max { return }
@@ -90,7 +118,7 @@ case "wins":
 case "axwins":
     for (i, w) in windows(pid).enumerated() { print(i, describe(w)) }
 case "frame":
-    let w = windows(pid)[Int(args[3])!]
+    let w = root(pid, args[3])
     var p = CGPoint(x: Double(args[4])!, y: Double(args[5])!)
     // A size of 0 0 keeps the current size (deck windows size themselves).
     var s = CGSize(width: Double(args[6])!, height: Double(args[7])!)
@@ -99,16 +127,14 @@ case "frame":
     if s.width > 0 { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &s)!) }
     print(describe(w))
 case "raise":
-    let w = windows(pid)[Int(args[3])!]
+    let w = root(pid, args[3])
     print(AXUIElementPerformAction(w, kAXRaiseAction as CFString).rawValue)
 case "tree":
     let max = args.count > 4 ? Int(args[4])! : 12
-    let root = args[3] == "app" ? app(pid) : windows(pid)[Int(args[3])!]
-    walk(root, 0, max) { e, d in print(String(repeating: "  ", count: d) + describe(e)) }
+    walk(root(pid, args[3]), 0, max) { e, d in print(String(repeating: "  ", count: d) + describe(e)) }
 case "find", "pressf", "pressx":
-    let root = args[3] == "app" ? app(pid) : windows(pid)[Int(args[3])!]
     var found: [AXUIElement] = []
-    walk(root, 0, 30) { e, _ in
+    walk(root(pid, args[3]), 0, 30) { e, _ in
         if args[1] == "pressx" {
             // Exact title or description, on an element that can be pressed.
             if actions(e).contains(kAXPressAction),
@@ -124,7 +150,7 @@ case "find", "pressf", "pressx":
 case "pressin":
     // pressin <pid> <winIdx> <dx> <dy>: press the smallest pressable element of that window
     // containing the point, given relative to the window's top-left corner.
-    let w = windows(pid)[Int(args[3])!]
+    let w = root(pid, args[3])
     let o = pos(w)
     let pt = CGPoint(x: o.x + Double(args[4])!, y: o.y + Double(args[5])!)
     var best: AXUIElement?
@@ -141,15 +167,31 @@ case "waitfor":
     // waitfor <pid> <winIdx> <text> <seconds>: wait until an element matching text exists.
     let deadline = Date().addingTimeInterval(Double(args[5])!)
     while Date() < deadline {
-        var found: AXUIElement?
-        let ws = windows(pid)
-        if Int(args[3])! < ws.count {
-            walk(ws[Int(args[3])!], 0, 30) { e, _ in if found == nil, matches(e, args[4]) { found = e } }
-        }
-        if let f = found { print(describe(f)); exit(0) }
-        usleep(250_000)
+        if let w = window(pid, args[3]), let f = first(w, args[4]) { print(describe(f)); exit(0) }
+        usleep(100_000)
     }
     print("timed out waiting for \(args[4])"); exit(1)
+case "pressw":
+    let deadline = Date().addingTimeInterval(Double(args[5])!)
+    while Date() < deadline {
+        if let w = window(pid, args[3]), let f = first(w, args[4]) { exit(press(f) ? 0 : 1) }
+        usleep(50_000)
+    }
+    print("timed out waiting for \(args[4])"); exit(1)
+case "gone":
+    let deadline = Date().addingTimeInterval(Double(args[5])!)
+    while Date() < deadline {
+        if let w = window(pid, args[3]), first(w, args[4]) == nil { exit(0) }
+        usleep(100_000)
+    }
+    print("\(args[4]) is still there"); exit(1)
+case "waitwin":
+    let deadline = Date().addingTimeInterval(Double(args[4])!)
+    while Date() < deadline {
+        if let i = windows(pid).firstIndex(where: { str($0, kAXTitleAttribute).contains(args[3]) }) { print(i); exit(0) }
+        usleep(50_000)
+    }
+    print("no window titled \(args[3])"); exit(1)
 case "index":
     // index <pid> <x> <y>: AX index of the window whose top-left corner is at x,y.
     for (i, w) in windows(pid).enumerated() where pos(w) == CGPoint(x: Double(args[3])!, y: Double(args[4])!) {

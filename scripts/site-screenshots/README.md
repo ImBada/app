@@ -12,7 +12,7 @@ scripts/site-screenshots/capture.sh --site ~/Documents/GitHub/vjdeck.github.io
 - `--site` copies the finished images into that checkout's `images/`. Without it they stay in `<work>/out`.
 - `--only decks` or `--only browser` runs one session. The other session's raw captures from an earlier run are reused.
 
-A run takes about 10 minutes. Review the images before committing them to the site.
+A run takes about a minute once the media and the app copy are in place (the first run downloads about 1.2 GB and copies the app). Each step logs the seconds since the start. Review the images before committing them to the site.
 
 ## Requirements
 
@@ -36,7 +36,9 @@ It never sends mouse or keyboard input. `ax.swift` presses buttons and menu item
 
 Two controls have no Accessibility element: Deck 1's rate fader and Deck 2's volume. OSC sets them.
 
-The browser session launches the copy with `--remote-debugging-port`, which the app passes on to CEF. `hover.py` uses that DevTools port to move the page's own mouse pointer over the YouTube player, so YouTube shows its controls. The real cursor does not move. The port only listens on 127.0.0.1 and closes when the copy quits.
+The browser session launches the copy with `--remote-debugging-port`, which the app passes on to CEF. `devtools.py` uses that DevTools port to seek the YouTube video straight to the frame it needs, and to move the page's own mouse pointer over the player, so YouTube shows its controls. The real cursor does not move. The port only listens on 127.0.0.1 and closes when the copy quits.
+
+The script waits on what it can see rather than for fixed times: `ax` polls for an element or a window, a hot cue jump replaces waiting for playback to reach a position, and the script keeps track of which decks play instead of watching their clocks. The few fixed sleeps left let a deck play on from a hot cue, so the frame and the waveform match the earlier site images.
 
 ### Shots
 
@@ -44,8 +46,8 @@ The browser session launches the copy with `--remote-debugging-port`, which the 
 2. **waveform.png**: *Sintel* on Deck 1, with the hot cue row open. The image is cropped to the right half.
 3. **midi.png**: the 🔗 input mapping mode on Deck 1.
 4. **master-output.png**: Master Output at 680×460 with Wipe between the two decks.
-5. **hero.png**: a Shadertoy shader in Canvas mode, connected to Deck 2, next to Deck 1, the mix and the playlist. The five windows are placed side by side on a dark backdrop.
-6. **web-browser.png**: a second launch opens *Spring* on YouTube and connects it to Deck 1 in Video mode. Deck 1 pauses at 02:22 and `hover.py` puts the page's pointer over the player, so YouTube's controls show over the video. Deck 1's window is laid over the browser's lower-left corner, and the result is scaled to 1200 px wide.
+5. **hero.png**: a Shadertoy shader in Canvas mode, connected to Deck 2, next to Deck 1, the mix and the playlist. The five windows are placed side by side on a dark backdrop. The browser opens during the Master Output shot, so the shader loads meanwhile; opened much earlier, the embed hides its title and controls before the capture.
+6. **web-browser.png**: a second launch opens *Spring* on YouTube, seeks it to 02:20 and connects it to Deck 1 in Video mode. Once the deck has analyzed the page's audio ("Analyzing waveform..." goes away), `devtools.py` pauses the video at 02:22 and puts the page's pointer over the player, so YouTube's controls show over the video. Deck 1's window is laid over the browser's lower-left corner, and the result is scaled to 1200 px wide.
 
 `compose.py` only places, crops, scales and flattens whole windows. Nothing inside a window is edited.
 
@@ -55,7 +57,8 @@ The browser session launches the copy with `--remote-debugging-port`, which the 
 
 ## When something breaks
 
-- Each step waits for something it can see, such as the deck's "Ready" badge, the Shadertoy tab title or the green Auto Sync glyph, and stops with a message if it never comes. The copy is then quit and its defaults removed.
+- Each step waits for something it can see, such as the deck's "Ready" badge, the Shadertoy tab title or the green Auto Sync glyph, and stops with a message if it never comes. The copy is then quit and its defaults removed. A copy left over from an interrupted run is quit at the next start.
+- YouTube sometimes reloads the page while it loads. `devtools.py` connects again and retries.
 - Shadertoy sometimes shows Cloudflare's "Just a moment..." page to a fresh profile. The script waits, reloads once, and gives up if the page still doesn't load.
 - A new copy of the app (a new build) asks for microphone access once. `allowmic.sh` clicks Allow on that prompt and only for "VJDeck Shots".
 - Positions inside the deck window (the 🔗 button, the Auto Sync glyph) are fixed points. Update them in `capture.sh` if the deck layout changes.
