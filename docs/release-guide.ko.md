@@ -28,7 +28,7 @@ macOS 앱 버전은 [`scripts/release.sh`](../scripts/release.sh)로 올립니�
 
 ## 처음 배포할 때 준비
 
-[빌드 환경](../README.md#빌드)에 맞는 Apple Silicon Mac, macOS 15.4 이상, Xcode 16.3 이상과 XcodeGen 2.40 이상이 필요합니다. GitHub CLI도 설치하고 로그인합니다.
+[빌드 환경](../README.md#빌드)에 맞는 Apple Silicon Mac, Xcode 27.3 이상과 XcodeGen 2.40 이상이 필요합니다. GitHub CLI도 설치하고 로그인합니다.
 
 ```bash
 brew install gh xcodegen
