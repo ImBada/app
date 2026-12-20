@@ -1,4 +1,5 @@
 """Exercise release failure recovery without building or publishing real assets."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,10 @@ class ReleaseTests(unittest.TestCase):
         (self.repo / "scripts").mkdir()
         for name in ["release.sh", "build-dmg.sh"]:
             shutil.copy2(SOURCE_ROOT / "scripts" / name, self.repo / "scripts" / name)
+        # release.sh reads the pinned Deno from here; the hash is the fixture Deno's.
+        (self.repo / "scripts/fetch-web-tools.sh").write_text(
+            'DENO_VERSION="2.9.6"\n'
+            f'DENO_BINARY_SHA256="{hashlib.sha256(b"deno fixture\n").hexdigest()}"\n')
         # The weak-link check reads the executables' load commands, and the fixture app has none.
         check = self.repo / "scripts/check-weak-frameworks.sh"
         check.write_text("#!/bin/bash\n"
@@ -50,25 +55,55 @@ class ReleaseTests(unittest.TestCase):
         self.git("remote", "add", "origin", str(self.remote))
         self.git("push", "-u", "origin", "main")
         self.initial_head = self.git("rev-parse", "HEAD")
-        # Releases are recorded per repository. TEST_READONLY and TEST_FAIL_PUBLISH name the repository.
+        # Releases are recorded per repository and tag in TEST_MARKERS/<owner_repo>@<tag>, listing their
+        # asset names; uploaded files are kept in <marker>.d. TEST_READONLY and TEST_FAIL_PUBLISH name
+        # the repository.
         self.stub("gh", r'''
 printf 'gh %s\n' "$*" >> "$TEST_LOG"
 repo=""
 prev=""
 for arg in "$@"; do [ "$prev" = -R ] && repo=$arg; prev=$arg; done
 mkdir -p "$TEST_MARKERS"
-marker="$TEST_MARKERS/$(printf '%s' "$repo" | tr / _)"
+marker="$TEST_MARKERS/$(printf '%s' "$repo" | tr / _)@${3:-}"
+record_assets() {
+  mkdir -p "$marker.d"
+  shift 3
+  for arg in "$@"; do
+    case "$arg" in -*) break ;; esac
+    basename "$arg" >> "$marker"
+    cp -R "$arg" "$marker.d/"
+  done
+}
 case "$1 $2" in
   'auth status') exit 0 ;;
   'api repos/'*)
     if [ "$2" = "repos/${TEST_READONLY:-none}" ]; then echo false; else echo true; fi ;;
-  'release view') [ -f "$marker" ] ;;
+  'release view')
+    [ -f "$marker" ] || exit 1
+    # TEST_FAIL_PART_LOOKUPS=N fails the first N lookups of parts releases, like a network error.
+    if [ "$repo" = vjdeck/app-components ] && [ -n "${TEST_FAIL_PART_LOOKUPS:-}" ]; then
+      count=$(( $(cat "$TEST_MARKERS/lookups" 2>/dev/null || echo 0) + 1 ))
+      echo "$count" > "$TEST_MARKERS/lookups"
+      [ "$count" -gt "$TEST_FAIL_PART_LOOKUPS" ] || exit 1
+    fi
+    [ -f "$marker" ] || exit 1
+    # The --jq filter of part_release: "draft" (<marker>.draft exists) or "published", then the names.
+    case " $* " in
+      *" --json "*'if .isDraft'*)
+        if [ -f "$marker.draft" ]; then echo draft; else echo published; fi
+        cat "$marker" ;;
+      *" --json "*) exit 2 ;;
+    esac ;;
+  'release edit')
+    case " $* " in *" --draft=false "*) rm -f "$marker.draft" ;; esac ;;
   'release create')
     if [ "$repo" = "${TEST_FAIL_PUBLISH:-none}" ]; then
       [ "${TEST_PARTIAL:-0}" != 1 ] || touch "$marker"
       exit 1
     fi
-    touch "$marker" ;;
+    : > "$marker"
+    record_assets "$@" ;;
+  'release upload') record_assets "$@" ;;
   *) exit 1 ;;
 esac
 ''')
@@ -89,7 +124,7 @@ for lib in libavcodec libavfilter libavformat libavutil libswresample libswscale
   printf 'dylib fixture\n' > "$app/Contents/Frameworks/$lib.dylib"
 done
 printf 'ffmpeg fixture\n' > "$app/Contents/Resources/ffmpeg"
-[ "${TEST_NO_DENO:-0}" = 1 ] || printf 'deno fixture\n' > "$app/Contents/Helpers/deno"
+[ "${TEST_NO_DENO:-0}" = 1 ] || printf '%s\n' "${TEST_DENO_CONTENT:-deno fixture}" > "$app/Contents/Helpers/deno"
 [ "$intel" = 1 ] && [ "${TEST_INTEL_NO_UPDATE_HELPER:-0}" = 1 ] \
   || printf 'helper fixture\n' > "$app/Contents/Helpers/VJDeckUpdateSwap"
 chmod 755 "$app/Contents/MacOS/VJDeck" "$app/Contents/Resources/ffmpeg" "$app"/Contents/Helpers/*
@@ -110,9 +145,16 @@ case "$2" in
   *) echo arm64 ;;
 esac
 ''')
+        # `codesign --force --deep` re-signs the app's Deno like the real one does: build-dmg.sh must
+        # put the original back. TEST_ADHOC_DENO=1 makes the built Deno ad-hoc signed.
         self.stub("codesign", r'''
 printf 'codesign %s\n' "$*" >> "$TEST_LOG"
 case "$*" in *libcef_sandbox.dylib) [ "${TEST_BAD_SANDBOX_LIB:-0}" != 1 ] ;; esac
+for arg in "$@"; do last=$arg; done
+case "$*" in
+  '--force --deep '*) [ ! -f "$last/Contents/Helpers/deno" ] || echo 're-signed deno' > "$last/Contents/Helpers/deno" ;;
+  "-dv "*/deno) [ "${TEST_ADHOC_DENO:-0}" != 1 ] || echo 'Signature=adhoc' >&2 ;;
+esac
 # Release-script CDHash lookup: a fixed hash per part, printed to stderr like codesign.
 if [ "$1" = -d ] && [ "$2" = -vvv ]; then
   case "$*" in
@@ -123,7 +165,12 @@ fi
 ''')
         self.stub("hdiutil", r'''
 printf 'hdiutil %s\n' "$*" >> "$TEST_LOG"
-for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esac; done
+prev=""
+for arg in "$@"; do
+  [ "$prev" != -srcfolder ] || printf 'dmg root: %s\n' "$(ls -A "$arg" | tr '\n' ' ')" >> "$TEST_LOG"
+  case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esac
+  prev=$arg
+done
 ''')
 
     def supplied_app(self):
@@ -175,8 +222,9 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Next version:    1.5.5", result.stdout)
         self.assertIn("Assets:          VJDeck.dmg, VJDeck-1.5.5.zip, VJDeck-1.5.5-slim.zip, "
-                      "VJDeck-1.5.5-components.json, VJDeck-1.5.5-CEF.zip, VJDeck-1.5.5-Deno.zip, "
-                      "VJDeck-Intel.dmg, VJDeck-1.5.5-x86_64.zip", result.stdout)
+                      "VJDeck-1.5.5-components.json, VJDeck-Intel.dmg, VJDeck-1.5.5-x86_64.zip", result.stdout)
+        self.assertIn("Parts:           Deno from Deno 2.9.6's release; others from vjdeck/app-components",
+                      result.stdout)
         self.assertEqual(self.version(), "1.5.4")
         self.assertFalse(self.log.exists())
 
@@ -191,7 +239,7 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
     def test_existing_release_stops_before_version_change(self):
         markers = self.root / "releases"
         markers.mkdir()
-        (markers / "vjdeck_app").touch()
+        (markers / "vjdeck_app@v1.5.5").touch()
         result = self.release()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("release already exists in vjdeck/app: v1.5.5", result.stderr)
@@ -237,7 +285,7 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertEqual(self.git("rev-parse", "origin/main"), self.initial_head)
         self.assertEqual(self.git("rev-parse", "v1.5.5^{}"), self.git("rev-parse", "HEAD"))
         self.assertIn("git push --atomic origin main v1.5.5", result.stderr)
-        self.assertNotIn("gh release create", self.log.read_text())
+        self.assertNotIn("gh release create v1.5.5", self.log.read_text())
 
     def test_success_uses_shared_build_and_matching_zip_and_notes(self):
         result = self.release()
@@ -250,42 +298,163 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertEqual(log.count("hdiutil "), 2)
         self.assertIn("VJDeck-1.5.5.zip", log)
         creates = [line for line in log.splitlines() if line.startswith("gh release create")]
-        self.assertEqual([line.split(" -R ")[1].split()[0] for line in creates], ["vjdeck/app"])
+        # The new CEF part goes to the parts repository before the app release.
+        self.assertEqual([line.split(" -R ")[1].split()[0] for line in creates], ["vjdeck/app-components", "vjdeck/app"])
         self.assertEqual((self.repo / "build/release/notes-1.5.5.md").read_text().strip(), "Update notes.")
         extracted = self.root / "extracted"
         subprocess.run(["/usr/bin/ditto", "-x", "-k", str(self.repo / "build/release/VJDeck-1.5.5.zip"), str(extracted)], check=True)
         version = plistlib.loads((extracted / "VJDeck.app/Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
         self.assertEqual(version, "1.5.5")
 
-    def test_parts_ship_beside_a_slim_zip_with_their_manifest(self):
+    CEF_TAG = "cef-839e1ec49676"
+    CEF_URL = f"https://github.com/vjdeck/app-components/releases/download/{CEF_TAG}/CEF.zip"
+    DENO_URL = "https://github.com/denoland/deno/releases/download/v2.9.6/deno-aarch64-apple-darwin.zip"
+
+    def unpack(self, zip_path):
+        folder = self.root / "unpacked" / zip_path.name
+        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(zip_path), str(folder)], check=True)
+        return folder
+
+    def test_parts_download_from_outside_the_app_release(self):
         result = self.release()
         self.assertEqual(result.returncode, 0, result.stderr)
         out = self.repo / "build/release"
-        create = next(line for line in self.log.read_text().splitlines() if line.startswith("gh release create"))
-        for name in ["VJDeck.dmg", "VJDeck-1.5.5.zip", "VJDeck-1.5.5-slim.zip", "VJDeck-1.5.5-components.json",
-                     "VJDeck-1.5.5-CEF.zip", "VJDeck-1.5.5-Deno.zip"]:
+        log = self.log.read_text()
+        create = next(line for line in log.splitlines()
+                      if line.startswith("gh release create v1.5.5"))
+        for name in ["VJDeck.dmg", "VJDeck-1.5.5.zip", "VJDeck-1.5.5-slim.zip", "VJDeck-1.5.5-components.json"]:
             self.assertIn(str(out / name), create)
+        self.assertNotIn("CEF.zip", create)
+        self.assertNotIn("Deno.zip", create)
         manifest = json.loads((out / "VJDeck-1.5.5-components.json").read_text())
         self.assertEqual(manifest, {"format": 1, "slim": "VJDeck-1.5.5-slim.zip", "components": [
             {"name": "CEF", "path": "Contents/Frameworks/Chromium Embedded Framework.framework",
-             "cdhash": "839e1ec4967628e59f059784a31af07445e2bc3f", "asset": "VJDeck-1.5.5-CEF.zip"},
+             "cdhash": "839e1ec4967628e59f059784a31af07445e2bc3f", "asset": "CEF.zip", "url": self.CEF_URL},
             {"name": "Deno", "path": "Contents/Helpers/deno",
-             "cdhash": "9a40af4080d33ad2c8a64c86265e0571ebce2e19", "asset": "VJDeck-1.5.5-Deno.zip"},
+             "cdhash": "9a40af4080d33ad2c8a64c86265e0571ebce2e19",
+             "asset": "deno-aarch64-apple-darwin.zip", "url": self.DENO_URL},
         ]})
+        # CEF goes to its own release in the parts repository, once; Deno is never uploaded.
+        self.assertIn(f"gh release create {self.CEF_TAG} ", log)
+        self.assertNotIn("deno", "\n".join(l for l in log.splitlines() if "vjdeck/app-components" in l).lower())
+        part = self.root / "releases" / f"vjdeck_app-components@{self.CEF_TAG}.d/CEF.zip"
+        self.assertTrue((self.unpack(part) / "Chromium Embedded Framework.framework/Libraries").is_symlink())
         self.assertFalse((out / "slim").exists())
+        self.assertFalse((out / "parts").exists())
 
-        def unpack(name):
-            folder = self.root / name
-            subprocess.run(["/usr/bin/ditto", "-x", "-k", str(out / name), str(folder)], check=True)
-            return folder
-        slim = unpack("VJDeck-1.5.5-slim.zip") / "VJDeck.app/Contents"
+        slim = self.unpack(out / "VJDeck-1.5.5-slim.zip") / "VJDeck.app/Contents"
         self.assertTrue((slim / "Info.plist").exists())
         self.assertFalse((slim / "Frameworks/Chromium Embedded Framework.framework").exists())
         self.assertFalse((slim / "Helpers/deno").exists())
-        self.assertTrue((unpack("VJDeck-1.5.5-CEF.zip") / "Chromium Embedded Framework.framework/Libraries").is_symlink())
-        self.assertEqual((unpack("VJDeck-1.5.5-Deno.zip") / "deno").read_text(), "deno fixture\n")
-        full = unpack("VJDeck-1.5.5.zip") / "VJDeck.app/Contents"
-        self.assertTrue((full / "Helpers/deno").exists(), "the full zip keeps every part")
+        full = self.unpack(out / "VJDeck-1.5.5.zip") / "VJDeck.app/Contents"
+        self.assertEqual((full / "Helpers/deno").read_text(), "deno fixture\n",
+                         "the app keeps Deno as released, not the copy --deep re-signed")
+
+    def test_a_part_already_in_the_parts_repository_is_not_uploaded_again(self):
+        markers = self.root / "releases"
+        markers.mkdir()
+        (markers / f"vjdeck_app-components@{self.CEF_TAG}").write_text("CEF.zip\n")
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.log.read_text()
+        self.assertNotIn(f"gh release create {self.CEF_TAG}", log)
+        self.assertNotIn("gh release upload", log)
+        manifest = json.loads((self.repo / "build/release/VJDeck-1.5.5-components.json").read_text())
+        self.assertEqual(manifest["components"][0]["url"], self.CEF_URL)
+
+    def test_a_part_release_without_its_zip_gets_the_upload(self):
+        markers = self.root / "releases"
+        markers.mkdir()
+        (markers / f"vjdeck_app-components@{self.CEF_TAG}").write_text("")
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.log.read_text()
+        self.assertNotIn(f"gh release create {self.CEF_TAG}", log)
+        # A published release is only added to, never clobbered.
+        self.assertRegex(log, rf"gh release upload {self.CEF_TAG} .+/CEF\.zip -R vjdeck/app-components\n")
+        self.assertNotIn("--clobber", log)
+
+    def test_a_draft_part_release_is_uploaded_to_and_published(self):
+        markers = self.root / "releases"
+        markers.mkdir()
+        marker = markers / f"vjdeck_app-components@{self.CEF_TAG}"
+        marker.write_text("CEF.zip\n")
+        (markers / f"vjdeck_app-components@{self.CEF_TAG}.draft").touch()
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.log.read_text()
+        self.assertRegex(log, rf"gh release upload {self.CEF_TAG} .+/CEF\.zip -R vjdeck/app-components --clobber\n")
+        self.assertIn(f"gh release edit {self.CEF_TAG} -R vjdeck/app-components --draft=false", log)
+        self.assertFalse((markers / f"vjdeck_app-components@{self.CEF_TAG}.draft").exists())
+        self.assertLess(log.index("--draft=false"), log.index("gh release create v1.5.5"))
+
+    def test_a_published_part_survives_a_failed_first_lookup(self):
+        markers = self.root / "releases"
+        markers.mkdir()
+        (markers / f"vjdeck_app-components@{self.CEF_TAG}").write_text("CEF.zip\n")
+        result = self.release(TEST_FAIL_PART_LOOKUPS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.log.read_text()
+        self.assertNotIn("gh release upload", log)
+        self.assertNotIn(f"gh release create {self.CEF_TAG}", log)
+        self.assertIn(f"{self.CEF_TAG} is already in vjdeck/app-components", result.stdout)
+
+    def test_unreadable_part_release_never_replaces_the_published_zip(self):
+        markers = self.root / "releases"
+        markers.mkdir()
+        (markers / f"vjdeck_app-components@{self.CEF_TAG}").write_text("CEF.zip\n")
+        result = self.release(TEST_FAIL_PART_LOOKUPS="2", TEST_FAIL_PUBLISH="vjdeck/app-components")
+        self.assertNotEqual(result.returncode, 0)
+        log = self.log.read_text()
+        self.assertNotIn("gh release upload", log)
+        self.assertIn(f"gh release create {self.CEF_TAG}", log, "an unreadable release goes to create, which fails")
+        self.assertEqual((markers / f"vjdeck_app-components@{self.CEF_TAG}").read_text(), "CEF.zip\n")
+        self.assertEqual(self.version(), "1.5.4")
+        self.assertNotIn("gh release create v1.5.5", log)
+
+    def test_part_upload_failure_stops_before_committing(self):
+        result = self.release(TEST_FAIL_PUBLISH="vjdeck/app-components")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("version file was restored", result.stderr)
+        self.assertEqual(self.version(), "1.5.4")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.initial_head)
+        self.assertNotIn("gh release create v1.5.5", self.log.read_text())
+
+    def test_parts_repository_write_access_is_checked_before_version_change(self):
+        result = self.release(TEST_READONLY="vjdeck/app-components")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("needs write access to vjdeck/app-components", result.stderr)
+        self.assertEqual(self.version(), "1.5.4")
+        self.assertNotIn("xcodebuild", self.log.read_text())
+
+    def test_a_deno_other_than_the_pinned_release_stops_before_committing(self):
+        result = self.release(TEST_DENO_CONTENT="patched deno")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not Deno 2.9.6 as released", result.stderr)
+        self.assertEqual(self.version(), "1.5.4")
+        self.assertNotIn("gh release create", self.log.read_text())
+
+    def test_an_ad_hoc_signed_deno_stops_before_signing(self):
+        result = self.release(TEST_ADHOC_DENO="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("deno must keep Deno's own signature", result.stderr)
+        self.assertNotIn("codesign --force", self.log.read_text())
+        self.assertEqual(self.version(), "1.5.4")
+
+    def test_packaging_re_signs_everything_but_deno_then_seals_the_original(self):
+        app = self.supplied_app()
+        (app / "Contents/Helpers/deno").write_text("deno fixture\n")
+        libraries = app / "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries"
+        libraries.mkdir(parents=True)
+        (libraries / "libcef_sandbox.dylib").write_text("fixture")
+        result = subprocess.run(["bash", "scripts/build-dmg.sh", "--app", str(app), "--output", str(self.root / "out.dmg")],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((app / "Contents/Helpers/deno").read_text(), "deno fixture\n")
+        log = self.log.read_text()
+        signs = [line for line in log.splitlines() if line.startswith("codesign --force")]
+        self.assertEqual(signs, [f"codesign --force --deep --sign - {app}", f"codesign --force --sign - {app}"])
+        self.assertIn("dmg root: Applications VJDeck.app \n", log, "the set-aside Deno stays out of the DMG")
 
     def test_intel_app_ships_as_its_own_dmg_and_zip_without_chromium(self):
         result = self.release()
@@ -295,7 +464,7 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         intel_builds = [line for line in log.splitlines() if line.startswith("xcodebuild ") and "ARCHS=x86_64" in line]
         self.assertEqual(len(intel_builds), 1)
         self.assertIn("DerivedData-x86_64", intel_builds[0])
-        create = next(line for line in log.splitlines() if line.startswith("gh release create"))
+        create = next(line for line in log.splitlines() if line.startswith("gh release create v1.5.5"))
         for name in ["VJDeck-Intel.dmg", "VJDeck-1.5.5-x86_64.zip"]:
             self.assertIn(str(out / name), create)
         self.assertTrue((out / "VJDeck-Intel.dmg").exists())

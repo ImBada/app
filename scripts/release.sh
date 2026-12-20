@@ -16,7 +16,9 @@ that repository on launch and update themselves from the VJDeck-VERSION.zip
 asset; VJDeck.dmg is for manual installs. Newer copies first try
 VJDeck-VERSION-slim.zip, which leaves out large parts that rarely change, and
 reuse their installed copy of each part (VJDeck-VERSION-components.json lists
-them, and each also ships as its own zip). The separate Intel build (x86_64 only,
+them). A changed part downloads from outside the app release: Deno from Deno's
+own release, other parts from vjdeck/app-components, where each version of a
+part is uploaded once, named by its code directory hash. The separate Intel build (x86_64 only,
 no Web Browser) ships as VJDeck-Intel.dmg and VJDeck-VERSION-x86_64.zip, which
 Intel copies update from; it has no slim zip or parts. Copies up to 1.8.0 check vjdeck/site
 instead, where the last release (v1.9.0) moves them onto vjdeck/app. Keep that
@@ -39,6 +41,17 @@ validate_semver() {
   [[ "$1" =~ ^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]]
 }
 
+# Prints "draft" or "published", then the asset names of part release $1. Fails when it can't be read.
+part_release() {
+  gh release view "$1" -R "$PARTS_REPO" --json isDraft,assets \
+    --jq '(if .isDraft then "draft" else "published" end), .assets[].name'
+}
+
+# True when listing $1 (from part_release) is a published release holding asset $2.
+part_is_published() {
+  [[ "$(head -n 1 <<<"$1")" == published ]] && tail -n +2 <<<"$1" | grep -qxF "$2"
+}
+
 semver_gt() {
   local left="$1"
   local right="$2"
@@ -56,15 +69,20 @@ semver_gt() {
 }
 
 RELEASE_REPO="vjdeck/app"
+# Update parts other than Deno, one release per part version (tag "<name>-<CDHash prefix>"). Released
+# apps' manifests point at them, so never delete them.
+PARTS_REPO="vjdeck/app-components"
 APP_NAME="VJDeck"
 # Parts shipped separately as "name|bundle-relative path". The updater reuses the installed copy of
 # a part when its code directory hash (CDHash) matches, so list only parts that rarely change.
+# Deno is Deno Land's signed build as released, so its manifest entry points at Deno's release.
 COMPONENTS=(
   "CEF|Contents/Frameworks/Chromium Embedded Framework.framework"
   "Deno|Contents/Helpers/deno"
 )
 info_plist="Resources/Info.plist"
 plistbuddy="/usr/libexec/PlistBuddy"
+web_tools_script="scripts/fetch-web-tools.sh"
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
 cd "$repo_root"
@@ -124,11 +142,14 @@ manifest="$out_dir/$APP_NAME-$version-components.json"
 # The separate Intel app. AppUpdater looks for this zip name on Intel Macs.
 intel_dmg="$out_dir/$APP_NAME-Intel.dmg"
 intel_zip="$out_dir/$APP_NAME-$version-x86_64.zip"
-assets=("$dmg" "$zip" "$slim_zip" "$manifest")
-for component in "${COMPONENTS[@]}"; do
-  assets+=("$out_dir/$APP_NAME-$version-${component%%|*}.zip")
-done
-assets+=("$intel_dmg" "$intel_zip")
+assets=("$dmg" "$zip" "$slim_zip" "$manifest" "$intel_dmg" "$intel_zip")
+# Zips of the parts that vjdeck/app-components does not have yet.
+parts_dir="$out_dir/parts"
+# The pinned Deno that the build embeds; Deno's release serves this exact file.
+deno_version="$(sed -n 's/^DENO_VERSION="\(.*\)"$/\1/p' "$web_tools_script" 2>/dev/null)" || deno_version=""
+deno_sha256="$(sed -n 's/^DENO_BINARY_SHA256="\(.*\)"$/\1/p' "$web_tools_script" 2>/dev/null)" || deno_sha256=""
+[[ -n "$deno_version" && "$deno_sha256" =~ ^[0-9a-f]{64}$ ]] || die "cannot read the pinned Deno from $web_tools_script"
+deno_url="https://github.com/denoland/deno/releases/download/v$deno_version/deno-aarch64-apple-darwin.zip"
 notes="$(awk -v heading="## [$version]" '
   $0 == heading || index($0, heading " ") == 1 { found = 1; next }
   found && /^## / { exit }
@@ -146,14 +167,17 @@ if [[ "$dry_run" == "1" ]]; then
   asset_list=""
   for asset in "${assets[@]}"; do asset_list+="${asset_list:+, }$(basename "$asset")"; done
   echo "Assets:          $asset_list"
+  echo "Parts:           Deno from Deno $deno_version's release; others from $PARTS_REPO when changed"
   echo "Notes:           CHANGELOG.md [$version]"
   exit 0
 fi
 
 command -v gh >/dev/null 2>&1 || die "gh is required: brew install gh"
 gh auth status >/dev/null 2>&1 || die "gh is not logged in: gh auth login"
-[[ "$(gh api "repos/$RELEASE_REPO" --jq '.permissions.push // false')" == true ]] \
-  || die "the gh token needs write access to $RELEASE_REPO"
+for repository in "$RELEASE_REPO" "$PARTS_REPO"; do
+  [[ "$(gh api "repos/$repository" --jq '.permissions.push // false')" == true ]] \
+    || die "the gh token needs write access to $repository"
+done
 [[ "$(git branch --show-current)" == main ]] || die "run from the main branch"
 [[ -z "$(git status --porcelain)" ]] || die "working tree must be clean before releasing"
 git fetch --quiet --tags origin main
@@ -175,7 +199,7 @@ slim_stage="$out_dir/slim"
 finish_release() {
   local status=$?
   trap - EXIT
-  rm -rf "$slim_stage"
+  rm -rf "$slim_stage" "$parts_dir"
   if [[ "$status" != 0 ]]; then
     if [[ "$release_committed" == 0 ]]; then
       git restore --source=HEAD --staged --worktree -- "$info_plist"
@@ -216,11 +240,12 @@ built="$("$plistbuddy" -c "Print :CFBundleShortVersionString" "$app/Contents/Inf
 # The updater unpacks VJDeck.app from this zip; the DMG keeps the drag-to-Applications install.
 ditto -c -k --keepParent "$app" "$zip"
 
-# The slim zip and one zip per part. The app's seal records each part's CDHash, so an assembled
-# bundle passes codesign only with the exact parts built here.
-rm -rf "$slim_stage"
+# The slim zip, and the manifest giving each part's CDHash and download URL. The app's seal records
+# each part's CDHash, so an assembled bundle passes codesign only with the exact parts built here.
+rm -rf "$slim_stage" "$parts_dir"
 ditto "$app" "$slim_stage/$APP_NAME.app"
 manifest_entries=""
+new_parts=()
 for component in "${COMPONENTS[@]}"; do
   name="${component%%|*}"
   path="${component#*|}"
@@ -228,18 +253,37 @@ for component in "${COMPONENTS[@]}"; do
   [[ -e "$item" ]] || die "missing $name in the built app: $path"
   cdhash="$(codesign -d -vvv "$item" 2>&1 | sed -n 's/^CDHash=//p')" || cdhash=""
   [[ "$cdhash" =~ ^[0-9a-f]{40}$ ]] || die "no code directory hash for $name: $path"
-  part_zip="$out_dir/$APP_NAME-$version-$name.zip"
-  # The archive holds the part itself at its top level. --keepParent does that for a folder, but on
-  # a file it also stores the parent folder. No extended attributes: they are not sealed, and
-  # quarantine must not travel.
-  if [[ -d "$item" ]]; then
-    ditto -c -k --norsrc --noqtn --keepParent "$item" "$part_zip"
+  if [[ "$name" == Deno ]]; then
+    # Deno's own zip holds this exact file at its top level, as the updater expects of a part.
+    [[ "$(shasum -a 256 "$item" | awk '{print $1}')" == "$deno_sha256" ]] \
+      || die "the built app's Deno is not Deno $deno_version as released: $path"
+    url="$deno_url"
   else
-    ditto -c -k --norsrc --noqtn "$item" "$part_zip"
+    part_tag="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')-${cdhash:0:12}"
+    part_asset="$name.zip"
+    url="https://github.com/$PARTS_REPO/releases/download/$part_tag/$part_asset"
+    # A draft (left by a create that failed before publishing) is not downloadable, so it counts as
+    # missing. So does a failed lookup; the upload below looks again before changing anything.
+    listing="$(part_release "$part_tag" 2>/dev/null)" || listing=""
+    if ! part_is_published "$listing" "$part_asset"; then
+      part_zip="$parts_dir/$part_tag/$part_asset"
+      mkdir -p "$(dirname "$part_zip")"
+      # The archive holds the part itself at its top level. --keepParent does that for a folder, but
+      # on a file it also stores the parent folder. No extended attributes: they are not sealed, and
+      # quarantine must not travel.
+      if [[ -d "$item" ]]; then
+        ditto -c -k --norsrc --noqtn --keepParent "$item" "$part_zip"
+      else
+        ditto -c -k --norsrc --noqtn "$item" "$part_zip"
+      fi
+      new_parts+=("$part_tag|$part_zip")
+    fi
   fi
   rm -rf "${slim_stage:?}/$APP_NAME.app/$path"
+  # Copies up to 1.11 look for "asset" in the app release and, not finding it there, take the full
+  # zip unless their installed part matches.
   manifest_entries+="${manifest_entries:+,}
-    {\"name\": \"$name\", \"path\": \"$path\", \"cdhash\": \"$cdhash\", \"asset\": \"$(basename "$part_zip")\"}"
+    {\"name\": \"$name\", \"path\": \"$path\", \"cdhash\": \"$cdhash\", \"asset\": \"$(basename "$url")\", \"url\": \"$url\"}"
 done
 ditto -c -k --keepParent "$slim_stage/$APP_NAME.app" "$slim_zip"
 rm -rf "$slim_stage"
@@ -254,6 +298,31 @@ intel_app="$intel_derived_data/Build/Products/Release/$APP_NAME.app"
 built="$("$plistbuddy" -c "Print :CFBundleShortVersionString" "$intel_app/Contents/Info.plist")"
 [[ "$built" == "$version" ]] || die "built Intel app reports version $built"
 ditto -c -k --keepParent "$intel_app" "$intel_zip"
+
+# New part versions go up before the version commit; one left behind by a later failure is reused.
+# A published part zip is never replaced: older manifests download it. Only a draft's is (--clobber
+# deletes the old file first). An unreadable release goes to create, which fails if it exists.
+for part in ${new_parts[@]+"${new_parts[@]}"}; do
+  part_tag="${part%%|*}"
+  part_zip="${part#*|}"
+  part_asset="$(basename "$part_zip")"
+  if listing="$(part_release "$part_tag" 2>/dev/null)"; then
+    if part_is_published "$listing" "$part_asset"; then
+      echo "$part_tag is already in $PARTS_REPO"
+      continue
+    elif [[ "$(head -n 1 <<<"$listing")" == draft ]]; then
+      gh release upload "$part_tag" "$part_zip" -R "$PARTS_REPO" --clobber
+      gh release edit "$part_tag" -R "$PARTS_REPO" --draft=false
+    else
+      gh release upload "$part_tag" "$part_zip" -R "$PARTS_REPO"
+    fi
+  else
+    gh release create "$part_tag" "$part_zip" -R "$PARTS_REPO" --title "$part_tag" \
+      --notes "VJDeck update part. Released apps download it from here; do not delete."
+  fi
+  echo "Uploaded $part_tag to $PARTS_REPO"
+done
+rm -rf "$parts_dir"
 
 git commit --quiet -m "Bump version to $tag" "$info_plist"
 release_committed=1

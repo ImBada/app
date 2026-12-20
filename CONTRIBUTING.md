@@ -30,13 +30,17 @@ and run `scripts/release.sh patch|minor|major|VERSION` from a clean `main` that
 matches `origin/main` (`--dry-run` previews it). The script bumps
 `Resources/Info.plist`, builds and ad-hoc signs the Release app, pushes the
 `Bump version to vVERSION` commit and tag, and uploads `VJDeck.dmg`,
-`VJDeck-VERSION.zip`, and the update parts (`VJDeck-VERSION-slim.zip`,
-`VJDeck-VERSION-components.json`, `VJDeck-VERSION-CEF.zip`,
-`VJDeck-VERSION-Deno.zip`), plus the separate x86_64 Intel app
+`VJDeck-VERSION.zip`, `VJDeck-VERSION-slim.zip`, and
+`VJDeck-VERSION-components.json`, plus the separate x86_64 Intel app
 (`VJDeck-Intel.dmg`, `VJDeck-VERSION-x86_64.zip`), to the public
 [vjdeck/app releases](https://github.com/vjdeck/app/releases) with that
-changelog section as notes. It needs `gh auth login` with write access to
-vjdeck/app.
+changelog section as notes. Update parts are not attached to the app release:
+a new Chromium Embedded Framework build goes once to its own release in the
+public [vjdeck/app-components](https://github.com/vjdeck/app-components)
+repository, and Deno downloads from Deno's own release, so the app keeps Deno
+Land's signature on it. Never delete releases in vjdeck/app-components; older
+manifests point at them. It needs `gh auth login` with write access to
+vjdeck/app and vjdeck/app-components.
 Missing or empty release notes and missing repository write access stop the
 script before the version changes. If publishing fails after committing, the
 script prints commands to finish the release using the existing commit, tag,
@@ -52,7 +56,8 @@ download link in Settings. Development Release builds are never replaced.
 When a release lists its parts in `VJDeck-VERSION-components.json`, the update
 downloads the slim zip, which leaves out the Chromium Embedded Framework and
 Deno, and copies each part from the installed app when its code directory hash
-(CDHash) matches. Only changed parts are downloaded. If that fails, the
+(CDHash) matches. Only changed parts are downloaded, from the URL in the
+manifest (github.com/vjdeck/ or Deno's releases only). If that fails, the
 update downloads the full `VJDeck-VERSION.zip`, which older copies always use.
 Downloads have separate work directories in `~/Library/Caches/com.bada.VJDeck/Updates`.
 Each download records its owning app, subprocess, and installer. On launch,
