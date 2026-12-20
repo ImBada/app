@@ -2,8 +2,9 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: scripts/build-dmg.sh [--derived-data PATH] [--app PATH] [--output PATH]'
+  echo 'Usage: scripts/build-dmg.sh [--arch arm64|x86_64] [--derived-data PATH] [--app PATH] [--output PATH]'
   echo 'Builds and signs Release, or signs and packages the supplied app without rebuilding.'
+  echo '--arch x86_64 makes the separate Intel app (no Web Browser or CEF); the default is Apple silicon.'
 }
 
 SCHEME="VJDeck"
@@ -11,11 +12,15 @@ DMG_OUT="$(pwd)/VJDeck.dmg"
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 derived_data="$repo_root/build/DerivedData"
 APP_PATH=""
+ARCH="arm64"
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --derived-data|--app|--output)
+    --arch|--derived-data|--app|--output)
       [[ $# -ge 2 && -n "$2" ]] || { usage >&2; exit 64; }
       case "$1" in
+        --arch)
+          [[ "$2" == arm64 || "$2" == x86_64 ]] || { usage >&2; exit 64; }
+          ARCH="$2" ;;
         --derived-data) derived_data="$2" ;;
         --app) APP_PATH="$2" ;;
         --output) DMG_OUT="$2" ;;
@@ -27,9 +32,16 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$APP_PATH" ]]; then
-  echo "Building $SCHEME (Release)..."
-  xcodebuild -project "$repo_root/VJDeck.xcodeproj" -scheme "$SCHEME" -configuration Release \
-    -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived_data" build -quiet
+  echo "Building $SCHEME (Release, $ARCH)..."
+  if [[ "$ARCH" == arm64 ]]; then
+    xcodebuild -project "$repo_root/VJDeck.xcodeproj" -scheme "$SCHEME" -configuration Release \
+      -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived_data" build -quiet
+  else
+    # The project builds arm64 only; the Intel app is its own x86_64 build, not universal.
+    xcodebuild -project "$repo_root/VJDeck.xcodeproj" -scheme "$SCHEME" -configuration Release \
+      -destination 'generic/platform=macOS' -derivedDataPath "$derived_data" \
+      ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO build -quiet
+  fi
   APP_PATH="$derived_data/Build/Products/Release/$SCHEME.app"
 fi
 
@@ -41,21 +53,54 @@ fi
 # A strongly linked macOS 27 framework would stop the app from launching on older systems.
 "$repo_root/scripts/check-weak-frameworks.sh" "$APP_PATH"
 
+# The updater refuses an app for the other kind of Mac, so a wrong slice would only fail later.
+EXECUTABLE_ARCHS="$(lipo -archs "$APP_PATH/Contents/MacOS/$SCHEME" 2>/dev/null || true)"
+if [[ "$EXECUTABLE_ARCHS" != "$ARCH" ]]; then
+  echo "Error: $SCHEME executable is '${EXECUTABLE_ARCHS:-unreadable}', expected $ARCH only" >&2
+  exit 1
+fi
+# A missing FFmpeg or Deno would only fail on use, and a missing update helper on the next update.
+for item in Contents/Frameworks/{libavcodec,libavfilter,libavformat,libavutil,libswresample,libswscale}.dylib \
+  Contents/Resources/ffmpeg Contents/Helpers/deno Contents/Helpers/VJDeckUpdateSwap; do
+  if [ ! -f "$APP_PATH/$item" ] || { [[ "$item" != *.dylib ]] && [ ! -x "$APP_PATH/$item" ]; }; then
+    echo "Error: the app is missing $item (or it is not executable)" >&2
+    exit 1
+  fi
+done
+# So must the code it loads and runs: an Apple silicon FFmpeg or Deno in the Intel app fails on use.
+for item in "$APP_PATH"/Contents/Frameworks/*.dylib "$APP_PATH"/Contents/Helpers/* "$APP_PATH/Contents/Resources/ffmpeg"; do
+  [ -f "$item" ] || continue
+  item_archs="$(lipo -archs "$item" 2>/dev/null || true)"
+  if [[ " $item_archs " != *" $ARCH "* ]]; then
+    echo "Error: ${item#"$APP_PATH"/} has no $ARCH code ('${item_archs:-unreadable}')" >&2
+    exit 1
+  fi
+done
+
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT
 
-# Web Browser helpers enter the Chromium sandbox through this library and exit without it, and
-# Chromium then aborts the app. Re-signing would seal a bundle without it, so check before signing.
-CEF_SANDBOX_LIB="$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
-if [ ! -f "$CEF_SANDBOX_LIB" ]; then
-  echo "Error: missing ${CEF_SANDBOX_LIB#"$APP_PATH"/}" >&2
-  exit 1
-fi
-# The re-sign below seals this dylib as a resource (its hash only) without checking it is loadable
-# code, so check its own signature: an unsigned or damaged copy fails dlopen in every helper.
-if ! codesign --verify --strict "$CEF_SANDBOX_LIB"; then
-  echo "Error: invalid code signature: ${CEF_SANDBOX_LIB#"$APP_PATH"/}" >&2
-  exit 1
+CEF_FRAMEWORK="$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework"
+if [[ "$ARCH" == x86_64 ]]; then
+  # The Intel app has no Web Browser, so no Chromium (WebBrowserFeature).
+  if [ -e "$CEF_FRAMEWORK" ] || compgen -G "$APP_PATH/Contents/Frameworks/VJDeck Helper*.app" >/dev/null; then
+    echo "Error: the Intel app must not contain Chromium Embedded Framework or its helpers" >&2
+    exit 1
+  fi
+else
+  # Web Browser helpers enter the Chromium sandbox through this library and exit without it, and
+  # Chromium then aborts the app. Re-signing would seal a bundle without it, so check before signing.
+  CEF_SANDBOX_LIB="$CEF_FRAMEWORK/Libraries/libcef_sandbox.dylib"
+  if [ ! -f "$CEF_SANDBOX_LIB" ]; then
+    echo "Error: missing ${CEF_SANDBOX_LIB#"$APP_PATH"/}" >&2
+    exit 1
+  fi
+  # The re-sign below seals this dylib as a resource (its hash only) without checking it is loadable
+  # code, so check its own signature: an unsigned or damaged copy fails dlopen in every helper.
+  if ! codesign --verify --strict "$CEF_SANDBOX_LIB"; then
+    echo "Error: invalid code signature: ${CEF_SANDBOX_LIB#"$APP_PATH"/}" >&2
+    exit 1
+  fi
 fi
 
 echo "Re-signing bundle (ad-hoc)..."

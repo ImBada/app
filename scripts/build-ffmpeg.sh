@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-# Build FFmpeg shared libraries (dylibs) for macOS arm64
-# Output: Frameworks/FFmpeg/{lib,include,bin}
+# Build FFmpeg shared libraries (dylibs) for macOS arm64, or for the separate Intel build
+# Output: Frameworks/FFmpeg/{lib,include,bin} (arm64), Frameworks/FFmpeg-x86_64/{lib,bin} (--arch x86_64;
+# the headers in Frameworks/FFmpeg/include serve both)
 # Install names use @rpath for embedding in VJDeck.app/Contents/Frameworks/
 # Dynamic linking satisfies LGPL-2.1 §6(b) (users can replace dylibs).
 
@@ -15,10 +16,18 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 BUILD_DIR="${FFMPEG_BUILD_DIR:-$PROJECT_DIR/.ffmpeg-build}"
 OUTPUT_DIR="${FFMPEG_OUTPUT_DIR:-$PROJECT_DIR/Frameworks}"
 
-if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--prepare-sources" ]; }; then
-    echo "Usage: $0 [--prepare-sources]" >&2
-    exit 2
-fi
+ARCH="arm64"
+PREPARE_ONLY=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --prepare-sources) PREPARE_ONLY=1; shift ;;
+        --arch)
+            [ "$#" -ge 2 ] && { [ "$2" = arm64 ] || [ "$2" = x86_64 ]; } || {
+                echo "Usage: $0 [--arch arm64|x86_64] [--prepare-sources]" >&2; exit 2; }
+            ARCH="$2"; shift 2 ;;
+        *) echo "Usage: $0 [--arch arm64|x86_64] [--prepare-sources]" >&2; exit 2 ;;
+    esac
+done
 
 case "$BUILD_DIR:$OUTPUT_DIR" in
     /*:/*) ;;
@@ -36,6 +45,7 @@ esac
 
 echo "=== FFmpeg Shared Library Builder ==="
 echo "Version: $FFMPEG_VERSION"
+echo "Arch: $ARCH"
 echo "dav1d: $DAV1D_VERSION"
 echo "Build dir: $BUILD_DIR"
 echo "Output dir: $OUTPUT_DIR"
@@ -96,7 +106,7 @@ mkdir -p "$BUILD_DIR"
 prepare_source ffmpeg "$FFMPEG_VERSION" "$FFMPEG_URL" "$FFMPEG_SHA256"
 prepare_source dav1d "$DAV1D_VERSION" "$DAV1D_URL" "$DAV1D_SHA256"
 
-if [ "$#" -eq 1 ]; then
+if [ "$PREPARE_ONLY" -eq 1 ]; then
     echo ">>> Source preparation complete"
     exit 0
 fi
@@ -113,6 +123,8 @@ build_dav1d() {
     local PREFIX="$BUILD_DIR/dav1d-install-$ARCH"
     local BUILD="$BUILD_DIR/dav1d-build-$ARCH"
     local CROSS_FILE="$BUILD_DIR/dav1d-$ARCH.ini"
+    local CPU_FAMILY="aarch64"
+    [ "$ARCH" = x86_64 ] && CPU_FAMILY="x86_64"
 
     echo ">>> Building static dav1d for $ARCH..."
     rm -rf "$BUILD" "$PREFIX"
@@ -129,7 +141,7 @@ default_library = 'static'
 
 [host_machine]
 system = 'darwin'
-cpu_family = 'aarch64'
+cpu_family = '$CPU_FAMILY'
 cpu = '$ARCH'
 endian = 'little'
 CROSS_FILE
@@ -327,7 +339,12 @@ build_arch() {
         EXTRA_LDFLAGS="-arch x86_64"
     fi
 
+    # Building for the other processor (x86_64 on Apple silicon) is a cross build.
+    local CROSS_FLAGS=()
+    [ "$(uname -m)" = "$ARCH" ] || CROSS_FLAGS=(--enable-cross-compile)
+
     "$FFMPEG_SRC/configure" \
+        ${CROSS_FLAGS[@]+"${CROSS_FLAGS[@]}"} \
         --prefix="$PREFIX" \
         --arch=$ARCH \
         --target-os=darwin \
@@ -401,10 +418,31 @@ normalize_dylibs() {
     fi
 }
 
-# Build arm64 only (Apple Silicon)
-build_dav1d arm64
-build_arch arm64
-normalize_dylibs "$BUILD_DIR/install-arm64"
+build_dav1d "$ARCH"
+build_arch "$ARCH"
+normalize_dylibs "$BUILD_DIR/install-$ARCH"
+
+# The Intel build gets its own libraries and CLI, kept apart from the Apple silicon ones (not
+# universal). It compiles against the shared headers in Frameworks/FFmpeg/include.
+if [ "$ARCH" = x86_64 ]; then
+    FRAMEWORK_DIR="$OUTPUT_DIR/FFmpeg-x86_64"
+    rm -rf "$FRAMEWORK_DIR"
+    mkdir -p "$FRAMEWORK_DIR/lib" "$FRAMEWORK_DIR/bin"
+    for lib in libavcodec libavformat libavfilter libavutil libswresample libswscale; do
+        cp "$BUILD_DIR/install-x86_64/lib/$lib.dylib" "$FRAMEWORK_DIR/lib/$lib.dylib"
+    done
+    cp "$BUILD_DIR/install-x86_64/bin/ffmpeg" "$FRAMEWORK_DIR/bin/ffmpeg"
+    chmod +x "$FRAMEWORK_DIR/bin/ffmpeg"
+    echo ""
+    echo "=== x86_64 build complete ==="
+    echo "Output: $FRAMEWORK_DIR"
+    if ! diff -r "$BUILD_DIR/install-x86_64/include" "$PROJECT_DIR/Frameworks/FFmpeg/include" \
+        -x module.modulemap >/dev/null; then
+        echo "WARNING: the x86_64 headers differ from Frameworks/FFmpeg/include" >&2
+    fi
+    ls -lh "$FRAMEWORK_DIR/lib/"
+    exit 0
+fi
 
 # Stage arm64-only output as the install dir (no lipo needed for single-arch)
 echo ""

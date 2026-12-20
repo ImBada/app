@@ -11,7 +11,8 @@ if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--verify-only" ]; }; then
 fi
 
 if [ "$(uname -m)" != "arm64" ]; then
-    echo "ERROR: VJDeck's checked-in FFmpeg libraries and Deno helper require Apple Silicon (arm64)." >&2
+    # The separate Intel app is also built here, as a cross build (scripts/build-dmg.sh --arch x86_64).
+    echo "ERROR: VJDeck builds on Apple Silicon (arm64) Macs only." >&2
     exit 1
 fi
 
@@ -23,6 +24,13 @@ for dependency in \
     Frameworks/FFmpeg/lib/libavutil.dylib \
     Frameworks/FFmpeg/lib/libswresample.dylib \
     Frameworks/FFmpeg/lib/libswscale.dylib \
+    Frameworks/FFmpeg-x86_64/bin/ffmpeg \
+    Frameworks/FFmpeg-x86_64/lib/libavcodec.dylib \
+    Frameworks/FFmpeg-x86_64/lib/libavformat.dylib \
+    Frameworks/FFmpeg-x86_64/lib/libavfilter.dylib \
+    Frameworks/FFmpeg-x86_64/lib/libavutil.dylib \
+    Frameworks/FFmpeg-x86_64/lib/libswresample.dylib \
+    Frameworks/FFmpeg-x86_64/lib/libswscale.dylib \
     Frameworks/Syphon.framework/Syphon; do
     if [ ! -f "$PROJECT_DIR/$dependency" ]; then
         echo "ERROR: missing checked-in dependency: $dependency" >&2

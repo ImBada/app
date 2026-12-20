@@ -2358,6 +2358,7 @@
 				3A6746D9179802A8D1C70A64 /* Embed Frameworks */,
 				8E0F04F9449307E0413B835F /* Embed Dependencies */,
 				CB985D584BCC3719A21A827B /* Embed Chromium Embedded Framework and CEF Helpers */,
+				35924CFE476882FF4A25010B /* Use the Intel build's FFmpeg and Deno */,
 			);
 			buildRules = (
 			);
@@ -2515,6 +2516,25 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		35924CFE476882FF4A25010B /* Use the Intel build's FFmpeg and Deno */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Use the Intel build's FFmpeg and Deno";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\n# The copy phases embed the Apple silicon FFmpeg and Deno. The separate Intel build (ARCHS\n# without arm64) ships its own x86_64 copies instead; the app is never universal.\ncase \" $ARCHS \" in\n  *\" arm64 \"*) exit 0 ;;\nesac\nFFMPEG_X86_64=\"$SRCROOT/Frameworks/FFmpeg-x86_64\"\nDENO_X86_64=\"$SRCROOT/.web-tools/bin-x86_64/deno\"\nFW_DST=\"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH\"\nsign() {\n  if [ \"${CODE_SIGNING_ALLOWED:-NO}\" = \"YES\" ] && [ -n \"${EXPANDED_CODE_SIGN_IDENTITY:-}\" ]; then\n    /usr/bin/codesign --force --sign \"$EXPANDED_CODE_SIGN_IDENTITY\" --timestamp=none \\\n      --preserve-metadata=identifier,entitlements,flags \"$1\"\n  fi\n}\nfor lib in libavcodec libavformat libavfilter libavutil libswresample libswscale; do\n  [ -f \"$FFMPEG_X86_64/lib/$lib.dylib\" ] || {\n    echo \"error: missing $FFMPEG_X86_64/lib/$lib.dylib; run scripts/build-ffmpeg.sh --arch x86_64\" >&2\n    exit 1\n  }\n  cp -f \"$FFMPEG_X86_64/lib/$lib.dylib\" \"$FW_DST/$lib.dylib\"\n  sign \"$FW_DST/$lib.dylib\"\ndone\ncp -f \"$FFMPEG_X86_64/bin/ffmpeg\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ffmpeg\"\n[ -f \"$DENO_X86_64\" ] || { echo \"error: missing $DENO_X86_64; run scripts/fetch-web-tools.sh\" >&2; exit 1; }\ncp -f \"$DENO_X86_64\" \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/deno\"\nsign \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/deno\"\n";
+		};
 		910666A78918B663B6A9B875 /* Embed open-source license notices */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -3543,6 +3563,10 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/.cef/build/libcef_dll_wrapper/Release",
 				);
+				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = (
+					"$(PROJECT_DIR)/Frameworks/FFmpeg-x86_64/lib",
+					"$(inherited)",
+				);
 				OTHER_LDFLAGS = (
 					"-Wl,-w",
 					"-lcef_dll_wrapper",
@@ -3662,6 +3686,10 @@
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/.cef/build/libcef_dll_wrapper/Release",
+				);
+				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = (
+					"$(PROJECT_DIR)/Frameworks/FFmpeg-x86_64/lib",
+					"$(inherited)",
 				);
 				OTHER_LDFLAGS = (
 					"-Wl,-w",

@@ -32,7 +32,8 @@ matches `origin/main` (`--dry-run` previews it). The script bumps
 `Bump version to vVERSION` commit and tag, and uploads `VJDeck.dmg`,
 `VJDeck-VERSION.zip`, and the update parts (`VJDeck-VERSION-slim.zip`,
 `VJDeck-VERSION-components.json`, `VJDeck-VERSION-CEF.zip`,
-`VJDeck-VERSION-Deno.zip`) to the public
+`VJDeck-VERSION-Deno.zip`), plus the separate x86_64 Intel app
+(`VJDeck-Intel.dmg`, `VJDeck-VERSION-x86_64.zip`), to the public
 [vjdeck/app releases](https://github.com/vjdeck/app/releases) with that
 changelog section as notes. It needs `gh auth login` with write access to
 vjdeck/app.

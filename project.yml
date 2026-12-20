@@ -63,6 +63,11 @@ targets:
         LIBRARY_SEARCH_PATHS:
           - "$(inherited)"
           - "$(PROJECT_DIR)/.cef/build/libcef_dll_wrapper/Release"
+        # The separate Intel build links its own FFmpeg (scripts/build-ffmpeg.sh --arch x86_64), found
+        # before the Apple silicon one.
+        LIBRARY_SEARCH_PATHS[arch=x86_64]:
+          - "$(PROJECT_DIR)/Frameworks/FFmpeg-x86_64/lib"
+          - "$(inherited)"
         OTHER_LDFLAGS:
           - "-Wl,-w"
           - "-lcef_dll_wrapper"
@@ -248,6 +253,36 @@ targets:
           if [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
             /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$CEF_DST"
           fi
+      - name: Use the Intel build's FFmpeg and Deno
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          # The copy phases embed the Apple silicon FFmpeg and Deno. The separate Intel build (ARCHS
+          # without arm64) ships its own x86_64 copies instead; the app is never universal.
+          case " $ARCHS " in
+            *" arm64 "*) exit 0 ;;
+          esac
+          FFMPEG_X86_64="$SRCROOT/Frameworks/FFmpeg-x86_64"
+          DENO_X86_64="$SRCROOT/.web-tools/bin-x86_64/deno"
+          FW_DST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          sign() {
+            if [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+              /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none \
+                --preserve-metadata=identifier,entitlements,flags "$1"
+            fi
+          }
+          for lib in libavcodec libavformat libavfilter libavutil libswresample libswscale; do
+            [ -f "$FFMPEG_X86_64/lib/$lib.dylib" ] || {
+              echo "error: missing $FFMPEG_X86_64/lib/$lib.dylib; run scripts/build-ffmpeg.sh --arch x86_64" >&2
+              exit 1
+            }
+            cp -f "$FFMPEG_X86_64/lib/$lib.dylib" "$FW_DST/$lib.dylib"
+            sign "$FW_DST/$lib.dylib"
+          done
+          cp -f "$FFMPEG_X86_64/bin/ffmpeg" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ffmpeg"
+          [ -f "$DENO_X86_64" ] || { echo "error: missing $DENO_X86_64; run scripts/fetch-web-tools.sh" >&2; exit 1; }
+          cp -f "$DENO_X86_64" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/deno"
+          sign "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/deno"
     dependencies:
       - target: VJDeckCEFHelper
         embed: false

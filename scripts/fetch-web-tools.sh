@@ -33,11 +33,15 @@ DENO_VERSION="2.9.6"
 DENO_ARCHIVE_SHA256="213a2f304f04d3c9cb5220669afad138f60a5aab1fe80962abdeb8f35807a472"
 DENO_BINARY_SHA256="b3ac3bd206e48c26026cadd80c1367e96c149f9c66130952382a642b09fa8a71"
 DENO_LICENSE_SHA256="f62497fffecc0852960c8d3e6934b9db86d16396e9b604072e923892cae3a588"
+# The separate Intel (x86_64) build ships this Deno instead.
+DENO_X86_64_ARCHIVE_SHA256="7d4524b82bcc557fe020a1a5b56956ed42b992ae5b28026e8ad5d17329533f5f"
+DENO_X86_64_BINARY_SHA256="ec9fbd8e8f5f6ca5ceb0ebe4a564636f2c698bf60e3187460ded400cc0147fd5"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 TOOLS_DIR="$PROJECT_DIR/.web-tools"
 BIN_DIR="$TOOLS_DIR/bin"
+BIN_X86_64_DIR="$TOOLS_DIR/bin-x86_64"
 LICENSE_DIR="$TOOLS_DIR/licenses"
 YT_DLP_DIR="$TOOLS_DIR/yt-dlp"
 YT_DLP_EXECUTABLE="$YT_DLP_DIR/yt-dlp_macos"
@@ -49,6 +53,7 @@ YT_DLP_ARCHIVE_URL="https://github.com/yt-dlp/yt-dlp/releases/download/${YT_DLP_
 YT_DLP_LICENSE_URL="https://raw.githubusercontent.com/yt-dlp/yt-dlp/${YT_DLP_VERSION}/LICENSE"
 YT_DLP_THIRD_PARTY_URL="https://raw.githubusercontent.com/yt-dlp/yt-dlp/${YT_DLP_VERSION}/THIRD_PARTY_LICENSES.txt"
 DENO_ARCHIVE_URL="https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/deno-aarch64-apple-darwin.zip"
+DENO_X86_64_ARCHIVE_URL="https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/deno-x86_64-apple-darwin.zip"
 DENO_LICENSE_URL="https://raw.githubusercontent.com/denoland/deno/v${DENO_VERSION}/LICENSE.md"
 
 for command_name in awk codesign curl ditto file find grep sed shasum sort xargs xattr; do
@@ -154,7 +159,7 @@ verify_yt_dlp_signatures() {
 validate_executables() {
     local entries
     local machos
-    if [ ! -x "$YT_DLP_EXECUTABLE" ] || [ ! -x "$BIN_DIR/deno" ]; then
+    if [ ! -x "$YT_DLP_EXECUTABLE" ] || [ ! -x "$BIN_DIR/deno" ] || [ ! -x "$BIN_X86_64_DIR/deno" ]; then
         echo "ERROR: yt-dlp and Deno must be executable" >&2
         exit 1
     fi
@@ -178,6 +183,10 @@ validate_executables() {
     fi
     if ! file "$BIN_DIR/deno" | grep -q "arm64"; then
         echo "ERROR: Deno is not an Apple Silicon executable" >&2
+        exit 1
+    fi
+    if [ "$(file -b "$BIN_X86_64_DIR/deno")" != "Mach-O 64-bit executable x86_64" ]; then
+        echo "ERROR: the Intel build's Deno is not an x86_64 executable" >&2
         exit 1
     fi
 }
@@ -205,6 +214,7 @@ verify_credits_versions() {
 if [ "$MODE" = "verify" ]; then
     verify_yt_dlp_tree "$YT_DLP_DIR"
     verify_existing "$BIN_DIR/deno" "$DENO_BINARY_SHA256"
+    verify_existing "$BIN_X86_64_DIR/deno" "$DENO_X86_64_BINARY_SHA256"
     verify_existing "$LICENSE_DIR/yt-dlp-Unlicense.txt" "$YT_DLP_LICENSE_SHA256"
     verify_existing "$LICENSE_DIR/yt-dlp-Third-Party.txt" "$YT_DLP_THIRD_PARTY_SHA256"
     verify_existing "$LICENSE_DIR/Deno-MIT.txt" "$DENO_LICENSE_SHA256"
@@ -216,7 +226,7 @@ if [ "$MODE" = "verify" ]; then
     exit 0
 fi
 
-mkdir -p "$BIN_DIR" "$LICENSE_DIR"
+mkdir -p "$BIN_DIR" "$BIN_X86_64_DIR" "$LICENSE_DIR"
 FETCH_DIR="$(mktemp -d "$TOOLS_DIR/.fetch.XXXXXX")"
 cleanup() {
     if [ -d "$FETCH_DIR" ]; then
@@ -274,23 +284,32 @@ install_yt_dlp
 fetch_verified "$YT_DLP_LICENSE_URL" "$LICENSE_DIR/yt-dlp-Unlicense.txt" "$YT_DLP_LICENSE_SHA256"
 fetch_verified "$YT_DLP_THIRD_PARTY_URL" "$LICENSE_DIR/yt-dlp-Third-Party.txt" "$YT_DLP_THIRD_PARTY_SHA256"
 
-DENO_ARCHIVE="$FETCH_DIR/deno-aarch64-apple-darwin.zip"
-if [ ! -f "$BIN_DIR/deno" ] \
-    || [ "$(shasum -a 256 "$BIN_DIR/deno" | awk '{print $1}')" != "$DENO_BINARY_SHA256" ]; then
-    echo ">>> Downloading deno-aarch64-apple-darwin.zip"
-    curl --fail --location --retry 3 --output "$DENO_ARCHIVE" "$DENO_ARCHIVE_URL"
-    verify_sha256 "$DENO_ARCHIVE" "$DENO_ARCHIVE_SHA256"
-    ditto -x -k "$DENO_ARCHIVE" "$FETCH_DIR/deno-extracted"
-    if [ ! -f "$FETCH_DIR/deno-extracted/deno" ]; then
+install_deno() {
+    local url="$1" archive_sha256="$2" binary_sha256="$3" destination="$4"
+    local archive="$FETCH_DIR/$(basename "$url")"
+    local extracted="$FETCH_DIR/$(basename "$url" .zip)"
+    if [ -f "$destination" ] \
+        && [ "$(shasum -a 256 "$destination" | awk '{print $1}')" = "$binary_sha256" ]; then
+        chmod 755 "$destination"
+        return
+    fi
+    echo ">>> Downloading $(basename "$url")"
+    curl --fail --location --retry 3 --output "$archive" "$url"
+    verify_sha256 "$archive" "$archive_sha256"
+    ditto -x -k "$archive" "$extracted"
+    if [ ! -f "$extracted/deno" ]; then
         echo "ERROR: verified Deno archive did not contain deno" >&2
         exit 1
     fi
-    verify_sha256 "$FETCH_DIR/deno-extracted/deno" "$DENO_BINARY_SHA256"
-    mv -f "$FETCH_DIR/deno-extracted/deno" "$BIN_DIR/deno"
-fi
-fetch_verified "$DENO_LICENSE_URL" "$LICENSE_DIR/Deno-MIT.txt" "$DENO_LICENSE_SHA256"
+    verify_sha256 "$extracted/deno" "$binary_sha256"
+    mv -f "$extracted/deno" "$destination"
+    chmod 755 "$destination"
+}
 
-chmod 755 "$BIN_DIR/deno"
+install_deno "$DENO_ARCHIVE_URL" "$DENO_ARCHIVE_SHA256" "$DENO_BINARY_SHA256" "$BIN_DIR/deno"
+install_deno "$DENO_X86_64_ARCHIVE_URL" "$DENO_X86_64_ARCHIVE_SHA256" "$DENO_X86_64_BINARY_SHA256" \
+    "$BIN_X86_64_DIR/deno"
+fetch_verified "$DENO_LICENSE_URL" "$LICENSE_DIR/Deno-MIT.txt" "$DENO_LICENSE_SHA256"
 validate_executables
 verify_credits_versions
 

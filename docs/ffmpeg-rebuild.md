@@ -1,7 +1,8 @@
 # Rebuilding the bundled FFmpeg libraries
 
 `scripts/build-ffmpeg.sh` builds the Apple Silicon FFmpeg libraries and CLI used
-by VJDeck. It builds dav1d as a static library first, then builds FFmpeg shared
+by VJDeck. With `--arch x86_64` it builds the separate copy for the Intel app.
+It builds dav1d as a static library first, then builds FFmpeg shared
 libraries with the same codec, demuxer, parser, filter, and rpath settings as
 the bundled version. dav1d is linked into `libavcodec.dylib`; there is no
 separate dav1d dylib to embed.
@@ -11,7 +12,8 @@ separate dav1d dylib to embed.
 Use an Apple Silicon Mac with Xcode Command Line Tools and Homebrew. Install the
 build tools with `brew install meson ninja nasm pkg-config`. The script also uses
 the macOS tools `clang`, `make`, `sysctl`, `install_name_tool`, `otool`, `curl`,
-`tar`, and `shasum`. It targets macOS 13.0 or later and builds arm64 only.
+`tar`, and `shasum`. It targets macOS 13.0 or later and builds one architecture
+per run: arm64 by default, or x86_64 with `--arch x86_64`.
 
 | Source | URL | SHA-256 |
 | --- | --- | --- |
@@ -60,6 +62,26 @@ guard alone, run `Tests/Scripts/build-ffmpeg-source-tests.sh --path-only`.
 To prepare sources only, run
 `scripts/build-ffmpeg.sh --prepare-sources` with the same staging environment
 variables.
+
+## Intel (x86_64) copy
+
+The Intel app is its own x86_64 build, not a universal one, so it carries its
+own FFmpeg in `Frameworks/FFmpeg-x86_64/{lib,bin}`. The headers are the same as
+the arm64 build's and stay in `Frameworks/FFmpeg/include`.
+
+```sh
+scripts/build-ffmpeg.sh --arch x86_64
+lipo -archs Frameworks/FFmpeg-x86_64/lib/*.dylib Frameworks/FFmpeg-x86_64/bin/ffmpeg
+arch -x86_64 -e DYLD_LIBRARY_PATH="$PWD/Frameworks/FFmpeg-x86_64/lib" \
+  Frameworks/FFmpeg-x86_64/bin/ffmpeg -hide_banner -decoders | grep libdav1d
+```
+
+On an Apple Silicon Mac this cross-compiles; the check runs under Rosetta.
+`arch` drops `DYLD_*` variables from the environment, so pass them with `-e`.
+The script warns if the x86_64 headers differ from `Frameworks/FFmpeg/include`;
+rebuild both architectures from the same sources when they do. The app links
+the x86_64 libraries through `LIBRARY_SEARCH_PATHS[arch=x86_64]`, and a build
+phase swaps them, the CLI, and the x86_64 Deno into the Intel app.
 
 The default build locations remain `.ffmpeg-build` and `Frameworks`. Running
 without staging variables replaces the repository's bundled FFmpeg files;
