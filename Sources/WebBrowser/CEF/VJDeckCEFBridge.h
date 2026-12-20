@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
 
@@ -38,6 +39,14 @@ didFailNavigationWithError:(NSString *)errorDescription
 /// shared texture, used past the callback on purpose (see OnAcceleratedPaint in the bridge).
 /// Implementations must tolerate being called off the main thread.
 - (void)cefTab:(NSUUID *)tabID didReceiveZeroCopyIOSurface:(IOSurfaceRef)surface;
+/// A frame of the tab's active <video> from the engine export (VJDeck's CEF build), delivered on
+/// CEF's capture thread, never the main thread. The pixel buffer (BGRA, IOSurface-backed) carries
+/// the frame lease: Chromium reuses the buffer only after the last reference is released, so keep
+/// only the latest frames. `captureTimestamp` (microseconds since the export's first frame) follows the
+/// display grid of the compositor that drew the frame. Must return quickly.
+- (void)cefTab:(NSUUID *)tabID
+    didReceiveExportedVideoFrame:(CVPixelBufferRef)pixelBuffer
+                captureTimestamp:(int64_t)captureTimestamp;
 /// Delivered synchronously from CEF `OnAcceleratedPaint` for the on-demand multi-source preview
 /// atlas popup (`__vjdeck_preview_atlas`).
 - (void)cefTab:(NSUUID *)tabID didReceivePreviewAtlasIOSurface:(IOSurfaceRef)surface;
@@ -99,6 +108,9 @@ typedef NS_OPTIONS(NSUInteger, VJDeckCEFBrowsingData) {
 - (void)updateMirrorWidth:(NSInteger)width height:(NSInteger)height;
 - (void)updatePreviewAtlasWidth:(NSInteger)width height:(NSInteger)height;
 - (void)setPreviewAtlasAllowed:(BOOL)allowed;
+/// Whether a Deck, the selected tab or a source preview shows this tab. The engine video export
+/// runs only while it does (hidden tabs then hold no capture buffers). Default NO.
+- (void)setVideoExportDemanded:(BOOL)demanded;
 /// Gives keyboard focus to the web page (no-op until the browser view exists).
 - (void)focusPage;
 /// Fetches an http(s) URL purely into RAM using this tab's Chromium request context.

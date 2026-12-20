@@ -1,5 +1,7 @@
-  // Output: draws the picked source onto a WebGL2 canvas in a hidden `__vjdeck_mirror` popup, which
-  // CEF renders off-screen and hands to VJDeck as IOSurface frames, once per video frame.
+  // Output: a picked <video> goes to VJDeck through its CEF build's engine export, which reads the
+  // video's compositor frames (`window.__vjdeckExportTarget`). A picked <canvas> is drawn onto a
+  // WebGL2 canvas in a hidden `__vjdeck_mirror` popup, which CEF renders off-screen and hands to
+  // VJDeck as IOSurface frames.
 
   let mirrorWin = null;
   let mirrorCanvas = null;
@@ -17,13 +19,76 @@
     texture = null;
   }
 
-  function closeMirrorWindow() {
-    closePreviewAtlasWindow();
+  function closeMirrorOnly() {
     resetMirrorGL();
     if (mirrorWin && !mirrorWin.closed) {
       try { mirrorWin.close(); } catch (_) {}
     }
     mirrorWin = null;
+  }
+
+  function closeMirrorWindow() {
+    closePreviewAtlasWindow();
+    closeMirrorOnly();
+  }
+
+  // `refresh`: VJDeck wants the current frame again (a Deck connected while the video is paused).
+  // `advancing`: the target's playback time moves, so its export must keep delivering frames.
+  function sendExportReport(refresh) {
+    try {
+      console.debug('__VJDECK_EXPORT__:' + JSON.stringify({
+        target: !!exportTarget, token: exportToken, refresh: !!refresh, advancing: exportAdvancing
+      }));
+    } catch (_) {}
+  }
+
+  // Called by report() with the picked video's state; tells VJDeck when it changes.
+  function noteExportAdvancing(advancing) {
+    advancing = !!advancing && !!exportTarget;
+    if (advancing === exportAdvancing) return;
+    exportAdvancing = advancing;
+    sendExportReport();
+  }
+
+  // Each media load creates a new compositor surface: VJDeck retargets the export then.
+  function onExportMediaChange(e) {
+    if (e.target !== exportTarget) return;
+    exportToken++;
+    sendExportReport();
+  }
+
+  // A paused target shows its seek target: VJDeck asks the export for that frame. Completed seeks
+  // only, so scrubbing does not flood refreshes. On the element, since `seeked` leaves neither a
+  // shadow root nor an iframe's document; for a video in the document it runs after the document's
+  // listener reported the playback state. Elsewhere no listener reported the pause yet (a cue pauses
+  // and seeks at once): the pause goes first, or VJDeck takes the refresh for a playing video and
+  // drops it.
+  function onExportSeeked(e) {
+    if (e.target !== exportTarget || !exportTarget.paused) return;
+    noteExportAdvancing(false);
+    sendExportReport(true);
+  }
+
+  // Sets the element VJDeck exports (null: none): a video of this document, a shadow root or a
+  // same-origin iframe (the engine accepts elements of the main frame's same-process descendants).
+  function setExportTarget(v) {
+    const next = (v && v.tagName === 'VIDEO') ? v : null;
+    if (next === exportTarget) return;
+    exportAdvancing = false;
+    if (exportTarget) {
+      exportTarget.removeEventListener('loadedmetadata', onExportMediaChange);
+      exportTarget.removeEventListener('loadeddata', onExportMediaChange);
+      exportTarget.removeEventListener('seeked', onExportSeeked);
+    }
+    exportTarget = next;
+    window.__vjdeckExportTarget = next;
+    if (next) {
+      next.addEventListener('loadedmetadata', onExportMediaChange);
+      next.addEventListener('loadeddata', onExportMediaChange);
+      next.addEventListener('seeked', onExportSeeked);
+    }
+    exportToken++;
+    sendExportReport();
   }
 
   window.addEventListener('pagehide', closeMirrorWindow);
@@ -91,8 +156,9 @@
     gl.compileShader(vs);
 
     const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    // A canvas is already sRGB: copied unchanged.
     gl.shaderSource(fs, `#version 300 es
-      precision mediump float;
+      precision highp float;
       uniform sampler2D uTex;
       in vec2 uv;
       out vec4 col;
@@ -127,6 +193,7 @@
     return [outW, outH];
   }
 
+  // Draws a canvas into the mirror (Canvas mode; videos go through the engine export).
   function blitElement(el, srcW, srcH) {
     if (!ensureMirrorGL()) return false;
     const [targetW, targetH] = clampedDimensions(srcW, srcH);
@@ -149,8 +216,8 @@
       }
       return true;
     } catch (err) {
+      // A canvas that drew cross-origin images or videos is tainted.
       const isSecurity = err && (err.name === 'SecurityError' || String(err).includes('SecurityError'));
-      if (isSecurity && el.tagName === 'VIDEO') requestCORSUpgrade(el);
       if (isSecurity && !lastCORSBlocked) {
         lastCORSBlocked = true;
         report(true);
@@ -176,16 +243,14 @@
     activeFrameHeight = 0;
     activeTiming = null;
 
-    if (hasDecodableFrame(v)) {
-      noteActiveFrameReady(v);
-      blitElement(v, v.videoWidth, v.videoHeight);
-    }
+    if (hasDecodableFrame(v)) noteActiveFrameReady(v);
     armVideoFrameCallback(v);
   }
 
-  // (Re)starts the per-frame blit chain for the active video. Also called when the active
-  // video loads new media while held (see isHoldingFrame): it is never detached then, and a
-  // pending callback is not guaranteed to survive the media reload.
+  // (Re)starts the per-frame chain for the active video: it keeps the video inside the Deck's
+  // playback range and notes its frames for isHoldingFrame. Also called when the active video loads
+  // new media while held: it is never detached then, and a pending callback is not guaranteed to
+  // survive the media reload.
   function armVideoFrameCallback(v) {
     if (!v.requestVideoFrameCallback) return;
     if (activeVideoCallbackId !== null && v.cancelVideoFrameCallback) {
@@ -195,10 +260,7 @@
     const onFrame = () => {
       if (activeVideo !== v || sourceMode !== 'video' || token !== frameCallbackToken) return;
       if (rangeStart !== null) enforcePlaybackRange(v, false);
-      if (hasDecodableFrame(v)) {
-        noteActiveFrameReady(v);
-        blitElement(v, v.videoWidth, v.videoHeight);
-      }
+      if (hasDecodableFrame(v)) noteActiveFrameReady(v);
       activeVideoCallbackId = v.requestVideoFrameCallback(onFrame);
     };
     activeVideoCallbackId = v.requestVideoFrameCallback(onFrame);
@@ -210,17 +272,12 @@
       rafId = null;
       if (sourceMode === 'canvas') {
         // Per-frame blits reuse report()'s pick instead of re-walking the DOM every frame.
-        if (!canvasTarget || !canvasTarget.isConnected) {
+        if (!canvasTarget || !isLiveElement(canvasTarget)) {
           const picked = pickCandidate();
           canvasTarget = picked.candidate ? picked.candidate.el : null;
         }
         if (canvasTarget && canvasTarget.width > 0 && canvasTarget.height > 0) {
           blitElement(canvasTarget, canvasTarget.width, canvasTarget.height);
-        }
-        rafId = window.requestAnimationFrame(step);
-      } else if (activeVideo && !activeVideo.requestVideoFrameCallback) {
-        if (activeVideo.readyState >= 2 && activeVideo.videoWidth > 0 && activeVideo.videoHeight > 0) {
-          blitElement(activeVideo, activeVideo.videoWidth, activeVideo.videoHeight);
         }
         rafId = window.requestAnimationFrame(step);
       }

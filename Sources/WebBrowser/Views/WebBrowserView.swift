@@ -433,7 +433,7 @@ struct WebBrowserView: View {
             }
             .padding(2)
             .background(WebBrowserChromePalette.shape.fill(WebBrowserChromePalette.control))
-            .help("Video mirrors raw <video> GPU frames at native resolution; Canvas mirrors WebGL/2D <canvas> visualizers")
+            .help("Video sends raw <video> GPU frames at native resolution, even while hidden; Canvas mirrors WebGL/2D <canvas> visualizers")
 
             if let media = viewModel.selectedTab.detectedMedia, media.sourceCount > 1 {
                 WebBrowserSourcePickerButton(tab: viewModel.selectedTab, media: media)
@@ -498,7 +498,7 @@ struct WebBrowserView: View {
                 .help("Zero-copy native GPU IOSurface texture (no screen capture)")
         case .corsBlocked:
             statusLabel("CORS blocked", symbol: "exclamationmark.triangle.fill", tint: .red)
-                .help("This cross-origin <video> blocks WebGL texture access without CORS headers")
+                .help("This canvas drew cross-origin images or video without CORS headers, so it can't be read")
         case .error(let message):
             statusLabel(message, symbol: "exclamationmark.triangle.fill", tint: .red)
                 .help(message)

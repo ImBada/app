@@ -159,7 +159,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private var pendingClockSeek: (serial: Int, uptimeNs: UInt64)?
     private var lastRateEditUptimeNs: UInt64 = 0
     private var lastVolumeEditUptimeNs: UInt64 = 0
-    private var lastCaptureGeometry: (width: Int, height: Int, hasSource: Bool, corsBlocked: Bool)?
+    private var lastCaptureGeometry: (width: Int, height: Int, hasSource: Bool, corsBlocked: Bool, mode: WebBrowserSourceMode)?
     private(set) var observedManifests: [WebBrowserObservedManifest] = []
     /// Bilibili play-info JSON seen since the current document loaded. Unlike manifests it survives
     /// SPA navigations: the player fetches the next video's play-info ahead of time and reuses it
@@ -236,13 +236,23 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         self.title = title
     }
 
-    func shouldNotifyCaptureService(width: Int, height: Int, hasSource: Bool, corsBlocked: Bool) -> Bool {
-        let next = (width: width, height: height, hasSource: hasSource, corsBlocked: corsBlocked)
+    /// Whether the capture service must hear of this report: its source's size, presence, CORS block
+    /// or mode changed. The mode counts on its own: a switch between Canvas and Video at the same size
+    /// changes which frames the tab takes (`WebBrowserCaptureService.deliverExternalIOSurface`).
+    func shouldNotifyCaptureService(
+        width: Int,
+        height: Int,
+        hasSource: Bool,
+        corsBlocked: Bool,
+        mode: WebBrowserSourceMode
+    ) -> Bool {
+        let next = (width: width, height: height, hasSource: hasSource, corsBlocked: corsBlocked, mode: mode)
         if let prev = lastCaptureGeometry,
            prev.width == next.width,
            prev.height == next.height,
            prev.hasSource == next.hasSource,
-           prev.corsBlocked == next.corsBlocked {
+           prev.corsBlocked == next.corsBlocked,
+           prev.mode == next.mode {
             return false
         }
         lastCaptureGeometry = next

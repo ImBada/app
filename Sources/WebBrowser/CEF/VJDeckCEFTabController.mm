@@ -1,7 +1,10 @@
 #import "VJDeckCEFInMemoryFetch.h"
 #import "VJDeckCEFMirrorClient.h"
 #import "VJDeckCEFTransitionType.h"
+#import "VJDeckCEFVideoExport.h"
 #import "VJDeckMediaPageIdentity.h"
+
+#include <cmath>
 
 using namespace vjdeck::cef;
 
@@ -65,7 +68,8 @@ public:
           delegate_(delegate),
           mirror_client_(mirrorClient),
           preview_atlas_client_(previewAtlasClient),
-          container_view_(containerView) {}
+          container_view_(containerView),
+          export_controller_(new VJDeckVideoExportController(tabID, delegate)) {}
 
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
     CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
@@ -121,6 +125,7 @@ public:
     void CloseAll() {
         is_closing_.store(true);
         preview_atlas_allowed_.store(false);
+        export_controller_->Reset(true);
         if (mirror_client_) {
             mirror_client_->Shutdown();
         }
@@ -210,6 +215,7 @@ public:
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
         g_liveBrowserCount.fetch_sub(1);
+        export_controller_->Reset(true);
         if (mirror_client_) {
             mirror_client_->CloseMirror();
         }
@@ -309,16 +315,12 @@ public:
         pending_load_transition_ = static_cast<uint32_t>(transition_type);
         nav_generation_->fetch_add(1, std::memory_order_acq_rel);
         preview_atlas_allowed_.store(false);
+        export_controller_->Reset();
         if (mirror_client_) {
             mirror_client_->CloseMirror();
         }
         if (preview_atlas_client_) {
             preview_atlas_client_->CloseMirror();
-        }
-        {
-            std::lock_guard<std::mutex> lock(cors_mutex_);
-            cors_media_urls_.clear();
-            cors_generation_++;
         }
         __weak id<VJDeckCEFTabDelegate> weakDel = delegate_;
         NSUUID *tid = tab_id_;
@@ -477,15 +479,10 @@ public:
                           const CefString &source,
                           int line) override {
         static const std::string kPrefix = "__VJDECK_MSG__:";
-        static const std::string kCORSPrefix = "__VJDECK_CORS__:";
-        static const std::string kCORSRevokePrefix = "__VJDECK_CORS_REVOKE__:";
+        static const std::string kExportPrefix = "__VJDECK_EXPORT__:";
         std::string raw = message.ToString();
-        if (raw.rfind(kCORSPrefix, 0) == 0) {
-            AllowCORSMediaURL(browser, raw.substr(kCORSPrefix.size()));
-            return true;
-        }
-        if (raw.rfind(kCORSRevokePrefix, 0) == 0) {
-            RevokeCORSMediaURL(browser, raw.substr(kCORSRevokePrefix.size()));
+        if (raw.rfind(kExportPrefix, 0) == 0) {
+            HandleExportReport(browser, raw.substr(kExportPrefix.size()));
             return true;
         }
         if (raw.rfind(kPrefix, 0) != 0) {
@@ -517,13 +514,6 @@ public:
                                                                    bool &disable_default_handling) override {
         if (is_navigation || is_download) return nullptr;
         const CefRequest::ResourceType resourceType = request->GetResourceType();
-        if (resourceType == RT_MEDIA) {
-            const std::string url = StripURLFragment(request->GetURL().ToString());
-            std::lock_guard<std::mutex> lock(cors_mutex_);
-            if (std::find(cors_media_urls_.begin(), cors_media_urls_.end(), url) != cors_media_urls_.end()) {
-                return CreateCORSMediaRequestHandler();
-            }
-        }
         if (resourceType == RT_XHR || resourceType == RT_MEDIA ||
             resourceType == RT_SUB_RESOURCE || resourceType == RT_PREFETCH) {
             const uint64_t capturedGen = nav_generation_->load(std::memory_order_acquire);
@@ -532,7 +522,32 @@ public:
         return nullptr;
     }
 
+    /// Whether a Deck, the selected tab or a source preview shows this tab (main thread).
+    void SetVideoExportDemand(bool demanded) { export_controller_->SetDemand(demanded); }
+
 private:
+    /// `{"target":bool,"token":n,"refresh":bool,"advancing":bool}` from the tracker (main frame
+    /// only; the console of any frame reaches here, but only the main frame's tracker exports).
+    /// Any page can log this prefix, so a report with fields of other types is ignored (messaging
+    /// NSNull or an array with boolValue would throw and end the app).
+    void HandleExportReport(CefRefPtr<CefBrowser> browser, const std::string &json) {
+        if (is_closing_.load()) return;
+        NSData *data = [NSData dataWithBytes:json.data() length:json.size()];
+        id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if (![obj isKindOfClass:[NSDictionary class]]) return;
+        NSDictionary *dict = (NSDictionary *)obj;
+        id target = dict[@"target"], token = dict[@"token"], refresh = dict[@"refresh"], advancing = dict[@"advancing"];
+        auto isNumber = [](id value) { return [value isKindOfClass:[NSNumber class]]; };
+        if (!isNumber(target) || !isNumber(token) || (refresh && !isNumber(refresh)) ||
+            (advancing && !isNumber(advancing))) {
+            return;
+        }
+        const double tokenValue = [token doubleValue];
+        if (!std::isfinite(tokenValue) || std::fabs(tokenValue) > 9007199254740992.0) return; // 2^53
+        export_controller_->HandleTrackerReport(browser, [target boolValue], (int64_t)tokenValue,
+                                                [refresh boolValue], [advancing boolValue]);
+    }
+
     /// Closes a windowed tab browser. On macOS the browser's lifetime is tied to its CEF host NSView
     /// (the view CEF adds to the tab's container; only that superview owns it): removing the view
     /// deallocates it, and its dealloc calls WindowDestroyed, which force-closes the browser without
@@ -549,67 +564,6 @@ private:
         }
     }
 
-    // Entries are never evicted: an element already reloaded in CORS mode depends on its URL staying
-    // proxied for every later Range request. Past the cap new upgrades are simply not offered.
-    static constexpr size_t kMaxCORSMediaURLs = 256;
-
-    /// The tracker found its <video> tainted: proxy that media URL with CORS headers (see
-    /// VJDeckCORSMediaHandler), then tell the page it may reload the element in CORS mode. The reply
-    /// goes out only after the URL is registered, so the reload's request is always matched. The
-    /// host check resolves DNS, so it runs off the main thread.
-    void AllowCORSMediaURL(CefRefPtr<CefBrowser> browser, const std::string &rawURL) {
-        const std::string url = StripURLFragment(rawURL);
-        NSString *nsURL = [NSString stringWithUTF8String:url.c_str()];
-        if (!nsURL || !browser) return;
-        uint64_t generation;
-        {
-            std::lock_guard<std::mutex> lock(cors_mutex_);
-            generation = cors_generation_;
-        }
-        CefRefPtr<VJDeckTabClient> self(this);
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            if (!IsProxyableMediaURL(nsURL)) return;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                {
-                    std::lock_guard<std::mutex> lock(self->cors_mutex_);
-                    // The page navigated meanwhile: the URL belongs to a document that is gone.
-                    if (self->cors_generation_ != generation) return;
-                    auto &urls = self->cors_media_urls_;
-                    if (std::find(urls.begin(), urls.end(), url) == urls.end()) {
-                        if (urls.size() >= kMaxCORSMediaURLs) return;
-                        urls.push_back(url);
-                    }
-                }
-                self->ReplyToTracker(browser, "__vjdeckCorsUpgradeReady", nsURL);
-            });
-        });
-    }
-
-    /// The CORS reload failed (e.g. the media needs cookies). Stop proxying the URL before the
-    /// tracker puts the element back in no-cors mode, so that reload reaches the network as the page
-    /// first made it, with cookies.
-    void RevokeCORSMediaURL(CefRefPtr<CefBrowser> browser, const std::string &rawURL) {
-        const std::string url = StripURLFragment(rawURL);
-        NSString *nsURL = [NSString stringWithUTF8String:url.c_str()];
-        if (!nsURL) return;
-        {
-            std::lock_guard<std::mutex> lock(cors_mutex_);
-            cors_media_urls_.erase(std::remove(cors_media_urls_.begin(), cors_media_urls_.end(), url),
-                                   cors_media_urls_.end());
-        }
-        ReplyToTracker(browser, "__vjdeckCorsRevoked", nsURL);
-    }
-
-    void ReplyToTracker(CefRefPtr<CefBrowser> browser, const char *function, NSString *url) {
-        NSData *json = [NSJSONSerialization dataWithJSONObject:@[url] options:0 error:nil];
-        if (!json) return;
-        NSString *array = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-        NSString *script = [NSString stringWithFormat:@"window.%s && window.%s.apply(null, %@);",
-                                                      function, function, array];
-        CefRefPtr<CefFrame> frame = browser ? browser->GetMainFrame() : nullptr;
-        if (frame) frame->ExecuteJavaScript([script UTF8String], frame->GetURL(), 0);
-    }
-
     NSUUID *tab_id_;
     std::string tracker_script_;
     __weak id<VJDeckCEFTabDelegate> delegate_;
@@ -624,9 +578,6 @@ private:
     std::atomic<bool> preview_atlas_allowed_{false};
     std::atomic<bool> is_closing_{false};
     __weak NSEvent *last_key_equivalent_ = nil; // main thread only (OnKeyEvent)
-    std::mutex cors_mutex_;
-    std::vector<std::string> cors_media_urls_; // fragment-free media URLs proxied with CORS headers
-    uint64_t cors_generation_ = 0;             // bumped on each main-frame load
     std::shared_ptr<std::atomic<uint64_t>> nav_generation_{std::make_shared<std::atomic<uint64_t>>(0)};
     std::string last_non_fragment_url_;        // main thread only (OnAddressChange)
     bool has_pending_load_start_ = false;      // main thread only (OnLoadStart → OnAddressChange)
@@ -634,6 +585,7 @@ private:
     std::weak_ptr<bool> failed_load_after_commit_; // main thread only (OnLoadError → OnLoadEnd)
     int failed_load_error_code_ = 0;               // main thread only (OnLoadError → OnLoadEnd)
     int last_entry_index_ = -1;                // main thread only (OnAddressChange)
+    CefRefPtr<VJDeckVideoExportController> export_controller_; // main thread only
 
     IMPLEMENT_REFCOUNTING(VJDeckTabClient);
 };
@@ -856,6 +808,11 @@ static NSView *VJDeckFindWebContentView(NSView *root) {
 - (void)setPreviewAtlasAllowed:(BOOL)allowed {
     if (!_tabClient) return;
     _tabClient->SetPreviewAtlasAllowed(allowed ? true : false);
+}
+
+- (void)setVideoExportDemanded:(BOOL)demanded {
+    if (!_tabClient) return;
+    _tabClient->SetVideoExportDemand(demanded ? true : false);
 }
 
 - (BOOL)pageHasKeyboardFocus {

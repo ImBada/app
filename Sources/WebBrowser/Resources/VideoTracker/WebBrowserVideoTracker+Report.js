@@ -42,7 +42,15 @@
     // The exact time behind a video report whose time is read fresh, for the Deck and Auto Sync.
     let clockVideo = null;
     canvasTarget = (picked.candidate && sourceMode === 'canvas') ? picked.candidate.el : null;
+    if (picked.candidate) rescanAfterSourceLoss = false;
     if (!picked.candidate) {
+      // See SOURCE_LOSS_RESCAN_MS: `activeVideo` is still the video shown until now. Only the
+      // periodic report clears the request once the window is over, so it walks once past it.
+      const now = performance.now();
+      if (activeVideo) activeVideoLostAt = now;
+      if (now - activeVideoLostAt < SOURCE_LOSS_RESCAN_MS) rescanAfterSourceLoss = true;
+      setExportTarget(null);
+      noteExportAdvancing(false);
       detachVideoCallback();
       lastCORSBlocked = false;
       payload = { found: false, mode: sourceMode, count: 0, corsBlocked: false };
@@ -53,10 +61,9 @@
         const v = c.el;
         const adPlaying = isAdPlaying(v);
         syncVideoLoop(v, adPlaying);
+        setExportTarget(v);
+        noteExportAdvancing(c.playing && !v.seeking && v.readyState >= 3);
         attachVideoCallback(v);
-        if (!v.requestVideoFrameCallback) ensureCanvasLoop();
-        const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
-        const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
         const src = mediaURLWithoutHash(v);
         let timing;
         if (c.holding && activeTiming && !(Number.isFinite(v.duration) && v.duration > 0)) {
@@ -88,8 +95,8 @@
         payload = {
           found: true,
           mode: 'video',
-          sourceWidth: reportedW,
-          sourceHeight: reportedH,
+          sourceWidth: targetW,
+          sourceHeight: targetH,
           isPlaying: c.playing,
           isMuted: forceMuteState === true || !!v.muted || v.volume === 0,
           volume: typeof v.volume === 'number' ? Math.round(v.volume * 100) / 100 : 1.0,
@@ -102,12 +109,15 @@
           count: picked.count,
           activeIndex: picked.index,
           activeSourceId: getSourceId(c.el),
-          corsBlocked: lastCORSBlocked,
+          // The engine export reads the compositor's frames: cross-origin media is no obstacle.
+          corsBlocked: false,
           mediaSrc: src,
           // Time moves (not paused, seeking or starved), so the exact time below can be extrapolated.
           clockAdvancing: c.playing && !v.seeking && v.readyState >= 3
         };
       } else {
+        setExportTarget(null);
+        noteExportAdvancing(false);
         detachVideoCallback();
         ensureCanvasLoop();
         const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
@@ -169,6 +179,11 @@
       pinnedElement = null;
       lastCORSBlocked = false;
       detachVideoCallback();
+      // The mirror draws canvases only; a video comes through the engine export.
+      if (next === 'video') {
+        canvasTarget = null;
+        closeMirrorOnly();
+      }
     }
     updateFocusHold();
     report(true);
@@ -177,11 +192,11 @@
   window.__vjdeckForceReport = function() {
     invalidateCandidateCache();
     const picked = pickCandidate();
-    // A held video has no frame to upload; re-blitting it would replace the held frame.
-    if (picked.candidate && !picked.candidate.holding) {
+    if (picked.candidate && sourceMode === 'canvas') {
       blitElement(picked.candidate.el, picked.candidate.width, picked.candidate.height);
     }
     report(true);
+    if (exportTarget) sendExportReport(true);
   };
 
   window.__vjdeckSelectNextSource = function() {

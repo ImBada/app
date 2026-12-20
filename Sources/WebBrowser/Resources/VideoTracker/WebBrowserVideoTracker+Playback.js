@@ -125,12 +125,8 @@
       const target = Math.max(0, Math.min(v.duration, Number(cueSeconds) || 0));
       try { v.currentTime = target; } catch (_) {}
     }
-    setTimeout(() => {
-      if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
-        blitElement(v, v.videoWidth, v.videoHeight);
-      }
-      report(true);
-    }, 40);
+    // The export target's `seeked` asks VJDeck for the frame at the cue (onExportSeeked).
+    setTimeout(() => report(true), 40);
   };
 
   window.__vjdeckSetVolume = function(vol) {
@@ -191,14 +187,8 @@
     document.addEventListener(evt, (e) => {
       if (sourceMode === 'video' && e.target && e.target.tagName === 'VIDEO') {
         const v = e.target;
-        if (evt === 'play') {
-          notePlayStarted(v);
-          explicitPausedURL.delete(v);
-        }
-        if (evt === 'pause') {
-          seenPlaying.delete(v);
-          if (!internalReloading.has(v)) explicitPausedURL.set(v, mediaURLWithoutHash(v));
-        }
+        if (evt === 'play') notePlayStarted(v);
+        if (evt === 'pause') seenPlaying.delete(v);
         if (evt === 'ended') seenPlaying.delete(v);
         if (v === activeVideo) {
           syncVideoLoop(v);
@@ -213,9 +203,6 @@
             const p = v.play();
             if (p && p.catch) p.catch(() => {});
           } catch (_) {}
-        }
-        if (v === activeVideo && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
-          blitElement(v, v.videoWidth, v.videoHeight);
         }
         if (evt === 'loadeddata' && v === activeVideo) {
           armVideoFrameCallback(v);

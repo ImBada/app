@@ -83,14 +83,6 @@ inline bool HeaderNameEquals(const CefString &name, const char *expected) {
     return strcasecmp(name.ToString().c_str(), expected) == 0;
 }
 
-// MARK: - CORS Media Proxy (VJDeckCEFCORSMediaProxy.mm)
-
-/// Public http(s) media only. Resolves the host, so it blocks: never call it on the main (CEF UI)
-/// or CEF IO thread.
-bool IsProxyableMediaURL(NSString *urlString);
-/// Proxies an allowlisted RT_MEDIA request and answers it with CORS headers.
-CefRefPtr<CefResourceRequestHandler> CreateCORSMediaRequestHandler();
-
 // MARK: - Passive Media Manifest Observer (VJDeckCEFManifestObserver.mm)
 
 /// Captures HLS/DASH manifest responses for the current navigation (`capturedGen`) and reports

@@ -6,6 +6,7 @@
 #import "AVAudioEngineExceptionGuard.h"
 #import "VJDeckCookieScope.h"
 #import "VJDeckCEFTransitionType.h"
+#import "VJDeckCEFVideoExportPolicy.h"
 #import "VJDeckMediaPageIdentity.h"
 #import "Support/VJDeckRaisingAudioEngine.h"
 #import <Syphon/Syphon.h>

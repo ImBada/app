@@ -940,8 +940,9 @@ final class MasterMixerRenderer {
             let status = CVMetalTextureCacheCreateTextureFromImage(
                 nil, cache, pixelBuffer, nil, .bgra8Unorm, w, h, 0, &cvTex
             )
-            guard status == kCVReturnSuccess, let ref = cvTex else { return nil }
-            return CVMetalTextureGetTexture(ref)
+            guard status == kCVReturnSuccess, let ref = cvTex,
+                  let texture = CVMetalTextureGetTexture(ref) else { return nil }
+            return LeasedFrameTexture.holdingLease(texture, of: pixelBuffer)
         }
     }
 

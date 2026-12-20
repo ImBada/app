@@ -521,7 +521,7 @@ final class PlayerViewModel: ObservableObject {
         browserInputLock.unlock()
         if isBrowser {
             return MediaFrameSnapshot(
-                pixelBuffer: tabID.flatMap { WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer(for: $0) },
+                pixelBuffer: tabID.flatMap { WebBrowserSharedFrameStore.shared.copyPixelBuffer(for: $0, vsync: vsync) },
                 renderState: .identity,
                 sourceID: nil
             )

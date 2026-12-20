@@ -1,6 +1,7 @@
 import CoreVideo
 import IOSurface
 import JavaScriptCore
+import Metal
 import XCTest
 
 final class WebBrowserDeckTests: XCTestCase {
@@ -799,7 +800,7 @@ final class WebBrowserDeckTests: XCTestCase {
             __setVideos([mainVideo]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.shownSourceID, "main")
 
         // SPA navigation to main page: existing video shrinks to in-page PiP while a larger
         // muted autoplay hero banner mounts at the top of the page (AnimeThemes / Chzzk).
@@ -810,7 +811,7 @@ final class WebBrowserDeckTests: XCTestCase {
             window.__vjdeckForceReport();
             window.__vjdeckSeek(42);
         """)
-        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.shownSourceID, "main")
         XCTAssertEqual(harness.lastPayload?["count"] as? Int, 2)
         XCTAssertEqual(harness.lastPayload?["activeIndex"] as? Int, 0)
         XCTAssertEqual(harness.evalDouble("mainVideo.currentTime"), 42, accuracy: 0.001)
@@ -822,7 +823,7 @@ final class WebBrowserDeckTests: XCTestCase {
             window.__vjdeckForceReport();
             window.__vjdeckSeek(55);
         """)
-        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.shownSourceID, "main")
         XCTAssertEqual(harness.lastPayload?["isPlaying"] as? Bool, false)
         XCTAssertEqual(harness.evalDouble("mainVideo.currentTime"), 55, accuracy: 0.001)
 
@@ -831,7 +832,7 @@ final class WebBrowserDeckTests: XCTestCase {
             mainVideo.ended = true;
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "banner")
+        XCTAssertEqual(harness.shownSourceID, "banner")
         XCTAssertEqual(harness.lastPayload?["isPlaying"] as? Bool, true)
 
         // Starting another unmuted video takes over from the muted banner.
@@ -840,13 +841,521 @@ final class WebBrowserDeckTests: XCTestCase {
             __setVideos([heroBanner, nextPlayer]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "next")
+        XCTAssertEqual(harness.shownSourceID, "next")
 
         // Manual source cycling still allows explicitly pinning the muted banner.
         harness.eval("window.__vjdeckSelectNextSource();")
-        XCTAssertEqual(harness.lastBlittedID, "banner")
+        XCTAssertEqual(harness.shownSourceID, "banner")
         XCTAssertEqual(harness.lastPayload?["activeIndex"] as? Int, 1)
     }
+
+    // MARK: - Engine video export: frame store, source loss, tracker
+
+    func testExportedFramesAreHeldOnlyForRegisteredTabs() throws {
+        let store = WebBrowserSharedFrameStore()
+        let tab = UUID()
+        let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(
+            try makeTestIOSurface(width: 32, height: 18, bgra: (1, 2, 3, 255))
+        ))
+
+        // A registered tab that does not accept yet keeps the frame and publishes it on acceptance.
+        store.registerTab(tab)
+        XCTAssertNil(store.storeExportedFrame(pb, captureTimestamp: 0, for: tab))
+        XCTAssertNil(store.copyLatestPixelBuffer(for: tab))
+        let published = store.setAcceptsExportedFrames(true, for: tab)
+        XCTAssertEqual(published?.width, 32)
+        XCTAssertTrue(store.copyLatestPixelBuffer(for: tab) === pb)
+
+        // A frame arriving after the tab closed (its export not stopped yet) is not kept: its lease
+        // goes back at once instead of at the window's clearAll.
+        store.removeTab(tab)
+        var released = false
+        do {
+            let late = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(
+                try makeTestIOSurface(width: 32, height: 18, bgra: (4, 5, 6, 255))
+            ))
+            CVBufferSetAttachment(late, LeasedFrameTexture.leaseAttachmentKey,
+                                  DeinitSignal { released = true }, .shouldNotPropagate)
+            XCTAssertNil(store.storeExportedFrame(late, captureTimestamp: 16_667, for: tab))
+        }
+        XCTAssertTrue(released)
+        XCTAssertNil(store.setAcceptsExportedFrames(true, for: tab))
+        XCTAssertNil(store.copyLatestPixelBuffer(for: tab))
+    }
+
+    func testReleaseQueuedExportFramesKeepsLatestFrame() throws {
+        let store = WebBrowserSharedFrameStore()
+        let tab = UUID()
+        store.registerTab(tab)
+        store.setAcceptsExportedFrames(true, for: tab)
+        var releasedFirst = false
+        var last: CVPixelBuffer?
+        for i in 0..<3 {
+            let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(
+                try makeTestIOSurface(width: 32, height: 18, bgra: (UInt8(i), 0, 0, 255))
+            ))
+            if i == 0 {
+                CVBufferSetAttachment(pb, LeasedFrameTexture.leaseAttachmentKey,
+                                      DeinitSignal { releasedFirst = true }, .shouldNotPropagate)
+            }
+            _ = store.storeExportedFrame(pb, captureTimestamp: Int64(i) * 16_667, for: tab)
+            last = pb
+        }
+        XCTAssertFalse(releasedFirst, "queued for pacing")
+        store.releaseQueuedExportFrames(for: tab)
+        XCTAssertTrue(releasedFirst)
+        XCTAssertTrue(store.copyPixelBuffer(for: tab, vsync: CACurrentMediaTime()) === last)
+        store.removeTab(tab)
+    }
+
+    /// A page that swaps its <video> reports no source until the new element has a frame: Decks
+    /// and Master keep the last frame meanwhile instead of blanking.
+    @MainActor
+    func testSourceLossKeepsLastFrameBrieflyUnlessCORSOrNavigation() throws {
+        let capture = WebBrowserCaptureService.shared
+        defer { capture.setStateForTesting(isAvailable: false, pixelBuffer: nil) }
+        let store = WebBrowserSharedFrameStore.shared
+        let tabID = UUID()
+        let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(
+            try makeTestIOSurface(width: 32, height: 18, bgra: (10, 20, 30, 255))
+        ))
+        capture.setStateForTesting(isAvailable: true, pixelBuffer: pb, tabID: tabID)
+        capture.registerTab(tabID, title: "Test")
+        func source(_ has: Bool, cors: Bool = false) {
+            capture.updateExpectedSource(for: tabID, width: has ? 32 : 0, height: has ? 18 : 0,
+                                         hasSource: has, corsBlocked: cors, mode: .video)
+        }
+        func waitPastHold() {
+            let done = expectation(description: "hold elapsed")
+            DispatchQueue.main.asyncAfter(deadline: .now() + WebBrowserCaptureService.sourceLossHoldSeconds + 0.15) {
+                done.fulfill()
+            }
+            wait(for: [done], timeout: 2)
+        }
+
+        source(true)
+        source(false)
+        XCTAssertTrue(store.copyLatestPixelBuffer(for: tabID) === pb, "kept while the new element loads")
+        source(true)
+        waitPastHold()
+        XCTAssertTrue(store.copyLatestPixelBuffer(for: tabID) === pb, "a new source within the hold keeps it")
+
+        source(false)
+        waitPastHold()
+        XCTAssertNil(store.copyLatestPixelBuffer(for: tabID), "cleared once the source stays gone")
+
+        store.store(pb, for: tabID)
+        source(true)
+        source(false, cors: true)
+        XCTAssertNil(store.copyLatestPixelBuffer(for: tabID), "a CORS block clears at once")
+
+        store.store(pb, for: tabID)
+        source(true)
+        capture.clearSource(for: tabID)
+        XCTAssertNil(store.copyLatestPixelBuffer(for: tabID), "navigation clears at once")
+    }
+
+    /// Mirror frames are taken only in Canvas mode. A mirror popup can still paint after the page
+    /// switched to Video mode (`window.close()` does not guarantee it closes); such a frame must not
+    /// cover the export's frame, which a paused video does not send again.
+    @MainActor
+    func testMirrorFramesAreTakenOnlyInCanvasMode() throws {
+        let capture = WebBrowserCaptureService.shared
+        defer { capture.setStateForTesting(isAvailable: false, pixelBuffer: nil) }
+        let store = WebBrowserSharedFrameStore.shared
+        let tabID = UUID()
+        capture.setStateForTesting(isAvailable: true, pixelBuffer: nil, tabID: tabID)
+        capture.registerTab(tabID, title: "Test")
+        let canvasFrame = try makeTestIOSurface(width: 32, height: 18, bgra: (1, 2, 3, 255))
+        let lateMirrorFrame = try makeTestIOSurface(width: 32, height: 18, bgra: (4, 5, 6, 255))
+        let exported = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(
+            try makeTestIOSurface(width: 32, height: 18, bgra: (7, 8, 9, 255))
+        ))
+
+        capture.updateExpectedSource(for: tabID, width: 32, height: 18, hasSource: true, corsBlocked: false,
+                                     mode: .canvas)
+        capture.deliverExternalIOSurface(canvasFrame, for: tabID)
+        let shown = store.copyLatestPixelBuffer(for: tabID)
+        XCTAssertTrue(shown.map { CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() === canvasFrame } ?? false,
+                      "Canvas mode takes the mirror's frames")
+
+        // Video at the same size: the export's frame arrives, then a late mirror frame.
+        capture.updateExpectedSource(for: tabID, width: 32, height: 18, hasSource: true, corsBlocked: false,
+                                     mode: .video)
+        _ = WebBrowserSharedFrameStore.shared.storeExportedFrame(exported, captureTimestamp: 0, for: tabID)
+        capture.deliverExternalIOSurface(lateMirrorFrame, for: tabID)
+        XCTAssertTrue(store.copyLatestPixelBuffer(for: tabID) === exported, "the late mirror frame is dropped")
+        store.removeTab(tabID)
+    }
+
+    /// The capture service hears of a report whose source mode alone changed, so a switch between
+    /// Canvas and Video at the same size changes which frames the tab takes.
+    @MainActor
+    func testCaptureNotificationKeyIncludesSourceMode() {
+        let tab = WebBrowserTab()
+        XCTAssertTrue(tab.shouldNotifyCaptureService(width: 1920, height: 1080, hasSource: true, corsBlocked: false,
+                                                     mode: .canvas))
+        XCTAssertFalse(tab.shouldNotifyCaptureService(width: 1920, height: 1080, hasSource: true, corsBlocked: false,
+                                                      mode: .canvas))
+        XCTAssertTrue(tab.shouldNotifyCaptureService(width: 1920, height: 1080, hasSource: true, corsBlocked: false,
+                                                     mode: .video))
+    }
+
+    func testLeasedFrameTextureKeepsLeaseUntilTextureIsReleased() throws {
+        let renderer = try XCTUnwrap(MetalRenderer())
+        var cacheRef: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(nil, nil, renderer.device, nil, &cacheRef)
+        let cache = try XCTUnwrap(cacheRef)
+        var released = false
+        var texture: MTLTexture?
+        do {
+            let pb = try XCTUnwrap(WebBrowserIOSurfaceExtractor.wrapInPixelBuffer(
+                try makeTestIOSurface(width: 32, height: 18, bgra: (1, 2, 3, 255))
+            ))
+            CVBufferSetAttachment(pb, LeasedFrameTexture.leaseAttachmentKey,
+                                  DeinitSignal { released = true }, .shouldNotPropagate)
+            texture = renderer.texture(from: pb, cache: cache)
+            XCTAssertNotNil(texture)
+        }
+        CVMetalTextureCacheFlush(cache, 0)
+        XCTAssertFalse(released, "the texture keeps the leased frame")
+        texture = nil
+        CVMetalTextureCacheFlush(cache, 0)
+        XCTAssertTrue(released)
+    }
+
+    /// Every <video> goes to Decks through the engine export: the tracker never draws one into the
+    /// mirror popup, which only draws canvases (Canvas mode) and closes again for videos.
+    func testVideoGoesThroughExportAndMirrorDrawsOnlyCanvases() throws {
+        let harness = try TrackerScriptHarness(pageScript: """
+            var __canvas = {
+              __id: 'cv', id: 'cv', tagName: 'CANVAS', width: 640, height: 360, isConnected: true,
+              getBoundingClientRect: function() { return { width: 640, height: 360 }; }
+            };
+            var __origQSA = document.querySelectorAll;
+            document.querySelectorAll = function(sel) {
+              if (sel === 'CANVAS, iframe') return [__canvas];
+              return __origQSA.call(document, sel);
+            };
+            """ + Self.exportReportRecorder)
+        harness.eval("""
+            var v = __makeVideo('main'); v.__tainted = true; __setVideos([v]);
+            window.__vjdeckForceReport();
+            window.__vjdeckCueStop(5);
+            v.__dispatch('loadeddata');
+            """)
+        XCTAssertNil(harness.lastBlittedID)
+        XCTAssertTrue(harness.evalBool("__lastMirrorWindow === null"), "no mirror popup for a video")
+        XCTAssertEqual(harness.shownSourceID, "main")
+        XCTAssertTrue(harness.evalBool("__lastExport().target === true"))
+        XCTAssertEqual(harness.lastPayload?["corsBlocked"] as? Bool, false, "the export is never CORS-blocked")
+        XCTAssertEqual((harness.lastPayload?["sourceWidth"] as? NSNumber)?.intValue, 1920)
+
+        harness.eval("window.__vjdeckSetSourceMode('canvas'); window.__vjdeckForceReport();")
+        XCTAssertEqual(harness.lastBlittedID, "cv")
+        XCTAssertTrue(harness.evalBool("window.__vjdeckExportTarget === null && __lastExport().target === false"))
+
+        harness.eval("window.__vjdeckSetSourceMode('video'); window.__vjdeckForceReport();")
+        XCTAssertTrue(harness.evalBool("__lastMirrorWindow.closed"), "the mirror closes when videos are shown")
+        XCTAssertEqual(harness.shownSourceID, "main")
+        XCTAssertEqual(harness.lastBlittedID, "cv", "the video is not drawn into the mirror")
+    }
+
+    /// A video in a same-origin iframe is exported like one of the page (the engine accepts elements
+    /// of the main frame's same-process descendants), and its completed paused seeks refresh too.
+    func testExportTrackerTargetsVideoInSameOriginIframe() throws {
+        let harness = try TrackerScriptHarness(pageScript: Self.exportReportRecorder)
+        harness.eval("""
+            var iframeDoc = {
+              defaultView: window, pictureInPictureElement: null,
+              querySelectorAll: function(sel) { return sel === 'VIDEO, iframe' ? [inner] : []; }
+            };
+            var inner = __makeVideo('inner', { rootNode: iframeDoc });
+            inner.ownerDocument = iframeDoc;
+            var frameEl = { tagName: 'IFRAME', isConnected: true, contentDocument: iframeDoc };
+            __setVideos([frameEl]);
+            window.__vjdeckForceReport();
+            """)
+        XCTAssertEqual(harness.shownSourceID, "inner")
+        XCTAssertTrue(harness.evalBool("__lastExport().target === true && __lastExport().advancing === true"))
+
+        // `seeked` stays in the iframe's document: only the element's own listener sees it.
+        harness.eval("inner.pause(); inner.currentTime = 20; __dispatchOnElement(inner, 'seeked');")
+        XCTAssertTrue(harness.evalBool("""
+            __lastExport().refresh === true && __lastExport().target === true && __lastExport().advancing === false
+            """))
+    }
+
+    /// A same-origin iframe swaps its only video for a new element around a periodic report (no
+    /// forced report). Neither the iframe's DOM changes nor its media events reach the page's
+    /// document, so the report that found nothing must not leave an empty element list cached until
+    /// the 1.5 s refresh: the new element is found at the next periodic report. Afterwards, and once
+    /// the loss is a few seconds old, reports reuse the cached list again.
+    func testIframeVideoSwapIsFoundAtNextPeriodicReport() throws {
+        let harness = try TrackerScriptHarness(pageScript: Self.exportReportRecorder)
+        harness.eval("""
+            var __iframeVideos = [];
+            var __iframeWalks = 0;
+            var iframeDoc = {
+              defaultView: window, pictureInPictureElement: null,
+              querySelectorAll: function(sel) {
+                if (sel !== 'VIDEO, iframe') return [];
+                __iframeWalks++;
+                return __iframeVideos.slice();
+              }
+            };
+            function __iframeVideo(id) {
+              var v = __makeVideo(id, { rootNode: iframeDoc });
+              v.ownerDocument = iframeDoc;
+              return v;
+            }
+            var first = __iframeVideo('first');
+            __iframeVideos = [first];
+            var frameEl = { tagName: 'IFRAME', isConnected: true, contentDocument: iframeDoc };
+            __setVideos([frameEl]);
+            window.__vjdeckForceReport();
+            """)
+        XCTAssertEqual(harness.shownSourceID, "first")
+
+        // The page removes the video; a periodic report runs before the new element is in.
+        harness.eval("first.isConnected = false; __iframeVideos = []; __runIntervals();")
+        XCTAssertEqual(harness.lastPayload?["found"] as? Bool, false)
+        XCTAssertTrue(harness.evalBool("__lastExport().target === false"))
+
+        // The new element is in and playing by the next periodic report.
+        harness.eval("var second = __iframeVideo('second'); __iframeVideos = [second]; __runIntervals();")
+        XCTAssertEqual(harness.lastPayload?["found"] as? Bool, true)
+        XCTAssertEqual(harness.shownSourceID, "second")
+        XCTAssertTrue(harness.evalBool("__lastExport().target === true"))
+
+        // Found: periodic reports reuse the cached list.
+        var walks = harness.evalDouble("__iframeWalks")
+        harness.eval("__runIntervals(); __runIntervals();")
+        XCTAssertEqual(harness.evalDouble("__iframeWalks"), walks)
+
+        // Gone again with nothing to replace it: walked at every periodic report only shortly after the loss.
+        harness.eval("second.isConnected = false; __iframeVideos = []; __runIntervals(); __runIntervals();")
+        XCTAssertEqual(harness.lastPayload?["found"] as? Bool, false)
+        walks = harness.evalDouble("__iframeWalks")
+        harness.eval("__runIntervals();")
+        XCTAssertEqual(harness.evalDouble("__iframeWalks"), walks + 1, "walked again while the loss is recent")
+        harness.eval("__now += 5000; __runIntervals();") // the last report still asked for a rescan
+        walks = harness.evalDouble("__iframeWalks")
+        harness.eval("__runIntervals(); __runIntervals();")
+        XCTAssertEqual(harness.evalDouble("__iframeWalks"), walks, "the cached list again once the loss is old")
+    }
+
+    /// While a loss is recent, each periodic report walks the DOM again and reports from media events
+    /// reuse the cached list: a burst of them walks nothing, and one just before a periodic report
+    /// does not keep that report from finding a new element. The first periodic report past the loss
+    /// window walks once more; then the cache is kept.
+    func testSourceLossRescanRunsAtPeriodicReports() throws {
+        let harness = try TrackerScriptHarness(pageScript: Self.exportReportRecorder)
+        harness.eval("""
+            var __walks = 0;
+            var __docQuery = document.querySelectorAll;
+            document.querySelectorAll = function(sel) {
+              if (sel === 'VIDEO, iframe') __walks++;
+              return __docQuery.call(this, sel);
+            };
+            var v = __makeVideo('main');
+            __setVideos([v]);
+            window.__vjdeckForceReport();
+            // Time moves only with __runIntervals(), so the burst below happens at one instant.
+            performance.now = function() { return __now; };
+            """)
+        XCTAssertEqual(harness.shownSourceID, "main")
+
+        harness.eval("""
+            var other = __makeVideo('quiet', { readyState: 1, paused: true });
+            v.isConnected = false; __setVideos([other]); __runIntervals();
+            """)
+        XCTAssertEqual(harness.lastPayload?["found"] as? Bool, false)
+        let walks = harness.evalDouble("__walks")
+        harness.eval("for (var i = 0; i < 8; i++) document.__dispatch('volumechange', other);")
+        XCTAssertEqual(harness.evalDouble("__walks"), walks, "the burst reuses the loss report's walk")
+        harness.eval("__runIntervals();")
+        XCTAssertEqual(harness.evalDouble("__walks"), walks + 1, "the next periodic report walks again")
+        harness.eval("for (var i = 0; i < 8; i++) document.__dispatch('volumechange', other);")
+        XCTAssertEqual(harness.evalDouble("__walks"), walks + 1)
+
+        // A media event 155 ms after that report, then a new element nobody observed, then the next
+        // periodic report 25 ms later: it finds the element.
+        harness.eval("""
+            __now += 155; document.__dispatch('volumechange', other);
+            var fresh = __makeVideo('fresh'); __setVideos([other, fresh]);
+            __runIntervals(25);
+            """)
+        XCTAssertEqual(harness.shownSourceID, "fresh")
+
+        // Lost again. A periodic report late in the window, an event just past it (that must leave the
+        // request alone), then the first periodic report past the window walks once more; later ones
+        // keep the cache.
+        harness.eval("""
+            fresh.isConnected = false; __setVideos([other]); __runIntervals();
+            __runIntervals(2880);
+            __now += 130; document.__dispatch('volumechange', other);
+            """)
+        let lateWalks = harness.evalDouble("__walks")
+        harness.eval("__runIntervals(50);")
+        XCTAssertEqual(harness.evalDouble("__walks"), lateWalks + 1, "the first periodic report past the window")
+        harness.eval("__runIntervals(); __runIntervals();")
+        XCTAssertEqual(harness.evalDouble("__walks"), lateWalks + 1, "the cached list again once the loss is old")
+    }
+
+    /// A same-origin iframe loads a new document. The old document's video stays connected to it
+    /// (with no frame left), so only its missing window shows it is gone: the new document's video
+    /// is found at the next periodic report instead of the old one being held until the 1.5 s
+    /// refresh.
+    func testIframeNavigationDropsOldDocumentVideo() throws {
+        let harness = try TrackerScriptHarness(pageScript: Self.exportReportRecorder)
+        harness.eval("""
+            function __iframeDoc(videos) {
+              return {
+                defaultView: window, pictureInPictureElement: null,
+                querySelectorAll: function(sel) { return sel === 'VIDEO, iframe' ? videos.slice() : []; }
+              };
+            }
+            function __iframeVideo(id, doc) {
+              var v = __makeVideo(id, { rootNode: doc });
+              v.ownerDocument = doc;
+              return v;
+            }
+            var oldDoc = __iframeDoc([]);
+            var first = __iframeVideo('first', oldDoc);
+            oldDoc.querySelectorAll = function(sel) { return sel === 'VIDEO, iframe' ? [first] : []; };
+            var frameEl = { tagName: 'IFRAME', isConnected: true, contentDocument: oldDoc };
+            __setVideos([frameEl]);
+            window.__vjdeckForceReport();
+            """)
+        XCTAssertEqual(harness.shownSourceID, "first")
+
+        // The old document shuts down: no window, the video drops its frame but stays connected.
+        harness.eval("""
+            oldDoc.defaultView = null;
+            first.readyState = 0; first.networkState = 0;
+            var newDoc = __iframeDoc([]);
+            var second = __iframeVideo('second', newDoc);
+            newDoc.querySelectorAll = function(sel) { return sel === 'VIDEO, iframe' ? [second] : []; };
+            frameEl.contentDocument = newDoc;
+            __runIntervals();
+            """)
+        XCTAssertEqual(harness.lastPayload?["found"] as? Bool, true)
+        XCTAssertEqual(harness.shownSourceID, "second")
+    }
+
+    /// The tracker tells VJDeck whether the export target's time moves, once per change.
+    func testExportTrackerReportsAdvancing() throws {
+        let harness = try TrackerScriptHarness(pageScript: Self.exportReportRecorder)
+        harness.eval("var v = __makeVideo('main'); __setVideos([v]); window.__vjdeckForceReport();")
+        XCTAssertTrue(harness.evalBool("__lastExport().target === true && __lastExport().advancing === true"))
+
+        // Pausing the video stops its time: VJDeck is told once.
+        harness.eval("v.pause(); window.__vjdeckForceReport();")
+        XCTAssertTrue(harness.evalBool("__lastExport().advancing === false"))
+        let after = harness.evalDouble("__exportReports.filter(function(r) { return !r.refresh; }).length")
+        harness.eval("window.__vjdeckForceReport();")
+        XCTAssertEqual(harness.evalDouble("__exportReports.filter(function(r) { return !r.refresh; }).length"), after,
+                       "no new change report while the state stays")
+    }
+
+    /// A completed seek of the paused export target asks VJDeck to refresh the export (it shows the
+    /// seek target), once, also when the target sits in a shadow root (`seeked` reaches only the
+    /// element). Seeks of a playing target or of another video do not.
+    func testExportTrackerRequestsRefreshAfterPausedSeek() throws {
+        let harness = try TrackerScriptHarness(pageScript: Self.exportReportRecorder)
+        harness.eval("""
+            var v = __makeVideo('main');
+            var other = __makeVideo('other', { rectW: 320, rectH: 180, muted: true, paused: true });
+            __setVideos([v, other]);
+            window.__vjdeckForceReport();
+            """)
+        let start = harness.evalDouble("__refreshes()")
+        harness.eval("v.currentTime = 30; __dispatchOnElement(v, 'seeked'); v.__dispatch('seeked');")
+        XCTAssertEqual(harness.evalDouble("__refreshes()"), start, "a playing export delivers the seek target by itself")
+
+        // A cue in a shadow root: paused and seeked before any report saw the pause.
+        XCTAssertTrue(harness.evalBool("__lastExport().advancing === true"))
+        harness.eval("v.pause(); v.currentTime = 35; __dispatchOnElement(v, 'seeked');")
+        XCTAssertEqual(harness.evalDouble("__refreshes()"), start + 1)
+        XCTAssertTrue(harness.evalBool("__lastExport().refresh === true && __lastExport().advancing === false"))
+
+        harness.eval("v.pause(); window.__vjdeckForceReport();")
+        let paused = harness.evalDouble("__refreshes()")
+        harness.eval("v.currentTime = 40; __dispatchOnElement(v, 'seeked');")
+        XCTAssertEqual(harness.evalDouble("__refreshes()"), paused + 1)
+        XCTAssertTrue(harness.evalBool("""
+            __lastExport().refresh === true && __lastExport().target === true && __lastExport().advancing === false
+            """))
+
+        // A video in the document: the document's listener and the element's together, one refresh.
+        harness.eval("v.currentTime = 50; v.__dispatch('seeked');")
+        XCTAssertEqual(harness.evalDouble("__refreshes()"), paused + 2)
+
+        harness.eval("other.currentTime = 5; __dispatchOnElement(other, 'seeked'); other.__dispatch('seeked');")
+        XCTAssertEqual(harness.evalDouble("__refreshes()"), paused + 2, "not the export target")
+    }
+
+    /// The source picker's active tile shows the Deck's texture: an active video comes through the
+    /// engine export, so a CORS-blocked atlas upload does not lock it. Other tiles keep the atlas
+    /// result.
+    func testSourcePickerNeverLocksActiveVideo() throws {
+        let harness = try TrackerScriptHarness()
+        harness.eval("""
+            var main = __makeVideo('main', { rectW: 1280, rectH: 720 }); main.__tainted = true;
+            var other = __makeVideo('other', { rectW: 640, rectH: 360, muted: true }); other.__tainted = true;
+            __setVideos([main, other]);
+            window.__vjdeckForceReport();
+            window.__vjdeckStartPreviewAtlas();
+            """)
+        let items = try XCTUnwrap(harness.lastSnapshotPayload?["items"] as? [[String: Any]])
+        let active = try XCTUnwrap(items.first { $0["isActive"] as? Bool == true })
+        let other = try XCTUnwrap(items.first { $0["isActive"] as? Bool == false })
+        XCTAssertEqual(active["corsBlocked"] as? Bool, false)
+        XCTAssertEqual(other["corsBlocked"] as? Bool, true)
+    }
+
+    /// Retry and stall policy of the engine export (VJDeckCEFVideoExportPolicy.h): never given up,
+    /// never a busy loop.
+    func testVideoExportRetryPolicy() {
+        // Paused (no surface yet …): quick Retargets first, then every 5 s.
+        XCTAssertEqual(VJDeckVideoExportRetargetDelay(0), 0.3)
+        XCTAssertEqual(VJDeckVideoExportRetargetDelay(19), 0.3)
+        XCTAssertEqual(VJDeckVideoExportRetargetDelay(20), 5)
+        XCTAssertEqual(VJDeckVideoExportRetargetDelay(1000), 5)
+        // Finished (renderer or GPU process gone) or not started: backoff to 5 s.
+        XCTAssertEqual((0..<6).map { VJDeckVideoExportRestartDelay(Int32($0)) }, [0.5, 1, 2, 5, 5, 5])
+        // Stall check window: 1 s, doubled per restart that did not help, at most 30 s.
+        XCTAssertEqual((0..<7).map { VJDeckVideoExportStallWindow(Int32($0)) }, [1, 2, 4, 8, 16, 30, 30])
+        XCTAssertEqual(VJDeckVideoExportStallWindow(1000), 30)
+        // No new frame while playing: stalled; one: slow, not stalled; more: flowing.
+        XCTAssertEqual(VJDeckVideoExportStallVerdictFor(0), .stalled)
+        XCTAssertEqual(VJDeckVideoExportStallVerdictFor(1), .slow)
+        XCTAssertEqual(VJDeckVideoExportStallVerdictFor(2), .flowing)
+        XCTAssertEqual(VJDeckVideoExportStallVerdictFor(60), .flowing)
+    }
+
+    /// Records the tracker's `__VJDECK_EXPORT__:` reports (page script for TrackerScriptHarness).
+    static let exportReportRecorder = """
+        var __exportReports = [];
+        var __origDebug = console.debug;
+        console.debug = function(msg) {
+          msg = String(msg);
+          if (msg.indexOf('__VJDECK_EXPORT__:') === 0) {
+            __exportReports.push(JSON.parse(msg.slice('__VJDECK_EXPORT__:'.length)));
+          } else {
+            __origDebug(msg);
+          }
+        };
+        function __lastExport() { return __exportReports[__exportReports.length - 1]; }
+        function __refreshes() { return __exportReports.filter(function(r) { return r.refresh; }).length; }
+        // An event that leaves neither a shadow root nor an iframe's document: only the element's
+        // own listeners see it.
+        function __dispatchOnElement(el, type) {
+          var arr = (el.__listeners[type] || []).slice();
+          for (var i = 0; i < arr.length; i++) arr[i]({ type: type, target: el });
+        }
+        """
 
     // MARK: - Helpers
 
@@ -882,6 +1391,13 @@ final class WebBrowserDeckTests: XCTestCase {
     }
 }
 
+/// Runs `onDeinit` when released (stands in for a frame lease attached to a pixel buffer).
+final class DeinitSignal: NSObject {
+    private let onDeinit: () -> Void
+    init(_ onDeinit: @escaping () -> Void) { self.onDeinit = onDeinit }
+    deinit { onDeinit() }
+}
+
 final class RecordingPageController: WebBrowserPageController {
     var scripts: [String] = []
     var lastPreviewAtlasSize: (width: Int, height: Int)?
@@ -904,9 +1420,21 @@ final class RecordingPageController: WebBrowserPageController {
 /// minimal DOM/WebGL mock so candidate selection and mute behavior can be verified directly.
 final class TrackerScriptHarness {
     let context: JSContext
+    /// The element last drawn into the mirror popup (Canvas mode).
     private(set) var lastBlittedID: String?
     private(set) var lastPayload: [String: Any]?
     private(set) var lastSnapshotPayload: [String: Any]?
+
+    /// The element Decks show: the engine export's target (a video), else the element last drawn
+    /// into the mirror (a canvas).
+    var shownSourceID: String? {
+        if let target = context.evaluateScript(
+            "window.__vjdeckExportTarget ? String(window.__vjdeckExportTarget.__id) : null"
+        ), !target.isNull {
+            return target.toString()
+        }
+        return lastBlittedID
+    }
 
     /// `pageScript` runs after the DOM mock and before the tracker, like the page's own scripts.
     init(pageScript: String = "") throws {
@@ -951,7 +1479,14 @@ final class TrackerScriptHarness {
 
             var performance = { now: function() { __now += 10; return __now; } };
             var console = { debug: function(msg) { __swiftOnMessage(String(msg)); } };
-            function setInterval() { return 1; }
+            // The tracker's periodic report (180 ms) runs when a test calls __runIntervals(), `ms`
+            // (default 180) after the test's clock.
+            var __intervals = [];
+            function setInterval(fn) { __intervals.push(fn); return __intervals.length; }
+            function __runIntervals(ms) {
+              __now += (ms === undefined ? 180 : ms);
+              __intervals.slice().forEach(function(fn) { fn(); });
+            }
             function setTimeout() { return 1; }
             function MutationObserver() { this.observe = function() {}; }
 
@@ -1171,6 +1706,7 @@ final class TrackerScriptHarness {
             }
 
             var __lastAtlasWindow = null;
+            var __lastMirrorWindow = null;
             var __atlasDrawCount = 0;
             window.open = function(_url, name) {
               var isAtlas = name === '__vjdeck_preview_atlas';
@@ -1210,6 +1746,8 @@ final class TrackerScriptHarness {
                     clearColor: function() {},
                     clear: function() {},
                     useProgram: function() {},
+                    getUniformLocation: function() { return {}; },
+                    uniform1i: function() {},
                     texImage2D: function(_t, _l, _i, _f, _ty, el) {
                       if (el && el.__tainted) {
                         var err = new Error('Tainted source');
@@ -1237,7 +1775,11 @@ final class TrackerScriptHarness {
                   createElement: function() { return canvas; }
                 }
               };
-              if (isAtlas) __lastAtlasWindow = win;
+              if (isAtlas) {
+                __lastAtlasWindow = win;
+              } else {
+                __lastMirrorWindow = win;
+              }
               return win;
             };
         """)
