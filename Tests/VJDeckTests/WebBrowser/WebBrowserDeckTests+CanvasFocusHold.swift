@@ -249,7 +249,7 @@ extension WebBrowserDeckTests {
             __setVideos([heroBanner, mainVideo]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.shownSourceID, "main")
         XCTAssertEqual(harness.lastPayload?["isMuted"] as? Bool, true)
         XCTAssertEqual(harness.lastPayload?["audible"] as? Bool, false)
         XCTAssertEqual(harness.lastPayload?["audibleIfUnmuted"] as? Bool, true)
@@ -288,7 +288,7 @@ extension WebBrowserDeckTests {
             window.__vjdeckForceReport();
             window.__vjdeckSeek(33);
         """)
-        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.shownSourceID, "main")
         XCTAssertEqual(harness.evalBool("mainVideo.paused"), true)
         XCTAssertEqual(harness.evalDouble("mainVideo.currentTime"), 33, accuracy: 0.001)
         XCTAssertEqual(harness.evalDouble("heroBanner.currentTime"), 12, accuracy: 0.001)
@@ -308,7 +308,7 @@ extension WebBrowserDeckTests {
             window.__vjdeckSetVolume(0.7);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.shownSourceID, "main")
         XCTAssertEqual(harness.evalBool("mainVideo.muted"), false)
         XCTAssertEqual(harness.evalBool("heroBanner.muted"), true)
     }
@@ -321,7 +321,7 @@ extension WebBrowserDeckTests {
             __setVideos([cornerVideo]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "corner")
+        XCTAssertEqual(harness.shownSourceID, "corner")
 
         // Starting a new full-size audible player while an unpinned corner player is still playing
         // switches output and Deck controls to the new foreground player.
@@ -331,7 +331,7 @@ extension WebBrowserDeckTests {
             window.__vjdeckForceReport();
             window.__vjdeckSeek(48);
         """)
-        XCTAssertEqual(harness.lastBlittedID, "foreground")
+        XCTAssertEqual(harness.shownSourceID, "foreground")
         XCTAssertEqual(harness.evalDouble("foreground.currentTime"), 48, accuracy: 0.001)
         XCTAssertEqual(harness.evalDouble("cornerVideo.currentTime"), 12, accuracy: 0.001)
     }
@@ -347,14 +347,14 @@ extension WebBrowserDeckTests {
             __setVideos([zeroArea, hiddenVis, visibleMuted]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "visible")
+        XCTAssertEqual(harness.shownSourceID, "visible")
 
         // Fallback still works when a hidden video is the only source on the page.
         harness.eval("""
             __setVideos([hiddenVis]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "hidden")
+        XCTAssertEqual(harness.shownSourceID, "hidden")
     }
 
     func testTrackerHandsOverPausedContentToSeparateMutedAd() throws {
@@ -370,7 +370,7 @@ extension WebBrowserDeckTests {
             __setVideos([content, adVideo]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "ad")
+        XCTAssertEqual(harness.shownSourceID, "ad")
         XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, true)
 
         // When the ad finishes and content resumes, output switches back to content.
@@ -379,7 +379,7 @@ extension WebBrowserDeckTests {
             content.paused = false;
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "content")
+        XCTAssertEqual(harness.shownSourceID, "content")
         XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, false)
     }
 
@@ -399,7 +399,7 @@ extension WebBrowserDeckTests {
                 __setVideos([adVideo]);
                 window.__vjdeckForceReport();
             """)
-            XCTAssertEqual(harness.lastBlittedID, "ad", wrapper)
+            XCTAssertEqual(harness.shownSourceID, "ad", wrapper)
             XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, true, wrapper)
             XCTAssertEqual(harness.evalBool("adVideo.loop"), false, wrapper)
 
@@ -410,7 +410,7 @@ extension WebBrowserDeckTests {
                 __setVideos([adVideo, content]);
                 window.__vjdeckForceReport();
             """)
-            XCTAssertEqual(harness.lastBlittedID, "content", wrapper)
+            XCTAssertEqual(harness.shownSourceID, "content", wrapper)
             XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, false, wrapper)
             XCTAssertEqual(harness.evalBool("content.loop"), true, wrapper)
         }
@@ -433,7 +433,7 @@ extension WebBrowserDeckTests {
             __setVideos([content, leftoverAd]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "content")
+        XCTAssertEqual(harness.shownSourceID, "content")
         XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, false)
     }
 
@@ -448,12 +448,12 @@ extension WebBrowserDeckTests {
             __setVideos([content]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "content")
+        XCTAssertEqual(harness.shownSourceID, "content")
         XCTAssertEqual(harness.lastPayload?["isAdPlaying"] as? Bool, false)
         XCTAssertTrue(harness.evalBool("content.loop"))
     }
 
-    func testTrackerPreservesPausedMiniplayerAcrossCORSReload() throws {
+    func testTrackerPreservesPausedMiniplayerAcrossMediaReload() throws {
         let harness = try TrackerScriptHarness()
 
         harness.eval("""
@@ -467,15 +467,15 @@ extension WebBrowserDeckTests {
             __setVideos([heroBanner, mainVideo]);
             window.__vjdeckForceReport();
 
-            // Simulate CORS upgrade reload while paused: `load()` drops readyState to 0, then
+            // The page reloads the paused video: `load()` drops readyState to 0, then
             // `loadedmetadata` fires at readyState 1 before a decodable frame exists.
-            window.__vjdeckCorsUpgradeReady('https://v.animethemes.moe/test.webm');
+            mainVideo.load();
             mainVideo.readyState = 1;
             mainVideo.networkState = HTMLMediaElement.NETWORK_LOADING;
             mainVideo.__dispatch('loadedmetadata');
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.shownSourceID, "main")
 
         // Once the first frame decodes, Deck seek still targets the reloaded miniplayer.
         harness.eval("""
@@ -484,68 +484,9 @@ extension WebBrowserDeckTests {
             window.__vjdeckForceReport();
             window.__vjdeckSeek(61);
         """)
-        XCTAssertEqual(harness.lastBlittedID, "main")
+        XCTAssertEqual(harness.shownSourceID, "main")
         XCTAssertEqual(harness.evalDouble("mainVideo.currentTime"), 61, accuracy: 0.001)
         XCTAssertEqual(harness.evalDouble("heroBanner.currentTime"), 12, accuracy: 0.001)
-    }
-
-    func testTrackerCORSReloadPreservesPendingAutoplayAndRespectsExplicitPause() throws {
-        let harness = try TrackerScriptHarness()
-
-        // Cold load: `<video autoplay>` hits readyState 2 (loadeddata) before autoplay starts at
-        // HAVE_ENOUGH_DATA, so `paused` is still true at t=0 with `played.length === 0`.
-        harness.eval("""
-            const v = __makeVideo('dandadan', {
-              rectW: 1280, rectH: 720, muted: false, paused: true, autoplay: true,
-              currentTime: 0, playedLength: 0, crossOrigin: null,
-              currentSrc: 'https://v.animethemes.moe/Dandadan-OP1.webm'
-            });
-            __setVideos([v]);
-            window.__vjdeckForceReport();
-            window.__vjdeckCorsUpgradeReady('https://v.animethemes.moe/Dandadan-OP1.webm');
-            v.readyState = 1;
-            v.__dispatch('loadedmetadata');
-        """)
-        XCTAssertEqual(harness.evalBool("v.paused"), false)
-
-        // If the user explicitly paused an autoplay video at t=0 before CORS reload, keep it paused.
-        harness.eval("""
-            const pausedAtStart = __makeVideo('pausedAutoplay', {
-              rectW: 1280, rectH: 720, muted: false, paused: true, autoplay: true,
-              currentTime: 0, playedLength: 0, crossOrigin: null,
-              currentSrc: 'https://v.animethemes.moe/Paused-OP1.webm'
-            });
-            __setVideos([pausedAtStart]);
-            pausedAtStart.__dispatch('pause');
-            window.__vjdeckForceReport();
-            window.__vjdeckCorsUpgradeReady('https://v.animethemes.moe/Paused-OP1.webm');
-            pausedAtStart.readyState = 1;
-            pausedAtStart.__dispatch('loadedmetadata');
-        """)
-        XCTAssertEqual(harness.evalBool("pausedAtStart.paused"), true)
-    }
-
-    func testTrackerRetargetedCORSUpgradeResumesAutoplayOnSPANavigation() throws {
-        let harness = try TrackerScriptHarness()
-
-        // SPA navigation reuses an already CORS-upgraded `<video autoplay>` for a new media URL.
-        harness.eval("""
-            const v = __makeVideo('player', {
-              rectW: 1280, rectH: 720, muted: false, paused: false, autoplay: true,
-              currentTime: 0, playedLength: 0, crossOrigin: null,
-              currentSrc: 'https://v.animethemes.moe/CyberpunkEdgerunners2-ED1.webm'
-            });
-            __setVideos([v]);
-            window.__vjdeckForceReport();
-            window.__vjdeckCorsUpgradeReady('https://v.animethemes.moe/CyberpunkEdgerunners2-ED1.webm');
-            v.readyState = 4;
-            v.__dispatch('loadedmetadata');
-
-            v.currentSrc = 'https://v.animethemes.moe/Dandadan-OP1.webm';
-            v.__dispatch('loadstart');
-        """)
-        XCTAssertEqual(harness.evalBool("v.crossOrigin === null"), true)
-        XCTAssertEqual(harness.evalBool("v.paused"), false)
     }
 
     func testTrackerSwitchesFromMutedBannerToRecreatedSmallerAudiblePiP() throws {
@@ -558,14 +499,14 @@ extension WebBrowserDeckTests {
             __setVideos([heroBanner]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "banner")
+        XCTAssertEqual(harness.shownSourceID, "banner")
 
         harness.eval("""
             const pipVideo = __makeVideo('pip', { rectW: 320, rectH: 180, muted: false, paused: false });
             __setVideos([heroBanner, pipVideo]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "pip")
+        XCTAssertEqual(harness.shownSourceID, "pip")
     }
 
     func testTrackerSwitchesFromMutedBannerToRecreatedPiPWhileTabMuted() throws {
@@ -577,19 +518,19 @@ extension WebBrowserDeckTests {
             __setVideos([heroBanner]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "banner")
+        XCTAssertEqual(harness.shownSourceID, "banner")
 
         harness.eval("""
             const pipVideo = __makeVideo('pip', { rectW: 320, rectH: 180, muted: false, paused: false });
             __setVideos([heroBanner, pipVideo]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "pip")
+        XCTAssertEqual(harness.shownSourceID, "pip")
         XCTAssertEqual(harness.lastPayload?["isMuted"] as? Bool, true)
         XCTAssertEqual(harness.evalBool("pipVideo.muted"), false)
 
         harness.eval("window.__vjdeckForceReport();")
-        XCTAssertEqual(harness.lastBlittedID, "pip")
+        XCTAssertEqual(harness.shownSourceID, "pip")
     }
 
     func testTrackerPrioritizesNativePictureInPictureIncludingShadowRoot() throws {
@@ -602,13 +543,13 @@ extension WebBrowserDeckTests {
             __setVideos([bigVideo, pipVideo]);
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "big")
+        XCTAssertEqual(harness.shownSourceID, "big")
 
         harness.eval("""
             shadowRoot.pictureInPictureElement = pipVideo;
             window.__vjdeckForceReport();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "pip")
+        XCTAssertEqual(harness.shownSourceID, "pip")
     }
 
     func testTrackerCapturesSourceSnapshotsAndSelectsByStableID() throws {
@@ -649,7 +590,7 @@ extension WebBrowserDeckTests {
             window.__vjdeckSelectSource(\(secondID));
             window.__vjdeckCaptureSourceSnapshots();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "second")
+        XCTAssertEqual(harness.shownSourceID, "second")
 
         let updatedItems = try XCTUnwrap(harness.lastSnapshotPayload?["items"] as? [[String: Any]])
         let selected = try XCTUnwrap(updatedItems.first { ($0["id"] as? NSNumber)?.intValue == secondID })
@@ -672,7 +613,7 @@ extension WebBrowserDeckTests {
             window.__vjdeckForceReport();
             window.__vjdeckStartPreviewAtlas();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "a")
+        XCTAssertEqual(harness.shownSourceID, "a")
 
         let items = try XCTUnwrap(harness.lastSnapshotPayload?["items"] as? [[String: Any]])
         let bID = try XCTUnwrap((items[1]["id"] as? NSNumber)?.intValue)
@@ -683,7 +624,7 @@ extension WebBrowserDeckTests {
             window.__vjdeckSelectSource(\(bID));
         """)
         // Live Deck must stay on A (never jump to C), and picker snapshot refreshes to 2 sources.
-        XCTAssertEqual(harness.lastBlittedID, "a")
+        XCTAssertEqual(harness.shownSourceID, "a")
         XCTAssertEqual((harness.lastSnapshotPayload?["count"] as? NSNumber)?.intValue, 2)
     }
 
@@ -719,7 +660,7 @@ extension WebBrowserDeckTests {
             for (let i = 0; i < 16; i++) window.__vjdeckSelectNextSource();
             window.__vjdeckStartPreviewAtlas();
         """)
-        XCTAssertEqual(harness.lastBlittedID, "v16")
+        XCTAssertEqual(harness.shownSourceID, "v16")
         let manyItems = try XCTUnwrap(harness.lastSnapshotPayload?["items"] as? [[String: Any]])
         XCTAssertEqual(manyItems.count, 16)
         let activeInAtlas = manyItems.first { ($0["isActive"] as? Bool) == true }

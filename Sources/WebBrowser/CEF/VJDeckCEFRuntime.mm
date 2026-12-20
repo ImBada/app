@@ -1,4 +1,5 @@
 #import "VJDeckCEFInternal.h"
+#import "VJDeckCEFVideoExport.h"
 #import "VJDeckCookieScope.h"
 #import <objc/runtime.h>
 
@@ -364,9 +365,10 @@ void WakeMessagePumpHeartbeat() {
         return;
     }
 
-    // Pump CEF work until all browsers complete OnBeforeClose (bounded to ~600ms).
-    // A browsing-data runner counts as live from CreateBrowser on: its browser may still be in creation.
-    for (int i = 0; i < 60 && (g_liveBrowserCount.load() > 0 || HasDevToolsRunners()); i++) {
+    // Pump CEF work until all browsers complete OnBeforeClose and every video export reported its
+    // final status (bounded to ~600ms). A browsing-data runner counts as live from CreateBrowser on:
+    // its browser may still be in creation.
+    for (int i = 0; i < 60 && (g_liveBrowserCount.load() > 0 || HasDevToolsRunners() || LiveVideoExportCount() > 0); i++) {
         CefDoMessageLoopWork();
         usleep(10000);
     }
@@ -377,6 +379,20 @@ void WakeMessagePumpHeartbeat() {
 
     ForgetTabClients();
     ForgetDevToolsRunners();
+    if (LiveVideoExportCount() > 0) {
+        // CefShutdown() requires every export to have reported its final status (cef_video_export.h).
+        // As above, the helper processes exit together with the browser process.
+        NSLog(@"[VJDeckCEF] %d video export(s) did not report their final status; skipping CefShutdown",
+              LiveVideoExportCount());
+        return;
+    }
+    // Pixel buffers in the frame store or a renderer may outlive CefShutdown; their leases must not.
+    if (!ReleaseAllVideoFrameLeases()) {
+        // A render thread is stuck inside a lease release (calls into libcef): tearing CEF down under
+        // it could crash. As above, the helper processes exit together with the browser process.
+        NSLog(@"[VJDeckCEF] video frame leases still being released; skipping CefShutdown");
+        return;
+    }
 
     CefShutdown();
     g_cefInitialized.store(false);

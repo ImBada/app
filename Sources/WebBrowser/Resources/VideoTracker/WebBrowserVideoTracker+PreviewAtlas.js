@@ -300,7 +300,12 @@
         currentTime,
         duration,
         isLive,
-        corsBlocked: corsBlocked || (entry.isActive && lastCORSBlocked),
+        // The active tile shows the Deck's texture (SourcePreviewRenderHub): an active video comes
+        // through the engine export, which CORS does not block, an active canvas through the mirror.
+        // Other tiles only have the atlas.
+        corsBlocked: entry.isActive
+          ? sourceMode === 'canvas' && (corsBlocked || lastCORSBlocked)
+          : corsBlocked,
         hasFrame
       });
     }

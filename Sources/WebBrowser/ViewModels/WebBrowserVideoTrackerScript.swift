@@ -1,11 +1,11 @@
 import Foundation
 
 /// JavaScript injected into each embedded Chromium (CEF) tab.
-/// Mirrors the active `<video>` (or `<canvas>`) directly onto a full-bleed WebGL2
-/// `<canvas>` inside a hidden same-process OSR popup (`__vjdeck_mirror`).
-/// CEF intercepts `__vjdeck_mirror` as a windowless shared-texture browser and
-/// delivers native-resolution zero-copy `IOSurfaceRef` frames via `OnAcceleratedPaint`
-/// without any webpage UI or ScreenCaptureKit.
+/// Picks the active `<video>` (or `<canvas>`) and reports it to VJDeck. A video goes to Decks
+/// through VJDeck's CEF engine export (`window.__vjdeckExportTarget`, see
+/// `VJDeckCEFVideoExport.h`). A canvas is drawn onto a full-bleed WebGL2 `<canvas>` inside a hidden
+/// same-process OSR popup (`__vjdeck_mirror`), which CEF renders as a windowless shared-texture
+/// browser and delivers as `IOSurfaceRef` frames via `OnAcceleratedPaint`.
 ///
 /// The script lives in `WebBrowser/Resources/VideoTracker/WebBrowserVideoTracker+<Part>.js`,
 /// bundled as resources.
@@ -19,7 +19,6 @@ enum WebBrowserVideoTrackerScript {
         "Core",
         "SiteRules",
         "Output",
-        "CORS",
         "Audio",
         "Report",
         "PreviewAtlas",

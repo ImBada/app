@@ -142,6 +142,8 @@ struct WebBrowserTabHostView: NSViewRepresentable {
             let wrapperView: NSView
             let controller: VJDeckCEFTabController
             let delegate: TabCEFDelegate
+            /// Last value given to `controller.setVideoExportDemanded`.
+            var exportDemanded = false
 
             init(tabID: UUID, wrapperView: NSView, controller: VJDeckCEFTabController, delegate: TabCEFDelegate) {
                 self.tabID = tabID
@@ -187,11 +189,20 @@ struct WebBrowserTabHostView: NSViewRepresentable {
             }
 
             // 3. Keep the active tab and all Deck-routed tabs compositing (unhidden);
-            //    hide unrelated background tabs.
+            //    hide unrelated background tabs. Only those tabs run the engine video export (the
+            //    source preview is the selected tab's): a hidden tab's export would hold capture
+            //    buffers nobody reads.
             for (id, runtime) in runtimes {
                 let keepVisible = liveTabIDs.contains(id)
                 if runtime.wrapperView.isHidden == keepVisible {
                     runtime.wrapperView.isHidden = !keepVisible
+                }
+                if runtime.exportDemanded != keepVisible {
+                    runtime.exportDemanded = keepVisible
+                    runtime.controller.setVideoExportDemanded(keepVisible)
+                    if !keepVisible {
+                        WebBrowserSharedFrameStore.shared.releaseQueuedExportFrames(for: id)
+                    }
                 }
             }
 
@@ -372,6 +383,10 @@ struct WebBrowserTabHostView: NSViewRepresentable {
                     WebBrowserCaptureService.shared.deliverExternalIOSurface(surface, for: tabID)
                 }
             }
+        }
+
+        func cefTab(_ tabID: UUID, didReceiveExportedVideoFrame pixelBuffer: CVPixelBuffer, captureTimestamp: Int64) {
+            WebBrowserCaptureService.deliverExportedFrame(pixelBuffer, captureTimestamp: captureTimestamp, for: tabID)
         }
 
         func cefTab(_ tabID: UUID, didReceivePreviewAtlasIOSurface surface: IOSurfaceRef) {

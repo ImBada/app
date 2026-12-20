@@ -162,15 +162,15 @@ targets:
             Source: https://github.com/Syphon/Syphon-Framework
 
           Public Suffix List        (MPL-2.0)      — PublicSuffixList-MPL-2.0.txt
-            Source: https://github.com/chromium/chromium/blob/150.0.7871.287/net/base/registry_controlled_domains/effective_tld_names.dat
+            Source: https://github.com/chromium/chromium/blob/160.0.8195.19/net/base/registry_controlled_domains/effective_tld_names.dat
             Chromium's copy, matching the bundled CEF; shipped unmodified as
             Contents/Resources/effective_tld_names.dat
 
-          Chromium Embedded Framework 150.25.31 / Chromium 150.0.7871.287
+          Chromium Embedded Framework 160.1.0 / Chromium 160.0.8195.19
                                     (BSD-3-Clause) — CEF-BSD-3-Clause.txt
             Chromium third-party notices          — Chromium-Credits.html
-            Prebuilt by the OBS Project:
-            https://cdn-fastly.obsproject.com/downloads/cef_binary_7871_macos_arm64_v2.tar.xz
+            Built by VJDeck (CEF 160.1.0+g2ac1e63 with the patches in the repository below, proprietary codecs):
+            https://github.com/vjdeck/cef
           EOF
       - name: Validate bundled web video tools
         basedOnDependencyAnalysis: false

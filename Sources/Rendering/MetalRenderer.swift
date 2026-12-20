@@ -38,6 +38,42 @@ struct VideoVertexUniforms {
     }
 }
 
+/// Engine-exported browser frames (VJDeck's CEF build) carry their frame lease as a pixel-buffer
+/// attachment: Chromium may rewrite the buffer as soon as the last reference to the pixel buffer is
+/// gone. Releasing it right after encoding would let that happen while the GPU still reads it. A
+/// texture made from such a buffer is therefore a texture view that owns the pixel buffer: command
+/// buffers keep the textures they use until they complete, so the lease returns only after every
+/// command buffer that reads the frame (Decks, Master Output, Syphon, effects, previews) finished.
+/// The view is a new object per call, unlike the texture cache's texture, which the cache may keep
+/// and hand out again and must not own the buffer. Other pixel buffers are returned unchanged.
+enum LeasedFrameTexture {
+    /// Set by `VJDeckVideoExportSession::OnVideoFrame` (VJDeckCEFVideoExport.mm).
+    static let leaseAttachmentKey = "VJDeckVideoFrameLease" as CFString
+    private static let ownerKey = UnsafeRawPointer(UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1))
+
+    /// `texture` itself, or for a leased frame a view of it that keeps the frame's lease. Nil when
+    /// that view cannot be made: the frame is then skipped rather than read without its lease.
+    static func holdingLease(_ texture: MTLTexture, of pixelBuffer: CVPixelBuffer) -> MTLTexture? {
+        guard carriesLease(pixelBuffer) else { return texture }
+        guard let view = texture.makeTextureView(pixelFormat: texture.pixelFormat) else { return nil }
+        own(pixelBuffer, by: view)
+        return view
+    }
+
+    /// For a texture created for this call only (a view): keeps a leased frame's lease with it.
+    static func attachLease(of pixelBuffer: CVPixelBuffer, to texture: MTLTexture) {
+        if carriesLease(pixelBuffer) { own(pixelBuffer, by: texture) }
+    }
+
+    private static func carriesLease(_ pixelBuffer: CVPixelBuffer) -> Bool {
+        CVBufferCopyAttachment(pixelBuffer, leaseAttachmentKey, nil) != nil
+    }
+
+    private static func own(_ pixelBuffer: CVPixelBuffer, by texture: MTLTexture) {
+        objc_setAssociatedObject(texture, ownerKey, pixelBuffer, .OBJC_ASSOCIATION_RETAIN)
+    }
+}
+
 final class MetalRenderer {
     private struct StillImageCacheKey: Equatable {
         let sourceID: MediaRenderSourceID
@@ -178,8 +214,9 @@ final class MetalRenderer {
             .bgra8Unorm, width, height, 0, &cvTexture
         )
 
-        guard status == kCVReturnSuccess, let cvTex = cvTexture else { return nil }
-        return CVMetalTextureGetTexture(cvTex)
+        guard status == kCVReturnSuccess, let cvTex = cvTexture,
+              let texture = CVMetalTextureGetTexture(cvTex) else { return nil }
+        return LeasedFrameTexture.holdingLease(texture, of: pixelBuffer)
     }
 
     /// Swizzled BGRA texture view with alpha forced to 1, so deck sources enter
@@ -197,11 +234,14 @@ final class MetalRenderer {
         )
 
         guard status == kCVReturnSuccess, let cvTex = cvTexture,
-              let texture = CVMetalTextureGetTexture(cvTex) else { return nil }
-        return texture.makeTextureView(
-            pixelFormat: .bgra8Unorm, textureType: .type2D, levels: 0..<1, slices: 0..<1,
-            swizzle: Self.opaqueSwizzle
-        )
+              let texture = CVMetalTextureGetTexture(cvTex),
+              let view = texture.makeTextureView(
+                  pixelFormat: .bgra8Unorm, textureType: .type2D, levels: 0..<1, slices: 0..<1,
+                  swizzle: Self.opaqueSwizzle
+              ) else { return nil }
+        // Already a new object per call: it can own the frame's lease itself.
+        LeasedFrameTexture.attachLease(of: pixelBuffer, to: view)
+        return view
     }
 
     /// Create Y + UV textures from an 8-bit NV12 or 10-bit p010 pixel buffer

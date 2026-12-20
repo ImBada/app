@@ -46,7 +46,16 @@
   // is not mistaken for one after it; and when the last exact time went out.
   let lastSeekSerial = 0;
   let lastClockSentMs = 0;
+  // Whether the mirror could not draw the picked canvas (tainted by cross-origin content).
   let lastCORSBlocked = false;
+  // Engine video export (VJDeck's CEF build): VJDeck reads the active video's frames straight from
+  // the compositor through `window.__vjdeckExportTarget`; the token changes with the element or its
+  // media.
+  let exportTarget = null;
+  let exportToken = 0;
+  // Whether `exportTarget`'s playback time moves (playing, not seeking or starved), as last told
+  // to VJDeck: an export that stops delivering frames meanwhile is stalled.
+  let exportAdvancing = false;
 
   const PREVIEW_ATLAS_ID = '__vjdeck_gpu_preview_atlas';
   let nextSourceId = 1;
@@ -91,9 +100,29 @@
 
   // Walking the whole DOM (and every shadow root) is expensive on heavy pages, so element lists are
   // cached. They refresh after light-DOM changes (at most every 400 ms), every 1.5 s regardless
-  // (shadow-root changes are not observed), or as soon as a cached element is detached.
+  // (shadow-root and iframe changes are not observed), or as soon as a cached element is gone.
   const CANDIDATE_REFRESH_MIN_MS = 400;
   const CANDIDATE_REFRESH_MAX_MS = 1500;
+  // For this long after the active video went away, while reports find no source (report() sets
+  // `rescanAfterSourceLoss`), every periodic report walks the DOM again (Start.js), and the first
+  // one past the window once more: a page that
+  // swaps its video for a new element is found as soon as that has a frame. Without it, a swap
+  // inside a same-origin iframe (whose changes and media events never reach this document) waited
+  // for the 1.5 s refresh while Decks went black. Only the 180 ms periodic report: reports from
+  // media events keep the cache, so a burst of them (e.g. a volume change on every element) does
+  // not walk per event, and one between two periodic reports does not delay the next walk.
+  const SOURCE_LOSS_RESCAN_MS = 3000;
+  let activeVideoLostAt = -Infinity;
+  let rescanAfterSourceLoss = false;
+
+  // Whether an element is still part of a live page. A same-origin iframe that loads a new document
+  // leaves the old document's elements connected to it, but the document has no window any more.
+  function isLiveElement(el) {
+    if (!el.isConnected) return false;
+    const doc = el.ownerDocument;
+    return !doc || !!doc.defaultView;
+  }
+
   const candidateCache = {};
   let domGeneration = 0;
   try {
@@ -112,7 +141,7 @@
       const age = now - cached.time;
       const stale = age >= CANDIDATE_REFRESH_MAX_MS
         || (cached.generation !== domGeneration && age >= CANDIDATE_REFRESH_MIN_MS)
-        || cached.elements.some(el => !el.isConnected);
+        || cached.elements.some(el => !isLiveElement(el));
       if (!stale) return cached.elements;
     }
     const elements = [];
@@ -134,7 +163,7 @@
   // setting the next one; otherwise another playing video could never take over.
   const HOLD_IDLE_SOURCE_MS = 3000;
   function isHoldingFrame(v) {
-    if (v !== activeVideo || !v.isConnected || activeFrameWidth < 16 || activeFrameHeight < 16) return false;
+    if (v !== activeVideo || !isLiveElement(v) || activeFrameWidth < 16 || activeFrameHeight < 16) return false;
     if (v.seeking) return true;
     const loading = !!v.currentSrc && !v.error && v.networkState === HTMLMediaElement.NETWORK_LOADING;
     return loading || performance.now() - activeLastReadyAt < HOLD_IDLE_SOURCE_MS;

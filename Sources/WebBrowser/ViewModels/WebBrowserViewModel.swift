@@ -595,7 +595,7 @@ final class WebBrowserViewModel: ObservableObject {
         tab.resetWaveformState()
         tab.clearActiveSpeedNudge()
         tab.resetCaptureGeometryCache()
-        captureService.updateExpectedSource(for: tabID, width: 0, height: 0, hasSource: false, corsBlocked: false)
+        captureService.clearSource(for: tabID)
     }
 
     func handleNavigationFinish(for tabID: UUID) {
@@ -624,6 +624,8 @@ final class WebBrowserViewModel: ObservableObject {
         }
         let found = (dict["found"] as? Bool) ?? false
         let corsBlocked = (dict["corsBlocked"] as? Bool) ?? false
+        let modeStr = (dict["mode"] as? String) ?? "video"
+        let mode = WebBrowserSourceMode(rawValue: modeStr) ?? .video
         tab.isAudibleIfUnmuted = (dict["audibleIfUnmuted"] as? Bool) ?? false
         tab.isAudible = (dict["audible"] as? Bool) ?? false
         tab.isEditingText = (dict["editingText"] as? Bool) ?? false
@@ -637,14 +639,14 @@ final class WebBrowserViewModel: ObservableObject {
             if tab.isPreviewAtlasActive || !tab.detectedSources.isEmpty {
                 tab.stopDetectedSourcePreview(captureService: captureService)
             }
-            if tab.shouldNotifyCaptureService(width: 0, height: 0, hasSource: false, corsBlocked: false) {
-                captureService.updateExpectedSource(for: tabID, width: 0, height: 0, hasSource: false, corsBlocked: false)
+            if tab.shouldNotifyCaptureService(width: 0, height: 0, hasSource: false, corsBlocked: false, mode: mode) {
+                captureService.updateExpectedSource(
+                    for: tabID, width: 0, height: 0, hasSource: false, corsBlocked: false, mode: mode
+                )
             }
             return
         }
 
-        let modeStr = (dict["mode"] as? String) ?? "video"
-        let mode = WebBrowserSourceMode(rawValue: modeStr) ?? .video
         let width = (dict["sourceWidth"] as? NSNumber)?.intValue ?? 0
         let height = (dict["sourceHeight"] as? NSNumber)?.intValue ?? 0
         let volume = (dict["volume"] as? NSNumber)?.doubleValue ?? 1.0
@@ -724,7 +726,9 @@ final class WebBrowserViewModel: ObservableObject {
         }
 
         let hasSource = width > 0 && height > 0
-        if tab.shouldNotifyCaptureService(width: width, height: height, hasSource: hasSource, corsBlocked: corsBlocked) {
+        if tab.shouldNotifyCaptureService(
+            width: width, height: height, hasSource: hasSource, corsBlocked: corsBlocked, mode: mode
+        ) {
             if hasSource {
                 tab.pageController?.updateMirrorSize(width: width, height: height)
             }
@@ -733,7 +737,8 @@ final class WebBrowserViewModel: ObservableObject {
                 width: width,
                 height: height,
                 hasSource: hasSource,
-                corsBlocked: corsBlocked
+                corsBlocked: corsBlocked,
+                mode: mode
             )
         }
     }
