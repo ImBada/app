@@ -448,12 +448,13 @@ final class AppUpdaterTests: XCTestCase {
     }
 
     /// `architecture` keeps only that slice of the executable (a universal `/usr/bin/true`).
+    /// The slice is copied here rather than with `lipo`, an xcrun shim that exited with 72 in CI test runs.
     private func makeApp(in directory: URL, version: String, architecture: String? = nil) throws -> URL {
         let app = directory.appendingPathComponent("VJDeck.app")
         let macOS = app.appendingPathComponent("Contents/MacOS")
         try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
         if let architecture {
-            try run("/usr/bin/lipo", ["/usr/bin/true", "-thin", architecture, "-output", macOS.appendingPathComponent("VJDeck").path])
+            try copySlice(architecture, of: URL(fileURLWithPath: "/usr/bin/true"), to: macOS.appendingPathComponent("VJDeck"))
         } else {
             try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: macOS.appendingPathComponent("VJDeck"))
         }
@@ -514,6 +515,32 @@ final class AppUpdaterTests: XCTestCase {
         installer.waitUntilExit()
         let log = (try? String(contentsOf: root.appendingPathComponent("failed-version.log"), encoding: .utf8)) ?? ""
         XCTAssertEqual(installer.terminationStatus, expectedStatus, log)
+    }
+
+    /// Writes one architecture's slice of a universal (fat) Mach-O file as a thin executable.
+    private func copySlice(_ architecture: String, of source: URL, to destination: URL) throws {
+        // cputype and, for arm64e, the cpusubtype (without its capability bits) from <mach/machine.h>.
+        let wanted: (type: UInt32, subtype: UInt32?)
+        switch architecture {
+        case "x86_64": wanted = (0x0100_0007, nil)
+        case "arm64e": wanted = (0x0100_000C, 2)
+        default: throw CocoaError(.featureUnsupported, userInfo: [NSDebugDescriptionErrorKey: architecture])
+        }
+        let data = try Data(contentsOf: source)
+        func word(_ offset: Int) -> UInt32 {
+            data[offset..<offset + 4].reduce(0) { $0 << 8 | UInt32($1) }
+        }
+        XCTAssertEqual(word(0), 0xCAFE_BABE, "\(source.path) is not a universal Mach-O file")
+        for index in 0..<Int(word(4)) {
+            let entry = 8 + index * 20
+            guard word(entry) == wanted.type,
+                  wanted.subtype.map({ word(entry + 4) & 0x00FF_FFFF == $0 }) ?? true else { continue }
+            let offset = Int(word(entry + 8))
+            try data[offset..<offset + Int(word(entry + 12))].write(to: destination)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destination.path)
+            return
+        }
+        throw CocoaError(.fileReadCorruptFile, userInfo: [NSDebugDescriptionErrorKey: "\(source.path) has no \(architecture) slice"])
     }
 
     private func run(_ executable: String, _ arguments: [String]) throws {
