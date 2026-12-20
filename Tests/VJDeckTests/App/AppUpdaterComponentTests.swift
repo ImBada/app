@@ -17,6 +17,8 @@ final class AppUpdaterComponentTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        URLProtocol.unregisterClass(PartDownloadStub.self)
+        PartDownloadStub.reset()
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -34,7 +36,7 @@ final class AppUpdaterComponentTests: XCTestCase {
     func testComponentPathsMustStayInsideContents() throws {
         let bundle = URL(fileURLWithPath: "/Applications/VJDeck.app")
         func component(_ path: String) -> ComponentManifest.Component {
-            ComponentManifest.Component(name: "Part", path: path, cdhash: "", asset: "")
+            ComponentManifest.Component(name: "Part", path: path, cdhash: "", asset: "", url: nil)
         }
         XCTAssertEqual(try component("Contents/Helpers/deno").location(in: bundle).path,
                        "/Applications/VJDeck.app/Contents/Helpers/deno")
@@ -42,6 +44,53 @@ final class AppUpdaterComponentTests: XCTestCase {
                      "Contents/./deno", "Resources/deno", ""] {
             XCTAssertThrowsError(try component(path).location(in: bundle), path)
         }
+    }
+
+    func testPartsDownloadOnlyFromVJDeckOrDenoReleases() {
+        for allowed in ["https://github.com/vjdeck/app-components/releases/download/cef-839e1ec49676/CEF.zip",
+                        "https://github.com/denoland/deno/releases/download/v2.9.6/deno-aarch64-apple-darwin.zip"] {
+            XCTAssertTrue(ComponentManifest.isAllowedDownload(URL(string: allowed)!), allowed)
+        }
+        for rejected in ["http://github.com/vjdeck/app-components/releases/download/x/CEF.zip",
+                         "https://example.com/vjdeck/CEF.zip",
+                         "https://github.com.example.com/vjdeck/CEF.zip",
+                         "https://user@github.com/vjdeck/CEF.zip",
+                         "https://github.com:8443/vjdeck/CEF.zip",
+                         "https://github.com/vjdeck/../someone/CEF.zip",
+                         "https://github.com/denoland/deno/archive/main.zip",
+                         "https://github.com/someone/vjdeck/CEF.zip",
+                         "file:///tmp/CEF.zip"] {
+            XCTAssertFalse(ComponentManifest.isAllowedDownload(URL(string: rejected)!), rejected)
+        }
+    }
+
+    func testChangedPartsDownloadFromTheManifestURL() async throws {
+        let installed = try makeApp(in: root.appendingPathComponent("Applications"), version: "1.5.4",
+                                    toolIdentifier: "older-tool")
+        try FileManager.default.removeItem(at: installed.appendingPathComponent(frameworkPath))
+        let partURL = "https://github.com/vjdeck/app-components/releases/download/part-1/Part.zip"
+        let toolURL = "https://github.com/denoland/deno/releases/download/v2.9.6/deno-aarch64-apple-darwin.zip"
+        // Neither part is attached to the app release, and the full zip is missing too.
+        let release = try makeRelease(unavailable: ["Part", "tool", "full"], partURLs: ["Part": partURL, "tool": toolURL])
+
+        let pending = try await update(release, installed: installed)
+
+        for path in [frameworkPath, toolPath] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: pending.app.appendingPathComponent(path).path), path)
+        }
+        XCTAssertEqual(Set(PartDownloadStub.requested.map(\.absoluteString)), [partURL, toolURL])
+    }
+
+    func testPartURLElsewhereFallsBackToFullZip() async throws {
+        let installed = try makeApp(in: root.appendingPathComponent("Applications"), version: "1.5.4",
+                                    toolIdentifier: "older-tool")
+        let elsewhere = "https://example.com/vjdeck/deno.zip"
+        let release = try makeRelease(unavailable: ["tool"], partURLs: ["tool": elsewhere])
+
+        let pending = try await update(release, installed: installed)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pending.app.appendingPathComponent(toolPath).path))
+        XCTAssertFalse(PartDownloadStub.requested.contains(URL(string: elsewhere)!), "never fetched")
     }
 
     func testIdenticalInstalledPartsAreCopiedWithoutQuarantine() async throws {
@@ -138,10 +187,12 @@ final class AppUpdaterComponentTests: XCTestCase {
 
     /// Publishes 1.5.5 the way the release script does: full zip, slim zip, one zip per part, and
     /// the manifest. Assets named in `unavailable` ("full" or a part name) point at missing files.
+    /// A part named in `partURLs` gets that `url` in the manifest, served by `PartDownloadStub`.
     private func makeRelease(
         unavailable: Set<String> = [],
         includeManifest: Bool = true,
-        toolZipSource: URL? = nil
+        toolZipSource: URL? = nil,
+        partURLs: [String: String] = [:]
     ) throws -> AppUpdater.Release {
         let folder = root.appendingPathComponent("release-\(UUID().uuidString)")
         let app = try makeApp(in: folder.appendingPathComponent("build"), version: "1.5.5")
@@ -164,7 +215,13 @@ final class AppUpdaterComponentTests: XCTestCase {
             let keepParent = name == "tool" ? [] : ["--keepParent"]
             try run("/usr/bin/ditto", ["-c", "-k", "--norsrc"] + keepParent + [zipped.path, add(asset, key: name).path])
             try FileManager.default.removeItem(at: slim.appendingPathComponent(path))
-            components.append(["name": name, "path": path, "cdhash": try cdhash(of: item), "asset": asset])
+            var entry = ["name": name, "path": path, "cdhash": try cdhash(of: item), "asset": asset]
+            if let url = partURLs[name] {
+                entry["url"] = url
+                PartDownloadStub.files[URL(string: url)!] = folder.appendingPathComponent(asset)
+                URLProtocol.registerClass(PartDownloadStub.self)
+            }
+            components.append(entry)
         }
         try run("/usr/bin/ditto", ["-c", "-k", "--keepParent", slim.path, add("VJDeck-1.5.5-slim.zip", key: "slim").path])
         if includeManifest {
@@ -248,4 +305,31 @@ final class AppUpdaterComponentTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, "\(executable) \(arguments.joined(separator: " ")): \(text)")
         return text
     }
+}
+
+/// Serves HTTPS downloads from local files for `URLSession.shared`, and answers 404 to the rest,
+/// so no test reaches the network. Records every URL asked for.
+private final class PartDownloadStub: URLProtocol {
+    nonisolated(unsafe) static var files: [URL: URL] = [:]
+    nonisolated(unsafe) static var requested: [URL] = []
+
+    static func reset() {
+        files = [:]
+        requested = []
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.scheme == "https" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        Self.requested.append(url)
+        let data = Self.files[url].flatMap { try? Data(contentsOf: $0) }
+        let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data ?? Data())
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

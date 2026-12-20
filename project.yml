@@ -44,13 +44,13 @@ targets:
       - path: .web-tools/yt-dlp
         type: folder
         buildPhase: resources
+      # Deno keeps Deno Land's own signature (no CodeSignOnCopy) so the updater can download it from
+      # Deno's release instead of ours: the app seals that signature's CDHash (scripts/build-dmg.sh).
       - path: .web-tools/bin/deno
         buildPhase:
           copyFiles:
             destination: wrapper
             subpath: Contents/Helpers
-        attributes:
-          - CodeSignOnCopy
     settings:
       base:
         INFOPLIST_FILE: Resources/Info.plist
@@ -281,8 +281,8 @@ targets:
           done
           cp -f "$FFMPEG_X86_64/bin/ffmpeg" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ffmpeg"
           [ -f "$DENO_X86_64" ] || { echo "error: missing $DENO_X86_64; run scripts/fetch-web-tools.sh" >&2; exit 1; }
+          # Unsigned by us, like the Apple silicon copy: it keeps Deno Land's signature.
           cp -f "$DENO_X86_64" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/deno"
-          sign "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/deno"
     dependencies:
       - target: VJDeckCEFHelper
         embed: false

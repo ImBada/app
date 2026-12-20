@@ -103,8 +103,23 @@ else
   fi
 fi
 
+# Deno keeps Deno Land's signature: the app seals its CDHash, so the updater can download Deno
+# from Deno's own release (scripts/release.sh). --deep would re-sign it, so set it aside, re-sign
+# everything else, put it back, and re-sign the app bundle alone to seal the original.
+DENO="$APP_PATH/Contents/Helpers/deno"
+if codesign -dv "$DENO" 2>&1 | grep -qx 'Signature=adhoc' || ! codesign --verify --strict "$DENO"; then
+  echo "Error: Contents/Helpers/deno must keep Deno's own signature" >&2
+  exit 1
+fi
+# Not in TEMP_DIR itself: that folder becomes the DMG.
+mkdir "$TEMP_DIR/signed-deno"
+cp -p "$DENO" "$TEMP_DIR/signed-deno/deno"
+
 echo "Re-signing bundle (ad-hoc)..."
 codesign --force --deep --sign - "$APP_PATH"
+cp -p "$TEMP_DIR/signed-deno/deno" "$DENO"
+rm -rf "$TEMP_DIR/signed-deno"
+codesign --force --sign - "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH"
 
 # The app seal only hashes yt-dlp's onedir runtime in Contents/Resources; --deep neither signs nor

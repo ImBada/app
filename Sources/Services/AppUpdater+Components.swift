@@ -1,9 +1,11 @@
 import Foundation
 import Security
 
-/// Large parts of the bundle that rarely change (Chromium Embedded Framework, Deno) also ship as
-/// their own zips beside a slim app zip that leaves them out. An update reuses the installed copy
-/// of a part when its code directory hash matches, and downloads only the parts that changed.
+/// Large parts of the bundle that rarely change (Chromium Embedded Framework, Deno) are left out of
+/// a slim app zip. An update reuses the installed copy of a part when its code directory hash
+/// matches, and downloads only the parts that changed: from the manifest's `url` (Deno from Deno's
+/// own release, other parts from vjdeck/app-components, uploaded once per version), or from the
+/// app release's `asset` in releases made before parts moved out.
 ///
 /// The release script writes `VJDeck-<version>-components.json`. It is only an optimization:
 /// any failure falls back to the full `VJDeck-<version>.zip`, and the assembled bundle must pass
@@ -17,8 +19,11 @@ struct ComponentManifest: Decodable, Equatable {
         let path: String
         /// The part's code directory hash in lowercase hex, as `codesign -d -vvv` prints `CDHash=`.
         let cdhash: String
-        /// Release asset whose zip holds the part itself at its top level, e.g. `deno` or `X.framework/…`.
+        /// Name of the zip that holds the part itself at its top level, e.g. `deno` or `X.framework/…`.
+        /// Without `url`, a release asset of this name.
         let asset: String
+        /// Where that zip downloads from. Absent in releases made before parts moved out of them.
+        let url: URL?
 
         /// The part's location inside `bundle`. Paths that leave `Contents` are rejected.
         func location(in bundle: URL) throws -> URL {
@@ -32,6 +37,14 @@ struct ComponentManifest: Decodable, Equatable {
     }
 
     static let supportedFormat = 1
+
+    /// Parts download over HTTPS from VJDeck's own repositories or Deno's releases only. The hash
+    /// check would reject anything else anyway; this keeps a bad manifest from fetching elsewhere.
+    static func isAllowedDownload(_ url: URL) -> Bool {
+        guard url.scheme == "https", url.host == "github.com", url.user == nil, url.password == nil,
+              url.port == nil, !url.pathComponents.contains("..") else { return false }
+        return url.path.hasPrefix("/vjdeck/") || url.path.hasPrefix("/denoland/deno/releases/download/")
+    }
     let format: Int
     /// Release asset holding `VJDeck.app` without the parts below.
     let slim: String
@@ -121,7 +134,15 @@ extension AppUpdater {
             return
         }
 
-        guard let asset = release.asset(named: component.asset) else {
+        let asset: Release.Asset
+        if let url = component.url {
+            guard ComponentManifest.isAllowedDownload(url) else {
+                throw UpdateError.invalidBundle("\(component.name) download \(url.absoluteString)")
+            }
+            asset = Release.Asset(name: component.asset, downloadURL: url)
+        } else if let attached = release.asset(named: component.asset) {
+            asset = attached
+        } else {
             throw UpdateError.invalidBundle("\(component.asset) missing from the release")
         }
         let folder = work.appendingPathComponent("component-\(UUID().uuidString)")
