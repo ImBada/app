@@ -36,7 +36,7 @@ gh auth login
 gh auth status
 ```
 
-현재 계정과 인증 토큰에는 이 저장소의 `origin`에 `main`과 태그를 푸시할 권한, 배포 저장소 `vjdeck/app`과 부품 저장소 `vjdeck/app-components`에 릴리스를 만들고 파일을 올릴 권한이 필요합니다. 부품 저장소는 앱이 로그인 없이 받을 수 있게 공개 저장소여야 하고, 릴리스 태그를 만들 수 있도록 커밋이 하나 이상 있어야 합니다. `main`의 보호 규칙이 직접 푸시를 막으면 스크립트의 버전 커밋 푸시도 실패합니다.
+현재 계정과 인증 토큰에는 이 저장소의 `origin`에 `main`과 태그를 푸시할 권한, 배포 저장소 `vjdeck/app`과 CEF 저장소 `vjdeck/cef`에 릴리스를 만들고 파일을 올릴 권한이 필요합니다. CEF 업데이트 부품은 `vjdeck/cef`에 올라가므로, 앱이 로그인 없이 받을 수 있게 이 저장소가 공개 상태여야 합니다. `main`의 보호 규칙이 직접 푸시를 막으면 스크립트의 버전 커밋 푸시도 실패합니다.
 
 빌드 준비와 [testing.md](testing.md)의 검증을 마친 뒤 배포하세요. 최초 빌드 준비 명령은 다음과 같습니다.
 
@@ -104,7 +104,7 @@ scripts/release.sh 1.6.0
 2. `Resources/Info.plist`의 두 버전 값을 변경합니다.
 3. `scripts/build-dmg.sh`로 arm64 Release 앱을 빌드하고 ad-hoc 서명을 검증한 뒤 DMG를 만듭니다.
 4. 자동 업데이트용 ZIP을 만듭니다. 전체 ZIP과 함께, 잘 바뀌지 않는 부품(CEF, Deno)을 뺀 슬림 ZIP과 부품 목록 JSON도 만듭니다. 부품 ZIP은 앱 릴리스에 올리지 않습니다. 목록에는 부품마다 받을 주소가 들어갑니다.
-   - CEF: `vjdeck/app-components`의 `cef-<CDHash 앞 12자리>` 릴리스. 그 릴리스에 `CEF.zip`이 없을 때만 만들어 올리며, 버전 커밋 전에 올립니다. 이미 있으면 다시 올리지 않습니다.
+   - CEF: `vjdeck/cef`의 `cef-<CDHash 앞 12자리>` 릴리스. 그 릴리스에 `CEF.zip`이 없을 때만 만들어 올리며, 버전 커밋 전에 올립니다. 이미 있으면 다시 올리지 않습니다. 저장소의 Latest 표시는 CEF 엔진 빌드 릴리스에 남도록 부품 릴리스는 Latest로 표시하지 않습니다.
    - Deno: Deno 공식 릴리스의 `deno-aarch64-apple-darwin.zip`. 앱은 Deno Land의 서명을 그대로 유지한 Deno를 담고 있습니다(`scripts/build-dmg.sh`). 앱 안의 Deno가 `scripts/fetch-web-tools.sh`에 고정된 파일과 다르면 커밋 전에 멈춥니다.
 5. `scripts/build-dmg.sh --arch x86_64`로 인텔 Mac용 앱을 따로 빌드해 `VJDeck-Intel.dmg`와 전체 ZIP을 만듭니다. 유니버설 앱이 아니라 x86_64만 담은 별도 앱이며, 웹 브라우저(CEF)가 없고 x86_64용 FFmpeg(`.ffmpeg/x86_64`)와 Deno(`.web-tools/bin-x86_64`)가 들어갑니다. 앱이나 그 안의 FFmpeg·Deno에 x86_64 코드가 없거나 CEF가 들어 있으면 커밋 전에 멈춥니다.
 6. `Bump version to vVERSION` 커밋과 `vVERSION` 태그를 만들고 이 저장소의 `origin`에 함께 푸시합니다.
@@ -142,7 +142,7 @@ git status --short
 
 자동 업데이트 기능이 포함된 Release 앱은 실행할 때 새 버전을 확인합니다. `/Applications` 또는 `~/Applications` 바로 아래의 쓰기 가능한 설치본은 새 버전을 다운로드하고, 종료할 때 설치하거나 Settings → General → Restart to Update로 설치합니다. 설치가 불가능하거나 실패하면 수동 다운로드 링크를 표시합니다.
 
-부품 목록 JSON이 있는 릴리스는 슬림 ZIP을 받습니다. 부품마다 설치된 앱의 사본이 서명 검사를 통과하고 CDHash가 목록과 같으면 그 사본을 복사하고, 다르면 목록의 주소에서 부품 ZIP을 받습니다. 주소는 `github.com/vjdeck/` 아래와 Deno 공식 릴리스만 허용합니다. 1.11 이하 앱은 부품 ZIP을 앱 릴리스에서 찾으므로, 부품이 바뀐 업데이트에서는 전체 ZIP을 받습니다. `vjdeck/app-components`의 부품 릴리스는 과거 릴리스의 목록이 가리키므로 지우지 마세요. 조립한 앱도 전체 ZIP과 같은 검사를 거치고, 어느 단계든 실패하면 전체 ZIP을 받습니다. 앱의 서명이 부품의 CDHash를 기록하므로, 다른 빌드의 부품으로는 조립한 앱이 서명 검사를 통과하지 못합니다. 부품이 바뀌지 않은 업데이트는 슬림 ZIP만 받습니다(1.11.0 기준 약 240MB → 68MB).
+부품 목록 JSON이 있는 릴리스는 슬림 ZIP을 받습니다. 부품마다 설치된 앱의 사본이 서명 검사를 통과하고 CDHash가 목록과 같으면 그 사본을 복사하고, 다르면 목록의 주소에서 부품 ZIP을 받습니다. 주소는 `github.com/vjdeck/` 아래와 Deno 공식 릴리스만 허용합니다. 1.11 이하 앱은 부품 ZIP을 앱 릴리스에서 찾으므로, 부품이 바뀐 업데이트에서는 전체 ZIP을 받습니다. `vjdeck/cef`의 `cef-<해시>` 부품 릴리스는 과거 릴리스의 목록이 가리키므로 지우지 마세요. 조립한 앱도 전체 ZIP과 같은 검사를 거치고, 어느 단계든 실패하면 전체 ZIP을 받습니다. 앱의 서명이 부품의 CDHash를 기록하므로, 다른 빌드의 부품으로는 조립한 앱이 서명 검사를 통과하지 못합니다. 부품이 바뀌지 않은 업데이트는 슬림 ZIP만 받습니다(1.11.0 기준 약 240MB → 68MB).
 
 이 기능이 없는 기존 앱은 자동 업데이트 기능이 포함된 버전을 한 번 수동으로 설치해야 합니다. 개발 빌드 폴더에서 실행하는 Release 앱은 자동 교체되지 않습니다.
 

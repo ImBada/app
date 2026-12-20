@@ -81,7 +81,7 @@ case "$1 $2" in
   'release view')
     [ -f "$marker" ] || exit 1
     # TEST_FAIL_PART_LOOKUPS=N fails the first N lookups of parts releases, like a network error.
-    if [ "$repo" = vjdeck/app-components ] && [ -n "${TEST_FAIL_PART_LOOKUPS:-}" ]; then
+    if [ "$repo" = vjdeck/cef ] && [ -n "${TEST_FAIL_PART_LOOKUPS:-}" ]; then
       count=$(( $(cat "$TEST_MARKERS/lookups" 2>/dev/null || echo 0) + 1 ))
       echo "$count" > "$TEST_MARKERS/lookups"
       [ "$count" -gt "$TEST_FAIL_PART_LOOKUPS" ] || exit 1
@@ -223,7 +223,7 @@ done
         self.assertIn("Next version:    1.5.5", result.stdout)
         self.assertIn("Assets:          VJDeck.dmg, VJDeck-1.5.5.zip, VJDeck-1.5.5-slim.zip, "
                       "VJDeck-1.5.5-components.json, VJDeck-Intel.dmg, VJDeck-1.5.5-x86_64.zip", result.stdout)
-        self.assertIn("Parts:           Deno from Deno 2.9.6's release; others from vjdeck/app-components",
+        self.assertIn("Parts:           Deno from Deno 2.9.6's release; others from vjdeck/cef",
                       result.stdout)
         self.assertEqual(self.version(), "1.5.4")
         self.assertFalse(self.log.exists())
@@ -299,7 +299,7 @@ done
         self.assertIn("VJDeck-1.5.5.zip", log)
         creates = [line for line in log.splitlines() if line.startswith("gh release create")]
         # The new CEF part goes to the parts repository before the app release.
-        self.assertEqual([line.split(" -R ")[1].split()[0] for line in creates], ["vjdeck/app-components", "vjdeck/app"])
+        self.assertEqual([line.split(" -R ")[1].split()[0] for line in creates], ["vjdeck/cef", "vjdeck/app"])
         self.assertEqual((self.repo / "build/release/notes-1.5.5.md").read_text().strip(), "Update notes.")
         extracted = self.root / "extracted"
         subprocess.run(["/usr/bin/ditto", "-x", "-k", str(self.repo / "build/release/VJDeck-1.5.5.zip"), str(extracted)], check=True)
@@ -307,7 +307,7 @@ done
         self.assertEqual(version, "1.5.5")
 
     CEF_TAG = "cef-839e1ec49676"
-    CEF_URL = f"https://github.com/vjdeck/app-components/releases/download/{CEF_TAG}/CEF.zip"
+    CEF_URL = f"https://github.com/vjdeck/cef/releases/download/{CEF_TAG}/CEF.zip"
     DENO_URL = "https://github.com/denoland/deno/releases/download/v2.9.6/deno-aarch64-apple-darwin.zip"
 
     def unpack(self, zip_path):
@@ -335,9 +335,14 @@ done
              "asset": "deno-aarch64-apple-darwin.zip", "url": self.DENO_URL},
         ]})
         # CEF goes to its own release in the parts repository, once; Deno is never uploaded.
-        self.assertIn(f"gh release create {self.CEF_TAG} ", log)
-        self.assertNotIn("deno", "\n".join(l for l in log.splitlines() if "vjdeck/app-components" in l).lower())
-        part = self.root / "releases" / f"vjdeck_app-components@{self.CEF_TAG}.d/CEF.zip"
+        # The part release must not take the repository's Latest badge from the CEF engine build.
+        part_create = next(l for l in log.splitlines() if l.startswith(f"gh release create {self.CEF_TAG} "))
+        self.assertIn("-R vjdeck/cef ", part_create)
+        self.assertIn("--latest=false", part_create)
+        app_create = next(l for l in log.splitlines() if l.startswith("gh release create v1.5.5 "))
+        self.assertNotIn("--latest", app_create)
+        self.assertNotIn("deno", "\n".join(l for l in log.splitlines() if "vjdeck/cef" in l).lower())
+        part = self.root / "releases" / f"vjdeck_cef@{self.CEF_TAG}.d/CEF.zip"
         self.assertTrue((self.unpack(part) / "Chromium Embedded Framework.framework/Libraries").is_symlink())
         self.assertFalse((out / "slim").exists())
         self.assertFalse((out / "parts").exists())
@@ -353,7 +358,7 @@ done
     def test_a_part_already_in_the_parts_repository_is_not_uploaded_again(self):
         markers = self.root / "releases"
         markers.mkdir()
-        (markers / f"vjdeck_app-components@{self.CEF_TAG}").write_text("CEF.zip\n")
+        (markers / f"vjdeck_cef@{self.CEF_TAG}").write_text("CEF.zip\n")
         result = self.release()
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.log.read_text()
@@ -365,55 +370,55 @@ done
     def test_a_part_release_without_its_zip_gets_the_upload(self):
         markers = self.root / "releases"
         markers.mkdir()
-        (markers / f"vjdeck_app-components@{self.CEF_TAG}").write_text("")
+        (markers / f"vjdeck_cef@{self.CEF_TAG}").write_text("")
         result = self.release()
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.log.read_text()
         self.assertNotIn(f"gh release create {self.CEF_TAG}", log)
         # A published release is only added to, never clobbered.
-        self.assertRegex(log, rf"gh release upload {self.CEF_TAG} .+/CEF\.zip -R vjdeck/app-components\n")
+        self.assertRegex(log, rf"gh release upload {self.CEF_TAG} .+/CEF\.zip -R vjdeck/cef\n")
         self.assertNotIn("--clobber", log)
 
     def test_a_draft_part_release_is_uploaded_to_and_published(self):
         markers = self.root / "releases"
         markers.mkdir()
-        marker = markers / f"vjdeck_app-components@{self.CEF_TAG}"
+        marker = markers / f"vjdeck_cef@{self.CEF_TAG}"
         marker.write_text("CEF.zip\n")
-        (markers / f"vjdeck_app-components@{self.CEF_TAG}.draft").touch()
+        (markers / f"vjdeck_cef@{self.CEF_TAG}.draft").touch()
         result = self.release()
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.log.read_text()
-        self.assertRegex(log, rf"gh release upload {self.CEF_TAG} .+/CEF\.zip -R vjdeck/app-components --clobber\n")
-        self.assertIn(f"gh release edit {self.CEF_TAG} -R vjdeck/app-components --draft=false", log)
-        self.assertFalse((markers / f"vjdeck_app-components@{self.CEF_TAG}.draft").exists())
+        self.assertRegex(log, rf"gh release upload {self.CEF_TAG} .+/CEF\.zip -R vjdeck/cef --clobber\n")
+        self.assertIn(f"gh release edit {self.CEF_TAG} -R vjdeck/cef --draft=false --latest=false", log)
+        self.assertFalse((markers / f"vjdeck_cef@{self.CEF_TAG}.draft").exists())
         self.assertLess(log.index("--draft=false"), log.index("gh release create v1.5.5"))
 
     def test_a_published_part_survives_a_failed_first_lookup(self):
         markers = self.root / "releases"
         markers.mkdir()
-        (markers / f"vjdeck_app-components@{self.CEF_TAG}").write_text("CEF.zip\n")
+        (markers / f"vjdeck_cef@{self.CEF_TAG}").write_text("CEF.zip\n")
         result = self.release(TEST_FAIL_PART_LOOKUPS="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.log.read_text()
         self.assertNotIn("gh release upload", log)
         self.assertNotIn(f"gh release create {self.CEF_TAG}", log)
-        self.assertIn(f"{self.CEF_TAG} is already in vjdeck/app-components", result.stdout)
+        self.assertIn(f"{self.CEF_TAG} is already in vjdeck/cef", result.stdout)
 
     def test_unreadable_part_release_never_replaces_the_published_zip(self):
         markers = self.root / "releases"
         markers.mkdir()
-        (markers / f"vjdeck_app-components@{self.CEF_TAG}").write_text("CEF.zip\n")
-        result = self.release(TEST_FAIL_PART_LOOKUPS="2", TEST_FAIL_PUBLISH="vjdeck/app-components")
+        (markers / f"vjdeck_cef@{self.CEF_TAG}").write_text("CEF.zip\n")
+        result = self.release(TEST_FAIL_PART_LOOKUPS="2", TEST_FAIL_PUBLISH="vjdeck/cef")
         self.assertNotEqual(result.returncode, 0)
         log = self.log.read_text()
         self.assertNotIn("gh release upload", log)
         self.assertIn(f"gh release create {self.CEF_TAG}", log, "an unreadable release goes to create, which fails")
-        self.assertEqual((markers / f"vjdeck_app-components@{self.CEF_TAG}").read_text(), "CEF.zip\n")
+        self.assertEqual((markers / f"vjdeck_cef@{self.CEF_TAG}").read_text(), "CEF.zip\n")
         self.assertEqual(self.version(), "1.5.4")
         self.assertNotIn("gh release create v1.5.5", log)
 
     def test_part_upload_failure_stops_before_committing(self):
-        result = self.release(TEST_FAIL_PUBLISH="vjdeck/app-components")
+        result = self.release(TEST_FAIL_PUBLISH="vjdeck/cef")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("version file was restored", result.stderr)
         self.assertEqual(self.version(), "1.5.4")
@@ -421,9 +426,9 @@ done
         self.assertNotIn("gh release create v1.5.5", self.log.read_text())
 
     def test_parts_repository_write_access_is_checked_before_version_change(self):
-        result = self.release(TEST_READONLY="vjdeck/app-components")
+        result = self.release(TEST_READONLY="vjdeck/cef")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("needs write access to vjdeck/app-components", result.stderr)
+        self.assertIn("needs write access to vjdeck/cef", result.stderr)
         self.assertEqual(self.version(), "1.5.4")
         self.assertNotIn("xcodebuild", self.log.read_text())
 
