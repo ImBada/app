@@ -17,7 +17,7 @@ asset; VJDeck.dmg is for manual installs. Newer copies first try
 VJDeck-VERSION-slim.zip, which leaves out large parts that rarely change, and
 reuse their installed copy of each part (VJDeck-VERSION-components.json lists
 them). A changed part downloads from outside the app release: Deno from Deno's
-own release, other parts from vjdeck/app-components, where each version of a
+own release, other parts from vjdeck/cef, where each version of a
 part is uploaded once, named by its code directory hash. The separate Intel build (x86_64 only,
 no Web Browser) ships as VJDeck-Intel.dmg and VJDeck-VERSION-x86_64.zip, which
 Intel copies update from; it has no slim zip or parts. Copies up to 1.8.0 check vjdeck/site
@@ -71,7 +71,7 @@ semver_gt() {
 RELEASE_REPO="vjdeck/app"
 # Update parts other than Deno, one release per part version (tag "<name>-<CDHash prefix>"). Released
 # apps' manifests point at them, so never delete them.
-PARTS_REPO="vjdeck/app-components"
+PARTS_REPO="vjdeck/cef"
 APP_NAME="VJDeck"
 # Parts shipped separately as "name|bundle-relative path". The updater reuses the installed copy of
 # a part when its code directory hash (CDHash) matches, so list only parts that rarely change.
@@ -143,7 +143,7 @@ manifest="$out_dir/$APP_NAME-$version-components.json"
 intel_dmg="$out_dir/$APP_NAME-Intel.dmg"
 intel_zip="$out_dir/$APP_NAME-$version-x86_64.zip"
 assets=("$dmg" "$zip" "$slim_zip" "$manifest" "$intel_dmg" "$intel_zip")
-# Zips of the parts that vjdeck/app-components does not have yet.
+# Zips of the parts that vjdeck/cef does not have yet.
 parts_dir="$out_dir/parts"
 # The pinned Deno that the build embeds; Deno's release serves this exact file.
 deno_version="$(sed -n 's/^DENO_VERSION="\(.*\)"$/\1/p' "$web_tools_script" 2>/dev/null)" || deno_version=""
@@ -312,12 +312,13 @@ for part in ${new_parts[@]+"${new_parts[@]}"}; do
       continue
     elif [[ "$(head -n 1 <<<"$listing")" == draft ]]; then
       gh release upload "$part_tag" "$part_zip" -R "$PARTS_REPO" --clobber
-      gh release edit "$part_tag" -R "$PARTS_REPO" --draft=false
+      gh release edit "$part_tag" -R "$PARTS_REPO" --draft=false --latest=false
     else
       gh release upload "$part_tag" "$part_zip" -R "$PARTS_REPO"
     fi
   else
-    gh release create "$part_tag" "$part_zip" -R "$PARTS_REPO" --title "$part_tag" \
+    # --latest=false keeps the repository's Latest badge on its CEF engine build.
+    gh release create "$part_tag" "$part_zip" -R "$PARTS_REPO" --title "$part_tag" --latest=false \
       --notes "VJDeck update part. Released apps download it from here; do not delete."
   fi
   echo "Uploaded $part_tag to $PARTS_REPO"

@@ -4,7 +4,7 @@ import Security
 /// Large parts of the bundle that rarely change (Chromium Embedded Framework, Deno) are left out of
 /// a slim app zip. An update reuses the installed copy of a part when its code directory hash
 /// matches, and downloads only the parts that changed: from the manifest's `url` (Deno from Deno's
-/// own release, other parts from vjdeck/app-components, uploaded once per version), or from the
+/// own release, other parts from vjdeck/cef, uploaded once per version), or from the
 /// app release's `asset` in releases made before parts moved out.
 ///
 /// The release script writes `VJDeck-<version>-components.json`. It is only an optimization:

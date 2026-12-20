@@ -47,11 +47,11 @@ final class AppUpdaterComponentTests: XCTestCase {
     }
 
     func testPartsDownloadOnlyFromVJDeckOrDenoReleases() {
-        for allowed in ["https://github.com/vjdeck/app-components/releases/download/cef-839e1ec49676/CEF.zip",
+        for allowed in ["https://github.com/vjdeck/cef/releases/download/cef-839e1ec49676/CEF.zip",
                         "https://github.com/denoland/deno/releases/download/v2.9.6/deno-aarch64-apple-darwin.zip"] {
             XCTAssertTrue(ComponentManifest.isAllowedDownload(URL(string: allowed)!), allowed)
         }
-        for rejected in ["http://github.com/vjdeck/app-components/releases/download/x/CEF.zip",
+        for rejected in ["http://github.com/vjdeck/cef/releases/download/x/CEF.zip",
                          "https://example.com/vjdeck/CEF.zip",
                          "https://github.com.example.com/vjdeck/CEF.zip",
                          "https://user@github.com/vjdeck/CEF.zip",
@@ -68,7 +68,7 @@ final class AppUpdaterComponentTests: XCTestCase {
         let installed = try makeApp(in: root.appendingPathComponent("Applications"), version: "1.5.4",
                                     toolIdentifier: "older-tool")
         try FileManager.default.removeItem(at: installed.appendingPathComponent(frameworkPath))
-        let partURL = "https://github.com/vjdeck/app-components/releases/download/part-1/Part.zip"
+        let partURL = "https://github.com/vjdeck/cef/releases/download/part-1/Part.zip"
         let toolURL = "https://github.com/denoland/deno/releases/download/v2.9.6/deno-aarch64-apple-darwin.zip"
         // Neither part is attached to the app release, and the full zip is missing too.
         let release = try makeRelease(unavailable: ["Part", "tool", "full"], partURLs: ["Part": partURL, "tool": toolURL])

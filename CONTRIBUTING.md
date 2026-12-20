@@ -36,12 +36,12 @@ matches `origin/main` (`--dry-run` previews it). The script bumps
 (`VJDeck-Intel.dmg`, `VJDeck-VERSION-x86_64.zip`), to the public
 [vjdeck/app releases](https://github.com/vjdeck/app/releases) with that
 changelog section as notes. Update parts are not attached to the app release:
-a new Chromium Embedded Framework build goes once to its own release in the
-public [vjdeck/app-components](https://github.com/vjdeck/app-components)
-repository, and Deno downloads from Deno's own release, so the app keeps Deno
-Land's signature on it. Never delete releases in vjdeck/app-components; older
-manifests point at them. It needs `gh auth login` with write access to
-vjdeck/app and vjdeck/app-components.
+a new Chromium Embedded Framework build goes once to its own `cef-<hash>`
+release in the public [vjdeck/cef](https://github.com/vjdeck/cef) repository
+(not marked Latest, so the CEF engine build keeps that), and Deno downloads
+from Deno's own release, so the app keeps Deno Land's signature on it. Never
+delete the `cef-<hash>` releases in vjdeck/cef; older manifests point at them.
+It needs `gh auth login` with write access to vjdeck/app and vjdeck/cef.
 Missing or empty release notes and missing repository write access stop the
 script before the version changes. If publishing fails after committing, the
 script prints commands to finish the release using the existing commit, tag,
