@@ -104,8 +104,9 @@ scripts/release.sh 1.6.0
 2. `Resources/Info.plist`의 두 버전 값을 변경합니다.
 3. `scripts/build-dmg.sh`로 arm64 Release 앱을 빌드하고 ad-hoc 서명을 검증한 뒤 DMG를 만듭니다.
 4. 자동 업데이트용 ZIP을 만듭니다. 전체 ZIP과 함께, 잘 바뀌지 않는 부품(CEF, Deno)을 뺀 슬림 ZIP, 부품별 ZIP, 부품 목록 JSON도 만듭니다.
-5. `Bump version to vVERSION` 커밋과 `vVERSION` 태그를 만들고 이 저장소의 `origin`에 함께 푸시합니다.
-6. `vjdeck/app`에 공개 릴리스를 만들고 DMG, ZIP 파일들과 변경 이력을 올립니다.
+5. `scripts/build-dmg.sh --arch x86_64`로 인텔 Mac용 앱을 따로 빌드해 `VJDeck-Intel.dmg`와 전체 ZIP을 만듭니다. 유니버설 앱이 아니라 x86_64만 담은 별도 앱이며, 웹 브라우저(CEF)가 없고 x86_64용 FFmpeg(`Frameworks/FFmpeg-x86_64`)와 Deno(`.web-tools/bin-x86_64`)가 들어갑니다. 앱이나 그 안의 FFmpeg·Deno에 x86_64 코드가 없거나 CEF가 들어 있으면 커밋 전에 멈춥니다.
+6. `Bump version to vVERSION` 커밋과 `vVERSION` 태그를 만들고 이 저장소의 `origin`에 함께 푸시합니다.
+7. `vjdeck/app`에 공개 릴리스를 만들고 DMG, ZIP 파일들과 변경 이력을 올립니다.
 
 1.9.0까지는 같은 릴리스를 `vjdeck/site`에도 올렸습니다. 1.8.0 이하 앱은 그 저장소에서 업데이트를 확인하며, 그곳의 마지막 릴리스인 v1.9.0으로 업데이트된 뒤부터 `vjdeck/app`을 확인합니다. 그 뒤 릴리스는 `vjdeck/app`에만 올립니다. `vjdeck/site`의 v1.9.0 릴리스는 지우지 마세요.
 
@@ -122,8 +123,11 @@ scripts/release.sh 1.6.0
 | `build/release/VJDeck-1.5.5-slim.zip` | CEF와 Deno를 뺀 앱 |
 | `build/release/VJDeck-1.5.5-components.json` | 부품 목록: 번들 안 경로, 코드 서명 해시(CDHash), 부품 ZIP 이름 |
 | `build/release/VJDeck-1.5.5-CEF.zip`, `VJDeck-1.5.5-Deno.zip` | 부품별 ZIP |
+| `build/release/VJDeck-Intel.dmg` | 인텔 Mac 사용자가 직접 설치할 파일 |
+| `build/release/VJDeck-1.5.5-x86_64.zip` | 인텔 앱의 자동 업데이트용 전체 앱. 인텔 앱은 부품 방식 없이 이 파일만 받습니다 |
 | `build/release/notes-1.5.5.md` | GitHub에 올린 릴리스 노트 |
 | `build/DerivedData/Build/Products/Release/VJDeck.app` | 빌드한 앱 |
+| `build/DerivedData-x86_64/Build/Products/Release/VJDeck.app` | 빌드한 인텔 앱 |
 
 성공하면 마지막에 `Published https://github.com/vjdeck/app/releases/tag/v1.5.5`가 출력됩니다. 공개 릴리스의 파일과 태그를 확인합니다.
 
@@ -176,6 +180,7 @@ gh release create v1.5.5 \
   build/release/VJDeck.dmg build/release/VJDeck-1.5.5.zip \
   build/release/VJDeck-1.5.5-slim.zip build/release/VJDeck-1.5.5-components.json \
   build/release/VJDeck-1.5.5-CEF.zip build/release/VJDeck-1.5.5-Deno.zip \
+  build/release/VJDeck-Intel.dmg build/release/VJDeck-1.5.5-x86_64.zip \
   -R vjdeck/app --title v1.5.5 \
   --notes-file build/release/notes-1.5.5.md
 ```
@@ -187,6 +192,7 @@ gh release upload v1.5.5 \
   build/release/VJDeck.dmg build/release/VJDeck-1.5.5.zip \
   build/release/VJDeck-1.5.5-slim.zip build/release/VJDeck-1.5.5-components.json \
   build/release/VJDeck-1.5.5-CEF.zip build/release/VJDeck-1.5.5-Deno.zip \
+  build/release/VJDeck-Intel.dmg build/release/VJDeck-1.5.5-x86_64.zip \
   -R vjdeck/app --clobber
 gh release edit v1.5.5 -R vjdeck/app --title v1.5.5 \
   --notes-file build/release/notes-1.5.5.md

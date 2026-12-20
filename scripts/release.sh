@@ -16,12 +16,15 @@ that repository on launch and update themselves from the VJDeck-VERSION.zip
 asset; VJDeck.dmg is for manual installs. Newer copies first try
 VJDeck-VERSION-slim.zip, which leaves out large parts that rarely change, and
 reuse their installed copy of each part (VJDeck-VERSION-components.json lists
-them, and each also ships as its own zip). Copies up to 1.8.0 check vjdeck/site
+them, and each also ships as its own zip). The separate Intel build (x86_64 only,
+no Web Browser) ships as VJDeck-Intel.dmg and VJDeck-VERSION-x86_64.zip, which
+Intel copies update from; it has no slim zip or parts. Copies up to 1.8.0 check vjdeck/site
 instead, where the last release (v1.9.0) moves them onto vjdeck/app. Keep that
 release; new releases are not mirrored there.
 
 Run from a clean main that matches origin/main. The script bumps
-Resources/Info.plist, builds Release, re-signs ad hoc, packages the zip and DMG,
+Resources/Info.plist, builds Release for Apple silicon and then for Intel, re-signs
+ad hoc, packages the zips and DMGs,
 commits "Bump version to vVERSION", tags and pushes it, and creates the release.
 The matching "## [VERSION]" section of CHANGELOG.md becomes the release notes.
 EOF
@@ -118,10 +121,14 @@ zip="$out_dir/$APP_NAME-$version.zip"
 dmg="$out_dir/$APP_NAME.dmg"
 slim_zip="$out_dir/$APP_NAME-$version-slim.zip"
 manifest="$out_dir/$APP_NAME-$version-components.json"
+# The separate Intel app. AppUpdater looks for this zip name on Intel Macs.
+intel_dmg="$out_dir/$APP_NAME-Intel.dmg"
+intel_zip="$out_dir/$APP_NAME-$version-x86_64.zip"
 assets=("$dmg" "$zip" "$slim_zip" "$manifest")
 for component in "${COMPONENTS[@]}"; do
   assets+=("$out_dir/$APP_NAME-$version-${component%%|*}.zip")
 done
+assets+=("$intel_dmg" "$intel_zip")
 notes="$(awk -v heading="## [$version]" '
   $0 == heading || index($0, heading " ") == 1 { found = 1; next }
   found && /^## / { exit }
@@ -238,6 +245,15 @@ ditto -c -k --keepParent "$slim_stage/$APP_NAME.app" "$slim_zip"
 rm -rf "$slim_stage"
 printf '{\n  "format": 1,\n  "slim": "%s",\n  "components": [%s\n  ]\n}\n' \
   "$(basename "$slim_zip")" "$manifest_entries" >"$manifest"
+
+# The Intel app is its own x86_64 build (not universal) without the Web Browser or CEF: a DMG for
+# manual installs and a full zip for its updater, with no slim zip or parts.
+intel_derived_data="$repo_root/build/DerivedData-x86_64"
+"$repo_root/scripts/build-dmg.sh" --arch x86_64 --derived-data "$intel_derived_data" --output "$intel_dmg"
+intel_app="$intel_derived_data/Build/Products/Release/$APP_NAME.app"
+built="$("$plistbuddy" -c "Print :CFBundleShortVersionString" "$intel_app/Contents/Info.plist")"
+[[ "$built" == "$version" ]] || die "built Intel app reports version $built"
+ditto -c -k --keepParent "$intel_app" "$intel_zip"
 
 git commit --quiet -m "Bump version to $tag" "$info_plist"
 release_committed=1

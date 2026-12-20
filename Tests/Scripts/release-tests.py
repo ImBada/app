@@ -72,20 +72,43 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 ''')
+        # ARCHS=x86_64 is the separate Intel build: no Chromium unless TEST_INTEL_CEF=1.
         self.stub("xcodebuild", r'''
 printf 'xcodebuild %s\n' "$*" >> "$TEST_LOG"
 [ "${TEST_FAIL_BUILD:-0}" != 1 ] || exit 2
+intel=0
 while [ "$#" -gt 0 ]; do
   if [ "$1" = -derivedDataPath ]; then derived=$2; shift; fi
+  [ "$1" != ARCHS=x86_64 ] || intel=1
   shift
 done
 app="$derived/Build/Products/Release/VJDeck.app"
-mkdir -p "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Libraries" "$app/Contents/Helpers"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Frameworks" "$app/Contents/Resources"
+printf 'executable fixture\n' > "$app/Contents/MacOS/VJDeck"
+for lib in libavcodec libavfilter libavformat libavutil libswresample libswscale; do
+  printf 'dylib fixture\n' > "$app/Contents/Frameworks/$lib.dylib"
+done
+printf 'ffmpeg fixture\n' > "$app/Contents/Resources/ffmpeg"
+[ "${TEST_NO_DENO:-0}" = 1 ] || printf 'deno fixture\n' > "$app/Contents/Helpers/deno"
+[ "$intel" = 1 ] && [ "${TEST_INTEL_NO_UPDATE_HELPER:-0}" = 1 ] \
+  || printf 'helper fixture\n' > "$app/Contents/Helpers/VJDeckUpdateSwap"
+chmod 755 "$app/Contents/MacOS/VJDeck" "$app/Contents/Resources/ffmpeg" "$app"/Contents/Helpers/*
+cp Resources/Info.plist "$app/Contents/Info.plist"
+[ "$intel" = 0 ] || [ "${TEST_INTEL_CEF:-0}" = 1 ] || exit 0
+mkdir -p "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Libraries"
 ln -s A "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/Current"
 ln -s Versions/Current/Libraries "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries"
 touch "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
-[ "${TEST_NO_DENO:-0}" = 1 ] || printf 'deno fixture\n' > "$app/Contents/Helpers/deno"
-cp Resources/Info.plist "$app/Contents/Info.plist"
+''')
+        # `lipo -archs FILE`: x86_64 inside the Intel build's DerivedData, arm64 elsewhere.
+        # TEST_INTEL_ARM64_DENO=1 leaves the Apple silicon Deno in the Intel app.
+        self.stub("lipo", r'''
+printf 'lipo %s\n' "$*" >> "$TEST_LOG"
+case "$2" in
+  */DerivedData-x86_64/*/Helpers/deno) [ "${TEST_INTEL_ARM64_DENO:-0}" = 1 ] && echo arm64 || echo x86_64 ;;
+  */DerivedData-x86_64/*) echo x86_64 ;;
+  *) echo arm64 ;;
+esac
 ''')
         self.stub("codesign", r'''
 printf 'codesign %s\n' "$*" >> "$TEST_LOG"
@@ -102,6 +125,19 @@ fi
 printf 'hdiutil %s\n' "$*" >> "$TEST_LOG"
 for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esac; done
 ''')
+
+    def supplied_app(self):
+        """An already built app with the files build-dmg.sh requires, for --app."""
+        app = self.root / "Supplied/VJDeck.app"
+        contents = app / "Contents"
+        for name in ["MacOS/VJDeck", "Resources/ffmpeg", "Helpers/deno", "Helpers/VJDeckUpdateSwap"] + [
+                f"Frameworks/{lib}.dylib" for lib in
+                ["libavcodec", "libavfilter", "libavformat", "libavutil", "libswresample", "libswscale"]]:
+            path = contents / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture\n")
+            path.chmod(0o755)
+        return app
 
     def stub(self, name, script):
         path = self.bin / name
@@ -139,7 +175,8 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Next version:    1.5.5", result.stdout)
         self.assertIn("Assets:          VJDeck.dmg, VJDeck-1.5.5.zip, VJDeck-1.5.5-slim.zip, "
-                      "VJDeck-1.5.5-components.json, VJDeck-1.5.5-CEF.zip, VJDeck-1.5.5-Deno.zip", result.stdout)
+                      "VJDeck-1.5.5-components.json, VJDeck-1.5.5-CEF.zip, VJDeck-1.5.5-Deno.zip, "
+                      "VJDeck-Intel.dmg, VJDeck-1.5.5-x86_64.zip", result.stdout)
         self.assertEqual(self.version(), "1.5.4")
         self.assertFalse(self.log.exists())
 
@@ -208,8 +245,9 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertIn("Published https://github.com/vjdeck/app/releases/tag/v1.5.5", result.stdout)
         self.assertEqual(self.version(), "1.5.5")
         log = self.log.read_text()
-        self.assertEqual(log.count("xcodebuild "), 1)
-        self.assertEqual(log.count("hdiutil "), 1)
+        # One Apple silicon build and one separate Intel build, each with its own DMG.
+        self.assertEqual(log.count("xcodebuild "), 2)
+        self.assertEqual(log.count("hdiutil "), 2)
         self.assertIn("VJDeck-1.5.5.zip", log)
         creates = [line for line in log.splitlines() if line.startswith("gh release create")]
         self.assertEqual([line.split(" -R ")[1].split()[0] for line in creates], ["vjdeck/app"])
@@ -249,17 +287,59 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         full = unpack("VJDeck-1.5.5.zip") / "VJDeck.app/Contents"
         self.assertTrue((full / "Helpers/deno").exists(), "the full zip keeps every part")
 
+    def test_intel_app_ships_as_its_own_dmg_and_zip_without_chromium(self):
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.repo / "build/release"
+        log = self.log.read_text()
+        intel_builds = [line for line in log.splitlines() if line.startswith("xcodebuild ") and "ARCHS=x86_64" in line]
+        self.assertEqual(len(intel_builds), 1)
+        self.assertIn("DerivedData-x86_64", intel_builds[0])
+        create = next(line for line in log.splitlines() if line.startswith("gh release create"))
+        for name in ["VJDeck-Intel.dmg", "VJDeck-1.5.5-x86_64.zip"]:
+            self.assertIn(str(out / name), create)
+        self.assertTrue((out / "VJDeck-Intel.dmg").exists())
+        intel = self.root / "intel"
+        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(out / "VJDeck-1.5.5-x86_64.zip"), str(intel)], check=True)
+        contents = intel / "VJDeck.app/Contents"
+        self.assertEqual(plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleShortVersionString"], "1.5.5")
+        self.assertFalse((contents / "Frameworks/Chromium Embedded Framework.framework").exists())
+
+    def test_intel_app_with_chromium_stops_before_committing(self):
+        result = self.release(TEST_INTEL_CEF="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must not contain Chromium Embedded Framework", result.stderr)
+        self.assertEqual(self.version(), "1.5.4")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.initial_head)
+        self.assertNotIn("gh release create", self.log.read_text())
+
+    def test_intel_app_with_apple_silicon_code_stops_before_committing(self):
+        result = self.release(TEST_INTEL_ARM64_DENO="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Contents/Helpers/deno has no x86_64 code", result.stderr)
+        self.assertEqual(self.version(), "1.5.4")
+        self.assertNotIn("gh release create", self.log.read_text())
+
+    def test_intel_app_without_the_update_helper_stops_before_committing(self):
+        result = self.release(TEST_INTEL_NO_UPDATE_HELPER="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing Contents/Helpers/VJDeckUpdateSwap", result.stderr)
+        self.assertFalse((self.repo / "build/release/VJDeck-Intel.dmg").exists())
+        self.assertEqual(self.version(), "1.5.4")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.initial_head)
+        self.assertNotIn("gh release create", self.log.read_text())
+
     def test_missing_part_stops_before_committing(self):
         result = self.release(TEST_NO_DENO="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("missing Deno in the built app: Contents/Helpers/deno", result.stderr)
+        self.assertIn("missing Contents/Helpers/deno", result.stderr)
         self.assertFalse((self.repo / "build/release/slim").exists(), "the staging copy is removed")
         self.assertEqual(self.version(), "1.5.4")
         self.assertEqual(self.git("rev-parse", "HEAD"), self.initial_head)
         self.assertNotIn("gh release create", self.log.read_text())
 
     def test_packaging_an_app_without_the_cef_sandbox_library_fails_before_signing(self):
-        app = self.root / "Supplied/VJDeck.app"
+        app = self.supplied_app()
         (app / "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries").mkdir(parents=True)
         result = subprocess.run(["bash", "scripts/build-dmg.sh", "--app", str(app), "--output", str(self.root / "out.dmg")],
                                 cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=20)
@@ -271,7 +351,7 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertFalse((self.root / "out.dmg").exists())
 
     def test_packaging_an_app_with_an_invalid_cef_sandbox_library_fails_before_signing(self):
-        app = self.root / "Supplied/VJDeck.app"
+        app = self.supplied_app()
         libraries = app / "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries"
         libraries.mkdir(parents=True)
         (libraries / "libcef_sandbox.dylib").write_text("not code")
@@ -286,7 +366,7 @@ for arg in "$@"; do case "$arg" in *.dmg) printf 'fixture dmg\n' > "$arg" ;; esa
         self.assertFalse((self.root / "out.dmg").exists())
 
     def test_packaging_a_strongly_linked_app_fails_before_signing(self):
-        app = self.root / "Supplied/VJDeck.app"
+        app = self.supplied_app()
         libraries = app / "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries"
         libraries.mkdir(parents=True)
         (libraries / "libcef_sandbox.dylib").write_text("fixture")
