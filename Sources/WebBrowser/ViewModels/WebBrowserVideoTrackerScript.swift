@@ -1,8 +1,9 @@
 import Foundation
 
 /// JavaScript injected into each embedded Chromium (CEF) tab.
-/// Mirrors the active `<video>` (or `<canvas>`) directly onto a full-bleed WebGL2
-/// `<canvas>` inside a hidden same-process OSR popup (`__vjdeck_mirror`).
+/// Shows the active `<video>` (or `<canvas>`) full-bleed inside a hidden same-process OSR
+/// popup (`__vjdeck_mirror`): a video as its `captureStream()` track played by a `<video>`
+/// there, anything else (or a video that cannot be captured) drawn onto a WebGL2 `<canvas>`.
 /// CEF intercepts `__vjdeck_mirror` as a windowless shared-texture browser and
 /// delivers native-resolution zero-copy `IOSurfaceRef` frames via `OnAcceleratedPaint`
 /// without any webpage UI or ScreenCaptureKit.

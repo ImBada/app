@@ -251,7 +251,10 @@ public:
         if (targetName == "__vjdeck_mirror" && isMainBlank && !is_closing_.load()) {
             windowInfo.SetAsWindowless(nullptr);
             windowInfo.shared_texture_enabled = true;
-            settings.windowless_frame_rate = 60;
+            // Above the 60 fps a page video plays at: Chromium's capture sampler rounds a
+            // 60 fps animation up to every other frame when the cap equals its rate. Canvas
+            // sources are still copied at most 60 times a second (tracker Output.js).
+            settings.windowless_frame_rate = 120;
             client = mirror_client_;
             *no_javascript_access = false;
             return false;

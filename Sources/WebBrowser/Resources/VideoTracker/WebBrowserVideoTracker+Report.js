@@ -44,6 +44,7 @@
     canvasTarget = (picked.candidate && sourceMode === 'canvas') ? picked.candidate.el : null;
     if (!picked.candidate) {
       detachVideoCallback();
+      freezeFeed();
       lastCORSBlocked = false;
       payload = { found: false, mode: sourceMode, count: 0, corsBlocked: false };
     } else {
@@ -55,8 +56,8 @@
         syncVideoLoop(v, adPlaying);
         attachVideoCallback(v);
         if (!v.requestVideoFrameCallback) ensureCanvasLoop();
-        const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
-        const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
+        const reportedW = outputWidth > 2 ? outputWidth : targetW;
+        const reportedH = outputHeight > 2 ? outputHeight : targetH;
         const src = mediaURLWithoutHash(v);
         let timing;
         if (c.holding && activeTiming && !(Number.isFinite(v.duration) && v.duration > 0)) {
@@ -110,8 +111,8 @@
       } else {
         detachVideoCallback();
         ensureCanvasLoop();
-        const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
-        const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
+        const reportedW = outputWidth > 2 ? outputWidth : targetW;
+        const reportedH = outputHeight > 2 ? outputHeight : targetH;
         payload = {
           found: true,
           mode: 'canvas',
