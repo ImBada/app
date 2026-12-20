@@ -338,7 +338,8 @@ void VJDeckVideoExportController::Start() {
     if (!frame) return;
     retry_generation_++;
     CefVideoExportSettings settings;
-    // Same cap as the tracker's mirror (MAX_W × MAX_H).
+    // Frames above 4K are scaled down, the same cap as the Canvas mirror's (the tracker's MAX_W ×
+    // MAX_H). The tracker still reports the video's own size, shown as Native.
     settings.max_width = 3840;
     settings.max_height = 2160;
     settings.min_frame_interval_us = 0;

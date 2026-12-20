@@ -729,7 +729,8 @@ final class WebBrowserViewModel: ObservableObject {
         if tab.shouldNotifyCaptureService(
             width: width, height: height, hasSource: hasSource, corsBlocked: corsBlocked, mode: mode
         ) {
-            if hasSource {
+            // The mirror carries a canvas only; a video comes through the engine export.
+            if hasSource && mode == .canvas {
                 tab.pageController?.updateMirrorSize(width: width, height: height)
             }
             captureService.updateExpectedSource(

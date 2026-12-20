@@ -56,7 +56,6 @@
       payload = { found: false, mode: sourceMode, count: 0, corsBlocked: false };
     } else {
       const c = picked.candidate;
-      const [targetW, targetH] = clampedDimensions(c.width, c.height);
       if (sourceMode === 'video') {
         const v = c.el;
         const adPlaying = isAdPlaying(v);
@@ -95,8 +94,10 @@
         payload = {
           found: true,
           mode: 'video',
-          sourceWidth: targetW,
-          sourceHeight: targetH,
+          // The video's own size (shown as Native). The engine export scales frames above 4K down
+          // by itself (VJDeckCEFVideoExport).
+          sourceWidth: c.width,
+          sourceHeight: c.height,
           isPlaying: c.playing,
           isMuted: forceMuteState === true || !!v.muted || v.volume === 0,
           volume: typeof v.volume === 'number' ? Math.round(v.volume * 100) / 100 : 1.0,
@@ -120,6 +121,7 @@
         noteExportAdvancing(false);
         detachVideoCallback();
         ensureCanvasLoop();
+        const [targetW, targetH] = clampedDimensions(c.width, c.height);
         const reportedW = (gl && gl.drawingBufferWidth > 2) ? gl.drawingBufferWidth : targetW;
         const reportedH = (gl && gl.drawingBufferHeight > 2) ? gl.drawingBufferHeight : targetH;
         payload = {

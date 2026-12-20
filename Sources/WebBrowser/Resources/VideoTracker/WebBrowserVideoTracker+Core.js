@@ -1,8 +1,8 @@
   // Shared state and source selection: finds the page's <video> (or <canvas>) elements, including
   // those in shadow roots and same-origin frames, and ranks them to pick the one a Deck shows.
 
-  if (window.__vjdeckMirrorInstalled) return;
-  window.__vjdeckMirrorInstalled = true;
+  if (window.__vjdeckTrackerInstalled) return;
+  window.__vjdeckTrackerInstalled = true;
 
   const MIRROR_ID = '__vjdeck_gpu_mirror';
   const MAX_W = 3840;
@@ -154,11 +154,11 @@
     return v.readyState >= 2 && v.videoWidth >= 16 && v.videoHeight >= 16;
   }
 
-  // A video without a current frame is normally skipped. The mirrored video drops to that
+  // A video without a current frame is normally skipped. The active video drops to that
   // state while it seeks into an unbuffered range or reloads its source; skipping it then
-  // would switch the mirror to another video's still frame, or to black when it is the only
-  // video. Instead it stays the source and the mirror holds its last frame until a new one
-  // decodes. A source that is not actively fetching (emptied, or suspended at metadata, e.g.
+  // would switch the Deck to another video's still frame, or to black when it is the only
+  // video. Instead it stays the export target and the Deck holds its last frame until a new
+  // one decodes. A source that is not actively fetching (emptied, or suspended at metadata, e.g.
   // a paused video given new media) is held only briefly, for players that clear src before
   // setting the next one; otherwise another playing video could never take over.
   const HOLD_IDLE_SOURCE_MS = 3000;

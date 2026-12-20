@@ -1024,6 +1024,55 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertTrue(released)
     }
 
+    /// A video reports its own size (shown as Native; the engine export scales its frames to 4K by
+    /// itself); a canvas reports the mirror's size, which stops at 3840×2160.
+    func testVideoReportsItsOwnSizeAndCanvasTheMirrorLimit() throws {
+        let harness = try TrackerScriptHarness(pageScript: """
+            var __canvas = {
+              __id: 'cv', id: 'cv', tagName: 'CANVAS', width: 7680, height: 4320, isConnected: true,
+              getBoundingClientRect: function() { return { width: 640, height: 360 }; }
+            };
+            var __origQSA = document.querySelectorAll;
+            document.querySelectorAll = function(sel) {
+              if (sel === 'CANVAS, iframe') return [__canvas];
+              return __origQSA.call(document, sel);
+            };
+            """)
+        harness.eval("""
+            __setVideos([__makeVideo('main', { videoWidth: 7680, videoHeight: 4320 })]);
+            window.__vjdeckForceReport();
+            """)
+        XCTAssertEqual((harness.lastPayload?["sourceWidth"] as? NSNumber)?.intValue, 7680)
+        XCTAssertEqual((harness.lastPayload?["sourceHeight"] as? NSNumber)?.intValue, 4320)
+
+        harness.eval("window.__vjdeckSetSourceMode('canvas'); window.__vjdeckForceReport();")
+        XCTAssertEqual(harness.lastPayload?["mode"] as? String, "canvas")
+        XCTAssertEqual((harness.lastPayload?["sourceWidth"] as? NSNumber)?.intValue, 3840)
+        XCTAssertEqual((harness.lastPayload?["sourceHeight"] as? NSNumber)?.intValue, 2160)
+    }
+
+    /// The mirror popup carries canvases only, so a video's size never resizes it.
+    @MainActor
+    func testOnlyCanvasReportsResizeTheMirror() {
+        let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService())
+        let page = RecordingPageController()
+        vm.selectedTab.pageController = page
+        func report(_ mode: String, _ width: Int, _ height: Int) -> [String: Any] {
+            [
+                "found": true, "mode": mode, "sourceWidth": width, "sourceHeight": height,
+                "isPlaying": true, "isMuted": false, "playbackRate": 1.0,
+                "count": 1, "activeIndex": 0, "corsBlocked": false,
+            ]
+        }
+        vm.handleTrackerMessage(report("video", 1920, 1080), for: vm.selectedTabID)
+        vm.handleTrackerMessage(report("video", 1280, 720), for: vm.selectedTabID)
+        XCTAssertTrue(page.mirrorSizes.isEmpty)
+
+        vm.handleTrackerMessage(report("canvas", 1280, 720), for: vm.selectedTabID)
+        XCTAssertEqual(page.mirrorSizes.map(\.width), [1280])
+        XCTAssertEqual(page.mirrorSizes.map(\.height), [720])
+    }
+
     /// Every <video> goes to Decks through the engine export: the tracker never draws one into the
     /// mirror popup, which only draws canvases (Canvas mode) and closes again for videos.
     func testVideoGoesThroughExportAndMirrorDrawsOnlyCanvases() throws {
@@ -1401,6 +1450,7 @@ final class DeinitSignal: NSObject {
 final class RecordingPageController: WebBrowserPageController {
     var scripts: [String] = []
     var lastPreviewAtlasSize: (width: Int, height: Int)?
+    var mirrorSizes: [(width: Int, height: Int)] = []
     var previewAtlasAllowedHistory: [Bool] = []
 
     func loadURLString(_ urlString: String) {}
@@ -1410,7 +1460,7 @@ final class RecordingPageController: WebBrowserPageController {
     func stopLoading() {}
     func evaluateJavaScript(_ script: String) { scripts.append(script) }
     func setAudioMuted(_ muted: Bool) {}
-    func updateMirrorSize(width: Int, height: Int) {}
+    func updateMirrorSize(width: Int, height: Int) { mirrorSizes.append((width, height)) }
     func updatePreviewAtlasSize(width: Int, height: Int) { lastPreviewAtlasSize = (width, height) }
     func setPreviewAtlasAllowed(_ allowed: Bool) { previewAtlasAllowedHistory.append(allowed) }
     func close() {}
