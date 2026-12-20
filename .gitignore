@@ -18,6 +18,7 @@ Pods/
 Carthage/
 
 # Local build inputs and outputs
+.ffmpeg/
 .ffmpeg-build/
 .web-tools/
 .cef/

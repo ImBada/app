@@ -165,9 +165,9 @@ xcodebuild -project VJDeck.xcodeproj -scheme VJDeck -configuration Debug \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-`bootstrap.sh`는 저장소에 포함된 FFmpeg·Syphon 파일과 라이선스 고지문을 확인하고, 고정 버전의 yt-dlp·Deno 및 고지문을 `.web-tools/`에 내려받아 검증합니다. Web Browser용 CEF도 이때 `.cef/`에 내려받아 검증하며 용량은 약 400 MB입니다. 준비 상태만 다시 확인하려면 `./scripts/bootstrap.sh --verify-only`를 실행하세요. `xcodegen generate`는 bootstrap 다음에 실행해야 합니다. 일반 빌드에 Homebrew FFmpeg나 `.ffmpeg-build/`는 필요하지 않습니다.
+`bootstrap.sh`는 저장소에 포함된 Syphon 파일과 라이선스 고지문을 확인하고, 고정 버전의 FFmpeg를 [vjdeck/ffmpeg](https://github.com/vjdeck/ffmpeg) 릴리스에서 `.ffmpeg/`에, yt-dlp·Deno 및 고지문을 `.web-tools/`에 내려받아 검증합니다. Web Browser용 CEF도 이때 `.cef/`에 내려받아 검증하며 용량은 약 400 MB입니다. 준비 상태만 다시 확인하려면 `./scripts/bootstrap.sh --verify-only`를 실행하세요. `xcodegen generate`는 bootstrap 다음에 실행해야 합니다. 일반 빌드에 Homebrew FFmpeg는 필요하지 않습니다.
 
-테스트와 기여 절차는 [docs/testing.md](docs/testing.md)와 [CONTRIBUTING.md](CONTRIBUTING.md), URL 호출 방식은 [docs/url-scheme.md](docs/url-scheme.md), FFmpeg 재빌드는 [docs/ffmpeg-rebuild.md](docs/ffmpeg-rebuild.md)를 참고하세요.
+테스트와 기여 절차는 [docs/testing.md](docs/testing.md)와 [CONTRIBUTING.md](CONTRIBUTING.md), URL 호출 방식은 [docs/url-scheme.md](docs/url-scheme.md), FFmpeg 재빌드는 [vjdeck/ffmpeg](https://github.com/vjdeck/ffmpeg)를 참고하세요.
 
 버전을 올리고 자동 업데이트용 릴리스를 배포하는 절차는 [버전 올리기와 릴리스 배포 가이드](docs/release-guide.ko.md)를 참고하세요.
 

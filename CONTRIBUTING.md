@@ -3,24 +3,25 @@
 Use an Apple Silicon Mac with Xcode 27.3 or later (on a macOS it supports) and
 XcodeGen 2.40 or later; the built app runs on macOS 15.4 or later. Follow the
 bootstrap, generation, Debug and Release test, and Release app build commands in
-[docs/testing.md](docs/testing.md). The first bootstrap downloads pinned yt-dlp
-and Deno binaries and their licenses; the downloaded files stay in ignored
-`.web-tools/`. The FFmpeg and Syphon binaries are already tracked in
-`Frameworks/`. A normal build does not run `scripts/build-ffmpeg.sh` or require
-`.ffmpeg-build/`.
+[docs/testing.md](docs/testing.md). The first bootstrap downloads the pinned
+FFmpeg build from [vjdeck/ffmpeg](https://github.com/vjdeck/ffmpeg) releases into
+ignored `.ffmpeg/`, and pinned yt-dlp and Deno binaries and their licenses into
+ignored `.web-tools/`. The Syphon binaries are tracked in `Frameworks/`.
 
 Before proposing a change, run the checks in [docs/testing.md](docs/testing.md). If you
 edit `project.yml`, run `xcodegen generate` and include the generated
-`VJDeck.xcodeproj` changes in the same commit. Do not commit `.web-tools/`,
-`.ffmpeg-build/`, `.build/`, or other local build products.
+`VJDeck.xcodeproj` changes in the same commit. Do not commit `.ffmpeg/`,
+`.web-tools/`, `.build/`, or other local build products.
 
 When changing a bundled dependency, update its version, source provenance,
-license notice, and verification value together. The checked-in FFmpeg and
+license notice, and verification value together. The FFmpeg and
 dav1d notices are documented in [Notices/README.md](Notices/README.md); the
-web helper versions and SHA-256 values live in `scripts/fetch-web-tools.sh`.
-Measure hashes from the actual upstream artifacts before updating them.
-For a reproducible FFmpeg and dav1d rebuild, use the isolated staging procedure
-in [docs/ffmpeg-rebuild.md](docs/ffmpeg-rebuild.md).
+FFmpeg release tag and SHA-256 values live in `scripts/fetch-ffmpeg.sh`, and the
+web helper versions and SHA-256 values in `scripts/fetch-web-tools.sh`.
+Measure hashes from the actual artifacts before updating them. To change FFmpeg
+or dav1d, build and publish a new release in
+[vjdeck/ffmpeg](https://github.com/vjdeck/ffmpeg) (see its README), then update
+`scripts/fetch-ffmpeg.sh`.
 
 For the step-by-step Korean release procedure and failure recovery commands,
 see [the release guide](docs/release-guide.ko.md).

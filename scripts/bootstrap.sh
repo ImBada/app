@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-# Prepare a clean checkout for XcodeGen and verify the checked-in libraries.
+# Prepare a clean checkout for XcodeGen: verify the checked-in libraries and fetch the pinned
+# FFmpeg, web tools and CEF.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
@@ -17,20 +18,6 @@ if [ "$(uname -m)" != "arm64" ]; then
 fi
 
 for dependency in \
-    Frameworks/FFmpeg/bin/ffmpeg \
-    Frameworks/FFmpeg/lib/libavcodec.dylib \
-    Frameworks/FFmpeg/lib/libavformat.dylib \
-    Frameworks/FFmpeg/lib/libavfilter.dylib \
-    Frameworks/FFmpeg/lib/libavutil.dylib \
-    Frameworks/FFmpeg/lib/libswresample.dylib \
-    Frameworks/FFmpeg/lib/libswscale.dylib \
-    Frameworks/FFmpeg-x86_64/bin/ffmpeg \
-    Frameworks/FFmpeg-x86_64/lib/libavcodec.dylib \
-    Frameworks/FFmpeg-x86_64/lib/libavformat.dylib \
-    Frameworks/FFmpeg-x86_64/lib/libavfilter.dylib \
-    Frameworks/FFmpeg-x86_64/lib/libavutil.dylib \
-    Frameworks/FFmpeg-x86_64/lib/libswresample.dylib \
-    Frameworks/FFmpeg-x86_64/lib/libswscale.dylib \
     Frameworks/Syphon.framework/Syphon; do
     if [ ! -f "$PROJECT_DIR/$dependency" ]; then
         echo "ERROR: missing checked-in dependency: $dependency" >&2
@@ -58,6 +45,7 @@ verify_notice Notices/dav1d-BSD-2-Clause.txt dd92c3c2247c5651606fc23a5e2d6a1ebc5
 verify_notice Notices/Syphon-BSD.txt 2d488394b367687709bc453601f423271d82d4b4d00354ade6b1d9e489aefaee
 verify_notice Notices/PublicSuffixList-MPL-2.0.txt 3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04
 
+"$SCRIPT_DIR/fetch-ffmpeg.sh" "$@"
 "$SCRIPT_DIR/fetch-web-tools.sh" "$@"
 "$SCRIPT_DIR/fetch-cef.sh" "$@"
 # The bundled Public Suffix List must come from the installed CEF's Chromium version.
