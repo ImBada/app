@@ -216,10 +216,17 @@ targets:
           esac
           mkdir -p "$FW_DST"
 
-          # Incremental sync so Debug rebuilds stay fast; also resync a copy that lost the sandbox library
+          # Incremental sync so Debug rebuilds stay fast. The copy is re-signed after this step, so its
+          # date says nothing about the source, and an installed CEF keeps its release's file dates: resync
+          # when the installed framework binary is another file than the one last copied, or when the copy
+          # lost the sandbox library.
+          CEF_STAMP="$TARGET_TEMP_DIR/cef-embed-stamp"
+          CEF_ID="$(stat -L -f '%d %i %z %m' "$CEF_SRC/Chromium Embedded Framework")"
           if [ ! -f "$CEF_DST/Chromium Embedded Framework" ] || [ ! -f "$CEF_DST/Libraries/libcef_sandbox.dylib" ] \
-            || [ "$CEF_SRC/Chromium Embedded Framework" -nt "$CEF_DST/Chromium Embedded Framework" ]; then
+            || [ "$(cat "$CEF_STAMP" 2>/dev/null || true)" != "$CEF_ID" ]; then
             rsync -a --delete "$CEF_SRC/" "$CEF_DST/"
+            mkdir -p "$TARGET_TEMP_DIR"
+            printf '%s\n' "$CEF_ID" > "$CEF_STAMP"
           fi
           # Every helper enters the Chromium sandbox through this library and exits without it. With
           # no helper able to start, Chromium aborts the whole app, so never ship a bundle without it.
