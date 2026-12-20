@@ -199,6 +199,16 @@ targets:
           FW_DST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
           CEF_DST="$FW_DST/Chromium Embedded Framework.framework"
           HELPER_BIN="$BUILT_PRODUCTS_DIR/VJDeckCEFHelper"
+
+          # The Web Browser is Apple silicon only (WebBrowserFeature): an Intel build ships no CEF,
+          # including what an earlier arm64 build left in this build folder.
+          case " $ARCHS " in
+            *" arm64 "*) ;;
+            *)
+              rm -rf "$CEF_DST" "$FW_DST"/"VJDeck Helper"*.app
+              exit 0
+              ;;
+          esac
           mkdir -p "$FW_DST"
 
           # Incremental sync so Debug rebuilds stay fast; also resync a copy that lost the sandbox library

@@ -56,6 +56,7 @@ final class DeckTitleRowView: DeckModelView {
         }
         inputButton.toggleURLImport = { [weak self] in self?.actions.toggleURLImport() }
         webBrowserButton.onPress = { [weak self] in self?.actions.showWebBrowser() }
+        webBrowserButton.isHidden = !WebBrowserFeature.isEnabled
         moreButton.updater = updater
         moreButton.actions = { [weak self] in self?.actions ?? Actions() }
         closeButton.button.target = self
@@ -129,7 +130,7 @@ final class DeckTitleRowView: DeckModelView {
         placeTrailing(closeButton, size: DeckWindowCloseButton.size)
         x -= Self.spacing
         // Borderless toolbar buttons, spaced as in the Web Browser's toolbar: none of them can be mapped.
-        for (index, button) in [moreButton, webBrowserButton, inputButton, ejectButton].enumerated() {
+        for (index, button) in [moreButton, webBrowserButton, inputButton, ejectButton].filter({ !$0.isHidden }).enumerated() {
             if index > 0 { x -= ToolbarButtonLook.spacing }
             placeTrailing(button, size: ToolbarControlButton.size)
         }
@@ -446,7 +447,9 @@ final class DeckMoreMenuButton: ToolbarControlButton {
             menu.addItem(item("Effects", symbol: "slider.horizontal.3", perform: actions.showEffects))
         }
         menu.addItem(item("Master Output", symbol: "tv", perform: actions.showMasterOutput))
-        menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowserWindow))
+        if WebBrowserFeature.isEnabled {
+            menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowserWindow))
+        }
         menu.addItem(.separator())
         menu.addItem(item("Settings…", symbol: "gearshape", perform: actions.showSettings))
         return menu

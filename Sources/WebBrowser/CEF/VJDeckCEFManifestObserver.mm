@@ -1,3 +1,6 @@
+// The Web Browser is Apple silicon only (WebBrowserFeature): an Intel build leaves CEF out.
+#if defined(__arm64__)
+
 #import "VJDeckCEFInternal.h"
 
 #include <cctype>
@@ -257,3 +260,5 @@ CefRefPtr<CefResourceRequestHandler> vjdeck::cef::CreateMediaObserverRequestHand
     uint64_t capturedGen) {
     return new VJDeckMediaObserverRequestHandler(tabID, delegate, std::move(navGeneration), capturedGen);
 }
+
+#endif

@@ -109,6 +109,18 @@ final class AppUpdaterTests: XCTestCase {
         await assertDownloadFails(asset, version: "1.5.5", bundleIdentifier: bundleID, work: work)
     }
 
+    func testDownloadRejectsAnAppForTheOtherProcessor() async throws {
+        #if arch(arm64)
+        let otherArchitecture = "x86_64"
+        #else
+        let otherArchitecture = "arm64e"
+        #endif
+        let asset = try makeReleaseZip(version: "1.5.5", architecture: otherArchitecture)
+        let work = root.appendingPathComponent("work")
+
+        await assertDownloadFails(asset, version: "1.5.5", bundleIdentifier: bundleID, work: work)
+    }
+
     func testDownloadRejectsBundleModifiedAfterSigning() async throws {
         let asset = try makeReleaseZip(version: "1.5.5") { app in
             let resources = app.appendingPathComponent("Contents/Resources")
@@ -423,10 +435,11 @@ final class AppUpdaterTests: XCTestCase {
     /// An ad-hoc signed `VJDeck.app` with a real executable, zipped as the release script does.
     private func makeReleaseZip(
         version: String,
+        architecture: String? = nil,
         afterSigning modify: (URL) throws -> Void = { _ in }
     ) throws -> AppUpdater.Release.Asset {
         let source = root.appendingPathComponent("source-\(UUID().uuidString)")
-        let app = try makeApp(in: source, version: version)
+        let app = try makeApp(in: source, version: version, architecture: architecture)
         try modify(app)
         let name = "VJDeck-\(version).zip"
         let zip = root.appendingPathComponent(name)
@@ -434,11 +447,16 @@ final class AppUpdaterTests: XCTestCase {
         return AppUpdater.Release.Asset(name: name, downloadURL: zip)
     }
 
-    private func makeApp(in directory: URL, version: String) throws -> URL {
+    /// `architecture` keeps only that slice of the executable (a universal `/usr/bin/true`).
+    private func makeApp(in directory: URL, version: String, architecture: String? = nil) throws -> URL {
         let app = directory.appendingPathComponent("VJDeck.app")
         let macOS = app.appendingPathComponent("Contents/MacOS")
         try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: macOS.appendingPathComponent("VJDeck"))
+        if let architecture {
+            try run("/usr/bin/lipo", ["/usr/bin/true", "-thin", architecture, "-output", macOS.appendingPathComponent("VJDeck").path])
+        } else {
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: macOS.appendingPathComponent("VJDeck"))
+        }
         let info: [String: Any] = [
             "CFBundleIdentifier": bundleID,
             "CFBundleShortVersionString": version,

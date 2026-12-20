@@ -25,8 +25,8 @@ final class WaveformDetailTests: XCTestCase {
     func testBinsHoldThePeakAndRMS() throws {
         let detail = try detail(tone(1_000, amplitude: 0.5))
         let bin = detail.bins[100]
-        XCTAssertEqual(Float(bin.peak), 0.5, accuracy: 0.002)
-        XCTAssertEqual(Float(bin.rms), 0.5 / Float(2).squareRoot(), accuracy: 0.003)
+        XCTAssertEqual(Float(Float16(bitPattern: bin.peak)), 0.5, accuracy: 0.002)
+        XCTAssertEqual(Float(Float16(bitPattern: bin.rms)), 0.5 / Float(2).squareRoot(), accuracy: 0.003)
         XCTAssertEqual(detail.peak, 0.5, accuracy: 0.001)
     }
 
@@ -39,10 +39,10 @@ final class WaveformDetailTests: XCTestCase {
         XCTAssertEqual(level1.count, 2)
         let first = detail.bins[level1.offset]
         let second = detail.bins[level1.offset + 1]
-        XCTAssertEqual(Float(first.peak), 0.9, accuracy: 0.001)
-        XCTAssertEqual(Float(second.peak), 0.4, accuracy: 0.001)
+        XCTAssertEqual(Float(Float16(bitPattern: first.peak)), 0.9, accuracy: 0.001)
+        XCTAssertEqual(Float(Float16(bitPattern: second.peak)), 0.4, accuracy: 0.001)
         // One of four bins at 0.4: the mean power is 0.16 / 4.
-        XCTAssertEqual(Float(second.rms), (0.16 / 4 as Float).squareRoot(), accuracy: 0.002)
+        XCTAssertEqual(Float(Float16(bitPattern: second.rms)), (0.16 / 4 as Float).squareRoot(), accuracy: 0.002)
     }
 
     func testBandsFollowWhereTheToneIs() throws {
@@ -92,7 +92,7 @@ final class WaveformDetailTests: XCTestCase {
         XCTAssertEqual(detail.levels, [WaveformDetail.Level(binDuration: 0.5, offset: 0, count: 4),
                                        WaveformDetail.Level(binDuration: 2, offset: 4, count: 1)])
         XCTAssertFalse(detail.hasRMS)
-        XCTAssertEqual(detail.bins.map { Float($0.peak) }, [0.5, 1, 0.25, 0, 1])
+        XCTAssertEqual(detail.bins.map { Float(Float16(bitPattern: $0.peak)) }, [0.5, 1, 0.25, 0, 1])
         XCTAssertGreaterThan(detail.bins[0].low, detail.bins[0].mid)
         XCTAssertEqual(detail.bins[0].high, 0)
         XCTAssertGreaterThan(detail.bins[2].high, 0)

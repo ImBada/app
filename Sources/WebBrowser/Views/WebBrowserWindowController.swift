@@ -126,6 +126,8 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate, RestorableWi
     var openWindow: NSWindow? { window.flatMap { $0.isVisible || $0.isMiniaturized ? $0 : nil } }
 
     func saveState() {
+        // An Intel build never opens the window: keep the tabs an Apple silicon build saved.
+        guard WebBrowserFeature.isEnabled else { return }
         // Tabs come back only with the window: closing it resets the browser to one tab.
         if isWindowShown {
             viewModel.saveSession()
@@ -166,6 +168,7 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate, RestorableWi
     /// unloaded until the window is first used. Every other call is a request to use the browser and
     /// loads the page. `frame` (launch restore only) places the window; otherwise a new one is centered.
     func showWindow(deferringPageLoad: Bool = false, frame: NSRect? = nil) {
+        guard WebBrowserFeature.isEnabled else { return }
         // Any live window is reused (a minimized one reports !isVisible); building a second one would
         // create a second Chromium browser for every tab.
         if let window {

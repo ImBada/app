@@ -11,6 +11,17 @@ final class AppUpdater: ObservableObject {
     nonisolated static let repository = "vjdeck/app"
     /// Release asset name prefix and bundle name inside the zip (`VJDeck-<version>.zip` → `VJDeck.app`).
     nonisolated static let appName = "VJDeck"
+    /// The Intel build has its own full zip (`VJDeck-<version>-x86_64.zip`) and no slim parts:
+    /// `VJDeck-<version>.zip` and the parts are Apple silicon only.
+    #if arch(arm64)
+    nonisolated static let zipSuffix = ""
+    nonisolated static let usesComponents = true
+    nonisolated static let architecture = NSBundleExecutableArchitectureARM64
+    #else
+    nonisolated static let zipSuffix = "-x86_64"
+    nonisolated static let usesComponents = false
+    nonisolated static let architecture = NSBundleExecutableArchitectureX86_64
+    #endif
     /// Enables Debug checks; never bypasses the install location check.
     private static let forceCheckKey = "forceUpdateCheck"
     #if DEBUG
@@ -44,9 +55,11 @@ final class AppUpdater: ObservableObject {
         }
         /// The full app zip. Older copies install only this one, and newer copies fall back to it.
         /// `VJDeck.dmg` next to it is for manual installs.
-        var zipAsset: Asset? { asset(named: "\(AppUpdater.appName)-\(version).zip") }
+        var zipAsset: Asset? { asset(named: "\(AppUpdater.appName)-\(version)\(AppUpdater.zipSuffix).zip") }
         /// Lists the parts shipped as separate zips beside a slim app zip (see `ComponentManifest`).
-        var componentsAsset: Asset? { asset(named: "\(AppUpdater.appName)-\(version)-components.json") }
+        var componentsAsset: Asset? {
+            AppUpdater.usesComponents ? asset(named: "\(AppUpdater.appName)-\(version)-components.json") : nil
+        }
         func asset(named name: String) -> Asset? { assets.first { $0.name == name } }
         var pageURL: URL {
             URL(string: "https://github.com/\(AppUpdater.repository)/releases/tag/")!
@@ -425,6 +438,10 @@ final class AppUpdater: ObservableObject {
         let bundleVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         guard bundleVersion == version else {
             throw UpdateError.invalidBundle("version \(bundleVersion ?? "-") ≠ \(version)")
+        }
+        // An app built for the other kind of Mac would install and then never open.
+        guard bundle.executableArchitectures?.contains(NSNumber(value: architecture)) == true else {
+            throw UpdateError.invalidBundle("no code for this Mac's processor")
         }
         try await run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--deep", "--strict", app.path], owning: work)
     }

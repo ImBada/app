@@ -1,3 +1,6 @@
+// The Web Browser is Apple silicon only (WebBrowserFeature): an Intel build leaves CEF out.
+#if defined(__arm64__)
+
 #import "VJDeckCEFInternal.h"
 
 // MARK: - Browsing Data Removal (Settings › Browser)
@@ -243,3 +246,5 @@ void ForgetDevToolsRunners() {
 }
 
 } // namespace vjdeck::cef
+
+#endif

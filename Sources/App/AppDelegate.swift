@@ -405,7 +405,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Ver2Features.isEnabled {
             openMenu.addItem(menuItem("Master Layers", action: #selector(openMasterLayers), key: "l"))
         }
-        openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
+        if WebBrowserFeature.isEnabled {
+            openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
+        }
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openItem.submenu = openMenu
         mainMenu.addItem(openItem)

@@ -1,3 +1,6 @@
+// The Web Browser is Apple silicon only (WebBrowserFeature): an Intel build leaves CEF out.
+#if defined(__arm64__)
+
 #import <Foundation/Foundation.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcomma"
@@ -27,3 +30,10 @@ int main(int argc, char* argv[]) {
     CefMainArgs main_args(argc, argv);
     return CefExecuteProcess(main_args, nullptr, nullptr);
 }
+
+#else
+
+// Intel build: the helper is not embedded (no CEF), but the target still builds.
+int main(void) { return 1; }
+
+#endif

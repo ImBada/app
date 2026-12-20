@@ -7,3 +7,13 @@ enum Ver2Features {
     static let isEnabled = false
     #endif
 }
+
+/// The Web Browser runs on Apple silicon only: in an Intel build its window never opens, and its
+/// buttons, menu items and Settings entries are hidden, as for the ver2 features.
+enum WebBrowserFeature {
+    #if arch(arm64)
+    static let isEnabled = true
+    #else
+    static let isEnabled = false
+    #endif
+}

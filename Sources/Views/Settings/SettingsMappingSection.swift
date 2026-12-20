@@ -38,7 +38,9 @@ struct SettingsMappingSectionView: View {
                     }
                     Text("Playlist").tag(0)
                     Text("Master").tag(MIDIMappingStore.masterDeck)
-                    Text("Browser").tag(MIDIMappingStore.browserDeck)
+                    if WebBrowserFeature.isEnabled {
+                        Text("Browser").tag(MIDIMappingStore.browserDeck)
+                    }
                     if Ver2Features.isEnabled {
                         Text("FX").tag(MIDIMappingStore.effectsDeck)
                     }
