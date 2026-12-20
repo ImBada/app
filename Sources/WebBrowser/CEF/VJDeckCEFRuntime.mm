@@ -1,3 +1,6 @@
+// The Web Browser is Apple silicon only (WebBrowserFeature): an Intel build leaves CEF out.
+#if defined(__arm64__)
+
 #import "VJDeckCEFInternal.h"
 #import "VJDeckCEFVideoExport.h"
 #import "VJDeckCookieScope.h"
@@ -463,3 +466,21 @@ void WakeMessagePumpHeartbeat() {
 }
 
 @end
+
+#else
+
+#import "VJDeckCEFBridge.h"
+
+// Intel build: no Chromium. Quitting and Settings may still ask the runtime, which has never started.
+@implementation VJDeckCEFRuntime
++ (BOOL)ensureInitialized { return NO; }
++ (BOOL)isInitialized { return NO; }
++ (BOOL)isRunningMessageLoopWork { return NO; }
++ (void)shutdown {}
++ (nullable NSURL *)diskCacheDirectoryURL { return nil; }
++ (void)clearBrowsingData:(VJDeckCEFBrowsingData)dataTypes completion:(void (^)(BOOL success))completion {
+    completion(YES);
+}
+@end
+
+#endif

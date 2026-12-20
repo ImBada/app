@@ -1,3 +1,6 @@
+// The Web Browser is Apple silicon only (WebBrowserFeature): an Intel build leaves CEF out.
+#if defined(__arm64__)
+
 #import "VJDeckCEFVideoExport.h"
 #import "VJDeckCEFVideoExportPolicy.h"
 
@@ -476,3 +479,5 @@ void VJDeckVideoExportController::StallCheckTick(uint64_t generation) {
 }
 
 } // namespace vjdeck::cef
+
+#endif

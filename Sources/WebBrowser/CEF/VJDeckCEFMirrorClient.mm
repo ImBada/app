@@ -1,3 +1,6 @@
+// The Web Browser is Apple silicon only (WebBrowserFeature): an Intel build leaves CEF out.
+#if defined(__arm64__)
+
 #import "VJDeckCEFMirrorClient.h"
 
 namespace vjdeck::cef {
@@ -135,3 +138,5 @@ void VJDeckMirrorClient::OnAcceleratedPaint(CefRefPtr<CefBrowser> browser,
 }
 
 } // namespace vjdeck::cef
+
+#endif

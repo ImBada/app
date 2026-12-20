@@ -191,7 +191,8 @@ struct SettingsView: View {
                     .frame(height: titlebarHeight)
             }
 
-            List(SettingsSection.allCases, selection: sidebarSelection) { section in
+            List(SettingsSection.allCases.filter { WebBrowserFeature.isEnabled || $0 != .browser },
+                 selection: sidebarSelection) { section in
                 Label(section.rawValue, systemImage: section.icon)
                     .tag(section)
             }

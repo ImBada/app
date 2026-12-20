@@ -1,3 +1,6 @@
+// The Web Browser is Apple silicon only (WebBrowserFeature): an Intel build leaves CEF out.
+#if defined(__arm64__)
+
 #import "VJDeckCEFInMemoryFetch.h"
 #import "VJDeckCEFMirrorClient.h"
 #import "VJDeckCEFTransitionType.h"
@@ -940,3 +943,17 @@ static NSView *VJDeckFindWebContentView(NSView *root) {
 }
 
 @end
+
+#else
+
+#import "VJDeckCEFBridge.h"
+
+// Intel build: only the class for the linker. Tabs are made by the Web Browser window, which never
+// opens there (WebBrowserWindowController.showWindow).
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wincomplete-implementation"
+@implementation VJDeckCEFTabController
+@end
+#pragma clang diagnostic pop
+
+#endif

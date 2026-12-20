@@ -1,3 +1,6 @@
+// The Web Browser is Apple silicon only (WebBrowserFeature): an Intel build leaves CEF out.
+#if defined(__arm64__)
+
 #import "VJDeckCEFInMemoryFetch.h"
 #import "VJDeckCookieScope.h"
 #include "include/cef_parser.h"
@@ -438,3 +441,5 @@ void VJDeckInMemoryFetchClient::Finish(NSData *data,
 }
 
 } // namespace vjdeck::cef
+
+#endif

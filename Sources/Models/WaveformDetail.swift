@@ -15,12 +15,13 @@ final class WaveformDetail: Sendable {
     /// Seconds a bin of a file's level 0 covers.
     static let baseBinDuration = Double(baseHop) / sampleRate
 
-    /// One bin as the shader reads it: 8 bytes.
+    /// One bin as the shader reads it: 8 bytes. `peak` and `rms` are the shader's `half` values,
+    /// kept as their bits because Swift has no `Float16` on Intel Macs.
     struct Bin: Equatable {
         /// The largest |sample|, 0…1.
-        var peak: Float16
+        var peak: UInt16
         /// 0 in a waveform without RMS.
-        var rms: Float16
+        var rms: UInt16
         /// Band levels from `BandLevel.encode`: below 250 Hz, 250 Hz–4 kHz, above 4 kHz.
         var low: UInt8
         var mid: UInt8
@@ -28,6 +29,31 @@ final class WaveformDetail: Sendable {
         var reserved: UInt8 = 0
 
         static let silent = Bin(peak: 0, rms: 0, low: 0, mid: 0, high: 0)
+
+        /// `value` as half-float bits, rounded to nearest even.
+        static func half(_ value: Float) -> UInt16 {
+            #if arch(arm64)
+            return Float16(value).bitPattern
+            #else
+            let bits = value.bitPattern
+            let sign = UInt16(truncatingIfNeeded: (bits >> 16) & 0x8000)
+            let exponent = Int((bits >> 23) & 0xFF)
+            let mantissa = bits & 0x7F_FFFF
+            if exponent == 0xFF { return sign | 0x7C00 | (mantissa != 0 ? 0x200 : 0) } // inf, NaN
+            let halfExponent = exponent - 127 + 15
+            if halfExponent >= 0x1F { return sign | 0x7C00 } // overflow
+            // Normal: drop 13 mantissa bits. Subnormal: shift the full significand further.
+            let significand = halfExponent > 0 ? mantissa : mantissa | 0x80_0000
+            let shift = halfExponent > 0 ? UInt32(13) : UInt32(14 - halfExponent)
+            if shift > 24 { return sign } // below half the smallest subnormal
+            var result = (halfExponent > 0 ? UInt32(halfExponent) << 10 : 0) | (significand >> shift)
+            let remainder = significand & ((1 << shift) - 1)
+            let halfway = UInt32(1) << (shift - 1)
+            // A carry into the exponent is right, up to infinity.
+            if remainder > halfway || (remainder == halfway && result & 1 != 0) { result += 1 }
+            return sign | UInt16(result)
+            #endif
+        }
     }
 
     struct Level: Equatable {
@@ -74,8 +100,8 @@ final class WaveformDetail: Sendable {
             levels.append(Level(binDuration: binDuration, offset: bins.count, count: levelCount))
             for i in 0..<levelCount {
                 bins.append(Bin(
-                    peak: Float16(min(level.peaks[i], 1)),
-                    rms: Float16(min(level.meanSquares[i].squareRoot(), 1)),
+                    peak: Bin.half(min(level.peaks[i], 1)),
+                    rms: Bin.half(min(level.meanSquares[i].squareRoot(), 1)),
                     low: BandLevel.encode(meanSquare: level.low[i]),
                     mid: BandLevel.encode(meanSquare: level.mid[i]),
                     high: BandLevel.encode(meanSquare: level.high[i])
