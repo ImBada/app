@@ -238,7 +238,6 @@
     if (activeVideo === v) return;
     detachVideoCallback();
     activeVideo = v;
-    lastCORSBlocked = false;
     activeFrameWidth = 0;
     activeFrameHeight = 0;
     activeTiming = null;
