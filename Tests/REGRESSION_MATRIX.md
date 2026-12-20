@@ -16,7 +16,7 @@ The original audio-sync regression report (legacy issue #2) is covered by the te
 
 ## Repeatable verification
 
-Run on Apple Silicon macOS with Xcode and XcodeGen. First run `./scripts/bootstrap.sh` to verify the tracked FFmpeg and Syphon frameworks and install the pinned web helpers in ignored `.web-tools/`. The ordinary test build does not need `.ffmpeg-build/`; see [the rebuild guide](../docs/ffmpeg-rebuild.md) if rebuilding FFmpeg. Choose fresh result bundle and derived-data paths for each run:
+Run on Apple Silicon macOS with Xcode and XcodeGen. First run `./scripts/bootstrap.sh` to verify the tracked Syphon framework, install the pinned FFmpeg build in ignored `.ffmpeg/`, and install the pinned web helpers in ignored `.web-tools/`. FFmpeg itself is rebuilt in [vjdeck/ffmpeg](https://github.com/vjdeck/ffmpeg). Choose fresh result bundle and derived-data paths for each run:
 
 ```sh
 xcodegen generate

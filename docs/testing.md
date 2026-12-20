@@ -6,7 +6,6 @@ Start in a clean checkout on Apple Silicon with the requirements in
 ```bash
 ./scripts/bootstrap.sh
 ./scripts/bootstrap.sh --verify-only
-Tests/Scripts/build-ffmpeg-source-tests.sh
 python3 Tests/Scripts/release-tests.py
 Tests/Scripts/update-psl-tests.sh
 xcodegen generate
@@ -24,11 +23,10 @@ xcodebuild -project VJDeck.xcodeproj -scheme VJDeck -configuration Release \
 These are the same preparation, test, and build checks used in CI. Use a separate
 `-derivedDataPath` for concurrent runs and a fresh `-resultBundlePath` if you
 need a saved test result. The full suite runs in both Debug and Release; the
-Release build also checks the app target. The FFmpeg source test verifies pinned
-downloads and checksum failure handling without replacing the bundled binaries.
-See [the regression matrix](../Tests/REGRESSION_MATRIX.md) for playback and sync
-coverage and [the rebuild guide](ffmpeg-rebuild.md) for an isolated FFmpeg
-and dav1d build.
+Release build also checks the app target. See
+[the regression matrix](../Tests/REGRESSION_MATRIX.md) for playback and sync
+coverage. FFmpeg and dav1d are built, and their source pins tested, in
+[vjdeck/ffmpeg](https://github.com/vjdeck/ffmpeg).
 
 `AppUpdaterTests` uses isolated signed fixtures to cover download validation,
 install location restrictions, helper setup failures with a live parent,

@@ -16,13 +16,13 @@ settings:
     FRAMEWORK_SEARCH_PATHS:
       - "$(PROJECT_DIR)/Frameworks"
     HEADER_SEARCH_PATHS:
-      - "$(PROJECT_DIR)/Frameworks/FFmpeg/include"
+      - "$(PROJECT_DIR)/.ffmpeg/arm64/include"
       - "$(PROJECT_DIR)/Sources/ThirdParty/signalsmith"
       - "$(PROJECT_DIR)/Sources/WebBrowser/CEF"
       - "$(PROJECT_DIR)/.cef"
       - "$(PROJECT_DIR)/.cef/include"
     LIBRARY_SEARCH_PATHS:
-      - "$(PROJECT_DIR)/Frameworks/FFmpeg/lib"
+      - "$(PROJECT_DIR)/.ffmpeg/arm64/lib"
     ARCHS:
       - arm64
     ONLY_ACTIVE_ARCH: YES
@@ -35,7 +35,8 @@ targets:
     sources:
       - path: Sources
       - path: Resources
-      - path: Frameworks/FFmpeg/bin
+      # FFmpeg comes from a pinned vjdeck/ffmpeg release (scripts/fetch-ffmpeg.sh).
+      - path: .ffmpeg/arm64/bin
         buildPhase: resources
       # yt-dlp's onedir build (yt-dlp_macos launcher + _internal/ runtime) is copied as one folder to
       # Contents/Resources/yt-dlp. Not Contents/Helpers: codesign treats every file there as nested
@@ -63,10 +64,10 @@ targets:
         LIBRARY_SEARCH_PATHS:
           - "$(inherited)"
           - "$(PROJECT_DIR)/.cef/build/libcef_dll_wrapper/Release"
-        # The separate Intel build links its own FFmpeg (scripts/build-ffmpeg.sh --arch x86_64), found
-        # before the Apple silicon one.
+        # The separate Intel build links its own FFmpeg (.ffmpeg/x86_64), found before the Apple
+        # silicon one.
         LIBRARY_SEARCH_PATHS[arch=x86_64]:
-          - "$(PROJECT_DIR)/Frameworks/FFmpeg-x86_64/lib"
+          - "$(PROJECT_DIR)/.ffmpeg/x86_64/lib"
           - "$(inherited)"
         OTHER_LDFLAGS:
           - "-Wl,-w"
@@ -143,6 +144,7 @@ targets:
             Source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
             Shipped unmodified from upstream. Configure line: run
             Contents/Resources/ffmpeg -version
+            Build script: https://github.com/vjdeck/ffmpeg
             The dylibs in VJDeck.app/Contents/Frameworks/ can be
             replaced with your own builds.
 
@@ -181,6 +183,7 @@ targets:
         basedOnDependencyAnalysis: false
         inputFiles:
           - $(SRCROOT)/scripts/fetch-web-tools.sh
+          - $(SRCROOT)/scripts/fetch-ffmpeg.sh
           - $(SRCROOT)/Resources/Credits.rtf
           - $(SRCROOT)/.web-tools/yt-dlp/yt-dlp_macos
           - $(SRCROOT)/.web-tools/bin/deno
@@ -192,6 +195,7 @@ targets:
         script: |
           set -euo pipefail
           "$SRCROOT/scripts/fetch-web-tools.sh" --verify-only
+          "$SRCROOT/scripts/fetch-ffmpeg.sh" --verify-only
           "$SRCROOT/scripts/fetch-cef.sh" --verify-only
           # The bundled Public Suffix List must come from the installed CEF's Chromium version.
           "$SRCROOT/scripts/update-psl.sh" --check
@@ -269,7 +273,7 @@ targets:
           case " $ARCHS " in
             *" arm64 "*) exit 0 ;;
           esac
-          FFMPEG_X86_64="$SRCROOT/Frameworks/FFmpeg-x86_64"
+          FFMPEG_X86_64="$SRCROOT/.ffmpeg/x86_64"
           DENO_X86_64="$SRCROOT/.web-tools/bin-x86_64/deno"
           FW_DST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
           sign() {
@@ -280,7 +284,7 @@ targets:
           }
           for lib in libavcodec libavformat libavfilter libavutil libswresample libswscale; do
             [ -f "$FFMPEG_X86_64/lib/$lib.dylib" ] || {
-              echo "error: missing $FFMPEG_X86_64/lib/$lib.dylib; run scripts/build-ffmpeg.sh --arch x86_64" >&2
+              echo "error: missing $FFMPEG_X86_64/lib/$lib.dylib; run scripts/fetch-ffmpeg.sh" >&2
               exit 1
             }
             cp -f "$FFMPEG_X86_64/lib/$lib.dylib" "$FW_DST/$lib.dylib"
@@ -300,22 +304,22 @@ targets:
         copy:
           destination: wrapper
           subpath: Contents/Helpers
-      - framework: Frameworks/FFmpeg/lib/libavcodec.dylib
+      - framework: .ffmpeg/arm64/lib/libavcodec.dylib
         embed: true
         codeSign: true
-      - framework: Frameworks/FFmpeg/lib/libavformat.dylib
+      - framework: .ffmpeg/arm64/lib/libavformat.dylib
         embed: true
         codeSign: true
-      - framework: Frameworks/FFmpeg/lib/libavfilter.dylib
+      - framework: .ffmpeg/arm64/lib/libavfilter.dylib
         embed: true
         codeSign: true
-      - framework: Frameworks/FFmpeg/lib/libavutil.dylib
+      - framework: .ffmpeg/arm64/lib/libavutil.dylib
         embed: true
         codeSign: true
-      - framework: Frameworks/FFmpeg/lib/libswresample.dylib
+      - framework: .ffmpeg/arm64/lib/libswresample.dylib
         embed: true
         codeSign: true
-      - framework: Frameworks/FFmpeg/lib/libswscale.dylib
+      - framework: .ffmpeg/arm64/lib/libswscale.dylib
         embed: true
         codeSign: true
       - framework: Frameworks/Syphon.framework
@@ -437,7 +441,7 @@ targets:
           - "-framework Syphon"
           - "-weak_framework MusicUnderstanding"
         LD_RUNPATH_SEARCH_PATHS:
-          - "$(PROJECT_DIR)/Frameworks/FFmpeg/lib"
+          - "$(PROJECT_DIR)/.ffmpeg/arm64/lib"
           - "$(PROJECT_DIR)/Frameworks"
 
 schemes:

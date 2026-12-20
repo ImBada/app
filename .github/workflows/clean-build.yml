@@ -32,8 +32,6 @@ jobs:
         run: |
           ./scripts/bootstrap.sh
           ./scripts/bootstrap.sh --verify-only
-      - name: Verify FFmpeg rebuild sources
-        run: Tests/Scripts/build-ffmpeg-source-tests.sh
       - name: Release script tests
         run: python3 Tests/Scripts/release-tests.py
       - name: Public Suffix List pin tests

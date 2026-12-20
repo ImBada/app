@@ -1,7 +1,8 @@
 # Bundled source notices
 
-These files are tracked so a normal VJDeck build does not depend on a previous
-FFmpeg source build under `.ffmpeg-build/`.
+These files are tracked so a normal VJDeck build can copy them into the app. The FFmpeg
+build itself comes from a pinned [vjdeck/ffmpeg](https://github.com/vjdeck/ffmpeg) release,
+whose zips carry the same notices.
 
 | File | Upstream version and source | SHA-256 |
 | --- | --- | --- |

@@ -106,7 +106,7 @@ scripts/release.sh 1.6.0
 4. 자동 업데이트용 ZIP을 만듭니다. 전체 ZIP과 함께, 잘 바뀌지 않는 부품(CEF, Deno)을 뺀 슬림 ZIP과 부품 목록 JSON도 만듭니다. 부품 ZIP은 앱 릴리스에 올리지 않습니다. 목록에는 부품마다 받을 주소가 들어갑니다.
    - CEF: `vjdeck/app-components`의 `cef-<CDHash 앞 12자리>` 릴리스. 그 릴리스에 `CEF.zip`이 없을 때만 만들어 올리며, 버전 커밋 전에 올립니다. 이미 있으면 다시 올리지 않습니다.
    - Deno: Deno 공식 릴리스의 `deno-aarch64-apple-darwin.zip`. 앱은 Deno Land의 서명을 그대로 유지한 Deno를 담고 있습니다(`scripts/build-dmg.sh`). 앱 안의 Deno가 `scripts/fetch-web-tools.sh`에 고정된 파일과 다르면 커밋 전에 멈춥니다.
-5. `scripts/build-dmg.sh --arch x86_64`로 인텔 Mac용 앱을 따로 빌드해 `VJDeck-Intel.dmg`와 전체 ZIP을 만듭니다. 유니버설 앱이 아니라 x86_64만 담은 별도 앱이며, 웹 브라우저(CEF)가 없고 x86_64용 FFmpeg(`Frameworks/FFmpeg-x86_64`)와 Deno(`.web-tools/bin-x86_64`)가 들어갑니다. 앱이나 그 안의 FFmpeg·Deno에 x86_64 코드가 없거나 CEF가 들어 있으면 커밋 전에 멈춥니다.
+5. `scripts/build-dmg.sh --arch x86_64`로 인텔 Mac용 앱을 따로 빌드해 `VJDeck-Intel.dmg`와 전체 ZIP을 만듭니다. 유니버설 앱이 아니라 x86_64만 담은 별도 앱이며, 웹 브라우저(CEF)가 없고 x86_64용 FFmpeg(`.ffmpeg/x86_64`)와 Deno(`.web-tools/bin-x86_64`)가 들어갑니다. 앱이나 그 안의 FFmpeg·Deno에 x86_64 코드가 없거나 CEF가 들어 있으면 커밋 전에 멈춥니다.
 6. `Bump version to vVERSION` 커밋과 `vVERSION` 태그를 만들고 이 저장소의 `origin`에 함께 푸시합니다.
 7. `vjdeck/app`에 공개 릴리스를 만들고 DMG, ZIP 파일들과 변경 이력을 올립니다.
 
