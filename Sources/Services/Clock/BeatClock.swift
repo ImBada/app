@@ -148,11 +148,19 @@ struct BeatClockDeckFollow {
 
     /// The deck's place in its track heard `ahead` after `time` and its tempo: read, or carried
     /// on from its last place read moving.
+    ///
+    /// The last place is the one heard at `time`, not `ahead` of it: one ahead may already be past
+    /// a loop's wrap the deck never plays, if it stops in between. Hold would run on from the
+    /// loop's start then, a loop's length off the beat the deck stopped on.
     private func place(at time: CFTimeInterval, ahead: Double) -> (seconds: Double, tempo: Double)? {
         let tempo = abs(reader.tempo())
         let heardAt = time + ahead
         if let seconds = reader.playbackSeconds(at: time, ahead: ahead), seconds.isFinite {
-            lastMoving.note(seconds: seconds, tempo: tempo, at: heardAt)
+            if ahead == 0 {
+                lastMoving.note(seconds: seconds, tempo: tempo, at: time)
+            } else if let heard = reader.playbackSeconds(at: time, ahead: 0), heard.isFinite {
+                lastMoving.note(seconds: heard, tempo: tempo, at: time)
+            }
             return (seconds, tempo)
         }
         guard let last = lastMoving.place else { return nil }

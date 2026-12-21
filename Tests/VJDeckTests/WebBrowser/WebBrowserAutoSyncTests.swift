@@ -384,6 +384,7 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         """)
         XCTAssertEqual(harness.lastPayload?["currentTime"] as? Double, 12.3)
         XCTAssertEqual(harness.lastPayload?["preciseTime"] as? Double, 12.345)
+        XCTAssertEqual(harness.lastPayload?["preciseDuration"] as? Double, 90)
         XCTAssertNotNil(harness.lastPayload?["clockWallMs"] as? Double)
         XCTAssertEqual(harness.lastPayload?["clockAdvancing"] as? Bool, true)
         XCTAssertEqual(harness.lastPayload?["seekSerial"] as? Int, 0)
@@ -396,9 +397,12 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         harness.eval("window.__vjdeckSeek(50);")
         XCTAssertEqual(harness.lastPayload?["seekSerial"] as? Int, 7)
 
-        // Starved: the time does not move.
+        // Starved: the time does not move, and the page is not seeking.
         harness.eval("main.readyState = 2; window.__vjdeckForceReport();")
         XCTAssertEqual(harness.lastPayload?["clockAdvancing"] as? Bool, false)
+        XCTAssertEqual(harness.lastPayload?["clockSeeking"] as? Bool, false)
+        harness.eval("main.seeking = true; window.__vjdeckForceReport(); main.seeking = false;")
+        XCTAssertEqual(harness.lastPayload?["clockSeeking"] as? Bool, true)
 
         // The page seeks into media it has not loaded: the held video's time is the target.
         harness.eval("""
@@ -447,9 +451,28 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertNil(harness.lastPayload?["preciseTime"])
     }
 
+    func testTheExactTimeCarriesTheExactLength() throws {
+        let dict: [String: Any] = ["preciseTime": 30.3, "clockWallMs": 1_000_000, "clockAdvancing": true,
+                                   "preciseDuration": 30.34]
+        XCTAssertEqual(WebBrowserViewModel.playbackClockSample(from: dict, rate: 1)?.duration, 30.34)
+        XCTAssertEqual(WebBrowserViewModel.playbackClockSample(from: dict, rate: 1)?.isSeeking, false)
+        var seeking = dict
+        seeking["clockSeeking"] = true
+        XCTAssertEqual(WebBrowserViewModel.playbackClockSample(from: seeking, rate: 1)?.isSeeking, true)
+        var endless = dict
+        endless["preciseDuration"] = 0
+        XCTAssertEqual(WebBrowserViewModel.playbackClockSample(from: endless, rate: 1)?.duration, 0)
+    }
+
     func testExactClockDoesNotRunPastThePlaybackRangeEnd() {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         tab.setPlaybackRange(PlaybackRange(start: 0.1, end: 0.2))  // 18–36 s
+        // Looping, it goes on from the range's start, where the page loops it (carried 0.5–0.6 s).
+        report(playing: true, time: 35.9, precise: (35.95, Date().timeIntervalSince1970 - 0.5, true))
+        XCTAssertEqual(deck.autoSyncPlaybackTime, 18.5, accuracy: 0.06)
+
+        // Not looping, the page stops it at the end.
+        tab.setLoop(false)
         report(playing: true, time: 35.9, precise: (35.95, Date().timeIntervalSince1970 - 0.5, true))
         XCTAssertEqual(deck.autoSyncPlaybackTime, 36, accuracy: 0.0001)
     }

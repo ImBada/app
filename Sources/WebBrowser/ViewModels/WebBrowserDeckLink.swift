@@ -246,6 +246,7 @@ final class WebBrowserDeckLink {
             rateMediaTime: rateMediaTime,
             rateSampleWallTime: rateSampleWallTime,
             isPlaying: anchorPlaying,
+            isLooping: state.isLooping && !(tab?.detectedMedia?.isAdPlaying ?? false),
             followsLink: pendingScrubSeek != nil
         ))
     }

@@ -16,9 +16,10 @@ final class WebBrowserDeckClockTests: XCTestCase {
         clock.update(state)
     }
 
-    private func sample(_ time: Double, at wallTime: Double, rate: Double = 1, advancing: Bool = true) {
+    private func sample(_ time: Double, at wallTime: Double, rate: Double = 1, advancing: Bool = true,
+                        duration: Double = 0, seeking: Bool = false) {
         samples.set(WebBrowserPlaybackClockSample(mediaTime: time, wallTime: wallTime, rate: rate,
-                                                  isAdvancing: advancing))
+                                                  isAdvancing: advancing, duration: duration, isSeeking: seeking))
     }
 
     private func read(wall: Double, uptime: CFTimeInterval = 0) -> WebBrowserDeckClock.Reading? {
@@ -131,6 +132,83 @@ final class WebBrowserDeckClockTests: XCTestCase {
         linked { $0.playbackRange = nil }
         sample(179.9, at: 1000)
         XCTAssertEqual(read(wall: 1000.5), .init(seconds: 180, rate: 0))
+    }
+
+    func testALoopingVideoGoesOnFromTheLoopsStartPastItsEnd() throws {
+        linked { $0.isLooping = true; $0.playbackRange = PlaybackRange(start: 0.1, end: 0.2) }  // 18–36 s
+        sample(35.95, at: 1000)
+        let wrapped = try XCTUnwrap(read(wall: 1000.1))
+        XCTAssertEqual(wrapped.seconds, 18.05, accuracy: 1e-9)
+        XCTAssertEqual(wrapped.rate, 1)
+
+        // Read past the end before the page looped it (a video with few frames is looped at a
+        // timeupdate): from the start too.
+        sample(36.2, at: 1000)
+        let late = try XCTUnwrap(read(wall: 1000.1))
+        XCTAssertEqual(late.seconds, 18.3, accuracy: 1e-9)
+        XCTAssertEqual(late.rate, 1)
+
+        // Paused at the end: there.
+        linked { $0.isLooping = true; $0.isPlaying = false; $0.playbackRange = PlaybackRange(start: 0.1, end: 0.2) }
+        sample(36, at: 1000, advancing: false)
+        XCTAssertEqual(read(wall: 1000.5), .init(seconds: 36, rate: 0))
+
+        // Without a range, the whole video loops.
+        linked { $0.isLooping = true }
+        sample(179.9, at: 1000)
+        let whole = try XCTUnwrap(read(wall: 1000.3))
+        XCTAssertEqual(whole.seconds, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(whole.rate, 1)
+    }
+
+    func testALoopingVideoLongerThanItsRoundedLengthStaysLooped() throws {
+        // 10.04 s long, reported as 10.0: the page reads times past that end before it loops.
+        linked { $0.isLooping = true; $0.duration = 10 }
+        sample(9.975, at: 1000, rate: 0.25)
+        XCTAssertEqual(try XCTUnwrap(read(wall: 1000.12)).seconds, 0.005, accuracy: 1e-9)
+        sample(10.02, at: 1000.18, rate: 0.25)
+        let later = try XCTUnwrap(read(wall: 1000.2))
+        XCTAssertEqual(later.seconds, 0.025, accuracy: 1e-9)
+        XCTAssertEqual(later.rate, 0.25)
+    }
+
+    func testThePagesLoopSeekRunsOnFromTheLoopsStart() throws {
+        let range = PlaybackRange(start: 0.1, end: 0.2)  // 18–36 s
+        linked { $0.isLooping = true; $0.playbackRange = range }
+        // Read while the page seeks there to loop: it runs on from the start.
+        sample(18, at: 1000, advancing: false, seeking: true)
+        let seeking = try XCTUnwrap(read(wall: 1000.05))
+        XCTAssertEqual(seeking.seconds, 18.05, accuracy: 1e-9)
+        XCTAssertEqual(seeking.rate, 1)
+
+        // Starved there, or held there by the Deck's own seek (Stop): it holds.
+        sample(18, at: 1000, advancing: false)
+        XCTAssertEqual(read(wall: 1000.05), .init(seconds: 18, rate: 0))
+
+        // Seeking elsewhere, not looping or paused: it holds.
+        sample(20, at: 1000, advancing: false, seeking: true)
+        XCTAssertEqual(read(wall: 1000.05), .init(seconds: 20, rate: 0))
+        sample(18, at: 1000, advancing: false, seeking: true)
+        linked { $0.playbackRange = range }
+        XCTAssertEqual(read(wall: 1000.05), .init(seconds: 18, rate: 0))
+        linked { $0.isLooping = true; $0.isPlaying = false; $0.playbackRange = range }
+        XCTAssertEqual(read(wall: 1000.05), .init(seconds: 18, rate: 0))
+    }
+
+    func testAVideoLoopsAtTheExactLengthItsTimeComesWith() throws {
+        // 30.34 s long, reported as 30.3: it plays on to its exact end before it loops.
+        linked { $0.isLooping = true; $0.duration = 30.3 }
+        sample(30.3, at: 1000, rate: 0.25, duration: 30.34)
+        let before = try XCTUnwrap(read(wall: 1000.08))
+        XCTAssertEqual(before.seconds, 30.32, accuracy: 1e-9)
+        XCTAssertEqual(before.rate, 0.25)
+        XCTAssertEqual(try XCTUnwrap(read(wall: 1000.2)).seconds, 0.01, accuracy: 1e-9)
+
+        // Not looping, it stops there; a stream without a length the link knows has no end.
+        linked { $0.duration = 30.3 }
+        XCTAssertEqual(read(wall: 1000.2), .init(seconds: 30.34, rate: 0))
+        linked { $0.duration = 0 }
+        XCTAssertEqual(try XCTUnwrap(read(wall: 1000.2)).seconds, 30.35, accuracy: 1e-9)
     }
 
     // MARK: Smoother
