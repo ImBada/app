@@ -28,73 +28,51 @@ final class BeatClock: @unchecked Sendable {
         let bpm: Double
     }
 
-    private struct State {
-        var source: Source
-        /// Seconds the clock runs ahead of the time asked for, to make up for the delay of the
-        /// video output.
-        var outputOffset: Double
-    }
-
-    private let state: OSAllocatedUnfairLock<State>
+    private let state: OSAllocatedUnfairLock<Source>
 
     init(now: CFTimeInterval = CACurrentMediaTime()) {
         let timeline = BeatTimeline(bpm: Self.defaultBPM, anchorTime: now, beatAtAnchor: 0)
-        state = OSAllocatedUnfairLock(initialState: State(source: .free(timeline), outputOffset: 0))
+        state = OSAllocatedUnfairLock(initialState: .free(timeline))
     }
 
-    /// The beats and BPM for a frame shown at `time` (`CACurrentMediaTime` seconds), the output
-    /// offset included. Safe from any thread.
-    ///
-    /// The offset moves the beat on at the BPM there rather than asking for a later time: a deck
-    /// reads its place only close to now.
+    /// The beats and BPM where the music is at `time` (`CACurrentMediaTime` seconds): what is
+    /// heard then, and what a tap at `time` lands on. Safe from any thread.
     func reading(at time: CFTimeInterval) -> Reading {
-        let state = self.state.withLock { $0 }
-        let reading = Self.reading(of: state.source, atMusicTime: time)
-        guard state.outputOffset != 0 else { return reading }
-        return Reading(beats: reading.beats + state.outputOffset * reading.bpm / 60, bpm: reading.bpm)
+        reading(at: time, ahead: 0)
     }
 
-    /// The beats and BPM where the music is at `time`, without the output offset: what a tap at
-    /// `time` lands on.
-    func musicReading(at time: CFTimeInterval) -> Reading {
-        let source = state.withLock { $0.source }
-        return Self.reading(of: source, atMusicTime: time)
-    }
-
-    var source: Source {
-        state.withLock { $0.source }
-    }
-
-    var outputOffset: Double {
-        get { state.withLock { $0.outputOffset } }
-        set {
-            let offset = newValue.isFinite ? newValue : 0
-            state.withLock { $0.outputOffset = offset }
+    /// The beats and BPM heard `ahead` seconds after `time`, for a frame aimed at `time`, close to
+    /// now, that reaches the screen that much later (`PresentationLatency`). A followed deck is
+    /// asked where it is then, so the beat wraps with a loop when the sound does. Safe from any
+    /// thread.
+    func reading(at time: CFTimeInterval, ahead: Double) -> Reading {
+        let ahead = ahead.isFinite ? ahead : 0
+        switch source {
+        case .free(let timeline):
+            return Reading(beats: timeline.beats(at: time + ahead), bpm: timeline.bpm)
+        case .deck(let follow):
+            return follow.reading(at: time, ahead: ahead)
         }
     }
 
+    var source: Source {
+        state.withLock { $0 }
+    }
+
     func setSource(_ source: Source) {
-        state.withLock { $0.source = source }
+        state.withLock { $0 = source }
     }
 
     /// Runs free from `time` on at the BPM and beat it has there: following a deck, as if the
     /// deck had played on at its last BPM.
     @discardableResult
     func freeze(at time: CFTimeInterval) -> BeatTimeline {
-        let reading = musicReading(at: time)
+        let reading = self.reading(at: time)
         let timeline = BeatTimeline(bpm: reading.bpm, anchorTime: time, beatAtAnchor: reading.beats)
         setSource(.free(timeline))
         return timeline
     }
 
-    private static func reading(of source: Source, atMusicTime time: CFTimeInterval) -> Reading {
-        switch source {
-        case .free(let timeline):
-            return Reading(beats: timeline.beats(at: time), bpm: timeline.bpm)
-        case .deck(let follow):
-            return follow.reading(at: time)
-        }
-    }
 }
 
 /// Free-running beats: the beat at `anchorTime` and how fast they go on from there.
@@ -117,10 +95,10 @@ struct BeatTimeline: Equatable, Sendable {
 
 /// Where a deck is in its track, read from any thread.
 protocol BeatClockDeckReader: AnyObject, Sendable {
-    /// The track's time, in seconds of its audio, for a frame shown at `time`
-    /// (`CACurrentMediaTime` seconds), while it moves on; nil while it holds (paused, stopped)
-    /// and without media.
-    func playbackSeconds(at time: CFTimeInterval) -> Double?
+    /// The track's time, in seconds of its audio, heard `ahead` seconds after `time`
+    /// (`CACurrentMediaTime` seconds, close to now), while it moves on; nil while it holds
+    /// (paused, stopped) and without media.
+    func playbackSeconds(at time: CFTimeInterval, ahead: Double) -> Double?
     /// The deck's sustained rate: its fader or Auto Sync, not a nudge.
     func tempo() -> Double
 }
@@ -142,11 +120,12 @@ struct BeatClockDeckFollow {
     /// clock holds where it was.
     var lastMoving = BeatClockDeckPlace()
 
-    func reading(at time: CFTimeInterval) -> BeatClock.Reading {
-        guard let place = place(at: time) else {
+    /// The beat heard `ahead` seconds after `time` (see `BeatClock.reading(at:ahead:)`).
+    func reading(at time: CFTimeInterval, ahead: Double = 0) -> BeatClock.Reading {
+        guard let place = place(at: time, ahead: ahead) else {
             let bpm = map.bpm * abs(reader.tempo()) * multiplier
             let start = BeatTimeline(bpm: bpm, anchorTime: fallback.anchorTime, beatAtAnchor: fallback.beatAtAnchor)
-            return BeatClock.Reading(beats: start.beats(at: time), bpm: bpm)
+            return BeatClock.Reading(beats: start.beats(at: time + ahead), bpm: bpm)
         }
         return BeatClock.Reading(beats: map.position(atSeconds: place.seconds) * multiplier - barShift,
                                  bpm: map.bpm * place.tempo * multiplier)
@@ -161,22 +140,23 @@ struct BeatClockDeckFollow {
     /// the place now is carried back at its tempo.
     func nearestBeat(at time: CFTimeInterval, now: CFTimeInterval) -> Double? {
         let readTime = max(time, now)
-        guard let place = place(at: readTime) else { return nil }
+        guard let place = place(at: readTime, ahead: 0) else { return nil }
         let seconds = place.seconds - (readTime - time) * place.tempo
         let step = multiplier < 1 ? (1 / multiplier).rounded() : 1
         return map.nearestBeatNumber(atSeconds: seconds, multipleOf: step) * multiplier
     }
 
-    /// The deck's place in its track at `time` and its tempo: read, or carried on from its last
-    /// place read moving.
-    private func place(at time: CFTimeInterval) -> (seconds: Double, tempo: Double)? {
+    /// The deck's place in its track heard `ahead` after `time` and its tempo: read, or carried
+    /// on from its last place read moving.
+    private func place(at time: CFTimeInterval, ahead: Double) -> (seconds: Double, tempo: Double)? {
         let tempo = abs(reader.tempo())
-        if let seconds = reader.playbackSeconds(at: time), seconds.isFinite {
-            lastMoving.note(seconds: seconds, tempo: tempo, at: time)
+        let heardAt = time + ahead
+        if let seconds = reader.playbackSeconds(at: time, ahead: ahead), seconds.isFinite {
+            lastMoving.note(seconds: seconds, tempo: tempo, at: heardAt)
             return (seconds, tempo)
         }
         guard let last = lastMoving.place else { return nil }
-        return (last.seconds + (time - last.time) * last.tempo, last.tempo)
+        return (last.seconds + (heardAt - last.time) * last.tempo, last.tempo)
     }
 
     func with(multiplier: Double? = nil, barShift: Double? = nil) -> BeatClockDeckFollow {

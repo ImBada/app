@@ -9,6 +9,7 @@ final class BeatClockWindowController: NSObject, NSWindowDelegate, RestorableWin
     nonisolated static let lastFrameKey = "bpmClockLastWindowFrame"
 
     let model: BeatClockModel
+    private let showDisplayTiming: () -> Void
     private var window: NSWindow?
     private lazy var stateRecorder = WindowStateRecorder(
         matching: { [weak self] in $0 === self?.window },
@@ -17,8 +18,10 @@ final class BeatClockWindowController: NSObject, NSWindowDelegate, RestorableWin
     /// Where the window was when it last closed, to open there again.
     private var lastClosedFrame: NSRect?
 
-    init(model: BeatClockModel) {
+    /// `showDisplayTiming` opens Settings at Display Timing, from the header's settings button.
+    init(model: BeatClockModel, showDisplayTiming: @escaping () -> Void = {}) {
         self.model = model
+        self.showDisplayTiming = showDisplayTiming
         super.init()
     }
 
@@ -80,7 +83,7 @@ final class BeatClockWindowController: NSObject, NSWindowDelegate, RestorableWin
         window.tabbingMode = .disallowed
         window.isReleasedWhenClosed = false
         window.isRestorable = false
-        window.contentView = BeatClockWindowView(model: model)
+        window.contentView = BeatClockWindowView(model: model, showDisplayTiming: showDisplayTiming)
         window.delegate = self
         window.center()
         return window

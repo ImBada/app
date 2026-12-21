@@ -876,6 +876,54 @@ final class PCMAudioEngineTests: XCTestCase {
         XCTAssertEqual(held, secondStart + (512 / sampleRate + 0.05) * 1.5, accuracy: 1e-9)
     }
 
+    func testALeadShowsWhereTheAudioIsWhenTheFrameReachesTheScreen() {
+        let player = plainEngine()
+        player.setRate(1.5)
+        _ = player.renderOffline(frameCount: 512)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        let start = 512 * 1.5 / sampleRate
+        // Aimed 10 ms after the render, shown 60 ms after that: further past the render than a
+        // frame without a lead is carried.
+        let shown = player.displayState(at: renderTime + 0.01, lead: 0.06, deckTempo: 1.5).seconds
+        XCTAssertEqual(shown, start + 0.07 * 1.5, accuracy: 0.005)
+        let held = player.displayTime(at: renderTime + 0.07)
+        XCTAssertEqual(held, start + (512 / sampleRate + 0.05) * 1.5, accuracy: 0.005)
+    }
+
+    func testANegativeLeadShowsWhereTheAudioWasBeforeTheLastRender() {
+        let player = plainEngine()
+        player.setRate(1.5)
+        player.seek(to: 1)
+        _ = player.renderOffline(frameCount: 512)
+        // Well past the play press, so the frame asked for is not before it.
+        Thread.sleep(forTimeInterval: 0.05)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        let start = 1 + 512 * 1.5 / sampleRate
+        // A negative fine offset larger than the measured delay: the frame shows what was heard
+        // 25 ms before the last render, not that render's start held.
+        let shown = player.displayState(at: renderTime + 0.005, lead: -0.03, deckTempo: 1.5).seconds
+        XCTAssertEqual(shown, start - 0.025 * 1.5, accuracy: 0.005)
+        XCTAssertEqual(player.playingVideoFrameTime(at: renderTime + 0.005, lead: -0.03) ?? 0,
+                       start - 0.025 * 1.5, accuracy: 0.005)
+    }
+
+    func testAPauseKeepsTheTargetsPositionNotTheLeads() {
+        let player = plainEngine()
+        player.setRate(1.5)
+        _ = player.renderOffline(frameCount: 512)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        let start = 512 * 1.5 / sampleRate
+        let shown = player.displayState(at: renderTime + 10, lead: 0.5, deckTempo: 1.5).seconds
+        XCTAssertGreaterThan(shown, start + 0.5 * 1.5)
+        // Resuming plays on from no further than the last render carries the target's frame:
+        // none of the audio the lead drew ahead is skipped.
+        player.pause()
+        XCTAssertLessThanOrEqual(player.currentTime, start + (512 / sampleRate + 0.05) * 1.5 + 1e-6)
+    }
+
     func testDisplayTimeFollowsCurrentTimeWhenNothingIsMoving() {
         let player = plainEngine()
         _ = player.renderOffline(frameCount: 512)

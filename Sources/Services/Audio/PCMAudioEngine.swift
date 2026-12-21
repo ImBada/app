@@ -1335,13 +1335,18 @@ final class PCMAudioEngine {
 
     /// `videoFrameTime(at:)` while playing; nil while paused or stopped. One read under the
     /// lock, so a pause and the seek after it (CUE, Stop) are never read as a jump in playback.
-    func playingVideoFrameTime(at time: CFTimeInterval) -> Double? {
+    /// `lead`: for a frame aimed at `time` that reaches the screen that much later (see
+    /// `displayState`), what is heard then.
+    func playingVideoFrameTime(at time: CFTimeInterval, lead: Double = 0) -> Double? {
         let now = CACurrentMediaTime()
+        let lead = lead.isFinite ? lead : 0
         os_unfair_lock_lock(stateLock)
         defer { os_unfair_lock_unlock(stateLock) }
         guard _isPlaying else { return nil }
-        let margin = callbacksStalledLocked(at: now) ? 0 : Self.displayExtrapolationMargin
-        return max(0, displayedPositionLocked(at: time, extrapolationMargin: margin) / sampleRate)
+        let margin = callbacksStalledLocked(at: now) ? 0 : Self.displayExtrapolationMargin + max(0, lead)
+        let position = displayedPositionLocked(at: time + lead, extrapolationMargin: margin,
+                                               backwardMargin: max(0, -lead))
+        return max(0, position / sampleRate)
     }
 
     /// `displayTime(at:)` and the tempo the waveform is drawn at for that
@@ -1350,7 +1355,19 @@ final class PCMAudioEngine {
     /// it stretches the waveform over the time the audio already waiting in
     /// the output takes to play out, the time the new rate takes to be heard;
     /// a nudge only changes how fast the waveform moves.
-    func displayState(at time: CFTimeInterval, deckTempo: Double?) -> (seconds: Double, tempo: Double) {
+    ///
+    /// `lead` is how long after `time`, the display link's target, the frame
+    /// reaches the screen (`PresentationLatency`): it shows what is heard
+    /// then, carried that much further past the last render, or back before
+    /// it when a negative fine offset makes the lead negative. A pause or a
+    /// scratch still keeps the target's position, so resuming skips no audio;
+    /// the waveform steps back by the lead when one starts.
+    func displayState(at time: CFTimeInterval, lead: Double = 0,
+                      deckTempo: Double?) -> (seconds: Double, tempo: Double) {
+        let lead = lead.isFinite ? lead : 0
+        let shownAt = time + lead
+        let margin = Self.displayExtrapolationMargin + max(0, lead)
+        let backwardMargin = max(0, -lead)
         os_unfair_lock_lock(stateLock)
         if let deckTempo, deckTempo.isFinite, deckTempo != 0 {
             _waveformTempoTarget = abs(deckTempo)
@@ -1359,7 +1376,8 @@ final class PCMAudioEngine {
             if time - _lastDisplayTarget > Self.waveformReappearGap { _waveformTempo.reset(to: _waveformTempoTarget) }
         }
         _lastDisplayTarget = time
-        var position = displayedPositionLocked(at: time, extrapolationMargin: Self.displayExtrapolationMargin)
+        var position = displayedPositionLocked(at: shownAt, extrapolationMargin: margin,
+                                               backwardMargin: backwardMargin)
         // Past the deck's end forward playback is silence until the deck's stop
         // runs, which waits while the main thread is busy; the waveform holds
         // there instead of scrolling on. Audio that ends before the video is not
@@ -1368,7 +1386,9 @@ final class PCMAudioEngine {
             position = min(position, Double(_displayEndSample))
         }
         let tempo = _isPlaying && !_isScrubbing
-            ? _waveformTempo.value(at: outputClockLocked(at: time)) : _waveformTempoTarget
+            ? _waveformTempo.value(at: outputClockLocked(at: shownAt, extrapolationMargin: margin,
+                                                         backwardMargin: backwardMargin))
+            : _waveformTempoTarget
         os_unfair_lock_unlock(stateLock)
         return (max(0, position / sampleRate), tempo)
     }
@@ -1388,9 +1408,11 @@ final class PCMAudioEngine {
     }
 
     /// The source position shown at `now`, in samples. With a margin, carried
-    /// on from the last render up to that far past its buffer; without one,
-    /// where the last render left it. stateLock held.
-    private func displayedPositionLocked(at now: CFTimeInterval, extrapolationMargin: Double?) -> Double {
+    /// on from the last render up to that far past its buffer, and back up to
+    /// `backwardMargin` before its start; without one, where the last render
+    /// left it. stateLock held.
+    private func displayedPositionLocked(at now: CFTimeInterval, extrapolationMargin: Double?,
+                                         backwardMargin: Double = 0) -> Double {
         if _isScrubbing { return _scratchPrevPos }
         var position = _position
         // Where `position` is on the output clock: the end of the last render.
@@ -1400,7 +1422,7 @@ final class PCMAudioEngine {
             // A late callback holds the position a little past one buffer
             // rather than running on; the next render corrects it.
             let limit = _renderAnchorDuration + extrapolationMargin
-            let elapsed = min(max(0, now - _renderAnchorTime), limit)
+            let elapsed = min(max(-backwardMargin, now - _renderAnchorTime), limit)
             position = _renderAnchorPosition + _renderAnchorSlope * elapsed
             clock = _renderAnchorClock + elapsed
             if _renderAnchorLoopEnd.isFinite {
@@ -1436,9 +1458,10 @@ final class PCMAudioEngine {
     /// Where `time`, a frame between renders, falls on the output clock: no
     /// further past the last render than the display carries the position,
     /// as nothing more plays if callbacks stall. stateLock held.
-    private func outputClockLocked(at time: CFTimeInterval) -> Double {
-        let limit = _renderAnchorDuration + Self.displayExtrapolationMargin
-        return _renderAnchorClock + min(max(0, time - _renderAnchorTime), limit)
+    private func outputClockLocked(at time: CFTimeInterval, extrapolationMargin: Double,
+                                   backwardMargin: Double = 0) -> Double {
+        let limit = _renderAnchorDuration + extrapolationMargin
+        return _renderAnchorClock + min(max(-backwardMargin, time - _renderAnchorTime), limit)
     }
 
     /// Nothing rendered is waiting in the output (play, seek, the end of a

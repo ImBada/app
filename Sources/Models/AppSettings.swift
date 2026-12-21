@@ -108,6 +108,17 @@ final class AppSettings: ObservableObject {
     }() {
         didSet { UserDefaults.standard.set(latencyOffset, forKey: "latencyOffset") }
     }
+    /// Seconds added to the measured display delay that waveforms and the BPM Clock are drawn
+    /// ahead by (`PresentationLatency.fineOffset`). 0 by default: the delay is measured.
+    @Published var displayTimingOffset: Double = PresentationLatency.fineOffset {
+        didSet {
+            // Set inside its own didSet, it doesn't call didSet again.
+            let clamped = PresentationLatency.clampedOffset(displayTimingOffset)
+            if clamped != displayTimingOffset { displayTimingOffset = clamped }
+            PresentationLatency.fineOffset = clamped
+            UserDefaults.standard.set(clamped, forKey: PresentationLatency.fineOffsetKey)
+        }
+    }
 
     /// The microphone Auto Sync listens to. Capture fails with an error
     /// while this device is not connected instead of using another one.
