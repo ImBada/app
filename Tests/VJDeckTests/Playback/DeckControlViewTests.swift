@@ -538,6 +538,41 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertTrue(fader.bpmLabel.isHidden, "another track without beats")
     }
 
+    func testRateFaderKeepsItsLayoutWhenThePercentGainsADigit() {
+        let settings = AppSettings.shared
+        let previous = settings.playbackRateRangePercent
+        defer { settings.playbackRateRangePercent = previous }
+        settings.playbackRateRangePercent = 100
+        let player = makePlayer()
+        let midi = makeMIDI()
+        let grids = CurrentValueSubject<BeatGrid?, Never>(BeatGrid(bpm: 120, beats: [0, 0.5, 1, 1.5], bars: [0]))
+        let fader = DeckRateFaderView(player: player, midi: midi, settings: settings,
+                                      beatGrid: grids.eraseToAnyPublisher(), showsTempo: true)
+        fader.frame = NSRect(x: 0, y: 0, width: DeckRateFaderView.width, height: 100)
+        nextTurn()
+        fader.layoutSubtreeIfNeeded()
+        XCTAssertEqual(fader.percentLabel.stringValue, "+0.0%")
+        let trackFrame = fader.track.frame
+        let fontSize = fader.percentLabel.font?.pointSize
+        let percentMidY = fader.percentLabel.frame.midY
+
+        for rate: Float in [1.1, 0.75, 2] {
+            player.setBasePlaybackRate(rate)
+            nextTurn()
+            fader.layoutSubtreeIfNeeded()
+            let text = fader.percentLabel.stringValue
+            XCTAssertEqual(fader.track.frame, trackFrame, "the track stays put at \(text)")
+            XCTAssertEqual(fader.percentLabel.frame.midY, percentMidY, accuracy: 0.5, text)
+            // The field takes its whole fitting width, so its centered text sits on the fader's middle.
+            XCTAssertGreaterThanOrEqual(fader.percentLabel.frame.width, fader.percentLabel.fittingSize.width, text)
+            XCTAssertEqual(fader.percentLabel.frame.midX, fader.bounds.midX, accuracy: 0.5, text)
+            if text.count <= 6 {
+                XCTAssertEqual(fader.percentLabel.font?.pointSize, fontSize, "\(text) keeps its full size")
+            }
+        }
+        XCTAssertEqual(fader.percentLabel.stringValue, "+100.0%")
+    }
+
     func testRateFaderTempoButtonsShowUnderThePointerInThePercentsPlace() {
         let player = makePlayer()
         let midi = makeMIDI()

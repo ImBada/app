@@ -162,6 +162,13 @@ final class DeckRateFaderView: DeckModelView {
     /// The height of a line of 9-point bold digits, whether or not one is shown.
     private static let bpmLineHeight: CGFloat = DeckPassiveLabel(
         "0", font: .monospacedSystemFont(ofSize: bpmFontSize, weight: .bold), color: .white).textSize.height
+    /// The height of a line of 8-point semibold digits at full size: a readout shrunk to fit
+    /// keeps this line, so the track never moves when the percent gains a digit.
+    private static let percentLineHeight: CGFloat = DeckPassiveLabel(
+        "0", font: .monospacedSystemFont(ofSize: percentFontSize, weight: .semibold), color: .white).textSize.height
+    /// The widest a readout runs: the panel less 3 points a side, wider than the track so
+    /// a two-digit percent such as +10.0% keeps its full size.
+    private static let readoutWidth: CGFloat = width - 6
 
     private func setPercentText(_ text: String) {
         setText(text, of: percentLabel, fontSize: Self.percentFontSize, weight: .semibold)
@@ -171,9 +178,11 @@ final class DeckRateFaderView: DeckModelView {
     private func setText(_ text: String, of label: DeckPassiveLabel, fontSize: CGFloat, weight: NSFont.Weight) {
         guard text != label.stringValue else { return }
         label.stringValue = text
-        let available = Self.width - 10
-        label.font = .monospacedSystemFont(ofSize: fontSize, weight: weight)
-        let width = label.textSize.width
+        let available = Self.readoutWidth
+        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: weight)
+        label.font = font
+        // The glyphs' own width: a centered label's fitting size adds a few points of padding.
+        let width = ceil((text as NSString).size(withAttributes: [.font: font]).width)
         if width > available {
             let size = max(fontSize * 0.75, fontSize * available / width)
             label.font = .monospacedSystemFont(ofSize: size, weight: weight)
@@ -225,18 +234,22 @@ final class DeckRateFaderView: DeckModelView {
         // The readout is a line of 8-point text; the RESET target is 14 points tall.
         // SwiftUI gives this line of text a point more than AppKit and draws it that much lower
         // (measured against the SwiftUI fader). The tempo takes a line of 9-point text above it.
-        let percentHeight = ceil(percentLabel.textSize.height) + 1
+        let percentHeight = ceil(Self.percentLineHeight) + 1
         let bpmHeight = showsTempo ? ceil(Self.bpmLineHeight) : 0
         let topHeight: CGFloat = midi.isMappingMode ? 14 : bpmHeight + percentHeight
         resetTarget.place(in: NSRect(x: content.minX, y: content.minY, width: content.width, height: 14))
+        // A readout shrunk to fit stays centered on its full-size line. Its field keeps its
+        // whole fitting width, padding included, so the centered glyphs sit on the fader's middle.
         let bpmSize = bpmLabel.textSize
-        placeLabel(bpmLabel, textRect: NSRect(x: content.midX - min(bpmSize.width, content.width) / 2, y: content.minY,
-                                              width: min(bpmSize.width, content.width), height: bpmSize.height))
+        placeLabel(bpmLabel, textRect: NSRect(x: content.midX - bpmSize.width / 2,
+                                              y: content.minY + (Self.bpmLineHeight - bpmSize.height) / 2,
+                                              width: bpmSize.width, height: bpmSize.height))
         // Without a tempo the percent sits in the middle of both lines.
         let percentTop = bpmLabel.isHidden ? content.minY + bpmHeight / 2 : content.minY + bpmHeight
         let size = percentLabel.textSize
-        placeLabel(percentLabel, textRect: NSRect(x: content.midX - min(size.width, content.width) / 2, y: percentTop + 1,
-                                                  width: min(size.width, content.width), height: size.height))
+        placeLabel(percentLabel, textRect: NSRect(x: content.midX - size.width / 2,
+                                                  y: percentTop + 1 + (Self.percentLineHeight - size.height) / 2,
+                                                  width: size.width, height: size.height))
         // The tempo buttons take the percent's line, halves of its width.
         let stepTop = content.minY + bpmHeight
         let stepWidth = (content.width - 2) / 2
