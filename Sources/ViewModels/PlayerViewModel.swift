@@ -1666,9 +1666,15 @@ final class PlayerViewModel: ObservableObject {
         playerService.refinePausedScrubFrame(toNormalized: clampedToPlaybackRange(position))
     }
 
-    func startScratch(initialDisplacementSeconds: Double = 0) {
-        guard browserLink == nil else { return }
-        playerService.startScratch(initialDisplacementSeconds: initialDisplacementSeconds)
+    /// The normalized position the scratch starts from, where the waveform
+    /// shows it; nil for a web tab or a deck without audio.
+    @discardableResult
+    func startScratch(initialDisplacementSeconds: Double = 0) -> Double? {
+        guard browserLink == nil else { return nil }
+        // Started whatever the duration, as `endScratch` always follows.
+        let seconds = playerService.startScratch(initialDisplacementSeconds: initialDisplacementSeconds)
+        guard let seconds, durationSeconds > 0 else { return nil }
+        return seconds / durationSeconds
     }
 
     func endScratch() {

@@ -1273,7 +1273,9 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         return true
     }
 
-    func startScratch(initialDisplacementSeconds: Double = 0) {
+    /// The position the scratch starts from, in seconds; nil without audio.
+    @discardableResult
+    func startScratch(initialDisplacementSeconds: Double = 0) -> Double? {
         pcmAudio?.startScratch(initialDisplacementSeconds: initialDisplacementSeconds)
     }
 

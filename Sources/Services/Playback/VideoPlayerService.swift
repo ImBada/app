@@ -449,7 +449,9 @@ final class VideoPlayerService: @unchecked Sendable {
         libPlayer?.refinePausedScrubFrame(toSeconds: position * CMTimeGetSeconds(duration))
     }
 
-    func startScratch(initialDisplacementSeconds: Double = 0) {
+    /// The position the scratch starts from, in seconds; nil without audio.
+    @discardableResult
+    func startScratch(initialDisplacementSeconds: Double = 0) -> Double? {
         libPlayer?.startScratch(initialDisplacementSeconds: initialDisplacementSeconds)
     }
 

@@ -909,19 +909,65 @@ final class PCMAudioEngineTests: XCTestCase {
                        start - 0.025 * 1.5, accuracy: 0.005)
     }
 
-    func testAPauseKeepsTheTargetsPositionNotTheLeads() {
+    func testAPauseKeepsThePositionTheLeadShowed() throws {
         let player = plainEngine()
         player.setRate(1.5)
         _ = player.renderOffline(frameCount: 512)
         let renderTime = CACurrentMediaTime()
         _ = player.renderOffline(frameCount: 512)
-        let start = 512 * 1.5 / sampleRate
-        let shown = player.displayState(at: renderTime + 10, lead: 0.5, deckTempo: 1.5).seconds
-        XCTAssertGreaterThan(shown, start + 0.5 * 1.5)
-        // Resuming plays on from no further than the last render carries the target's frame:
-        // none of the audio the lead drew ahead is skipped.
+        // A frame aimed 8 ms after the render, shown 40 ms after that.
+        let shown = player.displayState(at: renderTime + 0.008, lead: 0.04, deckTempo: 1.5).seconds
         player.pause()
-        XCTAssertLessThanOrEqual(player.currentTime, start + (512 / sampleRate + 0.05) * 1.5 + 1e-6)
+        guard CACurrentMediaTime() - renderTime < 0.008 else { throw XCTSkip("the machine was too busy to time this") }
+        XCTAssertGreaterThan(shown, 512 * 1.5 / sampleRate + 0.04 * 1.5)
+        XCTAssertEqual(player.currentTime, shown, accuracy: 1e-9, "the waveform does not step back by the lead")
+        XCTAssertEqual(player.displayState(at: renderTime + 0.025, lead: 0.04, deckTempo: 1.5).seconds, shown,
+                       accuracy: 1e-9)
+    }
+
+    func testAPauseKeepsThePositionANegativeLeadShowed() throws {
+        let player = plainEngine()
+        player.setRate(1.5)
+        player.seek(to: 1)
+        _ = player.renderOffline(frameCount: 512)
+        // Well past the play press, so the frame asked for is not before it.
+        Thread.sleep(forTimeInterval: 0.05)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        let shown = player.displayState(at: renderTime + 0.008, lead: -0.03, deckTempo: 1.5).seconds
+        player.pause()
+        guard CACurrentMediaTime() - renderTime < 0.008 else { throw XCTSkip("the machine was too busy to time this") }
+        XCTAssertLessThan(shown, 1 + 512 * 1.5 / sampleRate)
+        XCTAssertEqual(player.currentTime, shown, accuracy: 1e-9)
+    }
+
+    func testAPauseKeepsNoLeadAfterTheWaveformStopsDrawing() throws {
+        let player = plainEngine()
+        _ = player.displayState(at: CACurrentMediaTime(), lead: 0.04, deckTempo: 1)
+        // The waveform was hidden; the deck plays on.
+        Thread.sleep(forTimeInterval: 0.6)
+        _ = player.renderOffline(frameCount: 512)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        let heard = player.videoFrameTime(at: CACurrentMediaTime())  // leaves the waveform's lead alone
+        player.pause()
+        let elapsed = CACurrentMediaTime() - renderTime
+        guard elapsed < 0.008 else { throw XCTSkip("the machine was too busy to time this") }
+        XCTAssertGreaterThanOrEqual(player.currentTime, heard - 1e-9)
+        XCTAssertLessThan(player.currentTime, heard + 0.01, "a stale lead is not kept")
+    }
+
+    func testAScratchWhilePlayingStartsWhereTheLeadShowed() throws {
+        let player = plainEngine()
+        _ = player.renderOffline(frameCount: 512)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        let shown = player.displayState(at: renderTime + 0.008, lead: 0.04, deckTempo: 1).seconds
+        let start = player.startScratch()
+        guard CACurrentMediaTime() - renderTime < 0.008 else { throw XCTSkip("the machine was too busy to time this") }
+        XCTAssertEqual(start, shown, accuracy: 1e-9, "touching the waveform does not step it back by the lead")
+        XCTAssertEqual(player.displayTime(at: renderTime + 0.02), shown, accuracy: 1e-9)
+        player.endScratch()
     }
 
     func testDisplayTimeFollowsCurrentTimeWhenNothingIsMoving() {
@@ -1088,9 +1134,10 @@ final class PCMAudioEngineTests: XCTestCase {
         let rendered = player.currentTime
         let before = CACurrentMediaTime()
         let shown = player.displayTime(at: before)
-        player.startScratch()
+        let start = player.startScratch()
         let elapsed = CACurrentMediaTime() - before
         let scratched = player.currentTime
+        XCTAssertEqual(start, scratched, accuracy: 1e-9, "a jog moves on from where the scratch holds it")
         XCTAssertGreaterThanOrEqual(scratched, min(shown, rendered) - 1e-9)
         XCTAssertLessThanOrEqual(scratched, shown + elapsed + 1e-9, "touching the waveform does not move it on by a buffer")
     }
