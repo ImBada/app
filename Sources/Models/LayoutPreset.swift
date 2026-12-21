@@ -22,11 +22,12 @@ struct WindowLayout: Codable, Equatable {
     /// The Effects window's tab (`FXScope.path`), as saved at quit.
     var effectsTab: String?
     var webBrowser: NSRect?
+    var bpmClock: NSRect?
 
     /// No window at all: nothing a layout could bring back.
     var isEmpty: Bool {
         decks.isEmpty && miniDecks.isEmpty
-            && [playlist, masterOutput, layers, effects, webBrowser].allSatisfy { $0 == nil }
+            && [playlist, masterOutput, layers, effects, webBrowser, bpmClock].allSatisfy { $0 == nil }
     }
 }
 

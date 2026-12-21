@@ -45,6 +45,9 @@ final class PlayerViewModel: ObservableObject {
     }
 
     @Published var playbackState: PlaybackState = .idle
+    /// The beat grid the deck shows: the routed tab's while one plays here, else the file's.
+    /// The deck controller keeps it; the BPM Clock follows it.
+    @Published var shownBeatGrid: BeatGrid?
     /// Observed only by the views that move with playback time.
     let playbackClock = PlaybackClock()
     var currentTimeSeconds: Double { playbackClock.seconds }
@@ -424,6 +427,11 @@ final class PlayerViewModel: ObservableObject {
         return accepts
     }
 
+    /// The file load the deck plays or is loading, from any thread; nil without one.
+    nonisolated func currentLoadID() -> Int? {
+        expectedLoadID()
+    }
+
     nonisolated private func expectedLoadID() -> Int? {
         expectedCallbackLock.lock()
         let loadID = expectedCallbackLoadID
@@ -494,6 +502,14 @@ final class PlayerViewModel: ObservableObject {
             playbackRange: state.playbackRange,
             tempo: state.tempo
         )
+    }
+
+    /// The sustained rate alone, for readers on other threads that need nothing else
+    /// (`renderSnapshot().tempo`).
+    nonisolated func renderTempo() -> Double {
+        renderStateLock.lock()
+        defer { renderStateLock.unlock() }
+        return renderState.tempo
     }
 
     /// The time of the video a routed tab plays, for the deck waveform's render thread; nil

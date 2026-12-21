@@ -9,6 +9,7 @@ struct SettingsMappingSectionView: View {
         case MIDIMappingStore.masterDeck: return .master
         case MIDIMappingStore.browserDeck: return .browser
         case MIDIMappingStore.effectsDeck: return .effects
+        case MIDIMappingStore.clockDeck: return .clock
         case 0: return .playlist
         default: return .forDeck(selectedDeck)
         }
@@ -18,6 +19,7 @@ struct SettingsMappingSectionView: View {
         switch selectedDeck {
         case MIDIMappingStore.masterDeck: return .master
         case MIDIMappingStore.browserDeck: return .browser
+        case MIDIMappingStore.clockDeck: return .clock
         case 0: return .playlist
         case MiniDeckNumbers.all: return .miniDeck
         default: return .transport
@@ -43,6 +45,7 @@ struct SettingsMappingSectionView: View {
                     }
                     if Ver2Features.isEnabled {
                         Text("FX").tag(MIDIMappingStore.effectsDeck)
+                        Text("BPM Clock").tag(MIDIMappingStore.clockDeck)
                     }
                 } label: {
                     Text("Mapping Target")

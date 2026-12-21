@@ -39,6 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OSCService.shared.bind(to: AppSettings.shared)
         // Effect mappings work whether or not the Effects window is open.
         _ = FXMappingEngine.shared
+        // The beat clock follows the decks, and its mappings work, with its window closed too.
+        if Ver2Features.isEnabled { _ = BeatClockModel.shared }
 
         NSWindow.allowsAutomaticWindowTabbing = false
         let mainMenu = makeMainMenu()
@@ -73,6 +75,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             EffectsWindowController.shared.restoreIfNeeded()
         }
         WebBrowserWindowController.shared.restoreIfNeeded()
+        if Ver2Features.isEnabled {
+            BeatClockWindowController.shared.restoreIfNeeded()
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -148,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         LayersWindowController.shared.saveState()
         WebBrowserWindowController.shared.saveState()
         EffectsWindowController.loaded?.saveState()
+        BeatClockWindowController.loaded?.saveState()
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
@@ -408,6 +414,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if WebBrowserFeature.isEnabled {
             openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
         }
+        if Ver2Features.isEnabled {
+            openMenu.addItem(menuItem("BPM Clock", action: #selector(openBPMClock), key: ""))
+        }
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openItem.submenu = openMenu
         mainMenu.addItem(openItem)
@@ -461,6 +470,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WebBrowserWindowController.shared.showWindow()
     }
 
+    @objc private func openBPMClock() {
+        BeatClockWindowController.shared.showWindow()
+    }
+
     @objc private func openNewDeck() {
         Self.openNewDeck()
     }
@@ -490,6 +503,31 @@ extension EffectsWindowController {
 
     /// Nil until first used. Its window was then never open, so there is nothing to save.
     static var loaded: EffectsWindowController? { instance }
+}
+
+@MainActor
+extension BeatClockModel {
+    static let shared = BeatClockModel(
+        master: MasterOutputWindowController.shared.viewModel,
+        decks: PlaylistViewModel.shared.$activeDecks.eraseToAnyPublisher(),
+        midi: MIDIViewModel(deck: MIDIMappingStore.clockDeck)
+    )
+}
+
+@MainActor
+extension BeatClockWindowController {
+    private static var instance: BeatClockWindowController?
+
+    /// Built on first use.
+    static var shared: BeatClockWindowController {
+        if let instance { return instance }
+        let controller = BeatClockWindowController(model: .shared)
+        instance = controller
+        return controller
+    }
+
+    /// Nil until first used. Its window was then never open, so there is nothing to save.
+    static var loaded: BeatClockWindowController? { instance }
 }
 
 @MainActor

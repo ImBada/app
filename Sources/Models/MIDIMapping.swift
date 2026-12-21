@@ -46,6 +46,13 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
     case masterCrossfadeB = "→ B"
     case masterOpacity = "Opacity"
     case masterToggle = "On/Off"
+    // BPM Clock. The raw values name saved mappings: never change them.
+    case clockTap = "Tap Tempo"
+    case clockHalf = "Half BPM"
+    case clockDouble = "Double BPM"
+    case clockDown = "BPM Down"
+    case clockUp = "BPM Up"
+    case clockResync = "Resync"
 
     var id: String { rawValue }
 
@@ -102,6 +109,7 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
         case master = "Master"
         case browser = "Browser"
         case miniDeck = "Mini Deck"
+        case clock = "BPM Clock"
 
         var actions: [MIDIAction] {
             switch self {
@@ -124,6 +132,9 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
             // its layer beside the video.
             case .miniDeck:
                 return [.playPause, .restart, .playbackRate, .muteToggle, .volume, .layerOpacity, .layerVisible]
+            // The BPM Clock window's bottom row, left to right.
+            case .clock:
+                return [.clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync]
             }
         }
     }
@@ -764,9 +775,10 @@ final class MIDIMappingStore: ObservableObject {
     static let masterDeck = 5
     static let browserDeck = 6
     static let effectsDeck = 7
+    static let clockDeck = 8
 
     /// Per-deck stores (deck 0=playlist, 1-4=decks, 5=master output, 6=web browser, 7=effects,
-    /// 101-108=mini decks)
+    /// 8=BPM Clock, 101-108=mini decks)
     static let shared: [Int: MIDIMappingStore] = {
         var stores: [Int: MIDIMappingStore] = [:]
         stores[0] = MIDIMappingStore(deck: 0) // Playlist
@@ -774,6 +786,7 @@ final class MIDIMappingStore: ObservableObject {
         stores[masterDeck] = MIDIMappingStore(deck: masterDeck)
         stores[browserDeck] = MIDIMappingStore(deck: browserDeck)
         stores[effectsDeck] = MIDIMappingStore(deck: effectsDeck)
+        stores[clockDeck] = MIDIMappingStore(deck: clockDeck)
         for i in MiniDeckNumbers.all { stores[i] = MIDIMappingStore(deck: i) }
         deduplicateMappings(in: stores)
         return stores
@@ -782,6 +795,7 @@ final class MIDIMappingStore: ObservableObject {
     static var master: MIDIMappingStore { shared[masterDeck]! }
     static var browser: MIDIMappingStore { shared[browserDeck]! }
     static var effects: MIDIMappingStore { shared[effectsDeck]! }
+    static var clock: MIDIMappingStore { shared[clockDeck]! }
 
     static func forDeck(_ deck: Int) -> MIDIMappingStore {
         guard let store = shared[deck] ?? shared[1] else {

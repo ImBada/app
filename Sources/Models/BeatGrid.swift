@@ -11,6 +11,10 @@ final class BeatGrid: Sendable {
     let times: [Double]
     /// Whether the line at the same index starts a bar.
     let startsBar: [Bool]
+    /// The beats alone, without the bars that fall on no beat, and whether each starts a bar:
+    /// what the BPM Clock counts beats and bars by.
+    let beats: [Double]
+    let beatStartsBar: [Bool]
     /// The usual time from one beat to the next, and from one bar to the next
     /// (0 without bars). The strip leaves out lines that would sit too close.
     let beatInterval: Double
@@ -53,6 +57,8 @@ final class BeatGrid: Sendable {
                 unmatched.append(bar)
             }
         }
+        self.beats = beats
+        beatStartsBar = lines.map(\.startsBar)
         if !unmatched.isEmpty {
             lines += unmatched.map { (time: $0, startsBar: true) }
             lines.sort { $0.time < $1.time }
