@@ -24,7 +24,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private(set) var pcmAudio: PCMAudioEngine?
     /// The frame presented when the deck paused, and the position it paused
     /// at: `play()` holds it (`FrameQueue.hold`). Under `stateLock`.
-    private var shownWhilePaused: (frame: DecodedFrame, position: Double)?
+    private var shownWhilePaused: (frame: DecodedFrame, position: Double, fromAnEarlierPass: Bool)?
     /// The last frame `queuedFrame` took from the cache (`cachedFrame`).
     private let cachedFrameLock = NSLock()
     private var cachedFrameShown: (pts: Double, buffer: CVPixelBuffer)?
@@ -605,7 +605,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // that produced the scrub image instead of decoding its GOP a second time.
         let pausedPosition = currentPlaybackTime()
         let playbackPosition = playbackStartPosition(from: pausedPosition)
-        let paused = stateLock.withLock { () -> (frame: DecodedFrame, position: Double)? in
+        let paused = stateLock.withLock { () -> (frame: DecodedFrame, position: Double, fromAnEarlierPass: Bool)? in
             defer { shownWhilePaused = nil }
             return state == .paused ? shownWhilePaused : nil
         }
@@ -633,10 +633,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // Views drawing for when their frames reach the screen showed the
         // frame due that much after the paused position, where the queue
         // starts again: they hold that frame until its time, rather than step
-        // back to it. Not after anything moved the position.
+        // back to it. Not after anything moved the position, nor when that
+        // frame is from the pass before it.
         if prepared == nil, !isReversing, let paused, paused.position == pausedPosition,
            playbackPosition == pausedPosition, paused.frame.pts > playbackPosition + FrameQueue.dueTolerance,
-           paused.frame.pts - playbackPosition <= PresentationLatency.longestLead {
+           paused.frame.pts - playbackPosition <= PresentationLatency.longestLead,
+           !paused.fromAnEarlierPass {
             frameQueue.hold(paused.frame)
         }
         restartClock(at: playbackPosition)
@@ -656,7 +658,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // Stopping the decoder empties the queue.
         let shown = frameQueue.lastTaken
         let position = currentPlaybackTime()
-        stateLock.withLock { shownWhilePaused = shown.map { ($0, position) } }
+        // A pause within the waveform's lead (or a vsync) before a loop's wrap
+        // keeps its place in the next pass; the display link's frame is from
+        // this one.
+        let fromAnEarlierPass = pcmAudio?.pausedInALaterLoopPass ?? false
+        stateLock.withLock { shownWhilePaused = shown.map { ($0, position, fromAnEarlierPass) } }
         if stopDecodeThread() {
             ensurePreDecodeRunning()
         }

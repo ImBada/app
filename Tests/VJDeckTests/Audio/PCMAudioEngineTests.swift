@@ -941,6 +941,79 @@ final class PCMAudioEngineTests: XCTestCase {
         XCTAssertEqual(player.currentTime, shown, accuracy: 1e-9)
     }
 
+    func testAPauseCarriedAcrossALoopsEndIsInALaterPass() throws {
+        for (lead, later) in [(0.04, true), (0.005, false)] {
+            let player = plainEngine()
+            player.setLoop(start: 0, end: 1)
+            player.seek(to: 0.95)
+            _ = player.renderOffline(frameCount: 512)
+            let renderTime = CACurrentMediaTime()
+            _ = player.renderOffline(frameCount: 512)
+            // About 23 ms before the loop's end: a 40 ms lead carries the waveform into the next pass.
+            let shown = player.displayState(at: renderTime + 0.008, lead: lead, deckTempo: 1).seconds
+            player.pause()
+            guard CACurrentMediaTime() - renderTime < 0.008 else { throw XCTSkip("the machine was too busy to time this") }
+            XCTAssertEqual(player.currentTime, shown, accuracy: 1e-9)
+            XCTAssertEqual(shown < 0.5, later)
+            XCTAssertEqual(player.pausedInALaterLoopPass, later, "lead \(lead)")
+            player.play()
+            XCTAssertFalse(player.pausedInALaterLoopPass)
+        }
+    }
+
+    func testAPauseWithoutALoopIsNeverInALaterPass() throws {
+        let player = plainEngine()
+        _ = player.renderOffline(frameCount: 512)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        _ = player.displayState(at: renderTime + 0.008, lead: 0.04, deckTempo: 1)
+        player.pause()
+        XCTAssertFalse(player.pausedInALaterLoopPass)
+    }
+
+    func testAPauseBehindTheVsyncMidLoopIsInTheSamePass() throws {
+        let player = plainEngine()
+        player.setLoop(start: 0, end: 1)
+        player.seek(to: 0.5)
+        _ = player.renderOffline(frameCount: 512)
+        Thread.sleep(forTimeInterval: 0.05)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        // A negative fine offset: the waveform shows a time before now, mid-loop.
+        _ = player.displayState(at: renderTime + 0.008, lead: -0.03, deckTempo: 1)
+        player.pause()
+        XCTAssertFalse(player.pausedInALaterLoopPass)
+    }
+
+    func testAPausePastARenderedWrapIsInALaterPassEvenWithTheLoopTurnedOff() throws {
+        let player = plainEngine()
+        player.setLoop(start: 0, end: 1)
+        player.seek(to: 0.995)
+        // This render crosses the loop's end; nothing has taken the wrap yet.
+        _ = player.renderOffline(frameCount: 512)
+        let renderTime = CACurrentMediaTime()
+        player.clearLoop()
+        let shown = player.displayState(at: renderTime + 0.008, lead: 0.04, deckTempo: 1).seconds
+        player.pause()
+        guard CACurrentMediaTime() - renderTime < 0.008 else { throw XCTSkip("the machine was too busy to time this") }
+        XCTAssertLessThan(shown, 0.5)
+        XCTAssertTrue(player.pausedInALaterLoopPass)
+    }
+
+    func testAReversePauseKeepsNoLead() throws {
+        let player = plainEngine()
+        player.seek(to: 1)
+        player.setRate(-1)
+        _ = player.renderOffline(frameCount: 512)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        // Carried back by the lead, the hold could land before the in point.
+        let shown = player.displayState(at: renderTime + 0.008, lead: 0.04, deckTempo: 1).seconds
+        player.pause()
+        guard CACurrentMediaTime() - renderTime < 0.008 else { throw XCTSkip("the machine was too busy to time this") }
+        XCTAssertGreaterThan(player.currentTime, shown + 0.03)
+    }
+
     func testAPauseKeepsNoLeadAfterTheWaveformStopsDrawing() throws {
         let player = plainEngine()
         _ = player.displayState(at: CACurrentMediaTime(), lead: 0.04, deckTempo: 1)
