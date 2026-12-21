@@ -316,18 +316,49 @@ final class WebBrowserTab: Identifiable, ObservableObject {
                 return
             }
             // CUE was pressed while playing (now paused at the cue point): Play resumes playback.
+        } else if let held = shownHoldTime() {
+            pauseHolding(at: held, toggles: true)
+            return
         }
         pageController?.evaluateJavaScript("window.__vjdeckTogglePlayPause && window.__vjdeckTogglePlayPause();")
     }
 
     /// Plays or pauses the video outright (Deck hot cues and Stop need a state, not a toggle).
-    func setPlaying(_ playing: Bool) {
+    /// `holdsShownTime`: a pause keeps the time a linked Deck's waveform shows (see
+    /// `shownHoldTime`); Stop, which seeks right after, does not need it.
+    func setPlaying(_ playing: Bool, holdsShownTime: Bool = true) {
         if isCueHeld {
             isCueHeld = false
             isCuePreviewing = false
+        } else if !playing, holdsShownTime, let held = shownHoldTime() {
+            pauseHolding(at: held, toggles: false)
+            return
         }
         let jsBool = playing ? "true" : "false"
         pageController?.evaluateJavaScript("window.__vjdeckSetPlaying && window.__vjdeckSetPlaying(\(jsBool));")
+    }
+
+    /// Where a pause made now keeps the video: the time a linked Deck's waveform shows, which
+    /// draws ahead of the page by its delay to the screen (`WebBrowserDeckClock.heldTime`).
+    /// Paused at the page's own time, the waveform would step back by that delay. Nil without a
+    /// Deck waveform drawing the running video lately, or a video that cannot seek (a live
+    /// stream, an ad): the page's time is kept then.
+    func shownHoldTime(at now: CFTimeInterval = CACurrentMediaTime()) -> Double? {
+        guard let media = detectedMedia, media.sourceMode == .video, media.isSeekable, !media.isAdPlaying else {
+            return nil
+        }
+        // The Deck that drew last, if several show this tab.
+        let frames = deckClocks.compactMap { clock in clock.lastDrawnFrame.map { (clock, $0.target) } }
+        guard let clock = frames.max(by: { $0.1 < $1.1 })?.0 else { return nil }
+        return clock.heldTime(at: now)
+    }
+
+    /// Pauses the video and moves it to `seconds`, where the waveform shows it. The seek holds the
+    /// Deck clock there at once (see `seek(to:)`), so the waveform stays put meanwhile; the
+    /// paused video steps on to that frame, which the page drew up to the lead behind. The page
+    /// leaves a video it finds paused already, and plays it for a toggle (`__vjdeckPauseAt`).
+    private func pauseHolding(at seconds: Double, toggles: Bool) {
+        seek(to: seconds, pausing: toggles ? .toggling : .pausing)
     }
 
     /// Limits playback to `range` of the video: it starts at the in point and ends, or loops, at
@@ -345,9 +376,20 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     func seek(to seconds: Double) {
+        seek(to: seconds, pausing: nil)
+    }
+
+    /// How `seek(to:pausing:)` pauses the video too, in the same call to the page, so both act on
+    /// one video: as a pause, or as a play/pause toggle (see `__vjdeckPauseAt`).
+    private enum SeekPause { case pausing, toggling }
+
+    private func seek(to seconds: Double, pausing: SeekPause?) {
         guard let media = detectedMedia, media.isSeekable else { return }
         let clamped = max(0, min(media.duration, seconds))
-        lastSeekTargetTime = clamped
+        // The playback bar shows a seek's target until the page reports near it. A pause's move
+        // is a few hundredths of a second, which the bar's reports show anyway; it may not even
+        // run (a video found paused, or another video the page picks once this one pauses).
+        lastSeekTargetTime = pausing == nil ? clamped : nil
         lastSeekUptimeNs = DispatchTime.now().uptimeNanoseconds
         seekSerial &+= 1
         pendingClockSeek = (seekSerial, lastSeekUptimeNs)
@@ -360,7 +402,23 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             rate: effectivePlaybackRate,
             isAdvancing: false
         )
-        pageController?.evaluateJavaScript("window.__vjdeckSeek && window.__vjdeckSeek(\(clamped), \(seekSerial));")
+        // The waveform's frames before the seek show a time a pause no longer keeps.
+        forgetDeckDrawnFrames()
+        switch pausing {
+        case nil:
+            pageController?.evaluateJavaScript("window.__vjdeckSeek && window.__vjdeckSeek(\(clamped), \(seekSerial));")
+        case let mode?:
+            let toggles = mode == .toggling ? "true" : "false"
+            pageController?.evaluateJavaScript(
+                "window.__vjdeckPauseAt && window.__vjdeckPauseAt(\(clamped), \(seekSerial), \(toggles));"
+            )
+        }
+    }
+
+    /// Linked Decks' waveforms drew the video from before a move: a pause keeps nothing from then
+    /// (see `WebBrowserDeckClock.forgetDrawnFrame`).
+    private func forgetDeckDrawnFrames() {
+        for clock in deckClocks { clock.forgetDrawnFrame() }
     }
 
     func seek(toNormalized normalized: Double) {
@@ -720,8 +778,11 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             guard echoed || !isClockSeekWaiting(nowNs: nowNs) else { return }
             pendingClockSeek = nil
         }
+        // From no source too: the video before the page lost it may have been drawn since.
+        let sourceChanged = mediaSrc != playbackClockSource
         playbackClockSource = mediaSrc
         playbackClockSample = sample
+        if sourceChanged { forgetDeckDrawnFrames() }
     }
 
     /// A seek made here still holds the exact time at its target: not yet echoed by the page, and
@@ -744,6 +805,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         if mediaSrc != playbackClockSource, !isClockSeekWaiting(nowNs: nowNs) {
             playbackClockSample = nil
             playbackClockSource = nil
+            forgetDeckDrawnFrames()
         } else if !isPlaying {
             stopPlaybackClockSample()
         }
@@ -768,6 +830,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         playbackClockSample = nil
         playbackClockSource = nil
         pendingClockSeek = nil
+        forgetDeckDrawnFrames()
     }
 
     func resolvedTelemetryCurrentTime(_ reportedTime: Double, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Double {
@@ -818,6 +881,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         if media.isPlaying {
             isCuePreviewing = false
             cuePointSeconds = clampedCue
+            // Back at the cue point: the waveform's frames of the playing video are from before.
+            forgetDeckDrawnFrames()
             pageController?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(clampedCue));")
         } else {
             // If paused at a different position, save it as the new cue point (DJ CDJ behavior).
@@ -836,11 +901,14 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         if isCuePreviewing {
             isCuePreviewing = false
             let cue = cuePointSeconds
+            forgetDeckDrawnFrames()
             pageController?.evaluateJavaScript("window.__vjdeckCueStop && window.__vjdeckCueStop(\(cue));")
         }
     }
 
     func cycleDetectedSource() {
+        // Another video is another time: a pause before it reports keeps none of this one's.
+        forgetDeckDrawnFrames()
         pageController?.evaluateJavaScript("window.__vjdeckSelectNextSource && window.__vjdeckSelectNextSource();")
     }
 
@@ -879,6 +947,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     func selectDetectedSource(id: Int) {
+        forgetDeckDrawnFrames()
         pageController?.evaluateJavaScript(
             "window.__vjdeckSelectSource && window.__vjdeckSelectSource(\(id));"
         )

@@ -55,7 +55,25 @@ final class WebBrowserDeckClock: Sendable {
     /// The link's clock holds after this long without a report (see `WebBrowserDeckLink`).
     static let maxExtrapolation: CFTimeInterval = 0.8
 
+    /// A frame the Deck's waveform drew: the time it showed for the vsync at `target`, its lead
+    /// included, and how fast that time moved.
+    struct DrawnFrame: Equatable, Sendable {
+        let seconds: Double
+        let target: CFTimeInterval
+        let rate: Double
+    }
+
+    /// A waveform not drawn for this long leaves no frame to keep (a hidden window).
+    static let drawnFrameMaxAge: CFTimeInterval = 0.5
+
     private let link = OSAllocatedUnfairLock(initialState: LinkState())
+    /// The waveform's last frame, and the count of times it was forgotten (`forgetDrawnFrame`).
+    private struct DrawnState {
+        var frame: DrawnFrame?
+        var generation = 0
+    }
+
+    private let drawn = OSAllocatedUnfairLock(initialState: DrawnState())
     private let samples: WebBrowserPlaybackClockStore
 
     init(samples: WebBrowserPlaybackClockStore) {
@@ -68,6 +86,70 @@ final class WebBrowserDeckClock: Sendable {
 
     /// A scratch seek the Deck has not sent the tab yet.
     var followsLink: Bool { link.withLock { $0.followsLink } }
+
+    /// Read before the time a frame draws, and passed back to `noteDrawn` with it.
+    var drawGeneration: Int { drawn.withLock { $0.generation } }
+
+    /// Notes the time the Deck's waveform drew for the vsync at `target` (render thread). Dropped
+    /// if the frame was forgotten since `generation` was read: drawn from an earlier time.
+    func noteDrawn(seconds: Double, at target: CFTimeInterval, rate: Double, generation: Int) {
+        guard seconds.isFinite, target.isFinite else { return }
+        let frame = DrawnFrame(seconds: seconds, target: target, rate: rate.isFinite ? max(0, rate) : 0)
+        drawn.withLock { state in
+            guard state.generation == generation else { return }
+            state.frame = frame
+        }
+    }
+
+    /// Forgets the frame the waveform drew last, once the video moves elsewhere (a seek, another
+    /// source): a pause then keeps no time from before. Call after the move shows in `reading`, so
+    /// a frame drawn from before it is dropped.
+    func forgetDrawnFrame() {
+        drawn.withLock { state in
+            state.generation &+= 1
+            state.frame = nil
+        }
+    }
+
+    /// The frame the waveform drew last; nil if it has not drawn one since it was forgotten.
+    var lastDrawnFrame: DrawnFrame? { drawn.withLock { $0.frame } }
+
+    /// How close to where a playing video stops (the range end, else the video's end) a pause
+    /// keeps the page's own time: resumed this close to it, the page starts over at the in point.
+    static let heldTimeEndMargin: Double = 0.05
+    /// How far the time a pause keeps may be from the video's time now. A frame draws its lead
+    /// ahead (a negative fine offset behind) and eases into each new exact time; further off, the
+    /// video moved without the waveform drawing it (the page's own seek bar, while the Deck's
+    /// window was hidden), or looped since.
+    static let heldTimeMaxDrift: Double = 0.5
+
+    /// Where a pause taking over at `now` keeps the video: where the waveform's frame for the
+    /// coming vsync shows it, its lead (`PresentationLatency`) included, so the waveform does
+    /// not step back by the lead. Resuming then skips the audio the lead drew ahead, as a local
+    /// file's pause does (`PCMAudioEngine.heldPositionLocked`). Nil unless the waveform drew a
+    /// running time within `drawnFrameMaxAge`: a held time, or no waveform, keeps the page's.
+    /// Nil too within `heldTimeEndMargin` of where the video stops, or `heldTimeMaxDrift` from
+    /// its time now; not before the playback range's start (a negative fine offset draws behind).
+    func heldTime(at now: CFTimeInterval) -> Double? {
+        guard let frame = lastDrawnFrame, frame.rate > 0, now - frame.target <= Self.drawnFrameMaxAge else {
+            return nil
+        }
+        var seconds = frame.seconds + frame.rate * max(0, now - frame.target)
+        guard let current = reading(atUptime: now), abs(seconds - current.seconds) <= Self.heldTimeMaxDrift else {
+            return nil
+        }
+        let state = link.withLock { $0 }
+        let duration = samples.current.map { $0.duration > 0 ? $0.duration : state.duration } ?? state.duration
+        if let limit = Self.limit(from: seconds, playing: true, duration: duration, range: state.playbackRange),
+           seconds >= limit - Self.heldTimeEndMargin {
+            return nil
+        }
+        // Paused before the in point, the page would resume from there.
+        if let loop = Self.loop(duration: duration, range: state.playbackRange), state.playbackRange != nil {
+            seconds = max(seconds, loop.start)
+        }
+        return max(0, seconds)
+    }
 
     /// The time heard `lead` seconds after `uptime`, for a frame aimed at `uptime` that reaches
     /// the screen that much later (`PresentationLatency`). A negative lead (a negative fine

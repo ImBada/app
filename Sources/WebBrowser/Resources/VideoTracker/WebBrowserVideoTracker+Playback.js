@@ -41,6 +41,36 @@
     report(true);
   };
 
+  // Pauses the video and moves it to `seconds`, where a Deck's waveform shows it (it draws ahead
+  // of the page by its delay to the screen). Both act on one video: once paused, another video
+  // could take over as the target before a separate seek reached it. VJDeck asks for this when its
+  // waveform showed the video playing, which may be out of date (a CUE preview just stopped, another
+  // source just picked): a video already paused is not moved, and for a play/pause toggle
+  // (`toggles`) it plays instead. The serial is echoed either way, so VJDeck takes the time that
+  // comes instead of holding at `seconds`.
+  window.__vjdeckPauseAt = function(seconds, serial, toggles) {
+    if (Number.isFinite(serial)) lastSeekSerial = serial;
+    const v = activeTargetVideo();
+    if (v && v.paused) {
+      if (toggles) {
+        const p = v.play();
+        if (p && p.catch) p.catch(() => {});
+      }
+    } else if (v) {
+      // A move of more than a fraction of a second is not the waveform's lead: the page moved
+      // the video since VJDeck last heard (its own seek bar, a seek still running). Moving it
+      // back would undo that, so it only pauses there.
+      const moved = v.seeking || !(Math.abs(v.currentTime - Number(seconds)) <= 0.5);
+      v.pause();
+      if (!moved && Number.isFinite(v.duration) && v.duration > 0) {
+        const target = Math.max(0, Math.min(v.duration, Number(seconds) || 0));
+        try { v.currentTime = target; } catch (_) {}
+      }
+    }
+    report(true);
+    setTimeout(() => report(true), 60);
+  };
+
   window.__vjdeckSetPlaying = function(playing) {
     const v = activeTargetVideo();
     if (!v) return;
