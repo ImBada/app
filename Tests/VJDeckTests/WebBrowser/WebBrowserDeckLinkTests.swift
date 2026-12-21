@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 
 /// A Deck routed to a Web Browser tab controls the tab's video with its own transport, and mirrors
@@ -70,6 +71,38 @@ final class WebBrowserDeckLinkTests: XCTestCase {
         XCTAssertFalse(deck.isLooping)
         XCTAssertEqual(deck.volume, 0.4, accuracy: 0.01)
         XCTAssertEqual(deck.cuePoint ?? -1, 12, accuracy: 0.001)
+    }
+
+    /// Playing reports move the time several times a second; only the time publishes them, so the
+    /// views that watch the whole tab do not redraw for each one.
+    func testTimeOnlyReportPublishesTimeNotTab() {
+        report(playing: true, time: 30)
+        var tabChanges = 0
+        var timeChanges = 0
+        let tabSub = tab.objectWillChange.sink { _ in tabChanges += 1 }
+        let timeSub = tab.mediaTime.objectWillChange.sink { _ in timeChanges += 1 }
+        defer { tabSub.cancel(); timeSub.cancel() }
+
+        report(playing: true, time: 30.2)
+        XCTAssertEqual(tabChanges, 0)
+        XCTAssertEqual(timeChanges, 1)
+        XCTAssertEqual(tab.detectedMedia?.currentTime ?? -1, 30.2, accuracy: 0.001)
+        XCTAssertEqual(tab.mediaTime.seconds, 30.2, accuracy: 0.001)
+
+        report(playing: false, time: 30.4)
+        XCTAssertEqual(tabChanges, 1)
+        XCTAssertEqual(timeChanges, 2)
+    }
+
+    /// A report that only moves the time (here a seek on the page while paused) still reaches the
+    /// Deck's clock.
+    func testDeckFollowsTimeOnlyReport() {
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        report(playing: false, time: 30)
+        XCTAssertEqual(deck.currentTimeSeconds, 30, accuracy: 0.5)
+
+        report(playing: false, time: 75)
+        XCTAssertEqual(deck.currentTimeSeconds, 75, accuracy: 0.5)
     }
 
     func testDeckTransportDrivesTabVideo() {

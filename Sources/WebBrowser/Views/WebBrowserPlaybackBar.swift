@@ -135,7 +135,7 @@ struct WebBrowserPlaybackBar: View {
         HStack(spacing: 8) {
             transportCluster
             Divider().frame(height: 16).overlay(Color.white.opacity(0.12))
-            WebBrowserSeekBar(tab: tab, video: video)
+            WebBrowserSeekBar(tab: tab, video: video, time: tab.mediaTime)
             Divider().frame(height: 16).overlay(Color.white.opacity(0.12))
             // Sized before the seek bar, so the timeline narrows to its minimum before the speed
             // buttons give up their labels.

@@ -1,5 +1,18 @@
+import Combine
 import CoreGraphics
 import Foundation
+
+/// The detected video's `currentTime`, published on its own. It moves several times a second
+/// while a video plays; on the tab it would redraw every view that watches the tab, so only the
+/// views and the Deck link that need the time watch this.
+@MainActor
+final class WebBrowserMediaTime: ObservableObject {
+    @Published private(set) var seconds: Double = 0
+
+    func update(_ seconds: Double) {
+        if self.seconds != seconds { self.seconds = seconds }
+    }
+}
 
 struct WebBrowserDetectedMedia: Equatable {
     let sourceMode: WebBrowserSourceMode

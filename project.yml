@@ -358,7 +358,8 @@ targets:
     # MIDI/cache hooks. Inherit DEBUG in Debug; Release only adds VJDECK_TESTING.
     # Whole layers are pulled in by folder so new non-UI files are picked up automatically.
     # Left out: app entry points (App/), views and view-only state (Views/ except the AppKit
-    # playlist views, the AppKit deck and mini deck views, the BPM Clock window, the audio output picker, control buttons and the blend mode pill with the toolbar controls it uses, WebBrowser/Views), and
+    # playlist views, the AppKit deck and mini deck views, the BPM Clock window, the audio output picker, control buttons and the blend mode pill with the toolbar controls it uses, and the seek bar time views in
+    # WebBrowser/Views), and
     # anything that calls into CEF (WebBrowser/CEF/*.mm, WebBrowserBrowsingData), since the test
     # bundle does not link libcef. A new file in an included folder must build without those.
     sources:
@@ -412,6 +413,7 @@ targets:
           - WebBrowserBrowsingData.swift
       - path: Sources/WebBrowser/ViewModels
       - path: Sources/WebBrowser/Views/WebBrowserToolbarControls.swift
+      - path: Sources/WebBrowser/Views/WebBrowserSeekTimeViews.swift
       - path: Sources/WebBrowser/Resources/VideoTracker
         buildPhase: resources
       - path: Sources/WebBrowser/CEF

@@ -52,7 +52,21 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     @Published var navigationError: String?
     /// Records this tab's visits in Web Browser history; nil when history is not recorded.
     var visitRecorder: WebBrowserHistoryTabRecorder?
-    @Published var detectedMedia: WebBrowserDetectedMedia?
+    /// A change of `currentTime` alone is published by `mediaTime`, not by the tab.
+    var detectedMedia: WebBrowserDetectedMedia? {
+        get { storedDetectedMedia }
+        set {
+            guard newValue != storedDetectedMedia else { return }
+            let timeOnly = newValue.map { new in
+                storedDetectedMedia.map { $0.withCurrentTime(new.currentTime) == new } ?? false
+            } ?? false
+            if !timeOnly { objectWillChange.send() }
+            storedDetectedMedia = newValue
+            mediaTime.update(newValue?.currentTime ?? 0)
+        }
+    }
+    private var storedDetectedMedia: WebBrowserDetectedMedia?
+    let mediaTime = WebBrowserMediaTime()
     @Published var detectedSources: [WebBrowserDetectedSourceItem] = []
     /// Whether the multi-source hover preview atlas is currently open for this tab.
     private(set) var isPreviewAtlasActive = false
@@ -83,7 +97,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     /// fader's `playbackRate`, which is kept for when sync stops; a held nudge still wins.
     @Published private(set) var autoSyncRate: Double?
     /// The page's latest exact time (see `WebBrowserPlaybackClockSample`). Not published: the
-    /// rounded `detectedMedia.currentTime` already reports progress.
+    /// rounded time in `mediaTime` already reports progress.
     private(set) var playbackClockSample: WebBrowserPlaybackClockSample? {
         didSet { playbackClockStore.set(playbackClockSample) }
     }
