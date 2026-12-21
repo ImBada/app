@@ -3,6 +3,9 @@ import SwiftUI
 struct WebBrowserSeekBar: View {
     @ObservedObject var tab: WebBrowserTab
     let video: WebBrowserDetectedMedia?
+    /// `video.currentTime` lags here: the tab does not redraw for time alone. Only the AppKit
+    /// track and time labels observe it, so playback does not update this view.
+    let time: WebBrowserMediaTime
 
     @State private var dragFraction: Double?
     @State private var hoverFraction: Double?
@@ -13,20 +16,6 @@ struct WebBrowserSeekBar: View {
 
     private var isSeekable: Bool { video?.isSeekable == true }
     private var duration: Double { video?.duration ?? 0 }
-
-    private var displayedSeconds: Double {
-        guard let video, isSeekable else { return 0 }
-        if let dragFraction {
-            return dragFraction * video.duration
-        }
-        return video.currentTime
-    }
-
-    private var progressFraction: Double {
-        guard isSeekable, duration > 0 else { return 0 }
-        if let dragFraction { return max(0, min(1, dragFraction)) }
-        return max(0, min(1, (video?.currentTime ?? 0) / duration))
-    }
 
     private var cueFraction: Double? {
         guard isSeekable, duration > 0, tab.cuePointSeconds > 0 else { return nil }
@@ -40,13 +29,19 @@ struct WebBrowserSeekBar: View {
         String(TimeFormatter.format(seconds: duration).map { $0.isNumber ? "0" : $0 })
     }
 
-    private var trailingTimeLabel: String {
-        guard isSeekable else { return "00:00" }
-        if showRemainingTime {
-            let remaining = max(0, duration - displayedSeconds)
-            return "-\(TimeFormatter.format(seconds: remaining))"
+    private var elapsedText: WebBrowserTimeTextView.Text {
+        guard isSeekable else { return .fixed(TimeFormatter.format(seconds: 0)) }
+        if let dragFraction { return .fixed(TimeFormatter.format(seconds: dragFraction * duration)) }
+        return .elapsed
+    }
+
+    private var trailingText: WebBrowserTimeTextView.Text {
+        guard isSeekable else { return .fixed("00:00") }
+        guard showRemainingTime else { return .fixed(TimeFormatter.format(seconds: duration)) }
+        if let dragFraction {
+            return .fixed("-" + TimeFormatter.format(seconds: max(0, duration - dragFraction * duration)))
         }
-        return TimeFormatter.format(seconds: duration)
+        return .remaining(duration: duration)
     }
 
     var body: some View {
@@ -59,11 +54,12 @@ struct WebBrowserSeekBar: View {
                 noVideoTimeline
             } else {
                 TimeLabel(
-                    text: TimeFormatter.format(seconds: displayedSeconds),
+                    time: time,
+                    text: elapsedText,
                     template: timeTemplate,
-                    alignment: .trailing,
+                    alignsTrailing: true,
                     weight: .semibold,
-                    color: dragFraction != nil ? .cyan : .white.opacity(0.85)
+                    color: dragFraction != nil ? .systemCyan : .white.withAlphaComponent(0.85)
                 )
 
                 timelineTrack
@@ -72,11 +68,12 @@ struct WebBrowserSeekBar: View {
                     showRemainingTime.toggle()
                 } label: {
                     TimeLabel(
-                        text: trailingTimeLabel,
+                        time: time,
+                        text: trailingText,
                         template: showRemainingTime ? "-" + timeTemplate : timeTemplate,
-                        alignment: .leading,
+                        alignsTrailing: false,
                         weight: .medium,
-                        color: .white.opacity(0.5)
+                        color: .white.withAlphaComponent(0.5)
                     )
                 }
                 .buttonStyle(.plain)
@@ -201,9 +198,14 @@ struct WebBrowserSeekBar: View {
             let activePreviewFraction = dragFraction ?? hoverFraction
 
             ZStack(alignment: .leading) {
-                Canvas { context, size in
-                    drawTimeline(context: &context, size: size)
-                }
+                WebBrowserSeekTrack(time: time, content: .init(
+                    isSeekable: isSeekable,
+                    duration: duration,
+                    dragFraction: dragFraction,
+                    hoverFraction: hoverFraction,
+                    cueFraction: cueFraction
+                ))
+                .allowsHitTesting(false)
 
                 // Inline hover / scrub timestamp badge positioned cleanly inside the track
                 if isSeekable, let preview = activePreviewFraction, width >= 110 {
@@ -287,99 +289,30 @@ struct WebBrowserSeekBar: View {
             .offset(x: clampedOffset)
             .allowsHitTesting(false)
     }
-
-    private func drawTimeline(context: inout GraphicsContext, size: CGSize) {
-        let w = size.width
-        let h = size.height
-        let fullRect = CGRect(origin: .zero, size: size)
-
-        // Recessed hardware well background (matches the deck waveform strip and overview bar)
-        context.fill(Path(fullRect), with: .color(Color(red: 0.042, green: 0.044, blue: 0.062)))
-
-        // Subtle center groove hairline
-        let midY = floor(h * 0.5) + 0.5
-        var centerLine = Path()
-        centerLine.move(to: CGPoint(x: 0, y: midY))
-        centerLine.addLine(to: CGPoint(x: w, y: midY))
-        context.stroke(centerLine, with: .color(.white.opacity(0.045)), lineWidth: 1)
-
-        // Subtle time-ruler ticks along the bottom edge (20 intervals: major at 25/50/75%)
-        let tickCount = 20
-        for idx in 1..<tickCount {
-            let x = floor(w * CGFloat(idx) / CGFloat(tickCount)) + 0.5
-            let isMajor = idx % 5 == 0
-            let isMedium = idx % 2 == 0
-            let tickHeight: CGFloat = isMajor ? 7 : (isMedium ? 4.5 : 2.5)
-            let tickOpacity: Double = isMajor ? 0.22 : (isMedium ? 0.12 : 0.07)
-            let tickRect = CGRect(x: x - 0.5, y: h - tickHeight, width: 1, height: tickHeight)
-            context.fill(Path(tickRect), with: .color(.white.opacity(tickOpacity)))
-        }
-
-        guard isSeekable else { return }
-
-        let clampedProgress = max(0, min(1, progressFraction))
-        let playheadX = w * CGFloat(clampedProgress)
-
-        // Played region translucent cyan wash (matches TrackOverviewBar)
-        if playheadX > 0.5 {
-            let playedRect = CGRect(x: 0, y: 0, width: playheadX, height: h)
-            context.fill(
-                Path(playedRect),
-                with: .linearGradient(
-                    Gradient(colors: [Color.cyan.opacity(0.22), Color.cyan.opacity(0.12)]),
-                    startPoint: CGPoint(x: 0, y: 0),
-                    endPoint: CGPoint(x: 0, y: h)
-                )
-            )
-        }
-
-        // Hover ghost cursor hairline
-        if let hover = hoverFraction, dragFraction == nil {
-            let hx = max(1, min(w - 1, w * CGFloat(hover)))
-            let ghostRect = CGRect(x: hx - 0.5, y: 0, width: 1, height: h)
-            context.fill(Path(ghostRect), with: .color(.white.opacity(0.38)))
-        }
-
-        // White CUE marker (matches TrackOverviewBar's white CUE bar + top pointer)
-        if let cue = cueFraction {
-            let cx = max(1.5, min(w - 1.5, w * CGFloat(cue)))
-            let cueBar = CGRect(x: cx - 1, y: 0, width: 2, height: h)
-            context.fill(Path(cueBar), with: .color(.white.opacity(0.92)))
-
-            var cueCap = Path()
-            cueCap.move(to: CGPoint(x: cx - 3.5, y: 0))
-            cueCap.addLine(to: CGPoint(x: cx + 3.5, y: 0))
-            cueCap.addLine(to: CGPoint(x: cx, y: 4.5))
-            cueCap.closeSubpath()
-            context.fill(cueCap, with: .color(.orange))
-        }
-
-        // Sharp vertical red playhead needle with subtle red glow (matches VJDeck Deck playhead)
-        let px = max(1.5, min(w - 1.5, playheadX))
-        let glowRect = CGRect(x: px - 3, y: 0, width: 6, height: h)
-        context.fill(Path(glowRect), with: .color(Color.red.opacity(0.22)))
-
-        let needleRect = CGRect(x: px - 1.25, y: 0, width: 2.5, height: h)
-        context.fill(Path(roundedRect: needleRect, cornerRadius: 0.75), with: .color(Color.red))
-    }
 }
 
 /// A monospaced time as wide as `template`, which reserves the label's width.
 private struct TimeLabel: View {
-    let text: String
+    let time: WebBrowserMediaTime
+    let text: WebBrowserTimeTextView.Text
     let template: String
-    let alignment: Alignment
-    let weight: Font.Weight
-    let color: Color
+    let alignsTrailing: Bool
+    let weight: NSFont.Weight
+    let color: NSColor
 
     var body: some View {
-        ZStack(alignment: alignment) {
-            Text(template).hidden()
-            Text(text).foregroundColor(color)
-        }
-        .font(.system(size: 10, weight: weight, design: .monospaced))
-        .monospacedDigit()
-        .lineLimit(1)
-        .fixedSize()
+        Text(template)
+            .font(.system(size: 10, weight: weight == .semibold ? .semibold : .medium, design: .monospaced))
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+            .hidden()
+            .overlay {
+                WebBrowserTimeText(time: time, text: text, weight: weight, color: color, alignsTrailing: alignsTrailing)
+                    .allowsHitTesting(false)
+            }
+            // The text is an AppKit view SwiftUI does not hit-test, so the label of the duration
+            // button needs a shape to take clicks.
+            .contentShape(Rectangle())
     }
 }

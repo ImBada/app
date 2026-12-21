@@ -90,6 +90,7 @@ final class WebBrowserDeckLink {
     let clock: WebBrowserDeckClock
     private let onChange: (State) -> Void
     private var tabCancellable: AnyCancellable?
+    private var timeCancellable: AnyCancellable?
     private var isRefreshScheduled = false
 
     // Clock anchor: the time last reported (or sought to) and when.
@@ -125,6 +126,10 @@ final class WebBrowserDeckLink {
         tabCancellable = tab.objectWillChange.sink { [weak self] _ in
             self?.scheduleRefresh()
         }
+        // The tab does not publish a change of `currentTime` alone; the clock anchor needs it.
+        timeCancellable = tab.mediaTime.objectWillChange.sink { [weak self] _ in
+            self?.scheduleRefresh()
+        }
         refresh()
     }
 
@@ -132,6 +137,8 @@ final class WebBrowserDeckLink {
         tab?.detachDeckClock(clock)
         tabCancellable?.cancel()
         tabCancellable = nil
+        timeCancellable?.cancel()
+        timeCancellable = nil
         stopNudgeScrub()
         scrubSeekTimer?.invalidate()
         scrubSeekTimer = nil
