@@ -98,8 +98,10 @@ final class DeckMIDIHoldState: ObservableObject {
                 if !activeNudges.isEmpty {
                     player.setJogNudgeRate(nil)
                 }
-                jogScratchPosition = player.normalizedPosition
-                player.startScratch(initialDisplacementSeconds: displacementSeconds)
+                // Move on from where the engine holds the scratch, which is
+                // where the waveform shows it, not the clock's last tick.
+                jogScratchPosition = player.startScratch(initialDisplacementSeconds: displacementSeconds)
+                    ?? player.normalizedPosition
             }
             guard let position = jogScratchPosition else { return }
             // Clamp the accumulated position too, so turning back moves at once.

@@ -186,6 +186,9 @@ final class PCMAudioEngine {
     /// The display frame time `displayTime(at:)` was last asked for: the
     /// frame drawn for the coming vsync, which a pause or a scratch keeps.
     private var _lastDisplayTarget: CFTimeInterval = 0
+    /// The lead `displayState` last drew that frame with: it shows the
+    /// position this long after its target, which a pause or a scratch keeps.
+    private var _lastDisplayLead: Double = 0
     // The tempo heard out of the device. A rate change reaches the ears only
     // once the audio rendered before it has played out, so on average the
     // audio waiting in the output moves from the old rate to the new one over
@@ -1219,9 +1222,10 @@ final class PCMAudioEngine {
             // removes the `rate × latency` forward jump the next play press
             // used to make. Pause during priming freezes at `_playStartPos`.
             // The output still plays its pre-pause tail, so rapid pause→play
-            // within `latency` can briefly duplicate audio. The frame kept can
-            // also run a few ms past what was rendered, which resuming then
-            // skips. Both are trade-offs accepted for smooth visuals.
+            // within `latency` can briefly duplicate audio. The frame kept
+            // shows the position its lead ahead, which can run past what was
+            // rendered; resuming then skips that. Both are trade-offs accepted
+            // for smooth visuals.
             _position = max(0, shown)
         }
         if _latencyDisplay && _playbackRate > 0 {
@@ -1406,8 +1410,8 @@ final class PCMAudioEngine {
     /// reaches the screen (`PresentationLatency`): it shows what is heard
     /// then, carried that much further past the last render, or back before
     /// it when a negative fine offset makes the lead negative. A pause or a
-    /// scratch still keeps the target's position, so resuming skips no audio;
-    /// the waveform steps back by the lead when one starts.
+    /// scratch keeps that position too, so the waveform does not step back
+    /// when one starts (see `heldPositionLocked`).
     func displayState(at time: CFTimeInterval, lead: Double = 0,
                       deckTempo: Double?) -> (seconds: Double, tempo: Double) {
         let lead = lead.isFinite ? lead : 0
@@ -1422,6 +1426,7 @@ final class PCMAudioEngine {
             if time - _lastDisplayTarget > Self.waveformReappearGap { _waveformTempo.reset(to: _waveformTempoTarget) }
         }
         _lastDisplayTarget = time
+        _lastDisplayLead = lead
         var position = displayedPositionLocked(at: shownAt, extrapolationMargin: margin,
                                                backwardMargin: backwardMargin)
         // Past the deck's end forward playback is silence until the deck's stop
@@ -1440,12 +1445,25 @@ final class PCMAudioEngine {
     }
 
     /// Where a pause or a scratch taking over at `now` holds the position,
-    /// in samples: where the frame drawn for the coming vsync shows it. If
-    /// callbacks have stalled, nothing past the last render plays, so it is
-    /// held at most where that render ends. stateLock held.
+    /// in samples: where the frame drawn for the coming vsync shows it, its
+    /// lead included, so the waveform stays where it was rather than stepping
+    /// back by the lead. Resuming then skips the audio between the end of
+    /// the output's pre-pause tail and that position (the lead less the
+    /// output latency); across a pause that is not heard as a jump. A
+    /// waveform not drawn lately leaves no lead to keep. If callbacks have
+    /// stalled, nothing past the last render plays, so it is held at most
+    /// where that render ends. stateLock held.
     private func heldPositionLocked(at now: CFTimeInterval) -> Double {
-        return displayedPositionLocked(at: max(now, _lastDisplayTarget),
-                                       extrapolationMargin: callbacksStalledLocked(at: now) ? 0 : Self.displayExtrapolationMargin)
+        let lead = now - _lastDisplayTarget <= Self.waveformReappearGap ? _lastDisplayLead : 0
+        let stalled = callbacksStalledLocked(at: now)
+        var position = displayedPositionLocked(at: max(now, _lastDisplayTarget) + lead,
+                                               extrapolationMargin: stalled ? 0 : Self.displayExtrapolationMargin + max(0, lead),
+                                               backwardMargin: max(0, -lead))
+        // The waveform holds at the deck's end; so does what it keeps.
+        if !_isScrubbing, _playbackRate > 0 {
+            position = min(position, Double(_displayEndSample))
+        }
+        return position
     }
 
     /// The next render callback is overdue at `now`. stateLock held.
@@ -1694,11 +1712,15 @@ final class PCMAudioEngine {
 
     // MARK: - Scratch
 
-    func startScratch(initialDisplacementSeconds: Double = 0) {
+    /// Returns the position the scratch starts from, in seconds: where the
+    /// waveform shows it (`heldPositionLocked`), for gestures that move on
+    /// from it.
+    @discardableResult
+    func startScratch(initialDisplacementSeconds: Double = 0) -> Double {
         let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
-        // Scratch from what is heard and shown, not from the render ahead of
-        // it, which may already be back at a loop's start.
+        // Scratch from what is shown, not from the render ahead of it, which
+        // may already be back at a loop's start.
         let heard = max(0, heldPositionLocked(at: now))
         _isScrubbing = true
         _position = heard
@@ -1713,6 +1735,7 @@ final class PCMAudioEngine {
         // render callbacks — still forces a re-prime on next stretch entry.
         _pendingStretchReset = true
         os_unfair_lock_unlock(stateLock)
+        return heard / sampleRate
     }
 
     func updateScratch(seconds: Double) {
