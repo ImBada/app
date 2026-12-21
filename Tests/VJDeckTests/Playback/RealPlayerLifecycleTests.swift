@@ -328,6 +328,121 @@ final class RealPlayerLifecycleTests: XCTestCase {
         XCTAssertEqual(missing, 0)
     }
 
+    /// A negative fine offset holds the display link back, and a view behind
+    /// its vsync asks for a time before the clock's last jump. After a silent
+    /// loop's restart that time is in the pass it ended, never before the in
+    /// point; after a seek it is the time sought, never one before it: frames
+    /// cached from before either would show.
+    @MainActor
+    func testATimeBeforeASilentClipsClockJumpIsNotCarriedBackFromIt() async throws {
+        let player = FFmpegInProcessPlayer(loadID: 43, settingsSnapshot: settings)
+        defer { player.cleanup() }
+        player.isLooping = true
+        try await player.loadVideo(url: fixture("core-blue-silent.mp4"))
+        let duration = CMTimeGetSeconds(player.duration)
+        let inPoint = duration * 0.5
+        player.setPlaybackRange(PlaybackRange(start: 0.5, end: 1))
+        player.play()
+        var beforeInPoint: [Double] = []
+        var inPassBefore = 0
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(4))
+        while player.completedLoopCountForTesting < 3 && clock.now < deadline {
+            player.presentFrameForTesting(at: CACurrentMediaTime() + 1.0 / 60)
+            let behind = player.frameTimeAndPassForTesting(at: CACurrentMediaTime() - 0.1)
+            if behind.seconds < inPoint - 0.002 { beforeInPoint.append(behind.seconds) }
+            if behind.pass < 0 {
+                inPassBefore += 1
+                XCTAssertGreaterThan(behind.seconds, inPoint)
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertGreaterThanOrEqual(player.completedLoopCountForTesting, 3)
+        XCTAssertEqual(beforeInPoint, [])
+        XCTAssertGreaterThan(inPassBefore, 0)
+
+        let sought = duration * 0.6
+        XCTAssertTrue(player.seek(toNormalized: 0.6))
+        let behind = player.frameTimeAndPassForTesting(at: CACurrentMediaTime() - 0.05)
+        XCTAssertEqual(behind.seconds, sought, accuracy: 0.001)
+        XCTAssertEqual(behind.pass, 0)
+    }
+
+    /// A silent loop shorter than a view's distance behind its vsync (a
+    /// beat roll at double speed, a negative fine offset): times before the
+    /// pass that ended are in earlier passes of the loop, never before its in
+    /// point. A seek just before the out point is a jump too: a time before
+    /// it is the time sought, not one carried back from it.
+    @MainActor
+    func testTimesBehindAShortSilentLoopStayInTheLoop() async throws {
+        let player = FFmpegInProcessPlayer(loadID: 44, settingsSnapshot: settings)
+        defer { player.cleanup() }
+        player.isLooping = true
+        try await player.loadVideo(url: fixture("core-blue-silent.mp4"))
+        let duration = CMTimeGetSeconds(player.duration)
+        let inPoint = duration * 0.5
+        let outPoint = duration * 0.75
+        player.setPlaybackRange(PlaybackRange(start: 0.5, end: 0.75))
+        player.play()
+        player.setRate(2)
+        var outside: [Double] = []
+        var inPassBefore = 0
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(4))
+        while player.completedLoopCountForTesting < 8 && clock.now < deadline {
+            player.presentFrameForTesting(at: CACurrentMediaTime() + 1.0 / 60)
+            let behind = player.frameTimeAndPassForTesting(at: CACurrentMediaTime() - 0.1)
+            if behind.pass < 0 {
+                inPassBefore += 1
+                if behind.seconds < inPoint - 0.002 || behind.seconds > outPoint + 0.002 { outside.append(behind.seconds) }
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertGreaterThanOrEqual(player.completedLoopCountForTesting, 8)
+        XCTAssertGreaterThan(inPassBefore, 20)
+        XCTAssertEqual(outside, [])
+
+        let sought = duration * 0.72
+        let loops = player.completedLoopCountForTesting
+        let seekAt = CACurrentMediaTime()
+        XCTAssertTrue(player.seek(toNormalized: 0.72))
+        let restartDeadline = clock.now.advanced(by: .milliseconds(80))
+        while player.completedLoopCountForTesting == loops && clock.now < restartDeadline {
+            player.presentFrameForTesting(at: CACurrentMediaTime() + 1.0 / 60)
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertGreaterThan(player.completedLoopCountForTesting, loops)
+        let beforeSeek = player.frameTimeAndPassForTesting(at: seekAt - 0.02)
+        XCTAssertEqual(beforeSeek.seconds, sought, accuracy: 0.002)
+    }
+
+    /// The out point dragged in just after a silent loop restarted: a time
+    /// before the restart is still the end of the pass that ended, not that
+    /// time wrapped into the shorter loop the edit made.
+    @MainActor
+    func testAnOutPointMovedAfterASilentRestartKeepsTheEndedPassWhole() async throws {
+        let player = FFmpegInProcessPlayer(loadID: 45, settingsSnapshot: settings)
+        defer { player.cleanup() }
+        player.isLooping = true
+        try await player.loadVideo(url: fixture("core-blue-silent.mp4"))
+        let duration = CMTimeGetSeconds(player.duration)
+        player.play()
+        // 40 ms before the first pass ends: before its restart however late
+        // that comes, and in that pass whenever it is asked for.
+        let asked = CACurrentMediaTime() + (duration - player.playbackTimeForTesting()) - 0.04
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        while player.completedLoopCountForTesting < 1 && clock.now < deadline {
+            player.presentFrameForTesting(at: CACurrentMediaTime() + 1.0 / 60)
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertGreaterThanOrEqual(player.completedLoopCountForTesting, 1)
+        player.setPlaybackRange(PlaybackRange(start: 0, end: 0.5))
+        let behind = player.frameTimeAndPassForTesting(at: asked)
+        XCTAssertEqual(behind.pass, -1)
+        XCTAssertEqual(behind.seconds, duration - 0.04, accuracy: 0.01)
+    }
+
     @MainActor
     func testTornDownPlayerIgnoresScrubPauseAndReverseRestarts() async throws {
         let player = FFmpegInProcessPlayer(loadID: 41, settingsSnapshot: settings)

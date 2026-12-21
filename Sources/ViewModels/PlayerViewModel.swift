@@ -162,6 +162,12 @@ final class PlayerViewModel: ObservableObject {
     nonisolated(unsafe) private var activeFX: DeckFXOutput?
     nonisolated(unsafe) private var syphonFrameID: UInt64 = 0
     nonisolated(unsafe) private var hasSyphonInput = false
+    /// The lead Master's leading view last drew this deck with, and when
+    /// (`noteMasterLead`). Under `syphonInputLock`, with `activeFX`.
+    nonisolated(unsafe) private var masterLead: (lead: Double, at: CFTimeInterval)?
+    /// The vsync the views of a routed web tab last asked its frame for: decks
+    /// reading this one take the same frame. Under `browserInputLock`.
+    nonisolated(unsafe) private var browserVsync: CFTimeInterval?
     private var syphonRetireObserver: Any?
 
     // Web Browser live input (pinned to a specific tab ID)
@@ -522,28 +528,36 @@ final class PlayerViewModel: ObservableObject {
 
     /// Atomically captures the current frame and every still-image value needed
     /// to render it. Master Output uses the same snapshot as the deck preview.
-    /// `vsync`: the time a display shows this frame. Playing video then shows
-    /// the frame queued for that time, if one is due, instead of the one last
-    /// presented for the deck's display. `ownView`: for the deck's own view,
-    /// whose vsync is the display link's. See `VideoPlayerService.queuedFrame`.
+    /// `shownAt`: when a display shows this frame (its vsync, or later for a
+    /// view drawing for when its frames reach the screen, `PresentationLatency`).
+    /// Playing video then shows the frame queued for that time, if one is due,
+    /// instead of the one last presented for the deck's display. `vsync`: the
+    /// display link's, which paces a web tab's frames (they come as the page
+    /// draws them, so none is ahead); nil takes the frame for the vsync its
+    /// views asked last, which decks reading this one draw. `ownView`: for the
+    /// deck's own view, whose vsync is the display link's. See
+    /// `VideoPlayerService.queuedFrame`.
     nonisolated func copyMediaFrameSnapshot(
         at time: CFTimeInterval = CACurrentMediaTime(),
         vsync: CFTimeInterval? = nil,
+        shownAt: CFTimeInterval? = nil,
         ownView: Bool = false
     ) -> MediaFrameSnapshot {
         browserInputLock.lock()
         let isBrowser = hasBrowserInput
         let tabID = activeBrowserTabID
+        if isBrowser, let vsync { browserVsync = vsync }
+        let pacedVsync = vsync ?? (isBrowser ? browserVsync : nil)
         browserInputLock.unlock()
         if isBrowser {
             return MediaFrameSnapshot(
-                pixelBuffer: tabID.flatMap { WebBrowserSharedFrameStore.shared.copyPixelBuffer(for: $0, vsync: vsync) },
+                pixelBuffer: tabID.flatMap { WebBrowserSharedFrameStore.shared.copyPixelBuffer(for: $0, vsync: pacedVsync) },
                 renderState: .identity,
                 sourceID: nil
             )
         }
 
-        let queued = vsync.flatMap { playerService.queuedFrame(for: $0, marksShown: ownView) }
+        let queued = shownAt.flatMap { playerService.queuedFrame(for: $0, marksShown: ownView) }
         renderStateLock.lock()
         defer { renderStateLock.unlock() }
         var pixelBuffer = latestPixelBuffer
@@ -2397,26 +2411,59 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// The deck's frame for other decks' effects, which draw it with this
-    /// deck's chain, or plain when it has none.
-    nonisolated func copySourceFrame(at targetTimestamp: CFTimeInterval) -> MediaFrameSnapshot? {
+    /// deck's chain, or plain when it has none. `time` is the effects' time:
+    /// when the reading view's frame is shown. A web tab gives the frame its
+    /// own views show, so the chain draws it once.
+    nonisolated func copySourceFrame(at time: CFTimeInterval) -> MediaFrameSnapshot? {
         guard let deckFX else { return nil }
-        return copyDeckFrame(at: targetTimestamp, presentationTime: targetTimestamp, ownView: false, output: deckFX)
+        return copyDeckFrame(vsync: nil, shownAt: time, presentationTime: time, ownView: false, output: deckFX)
+    }
+
+    /// Master's leading view draws this deck at `time` with `lead`
+    /// (`PresentationLatency`). While Master draws its effects, the deck's own
+    /// view draws them with the same lead: see `ownViewLead`.
+    nonisolated func noteMasterLead(_ lead: Double, at time: CFTimeInterval) {
+        syphonInputLock.lock()
+        masterLead = (lead, time)
+        syphonInputLock.unlock()
+    }
+
+    /// Master stops counting as drawing the deck this long after it last did.
+    nonisolated private static let masterLeadExpiry: CFTimeInterval = 0.1
+
+    /// The lead the deck's own view draws with at `now`, given its own
+    /// `measured` one. Effects shared with Master draw once per frame, and
+    /// those that keep earlier frames step in playback order, only for views
+    /// drawing the same time: while Master draws the deck's effects, its own
+    /// view takes Master's lead and shows what Master shows, as much later as
+    /// its screen is.
+    nonisolated func ownViewLead(_ measured: Double, at now: CFTimeInterval) -> Double {
+        syphonInputLock.lock()
+        defer { syphonInputLock.unlock() }
+        // Master leaves a deck past a fader's end undrawn.
+        guard let output = activeFX, output.drawnByMaster(since: now - Self.masterLeadExpiry),
+              let master = masterLead, now - master.at < Self.masterLeadExpiry else { return measured }
+        return master.lead
     }
 
     /// Syphon may recycle a live texture or return a different wrapper for
     /// the same surface. Sample hasNewFrame and consume the frame atomically
     /// for all display links, and for decks that read this one, so the cache
     /// key follows the server's updates.
-    /// Playing video shows the frame due at `targetTimestamp`, the vsync of
-    /// the view asking: the deck's own view, the Master views, or a deck
-    /// reading this one. See `copyMediaFrameSnapshot(at:vsync:)`.
-    nonisolated func copyDeckFrame(at targetTimestamp: CFTimeInterval,
+    /// Playing video shows the frame due when the view asking shows it, at
+    /// `targetTimestamp`, its vsync, plus `lead`: the view draws for when its
+    /// frame reaches the screen (`PresentationLatency`). The views: the deck's
+    /// own, the Master views, or a deck reading this one. See
+    /// `copyMediaFrameSnapshot(at:vsync:shownAt:)`.
+    nonisolated func copyDeckFrame(at targetTimestamp: CFTimeInterval, lead: Double = 0,
                                    presentationTime: CFTimeInterval) -> MediaFrameSnapshot {
-        copyDeckFrame(at: targetTimestamp, presentationTime: presentationTime, ownView: false, output: nil)
+        copyDeckFrame(vsync: targetTimestamp, shownAt: targetTimestamp + lead, presentationTime: presentationTime,
+                      ownView: false, output: nil)
     }
 
     /// `ownView`: for the deck's own view. `output` replaces the active chain's.
-    nonisolated private func copyDeckFrame(at targetTimestamp: CFTimeInterval, presentationTime: CFTimeInterval,
+    nonisolated private func copyDeckFrame(vsync: CFTimeInterval?, shownAt: CFTimeInterval,
+                                           presentationTime: CFTimeInterval,
                                            ownView: Bool, output reader: DeckFXOutput?) -> MediaFrameSnapshot {
         syphonInputLock.lock()
         let output = reader ?? activeFX
@@ -2431,16 +2478,17 @@ final class PlayerViewModel: ObservableObject {
         }
         syphonInputLock.unlock()
 
-        // Every view, the deck's own included, takes the frame due at its
-        // vsync, so later vsyncs bring frames no older. The deck's display
+        // Every view, the deck's own included, takes the frame due when it
+        // shows, so later vsyncs bring frames no older. The deck's display
         // link fires for the same vsync as its view and may not have
-        // presented that frame yet when the view draws. Between taking the
-        // frame from the queue and presenting it, a view still gets the
-        // previous one. For an FX deck `DeckFXOutput` shares one result per
-        // frame between views; for effects that keep earlier frames it draws
-        // only for the latest vsync asked, in playback order.
-        var frame = copyMediaFrameSnapshot(at: output == nil ? presentationTime : targetTimestamp,
-                                           vsync: targetTimestamp, ownView: ownView)
+        // presented that frame yet when the view draws, nor reached one
+        // drawn further ahead. Between taking the frame from the queue and
+        // presenting it, a view still gets the previous one. For an FX deck
+        // `DeckFXOutput` shares one result per frame between views, the
+        // effects' time being when it shows; for effects that keep earlier
+        // frames it draws only for the latest time asked, in playback order.
+        var frame = copyMediaFrameSnapshot(at: output == nil ? presentationTime : shownAt,
+                                           vsync: vsync, shownAt: shownAt, ownView: ownView)
         frame.fxOutput = output
         return frame
     }
@@ -2473,7 +2521,11 @@ final class PlayerViewModel: ObservableObject {
         return result
     }
 
-    nonisolated func renderToLayer(_ layer: CAMetalLayer, targetTimestamp: CFTimeInterval, stats: FrameStats? = nil) {
+    /// `latency`: the view's, to draw for when the frame reaches the screen
+    /// (`PresentationLatency`). The deck's Syphon output, published from
+    /// here, follows it too: the receiving app's screen adds its own delay.
+    nonisolated func renderToLayer(_ layer: CAMetalLayer, targetTimestamp: CFTimeInterval,
+                                   latency: PresentationLatency? = nil, stats: FrameStats? = nil) {
         // Publish only while something receives this deck's Syphon output.
         // Without a receiver, the copy and (for NV12) the full-size BGRA
         // frame it needs are wasted work.
@@ -2481,7 +2533,9 @@ final class PlayerViewModel: ObservableObject {
         let syphon = syphonService?.hasClients == true ? syphonService : nil
         deckFX?.setKeepsSourceSize(syphon != nil)
 
-        let frame = copyDeckFrame(at: targetTimestamp, presentationTime: CACurrentMediaTime(),
+        let now = CACurrentMediaTime()
+        let shownAt = targetTimestamp + ownViewLead(latency?.lead(at: targetTimestamp) ?? 0, at: now)
+        let frame = copyDeckFrame(vsync: targetTimestamp, shownAt: shownAt, presentationTime: now,
                                   ownView: true, output: nil)
         stats?.source(frame.pixelBuffer)
         guard let renderer else { return }
@@ -2491,9 +2545,10 @@ final class PlayerViewModel: ObservableObject {
         let size = layer.drawableSize
         guard size.width > 0, size.height > 0, let drawable = layer.nextDrawable() else { return }
         stats?.present(drawable)
+        latency?.track(drawable, target: targetTimestamp)
 
         if frame.fxOutput != nil, let buffer = renderer.commandQueue.makeCommandBuffer(),
-           let result = Self.encodeFX(frame, at: targetTimestamp, into: buffer) {
+           let result = Self.encodeFX(frame, at: shownAt, into: buffer) {
             // Process the upright source before presentation. Fill stills can
             // then crop to each viewport without baking in the preview aspect.
             defer {

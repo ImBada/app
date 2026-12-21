@@ -450,7 +450,7 @@ struct SettingsView: View {
             } header: {
                 Text("Display Timing")
             } footer: {
-                Text("\(Ver2Features.isEnabled ? "Waveforms and the BPM Clock are" : "Waveforms are") drawn for the moment each frame reaches the screen, measured as they draw. If beats still show after you hear them, raise the offset (+); if before, lower it (−).")
+                Text("Video, waveforms\(Ver2Features.isEnabled ? " and the BPM Clock" : "") are drawn for the moment each frame reaches the screen, measured as they draw; web tab video shows as the page draws it. If beats still show after you hear them, raise the offset (+); if before, lower it (−).")
             }
         }
         .formStyle(.grouped)

@@ -1167,6 +1167,29 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(try encode(input, at: 2).revision, result.revision + 1)
     }
 
+    /// The decks Master draws note it, a deck its chains read included: that
+    /// deck's own view then draws for Master's time, so the chain runs once.
+    func testMasterNotesTheDecksItDrawsAndTheDecksTheyRead() throws {
+        let other = DeckFXOutput(renderer: renderer)
+        _ = source(other, deck: 2, frame: Frame(
+            pixelBuffer: try bgraPixels(width: 4, height: 4, top: white, bottom: white),
+            renderState: .identity, sourceID: nil, fxOutput: other
+        ))
+        output.setChain(displace(from: 2))
+        let input = frame(try bgraPixels(width: 8, height: 4, top: top, bottom: bottom))
+        // A deck's own view draws them for itself.
+        _ = try encode(input)
+        XCTAssertFalse(output.drawnByMaster(since: 0))
+        XCTAssertFalse(other.drawnByMaster(since: 0))
+        let cb = try command()
+        _ = DeckFXOutput.encode(input, nil, reading: 0, at: 2, into: cb, byMasterAt: 5)
+        cb.commit()
+        cb.waitUntilCompleted()
+        XCTAssertTrue(output.drawnByMaster(since: 5))
+        XCTAssertTrue(other.drawnByMaster(since: 5))
+        XCTAssertFalse(other.drawnByMaster(since: 5.1))
+    }
+
     func testEmptyOrMissingSourceDeckLeavesThePictureAlone() throws {
         let other = DeckFXOutput(renderer: renderer)
         let deck2 = source(other, deck: 2, frame: nil)

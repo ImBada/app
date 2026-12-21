@@ -22,6 +22,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var preferredDisplayID: CGDirectDisplayID?
     private let displayLinkLock = NSLock()
     private(set) var pcmAudio: PCMAudioEngine?
+    /// The frame presented when the deck paused, and the position it paused
+    /// at: `play()` holds it (`FrameQueue.hold`). Under `stateLock`.
+    private var shownWhilePaused: (frame: DecodedFrame, position: Double)?
+    /// The last frame `queuedFrame` took from the cache (`cachedFrame`).
+    private let cachedFrameLock = NSLock()
+    private var cachedFrameShown: (pts: Double, buffer: CVPixelBuffer)?
 
     private(set) var state: PlaybackState = .idle {
         didSet { delegate?.playerDidChangeState(state, loadID: loadID) }
@@ -170,6 +176,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var _startTime: CFTimeInterval = 0
     private var _pausedTime: CFTimeInterval = 0
     private var _seekOffset: Double = 0
+    /// When the clock last jumped, whether a loop's restart jumped it, and
+    /// the clock of the loop pass such a restart ended (`restartClock`).
+    private var _clockJumpedAt: CFTimeInterval = 0
+    private var _clockJumpRestartedLoop = false
+    private var _passBeforeJump: WallClock.Pass?
     private var _isSeekPreviewing = false
     private var _pendingDecodeSeekTarget: Double?
     private var _decodeSeekGeneration: UInt64 = 0
@@ -207,9 +218,26 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// The display link and the outputs read the clock on their own threads:
     /// between separate writes they would take the new offset with the old
     /// start time, a time anywhere in the clip.
-    private func restartClock(at offset: Double, rate: Float? = nil) {
+    ///
+    /// A rate change carries the time on (`continuing`). Anything else (load,
+    /// play, stop, a seek, a loop's restart) jumps it, and a view drawing for
+    /// before the jump (a negative fine offset) is not given a time carried
+    /// back from the new start (`WallClock`). `endsPassOf`: the jump is a
+    /// loop's restart, and such a time is in the pass it ended, of that loop
+    /// (its range then: an edit after the restart applies to the new pass).
+    private func restartClock(at offset: Double, rate: Float? = nil, continuing: Bool = false,
+                              endsPassOf loop: (start: Double, end: Double?)? = nil) {
         let now = CACurrentMediaTime()
         stateLock.lock()
+        if !continuing {
+            _passBeforeJump = loop.map {
+                WallClock.Pass(offset: _seekOffset, start: _startTime, rate: Double(_currentRate),
+                               jumpedAt: _clockJumpedAt, restartedLoop: _clockJumpRestartedLoop,
+                               loopStart: $0.start, loopEnd: $0.end)
+            }
+            _clockJumpedAt = now
+            _clockJumpRestartedLoop = loop != nil
+        }
         _seekOffset = offset
         _pausedTime = 0
         _startTime = now
@@ -327,6 +355,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         frameQueue.flush()
         recentFrameCache.flush()
         bidirectionalCache.flush()
+        // The next file's frames have the same times.
+        cachedFrameLock.withLock { cachedFrameShown = nil }
         timelinePreviewCache.flush()
         if preDecodeStopped {
             closePreDecodeContext()
@@ -575,6 +605,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // that produced the scrub image instead of decoding its GOP a second time.
         let pausedPosition = currentPlaybackTime()
         let playbackPosition = playbackStartPosition(from: pausedPosition)
+        let paused = stateLock.withLock { () -> (frame: DecodedFrame, position: Double)? in
+            defer { shownWhilePaused = nil }
+            return state == .paused ? shownWhilePaused : nil
+        }
         let prepared = takePreparedScrubPlayback(at: playbackPosition)
         cancelScrubRefinement()
         invalidatePendingFirstFrameDecode()
@@ -596,6 +630,15 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             let primedUntil = isReversing ? nil : primeFrameQueueFromCache(startingAt: playbackPosition)
             setDecodeSkipPTS(target: playbackPosition, primedUntil: primedUntil)
         }
+        // Views drawing for when their frames reach the screen showed the
+        // frame due that much after the paused position, where the queue
+        // starts again: they hold that frame until its time, rather than step
+        // back to it. Not after anything moved the position.
+        if prepared == nil, !isReversing, let paused, paused.position == pausedPosition,
+           playbackPosition == pausedPosition, paused.frame.pts > playbackPosition + FrameQueue.dueTolerance,
+           paused.frame.pts - playbackPosition <= PresentationLatency.longestLead {
+            frameQueue.hold(paused.frame)
+        }
         restartClock(at: playbackPosition)
         isSeekPreviewing = false
         state = .playing
@@ -610,6 +653,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         isSeekPreviewing = false
         pcmAudio?.pause()
         stopDisplayLink()
+        // Stopping the decoder empties the queue.
+        let shown = frameQueue.lastTaken
+        let position = currentPlaybackTime()
+        stateLock.withLock { shownWhilePaused = shown.map { ($0, position) } }
         if stopDecodeThread() {
             ensurePreDecodeRunning()
         }
@@ -884,7 +931,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 startDecodeThread()
             }
         } else {
-            restartClock(at: pos, rate: rate)
+            restartClock(at: pos, rate: rate, continuing: true)
 
             pcmAudio?.setRate(rate)
         }
@@ -1173,7 +1220,9 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     @discardableResult
     private func primeFrameQueueFromCache(startingAt target: Double) -> Double? {
         let frameDuration = 1.0 / max(1.0, fpsValue)
-        let endPTS = target + frameDuration * Double(max(2, frameQueue.capacity))
+        // Nothing from the out point on, which the decoder never queues either.
+        let rangeEnd = playbackBounds.earlyEnd.map { $0 - Self.timestampTolerance } ?? .infinity
+        let endPTS = min(target + frameDuration * Double(max(2, frameQueue.capacity)), rangeEnd)
         let maxPrimedFrames = max(2, frameQueue.capacity / 2)
         let cachedFrames = bidirectionalCache.decodedFramesInRange(
             from: target,
@@ -2273,10 +2322,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // Audio already back at the start takes the video with it.
         guard isLooping || audioWrapped else { return false }
 
-        let start = playbackBounds.start
+        let bounds = playbackBounds
+        let start = bounds.start
         // Frames decoded before the out point moved earlier must not block the loop.
         frameQueue.flush()
-        restartClock(at: start)
+        restartClock(at: start, endsPassOf: (start, bounds.end))
 
         seekLibav(to: start)
         let primedUntil = primeFrameQueueFromCache(startingAt: start)
@@ -2947,10 +2997,21 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         }
         // Hold the last frame before the out point until the loop resets the clock.
         if let end = bounds.earlyEnd, playbackTime >= end {
-            // No queued frame is shown past the out point: earlier ones are late
-            // and later ones lie outside the range. A full queue would keep the
-            // decoder from reaching the out point (after the out point moves
-            // behind the clock, or a display stall lets the clock pass it).
+            // The last frame before it is shown, if no vsync fell in its time:
+            // views drawing for when their frames reach the screen got to it
+            // first, and must not step back from it. No queued frame is shown
+            // past the out point: later ones lie outside the range. A full
+            // queue would keep the decoder from reaching the out point (after
+            // the out point moves behind the clock, or a display stall lets the
+            // clock pass it).
+            if let last = frameQueue.dequeueUpTo(pts: Self.lastDue(before: end)) {
+                #if DEBUG
+                delegate?.playerDidOutputPixelBuffer(last.pixelBuffer, at: time, source: last.source, loadID: loadID)
+                #else
+                delegate?.playerDidOutputPixelBuffer(last.pixelBuffer, at: time, loadID: loadID)
+                #endif
+                recentFrameCache.add(last)
+            }
             frameQueue.flush()
             return
         }
@@ -2961,17 +3022,31 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // Checked again under the lock the decoder restarts the loop under: a
         // restart since the check above has queued the new pass. One under way
         // flushes the queue itself.
-        if frameTime.nextPass, playbackSeekLock.try() {
-            if framePlaybackTime(at: target).nextPass {
+        if frameTime.pass > 0, playbackSeekLock.try() {
+            if framePlaybackTime(at: target).pass > 0 {
                 frameQueue.flush()
             }
             playbackSeekLock.unlock()
         }
 
-        if let frame = frameQueue.dequeueUpTo(pts: playbackTime) {
-            if playbackTime - frame.pts > stalePlaybackFrameTolerance {
-                if !outputBidirectionalPlaybackFallback(near: playbackTime, at: time) {
-                    bidirectionalCache.updatePosition(playbackTime)
+        // A view drawing for before its vsync (a negative fine offset larger
+        // than its delay to the screen, `PresentationLatency`) still finds its
+        // frame queued: the display link takes frames that much later.
+        let holdBack = min(0, PresentationLatency.fineOffset)
+        var dequeueTime = playbackTime
+        if holdBack < 0 {
+            let heldBack = frameTimeAndPass(at: target + holdBack)
+            // Held back across a loop's restart, that time is still in the
+            // pass it ended, and the queue holds the next pass, which must not
+            // be drained: views that far behind keep the last frame shown
+            // until their time wraps too.
+            if heldBack.pass < 0 { return }
+            dequeueTime = heldBack.seconds
+        }
+        if let frame = frameQueue.dequeueUpTo(pts: dequeueTime) {
+            if dequeueTime - frame.pts > stalePlaybackFrameTolerance {
+                if !outputBidirectionalPlaybackFallback(near: dequeueTime, at: time) {
+                    bidirectionalCache.updatePosition(dequeueTime)
                 }
                 return
             }
@@ -2983,16 +3058,16 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             delegate?.playerDidOutputPixelBuffer(pb, at: time, loadID: loadID)
             #endif
             recentFrameCache.add(frame)
-            bidirectionalCache.updatePosition(playbackTime)
+            bidirectionalCache.updatePosition(dequeueTime)
         } else {
             if let nextFrame = frameQueue.peek() {
-                if nextFrame.pts - playbackTime > stalePlaybackFrameTolerance {
-                    _ = outputBidirectionalPlaybackFallback(near: playbackTime, at: time)
+                if nextFrame.pts - dequeueTime > stalePlaybackFrameTolerance {
+                    _ = outputBidirectionalPlaybackFallback(near: dequeueTime, at: time)
                 } else {
-                    bidirectionalCache.updatePosition(playbackTime)
+                    bidirectionalCache.updatePosition(dequeueTime)
                 }
             } else {
-                _ = outputBidirectionalPlaybackFallback(near: playbackTime, at: time)
+                _ = outputBidirectionalPlaybackFallback(near: dequeueTime, at: time)
             }
         }
 
@@ -3010,33 +3085,99 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// presented one. A silent loop's next pass before the decoder restarts
     /// it comes from the cache, as the display link shows it: it begins at
     /// every loop seam.
+    ///
+    /// `target` may be when the frame reaches the screen, later than its
+    /// vsync (`PresentationLatency`), so a view can be ahead of the display
+    /// link. It gets to an out point first and holds the last frame before
+    /// it. It gets to a loop's next pass first, while the queue still holds
+    /// the pass that is ending (with audio the decoder restarts the loop when
+    /// the wrap is heard, `PCMAudioEngine.videoFrameTimeAndPass`): that frame
+    /// comes from the cache, the frame due then, never a later one; without
+    /// it, the pass's last frame holds rather than the display link's, which
+    /// is older. A view behind its vsync asks the pass before after the
+    /// restart, also from the cache. After a resume it holds the frame shown
+    /// while paused until its time comes (`FrameQueue.hold`). Inside a frame
+    /// the display link has taken, nil: that frame is the last presented one.
     func queuedFrame(for target: CFTimeInterval, marksShown: Bool = false) -> CVPixelBuffer? {
-        var nextPassTime: Double?
-        let queued: CVPixelBuffer? = {
-            // Only while the display link runs: a pause keeps the queue but
-            // holds the deck on its last frame. Held across the read, since
-            // teardown stops the display link before it releases `pcmAudio`.
+        queuedFrameChoice(for: target, marksShown: marksShown)?.buffer
+    }
+
+    private func queuedFrameChoice(for target: CFTimeInterval, marksShown: Bool) -> (buffer: CVPixelBuffer, pts: Double)? {
+        // A time outside the queue's loop pass: the cached frame due then,
+        // else `held`.
+        var fromCache: (time: Double, oldest: Double, held: DecodedFrame?)?
+        let queued: DecodedFrame? = {
+            // Only while the display link runs: a pause holds the deck on its
+            // last frame. Held across the read, since teardown stops the
+            // display link before it releases `pcmAudio`.
             displayLinkLock.lock()
             defer { displayLinkLock.unlock() }
             guard displayLink != nil, !isTearingDown, !isSeekPreviewing, !isReversing else { return nil }
-            let frameTime = framePlaybackTime(at: target)
-            if frameTime.nextPass {
-                nextPassTime = frameTime.seconds
+            let bounds = playbackBounds
+            // The loop pass against the queue's: with audio the decoder
+            // restarts a loop once its wrap is heard.
+            let frameTime = frameTimeAndPass(at: target)
+            let heardNow = currentPlaybackTime()
+            if let end = bounds.end, !isLooping, heardNow >= end { return nil }
+            // Never a frame from the out point on: the decoder queues none, but
+            // the cache may prime one.
+            let lastDue = bounds.earlyEnd.map { Self.lastDue(before: $0) } ?? .infinity
+            let playbackTime = min(frameTime.seconds, lastDue)
+            // Nothing before the in point is shown, nor a stale frame.
+            let oldest = max(bounds.start - Self.timestampTolerance, playbackTime - stalePlaybackFrameTolerance)
+            if frameTime.pass > 0 {
+                // The next pass: without it cached, the pass that is ending
+                // holds its last frame, the newest queued (the display link
+                // may have taken it), rather than the display link's, older.
+                let passEnd = frameQueue.peekUpTo(pts: lastDue) ?? frameQueue.lastTaken
+                fromCache = (playbackTime, oldest, passEnd)
                 return nil
             }
-            let playbackTime = frameTime.seconds
-            let bounds = playbackBounds
-            if let end = bounds.end, !isLooping, currentPlaybackTime() >= end { return nil }
-            if let end = bounds.earlyEnd, playbackTime >= end { return nil }
-            let frame = frameQueue.peekUpTo(pts: playbackTime, oldest: playbackTime - stalePlaybackFrameTolerance,
-                                            marksShown: marksShown)
-            return frame?.pixelBuffer
+            if frameTime.pass < 0 {
+                // The pass before, after the decoder restarted the loop: a
+                // view behind its vsync (a negative fine offset).
+                fromCache = (playbackTime, oldest, nil)
+                return nil
+            }
+            if let held = frameQueue.held, playbackTime < held.pts - FrameQueue.dueTolerance { return held }
+            // Stale by what is heard now, not by the time asked: a short queue
+            // may not reach a view's lead, and gives its newest frame then.
+            let staleFrom = min(max(heardNow, playbackTime - PresentationLatency.longestLead), playbackTime)
+            if let frame = frameQueue.peekUpTo(pts: playbackTime, oldest: staleFrom - stalePlaybackFrameTolerance,
+                                               marksShown: marksShown) {
+                return frame
+            }
+            // Just emptied (a loop's restart or a seek) and not yet filled:
+            // the display link's frame is from before.
+            if frameQueue.isEmpty, frameQueue.lastTaken == nil {
+                fromCache = (playbackTime, oldest, nil)
+            }
+            return nil
         }()
         // Outside the lock: a cached frame may be copied into a new buffer.
-        if let nextPassTime {
-            return bidirectionalCache.pixelBuffer(nearPTS: nextPassTime, tolerance: playbackCacheLookupTolerance)
+        if let fromCache {
+            if let cached = cachedFrame(dueBy: fromCache.time, oldest: fromCache.oldest) { return cached }
+            return fromCache.held.map { ($0.pixelBuffer, $0.pts) }
         }
-        return queued
+        return queued.map { ($0.pixelBuffer, $0.pts) }
+    }
+
+    /// The latest time to ask the queue for a frame before `end`: a frame is
+    /// due a little early (`FrameQueue.dueTolerance`), and one at `end` lies
+    /// outside the range.
+    private static func lastDue(before end: Double) -> Double {
+        end - FrameQueue.dueTolerance - timestampTolerance
+    }
+
+    /// The cached frame due at `time`, display-ready. The same buffer while the
+    /// same frame is asked for: views asking in turn share it, and the
+    /// effects drawn from it.
+    private func cachedFrame(dueBy time: Double, oldest: Double) -> (buffer: CVPixelBuffer, pts: Double)? {
+        guard let due = bidirectionalCache.frame(dueBy: time, oldest: oldest) else { return nil }
+        if let shown = cachedFrameLock.withLock({ cachedFrameShown }), shown.pts == due.pts { return (shown.buffer, due.pts) }
+        guard let buffer = bidirectionalCache.displayPixelBuffer(for: due) else { return nil }
+        cachedFrameLock.withLock { cachedFrameShown = (due.pts, buffer) }
+        return (buffer, due.pts)
     }
 
     #if VJDECK_TESTING
@@ -3045,8 +3186,22 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         onDisplayLink(target: target)
     }
     func playbackTimeForTesting() -> Double { currentPlaybackTime() }
-    func showsNextPassForTesting(at target: CFTimeInterval) -> Bool { framePlaybackTime(at: target).nextPass }
+    func showsNextPassForTesting(at target: CFTimeInterval) -> Bool { framePlaybackTime(at: target).pass > 0 }
+    /// The video frame time at `target` and its loop pass against the queue's.
+    func frameTimeAndPassForTesting(at target: CFTimeInterval) -> (seconds: Double, pass: Int) {
+        frameTimeAndPass(at: target)
+    }
     var hasDisplayLinkForTesting: Bool { displayLinkLock.withLock { displayLink != nil } }
+    /// Empties the decoded frame cache, as eviction does far from the playback position.
+    func flushFrameCacheForTesting() { bidirectionalCache.flush() }
+    /// The time of the frame `queuedFrame(for:marksShown:)` gives.
+    func queuedFramePTSForTesting(for target: CFTimeInterval, marksShown: Bool = false) -> Double? {
+        queuedFrameChoice(for: target, marksShown: marksShown)?.pts
+    }
+    /// The time of the frame the display link took last.
+    var lastTakenPTSForTesting: Double? { frameQueue.lastTaken?.pts }
+    /// The time of the frame presented when the deck paused.
+    var shownWhilePausedPTSForTesting: Double? { stateLock.withLock { shownWhilePaused?.frame.pts } }
     #endif
 
     /// The playback time of the video frame shown at `target`. The audio clock
@@ -3058,23 +3213,36 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// clock is read at the vsync too, not when the display link calls: that
     /// comes about a refresh earlier, at a time that moves with scheduling.
     ///
-    /// `nextPass`: a loop without audio restarts once the decoder sees its
-    /// clock past the out point, a few milliseconds after it gets there, and
-    /// a vsync up to a refresh ahead gets there first. Its time is then in the
-    /// next pass, no further in than a restart now would put it, and the
-    /// frames still queued are the end of the pass that is ending.
-    private func framePlaybackTime(at target: CFTimeInterval) -> (seconds: Double, nextPass: Bool) {
+    /// `pass`, without audio, against the decoder's loop pass (with audio,
+    /// `frameTimeAndPass(at:)`). A loop without audio restarts once the
+    /// decoder sees its clock past the out point, a few milliseconds after it
+    /// gets there, and a vsync up to a refresh ahead gets there first: 1. Its
+    /// time is then in the next pass, no further in than a restart now would
+    /// put it, and the frames still queued are the end of the pass that is
+    /// ending. A time before the restart, for a view behind its vsync, is in
+    /// the pass it ended, or an earlier one of a short loop, and the queue
+    /// holds the next one: −1.
+    private func framePlaybackTime(at target: CFTimeInterval) -> (seconds: Double, pass: Int) {
         if let audio = pcmAudio {
-            return (audio.videoFrameTime(at: target), false)
+            return (audio.videoFrameTime(at: target), 0)
         }
         let clock = wallClock
+        if let before = clock.timeInPassBefore(at: target) { return (before, -1) }
         let time = clock.time(at: target)
         let bounds = playbackBounds
         guard clock.isPlaying, let end = bounds.end, end > bounds.start, time >= end, isLooping else {
-            return (time, false)
+            return (time, 0)
         }
         let intoNextPass = max(0, min(time - end, (target - CACurrentMediaTime()) * clock.rate))
-        return (bounds.start + intoNextPass.truncatingRemainder(dividingBy: end - bounds.start), true)
+        return (bounds.start + intoNextPass.truncatingRemainder(dividingBy: end - bounds.start), 1)
+    }
+
+    /// The video frame time at `target` and its loop pass against the
+    /// queue's, with audio too: its decoder restarts a loop once the wrap is
+    /// heard (`PCMAudioEngine.videoFrameTimeAndPass`).
+    private func frameTimeAndPass(at target: CFTimeInterval) -> (seconds: Double, pass: Int) {
+        if let audio = pcmAudio { return audio.videoFrameTimeAndPass(at: target) }
+        return framePlaybackTime(at: target)
     }
 
     /// The display link keeps ticking while the main thread is busy, so several of
@@ -3103,15 +3271,53 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// The playback clock without audio: the time played since the last
     /// play, seek, rate change or loop, at the rate.
     private struct WallClock {
+        /// A clock running from `start`, since it jumped at `jumpedAt` (a
+        /// loop's restart if `restartedLoop`), until a restart of the loop
+        /// from `loopStart` to `loopEnd` ended it.
+        struct Pass {
+            let offset: Double
+            let start: CFTimeInterval
+            let rate: Double
+            let jumpedAt: CFTimeInterval
+            let restartedLoop: Bool
+            let loopStart: Double
+            let loopEnd: Double?
+        }
+
         let offset: Double
         let start: CFTimeInterval
         let paused: Double
         let rate: Double
         let isPlaying: Bool
+        /// When the time last jumped (`restartClock`), and the clock of the
+        /// loop pass the jump ended, if it was a loop's restart.
+        let jumpedAt: CFTimeInterval
+        let passBefore: Pass?
 
-        /// The playback time at `time` (`CACurrentMediaTime` seconds).
+        /// The playback time at `time` (`CACurrentMediaTime` seconds). Before
+        /// the last jump, the time it jumped to: as the audio clock holds a
+        /// play's or a seek's position until it is heard, nothing from before
+        /// it is shown, at a time before the in point or one never played.
         func time(at time: CFTimeInterval) -> Double {
-            isPlaying ? offset + (time - start) * rate : offset + paused
+            isPlaying ? offset + (max(time, jumpedAt) - start) * rate : offset + paused
+        }
+
+        /// The time at `time`, before a loop's restart, in the pass it ended.
+        /// Before that pass began, the time it jumped to, as `time(at:)`; but
+        /// a loop's restart began it: an earlier pass of a loop shorter than
+        /// the time back. Wrapped into the loop as that restart left it, as is
+        /// a time past its end until the decoder restarted it, shown then as
+        /// the next pass.
+        func timeInPassBefore(at time: CFTimeInterval) -> Double? {
+            guard isPlaying, time < jumpedAt, let pass = passBefore else { return nil }
+            let from = pass.restartedLoop ? time : max(time, pass.jumpedAt)
+            let before = pass.offset + (from - pass.start) * pass.rate
+            guard let end = pass.loopEnd, end > pass.loopStart, before < pass.loopStart || before >= end else {
+                return before
+            }
+            let length = end - pass.loopStart
+            let into = (before - pass.loopStart).truncatingRemainder(dividingBy: length)
+            return pass.loopStart + (into < 0 ? into + length : into)
         }
     }
 
@@ -3124,8 +3330,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         let start = _startTime
         let paused = _pausedTime
         let rate = _currentRate
+        let jumpedAt = _clockJumpedAt
+        let passBefore = _passBeforeJump
         stateLock.unlock()
-        return WallClock(offset: offset, start: start, paused: paused, rate: Double(rate), isPlaying: isPlaying)
+        return WallClock(offset: offset, start: start, paused: paused, rate: Double(rate), isPlaying: isPlaying,
+                         jumpedAt: jumpedAt, passBefore: passBefore)
     }
 
     // MARK: - Keyframe Index

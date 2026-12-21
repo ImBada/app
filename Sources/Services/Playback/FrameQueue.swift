@@ -60,6 +60,10 @@ final class FrameQueue {
     /// Frames before this position were handed out by `peekUpTo` with
     /// `marksShown`, so the deck's own view may already show them.
     private var peekedEnd: UInt64 = 0
+    /// The frame the display link took last (`dequeueUpTo`, `takePeeked`).
+    private var _lastTaken: DecodedFrame?
+    /// A frame shown before the queue was filled again (`hold`).
+    private var _held: DecodedFrame?
 
     init(capacity: Int = 8) {
         self.capacity = capacity
@@ -76,6 +80,8 @@ final class FrameQueue {
         readIdx = 0
         writeIdx = 0
         _count = 0
+        _lastTaken = nil
+        _held = nil
     }
 
     var count: Int {
@@ -117,7 +123,7 @@ final class FrameQueue {
     }
 
     /// A frame this close past the requested PTS is already due.
-    private static let dueTolerance = 0.002
+    static let dueTolerance = 0.002
 
     /// Dequeue the frame closest to (but not after) the given PTS.
     /// Drops frames that are too old.
@@ -125,7 +131,9 @@ final class FrameQueue {
         lock.lock()
         defer { lock.unlock() }
 
+        if let held = _held, pts + Self.dueTolerance >= held.pts { _held = nil }
         var best: DecodedFrame?
+        defer { if let best { _lastTaken = best } }
 
         while _count > 0 {
             guard let frame = buffer[readIdx] else { break }
@@ -187,7 +195,40 @@ final class FrameQueue {
             _count -= 1
             removed &+= 1
         }
+        if let best { _lastTaken = best }
         return best
+    }
+
+    /// The frame the display link took last, until the queue is flushed: the
+    /// newest it presented.
+    var lastTaken: DecodedFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _lastTaken
+    }
+
+    /// Holds `frame`, shown before the queue was filled again from an earlier
+    /// time (a resume): views drawing ahead keep it for times before it
+    /// (`held`), rather than step back. Ends once the display link dequeues
+    /// at its time, or at a flush.
+    func hold(_ frame: DecodedFrame) {
+        lock.lock()
+        defer { lock.unlock() }
+        _held = frame
+    }
+
+    var held: DecodedFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _held
+    }
+
+    /// The newest queued frame, left in the queue.
+    func peekNewest() -> DecodedFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard _count > 0 else { return nil }
+        return buffer[(readIdx + _count - 1) % capacity]
     }
 
     /// Peek at the oldest frame without removing it.
@@ -208,6 +249,8 @@ final class FrameQueue {
         readIdx = 0
         writeIdx = 0
         _count = 0
+        _lastTaken = nil
+        _held = nil
         lock.unlock()
     }
 }
@@ -542,6 +585,24 @@ final class BidirectionalFrameCache {
     func pixelBuffer(nearPTS pts: Double, tolerance: Double = 0.034) -> CVPixelBuffer? {
         guard let cached = frame(nearPTS: pts, tolerance: tolerance) else { return nil }
         return makeDisplayPixelBuffer(from: cached) { [self] width, height in
+            ensurePool(width: width, height: height)
+        }
+    }
+
+    /// The frame shown at `pts`: the newest due by then, as `FrameQueue`
+    /// gives one, unless it is older than `oldest`. Unlike the nearest frame,
+    /// never one whose time has not come.
+    func frame(dueBy pts: Double, oldest: Double) -> CachedFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+        let index = CachedFrameLookup.insertionIndex(in: frames, for: pts + FrameQueue.dueTolerance)
+        guard index > 0, frames[index - 1].pts >= oldest else { return nil }
+        return frames[index - 1]
+    }
+
+    /// A frame of this cache, display-ready.
+    func displayPixelBuffer(for frame: CachedFrame) -> CVPixelBuffer? {
+        makeDisplayPixelBuffer(from: frame) { [self] width, height in
             ensurePool(width: width, height: height)
         }
     }

@@ -1000,6 +1000,36 @@ final class PCMAudioEngineTests: XCTestCase {
         XCTAssertGreaterThan(player.displayTime(at: next), renderedEnd, "the waveform still runs on a little")
     }
 
+    func testAVideoFrameShownWellAfterItsVsyncIsCarriedThatFar() throws {
+        let player = plainEngine()
+        player.setRate(1.5)
+        _ = player.renderOffline(frameCount: 512)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        let start = 512 * 1.5 / sampleRate
+        // A window's frame drawn for when it reaches the screen: further past the render than a
+        // frame for the coming vsync is carried.
+        let shown = player.videoFrameTime(at: renderTime + 0.07)
+        guard CACurrentMediaTime() - renderTime < 0.01 else { throw XCTSkip("the machine was too busy to time this") }
+        XCTAssertEqual(shown, start + 0.07 * 1.5, accuracy: 0.005)
+    }
+
+    func testAVideoFrameForATimeBeforeTheLastRenderIsCarriedBack() throws {
+        let player = plainEngine()
+        player.setRate(1.5)
+        player.seek(to: 1)
+        _ = player.renderOffline(frameCount: 512)
+        // Well past the play press, so the frame asked for is not before it.
+        Thread.sleep(forTimeInterval: 0.05)
+        let renderTime = CACurrentMediaTime()
+        _ = player.renderOffline(frameCount: 512)
+        let start = 1 + 512 * 1.5 / sampleRate
+        // A negative fine offset larger than the measured delay asks for what was heard before it.
+        let shown = player.videoFrameTime(at: renderTime - 0.02)
+        guard CACurrentMediaTime() - renderTime < 0.01 else { throw XCTSkip("the machine was too busy to time this") }
+        XCTAssertEqual(shown, start - 0.02 * 1.5, accuracy: 0.005)
+    }
+
     func testPauseKeepsThePositionTheWaveformShows() {
         let player = PCMAudioEngine()
         player.prepareOffline(samples: [Float](repeating: 0.25, count: 44_100))

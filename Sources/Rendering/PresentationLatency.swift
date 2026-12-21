@@ -4,8 +4,8 @@ import QuartzCore
 import os
 
 /// How long after its display link's target time a Metal layer's frames reach the screen, so
-/// drawing that moves with the music (waveforms, the BPM Clock's beat) can show what is heard
-/// when the frame appears rather than when the display link aimed it.
+/// drawing that moves with the music (video, waveforms, the BPM Clock's beat) can show what is
+/// heard when the frame appears rather than when the display link aimed it.
 ///
 /// Each layer measures its own frames, as the delay depends on the path to the screen: a window's
 /// frames go through the window server and usually show two or three refreshes after the target,
@@ -35,6 +35,8 @@ final class PresentationLatency: @unchecked Sendable {
     static let trimFraction = 0.2
     /// Delays outside this are a stall or a timing glitch, not the path to the screen.
     static let delayRange: ClosedRange<Double> = -0.005...0.25
+    /// The furthest a frame can be drawn ahead of its vsync.
+    static var longestLead: Double { delayRange.upperBound + fineOffsetRange.upperBound }
     /// Until this many delays have come in, the lead takes the estimate as it is.
     static let settleCount = 8
     /// How fast a settled lead follows the estimate, in seconds per second: while it catches up,

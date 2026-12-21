@@ -118,6 +118,254 @@ final class LoopSeamTests: XCTestCase {
         }
     }
 
+    /// A real player looping the 1 s 8 fps clip with audio (`range` of it),
+    /// played by a real-time pump, once the display link runs (it needs a screen).
+    @MainActor
+    private func playingClip(loadID: Int, range: PlaybackRange? = nil) async throws
+        -> (FFmpegInProcessPlayer, PCMAudioEngine, RealTimePump) {
+        let settings = AppSettingsSnapshot(
+            normalizeAudio: false, masterTempo: false, selectedOutputDevice: .systemDefault,
+            frameCacheMB: 32, timelinePreviewCacheMB: 500
+        )
+        let player = FFmpegInProcessPlayer(loadID: loadID, settingsSnapshot: settings)
+        var engine: PCMAudioEngine?
+        player.makeOfflineAudioEngineForTesting = { samples in
+            let offline = PCMAudioEngine()
+            offline.prepareOffline(samples: samples)
+            engine = offline
+            return offline
+        }
+        player.isLooping = true
+        let fixture = TestPaths.fixture("core-green-audio.mp4")
+        FFmpegDecoder.setExecutableForTesting(try BundledFFmpegForTests.executablePath(), for: fixture)
+        defer { FFmpegDecoder.setExecutableForTesting(nil, for: fixture) }
+        try await player.loadVideo(url: fixture)
+        let audio = try XCTUnwrap(engine)
+        if let range { player.setPlaybackRange(range) }
+        let pump = RealTimePump(engine: audio)
+        player.play()
+        pump.start()
+        let clock = ContinuousClock()
+        let linkDeadline = clock.now.advanced(by: .seconds(1))
+        while !player.hasDisplayLinkForTesting && clock.now < linkDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        if !player.hasDisplayLinkForTesting {
+            _ = pump.stop()
+            player.cleanup()
+            throw XCTSkip("No screen for the display link")
+        }
+        return (player, audio, pump)
+    }
+
+    /// Asks for frames `ahead` of now (behind for a negative value), as a view
+    /// drawing for when its frame reaches the screen does, while the deck
+    /// loops three times: the time asked and the time of the frame given (nil
+    /// for none) with the display link's last frame, for the asks `during`
+    /// picks by the time shown and the time heard. Not while the pump stalls
+    /// (on a busy machine, as CI's): the clock then holds where the last
+    /// render ends, behind what was shown, as no real output does.
+    @MainActor
+    private func asksAcrossTheLoopSeam(
+        ahead: Double, emptyingTheCache: Bool = false, range: PlaybackRange? = nil,
+        during window: (_ shown: Double, _ heard: Double) -> Bool
+    ) async throws -> (asks: [(shown: Double, pts: Double?, linkPTS: Double?)], loops: Int) {
+        let (player, audio, pump) = try await playingClip(loadID: 93, range: range)
+        defer { player.cleanup() }
+        defer { _ = pump.stop() }
+        let clock = ContinuousClock()
+        var asks: [(shown: Double, pts: Double?, linkPTS: Double?)] = []
+        var lastShown: Double?
+        let deadline = clock.now.advanced(by: .seconds(6))
+        while player.completedLoopCountForTesting < 3 && clock.now < deadline {
+            if emptyingTheCache { player.flushFrameCacheForTesting() }
+            let asked = CACurrentMediaTime() + ahead
+            let shown = audio.videoFrameTime(at: asked)
+            let pts = player.queuedFramePTSForTesting(for: asked)
+            defer { lastShown = shown }
+            // After the first wrap: the clip's first pass starts no seam.
+            if player.completedLoopCountForTesting > 0 || audio.currentTime > 0.5, shown != lastShown,
+               window(shown, audio.currentTime) {
+                asks.append((shown, pts, player.lastTakenPTSForTesting))
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        return (asks, player.completedLoopCountForTesting)
+    }
+
+    /// The 8 fps clip's frame due at `shown`.
+    private func dueFrame(at shown: Double) -> Double {
+        ((shown + FrameQueue.dueTolerance) * 8).rounded(.down) / 8
+    }
+
+    /// While the view is in the next pass and the display link still in the
+    /// ending one, until the wrap is heard and the decoder restarts the loop
+    /// (it takes the pass's last frame about a frame before that), the next
+    /// pass's frames come from the cache, each once its time has come. No
+    /// frame would show the display link's, older than the one the view
+    /// showed: a step back at every seam.
+    @MainActor
+    func testAViewAheadOfTheDisplayLinkGetsTheNextPassFromTheCache() async throws {
+        let result = try await asksAcrossTheLoopSeam(ahead: 0.2) { shown, heard in shown < 0.3 && heard > 0.5 }
+        XCTAssertGreaterThanOrEqual(result.loops, 3)
+        XCTAssertGreaterThan(result.asks.count, 10)
+        // A few asks race a frame's time or the wrap between reading the clock and the queue.
+        let wrong = result.asks.filter { ask in ask.pts.map { abs($0 - dueFrame(at: ask.shown)) > 0.002 } ?? true }
+        XCTAssertLessThanOrEqual(wrong.count, 3, "\(wrong)")
+    }
+
+    /// A loop longer than the cache keeps only the frames near the playback
+    /// position: the ending pass's last frame holds until the loop restarts.
+    @MainActor
+    func testAViewAheadOfTheDisplayLinkHoldsThePassWithoutTheCache() async throws {
+        let result = try await asksAcrossTheLoopSeam(ahead: 0.2, emptyingTheCache: true) { shown, heard in
+            shown < 0.3 && heard > 0.5
+        }
+        XCTAssertGreaterThanOrEqual(result.loops, 3)
+        XCTAssertGreaterThan(result.asks.count, 10)
+        let wrong = result.asks.filter { ask in ask.pts.map { abs($0 - 0.875) > 0.002 } ?? true }
+        XCTAssertLessThanOrEqual(wrong.count, 3, "\(wrong)")
+    }
+
+    /// A loop of three frames, shorter than a frame or two from the display
+    /// link's frame to the view's in the next pass: the view still gets the
+    /// next pass's frame due, or inside the display link's frame that one.
+    @MainActor
+    func testAShortLoopGivesTheNextPassToAViewAhead() async throws {
+        let result = try await asksAcrossTheLoopSeam(ahead: 0.1, range: PlaybackRange(start: 0, end: 0.375)) { _, heard in
+            heard < 0.375
+        }
+        XCTAssertGreaterThanOrEqual(result.loops, 3)
+        XCTAssertGreaterThan(result.asks.count, 50)
+        let wrong = result.asks.filter { ask in
+            (ask.pts ?? ask.linkPTS).map { abs($0 - dueFrame(at: ask.shown)) > 0.002 } ?? true
+        }
+        // Each pass the view may get to a frame up to a refresh before the display link.
+        XCTAssertLessThanOrEqual(wrong.count, result.asks.count / 10, "\(wrong.prefix(40))")
+    }
+
+    /// A negative fine offset holds the display link back, here across the
+    /// seam after the decoder restarted the loop: it leaves the next pass's
+    /// first frames queued for the view, which gets there that much later,
+    /// also in a loop longer than the cache.
+    @MainActor
+    func testAViewBehindTheVsyncFindsTheNextPassQueued() async throws {
+        let offset = PresentationLatency.fineOffset
+        PresentationLatency.fineOffset = -0.1
+        defer { PresentationLatency.fineOffset = offset }
+        let result = try await asksAcrossTheLoopSeam(ahead: -0.1, emptyingTheCache: true) { shown, heard in
+            shown < 0.3 && heard < 0.5
+        }
+        XCTAssertGreaterThanOrEqual(result.loops, 3)
+        XCTAssertGreaterThan(result.asks.count, 40)
+        // Inside the frame the display link took, the view gets nil and shows
+        // that frame. Each pass the view gets to its start up to a refresh
+        // before the display link does.
+        let wrong = result.asks.filter { ask in
+            (ask.pts ?? ask.linkPTS).map { abs($0 - dueFrame(at: ask.shown)) > 0.002 } ?? true
+        }
+        XCTAssertLessThanOrEqual(wrong.count, result.asks.count / 8, "\(wrong)")
+    }
+
+    /// A loop of two frames, shorter than the stale frame tolerance plus the
+    /// hold-back: the display link held back across the seam must still not
+    /// take the next pass's first frames, which a view nearer its vsync shows
+    /// first. The audio clock tells the pass the held-back time is in.
+    @MainActor
+    func testAViewBehindTheVsyncInAShortLoopFindsTheNextPassQueued() async throws {
+        let offset = PresentationLatency.fineOffset
+        PresentationLatency.fineOffset = -0.1
+        defer { PresentationLatency.fineOffset = offset }
+        let result = try await asksAcrossTheLoopSeam(ahead: -0.05, range: PlaybackRange(start: 0, end: 0.25)) { _, _ in
+            true
+        }
+        XCTAssertGreaterThanOrEqual(result.loops, 3)
+        XCTAssertGreaterThan(result.asks.count, 40)
+        let wrong = result.asks.filter { ask in
+            (ask.pts ?? ask.linkPTS).map { abs($0 - dueFrame(at: ask.shown)) > 0.002 } ?? true
+        }
+        XCTAssertLessThanOrEqual(wrong.count, result.asks.count / 10, "\(wrong.prefix(40))")
+    }
+
+    /// Looping turned off just after the decoder restarted the loop: the
+    /// held-back display link is still in the pass that ended, which the
+    /// audio clock tells by when the wrap was heard, not by the loop it no
+    /// longer has. It must not drain the new pass a view nearer its vsync
+    /// shows first.
+    @MainActor
+    func testTurningLoopingOffAfterAWrapKeepsTheNewPassQueued() async throws {
+        let offset = PresentationLatency.fineOffset
+        PresentationLatency.fineOffset = -0.1
+        defer { PresentationLatency.fineOffset = offset }
+        let (player, audio, pump) = try await playingClip(loadID: 95)
+        defer { player.cleanup() }
+        defer { _ = pump.stop() }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        while player.completedLoopCountForTesting < 1, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertEqual(player.completedLoopCountForTesting, 1)
+        player.isLooping = false
+        var asks: [(shown: Double, pts: Double?, linkPTS: Double?)] = []
+        var lastShown: Double?
+        let turnedOff = clock.now
+        while clock.now < turnedOff.advanced(by: .milliseconds(150)) {
+            let asked = CACurrentMediaTime() - 0.05
+            let shown = audio.videoFrameTime(at: asked)
+            let pts = player.queuedFramePTSForTesting(for: asked)
+            // Not while the pump stalls (`asksAcrossTheLoopSeam`).
+            if shown != lastShown { asks.append((shown, pts, player.lastTakenPTSForTesting)) }
+            lastShown = shown
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        // Each ask takes about 1 ms here, ten or more on a busy machine.
+        XCTAssertGreaterThan(asks.count, 10)
+        let wrong = asks.filter { ask in
+            (ask.pts ?? ask.linkPTS).map { abs($0 - dueFrame(at: ask.shown)) > 0.002 } ?? true
+        }
+        XCTAssertLessThanOrEqual(wrong.count, 3, "\(wrong.prefix(40))")
+    }
+
+    /// The queue starts again at the paused position, which views drawing
+    /// ahead had passed: they hold the frame shown while paused until its
+    /// time, rather than step back to the paused position's frame.
+    @MainActor
+    func testResumingHoldsTheFrameShownWhilePaused() async throws {
+        let (player, audio, pump) = try await playingClip(loadID: 94)
+        defer { player.cleanup() }
+        defer { _ = pump.stop() }
+        let ahead = 0.2
+        // A device's output latency, here as long as the view's lead: nothing
+        // is heard that long after play, so the view's time starts again from
+        // the paused position, a lead behind the frame it showed.
+        audio.setOutputLatencyForTesting(ahead)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        // The deck's own view marks what it shows, presented at the pause.
+        while audio.currentTime < 0.3 || audio.currentTime > 0.5, clock.now < deadline {
+            _ = player.queuedFramePTSForTesting(for: CACurrentMediaTime() + ahead, marksShown: true)
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        _ = player.queuedFramePTSForTesting(for: CACurrentMediaTime() + ahead, marksShown: true)
+        player.pause()
+        let shownWhilePaused = try XCTUnwrap(player.shownWhilePausedPTSForTesting)
+        XCTAssertGreaterThan(shownWhilePaused, audio.currentTime + 0.05)
+        player.play()
+        var asks = 0
+        var stepsBack = 0
+        let resumed = clock.now
+        while clock.now < resumed.advanced(by: .milliseconds(300)) {
+            if let pts = player.queuedFramePTSForTesting(for: CACurrentMediaTime() + ahead) {
+                asks += 1
+                if pts < shownWhilePaused - 0.002 { stepsBack += 1 }
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertGreaterThan(asks, 50)
+        XCTAssertEqual(stepsBack, 0)
+    }
+
     /// Frames are picked for the vsync they are shown at, a refresh or so
     /// ahead of the audio rendered so far; the deck still stops at a
     /// non-looping out point only once the audio has reached it.

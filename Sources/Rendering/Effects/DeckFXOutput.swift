@@ -33,6 +33,19 @@ final class DeckFXOutput: @unchecked Sendable {
     /// The decks the chain reads, as bits (`FXChain.sourceDecks`). Encoders
     /// read it before locking, to lock those decks too.
     private let readDecks = Atomic<UInt64>(0)
+    /// When Master last drew the deck through this chain (`CACurrentMediaTime`
+    /// seconds, as bits): its own view then draws it for Master's time.
+    private let masterDrawnAt = Atomic<UInt64>((-Double.infinity).bitPattern)
+
+    /// Master draws the deck through this chain at `time`.
+    func noteDrawnByMaster(at time: CFTimeInterval) {
+        masterDrawnAt.store(time.bitPattern, ordering: .relaxed)
+    }
+
+    /// Master drew the deck through this chain at `time` or since.
+    func drawnByMaster(since time: CFTimeInterval) -> Bool {
+        Double(bitPattern: masterDrawnAt.load(ordering: .relaxed)) >= time
+    }
 
     /// The deck's current frame for decks that read it, set once by its deck
     /// before it registers. Called before any producer lock is taken.
@@ -372,12 +385,15 @@ final class DeckFXOutput: @unchecked Sendable {
     /// also resolving any decks read by their effects or by Master's chain (`decks`).
     /// `preservingAlpha` (Master Layers) runs a still's or Syphon frame's chain
     /// on its own alpha (`AlphaLane`). Pictures for readers stay opaque.
+    /// `byMasterAt`: Master draws them, now; each deck drawn notes it
+    /// (`noteDrawnByMaster`), the decks read included.
     static func encode(
         frames inputFrames: [Frame],
         reading decks: UInt64,
         at time: TimeInterval,
         into buffer: MTLCommandBuffer,
-        preservingAlpha: Bool = false
+        preservingAlpha: Bool = false,
+        byMasterAt master: CFTimeInterval? = nil
     ) -> ([ObjectIdentifier: Result], [Int: MTLTexture]) {
         var uniqueOutputs: [DeckFXOutput] = []
         var frameByID: [ObjectIdentifier: Frame] = [:]
@@ -392,7 +408,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let reads = uniqueOutputs.reduce(decks) { $0 | $1.readDecks.load(ordering: .relaxed) }
         if reads != 0 {
             return encodeReading(uniqueOutputs, frames: frameByID, decks: decks, at: time, into: buffer,
-                                 preservingAlpha: preservingAlpha)
+                                 preservingAlpha: preservingAlpha, byMasterAt: master)
         }
         guard !uniqueOutputs.isEmpty else { return ([:], [:]) }
         let locked = uniqueOutputs.sorted { ObjectIdentifier($0) < ObjectIdentifier($1) }
@@ -401,9 +417,10 @@ final class DeckFXOutput: @unchecked Sendable {
         if locked.contains(where: { $0.chain.sourceDecks != 0 }) {
             for output in locked.reversed() { output.lock.unlock() }
             return encodeReading(uniqueOutputs, frames: frameByID, decks: decks, at: time, into: buffer,
-                                 preservingAlpha: preservingAlpha)
+                                 preservingAlpha: preservingAlpha, byMasterAt: master)
         }
         defer { for output in locked.reversed() { output.lock.unlock() } }
+        if let master { for output in uniqueOutputs { output.noteDrawnByMaster(at: master) } }
         var results: [ObjectIdentifier: Result] = [:]
         var used = false
         for output in uniqueOutputs {
@@ -423,15 +440,17 @@ final class DeckFXOutput: @unchecked Sendable {
 
     /// Also returns the pictures of `decks` (bits, as `FXChain.sourceDecks`)
     /// by number, for Master's chain. Any of them leaves the buffer enqueued.
+    /// `byMasterAt`: as for `encode(frames:)`.
     static func encode(_ a: Frame?, _ b: Frame?, reading decks: UInt64, at time: TimeInterval,
-                       into buffer: MTLCommandBuffer) -> (Result?, Result?, [Int: MTLTexture]) {
+                       into buffer: MTLCommandBuffer,
+                       byMasterAt master: CFTimeInterval? = nil) -> (Result?, Result?, [Int: MTLTexture]) {
         var first = a?.fxOutput
         var second = b?.fxOutput
         if first === second { second = nil }
         let reads = decks | (first?.readDecks.load(ordering: .relaxed) ?? 0)
             | (second?.readDecks.load(ordering: .relaxed) ?? 0)
         if reads != 0 {
-            return encodeTwoReading(a, b, decks: decks, at: time, into: buffer)
+            return encodeTwoReading(a, b, decks: decks, at: time, into: buffer, byMasterAt: master)
         }
         guard first != nil || second != nil else { return (nil, nil, [:]) }
         // Master reserves both decks together. Lock in the same order for A/B
@@ -447,11 +466,15 @@ final class DeckFXOutput: @unchecked Sendable {
         if (first?.chain.sourceDecks ?? 0) | (second?.chain.sourceDecks ?? 0) != 0 {
             second?.lock.unlock()
             first?.lock.unlock()
-            return encodeTwoReading(a, b, decks: decks, at: time, into: buffer)
+            return encodeTwoReading(a, b, decks: decks, at: time, into: buffer, byMasterAt: master)
         }
         defer {
             second?.lock.unlock()
             first?.lock.unlock()
+        }
+        if let master {
+            first?.noteDrawnByMaster(at: master)
+            second?.noteDrawnByMaster(at: master)
         }
         let left = a.flatMap { $0.fxOutput?.encodeLocked($0, at: time, into: buffer) }
         let right = a?.fxOutput === b?.fxOutput ? left
@@ -461,7 +484,8 @@ final class DeckFXOutput: @unchecked Sendable {
     }
 
     private static func encodeTwoReading(
-        _ a: Frame?, _ b: Frame?, decks: UInt64, at time: TimeInterval, into buffer: MTLCommandBuffer
+        _ a: Frame?, _ b: Frame?, decks: UInt64, at time: TimeInterval, into buffer: MTLCommandBuffer,
+        byMasterAt master: CFTimeInterval?
     ) -> (Result?, Result?, [Int: MTLTexture]) {
         var roots: [DeckFXOutput] = []
         var frames: [ObjectIdentifier: Frame] = [:]
@@ -470,7 +494,8 @@ final class DeckFXOutput: @unchecked Sendable {
             roots.append(output)
             frames[ObjectIdentifier(output)] = frame
         }
-        let (results, pictures) = encodeReading(roots, frames: frames, decks: decks, at: time, into: buffer)
+        let (results, pictures) = encodeReading(roots, frames: frames, decks: decks, at: time, into: buffer,
+                                                byMasterAt: master)
         let left = a?.fxOutput.flatMap { results[ObjectIdentifier($0)] }
         let right = b?.fxOutput.flatMap { results[ObjectIdentifier($0)] }
         return (left, right, pictures)
@@ -489,7 +514,8 @@ final class DeckFXOutput: @unchecked Sendable {
         decks: UInt64,
         at time: TimeInterval,
         into buffer: MTLCommandBuffer,
-        preservingAlpha: Bool = false
+        preservingAlpha: Bool = false,
+        byMasterAt master: CFTimeInterval? = nil
     ) -> ([ObjectIdentifier: Result], [Int: MTLTexture]) {
         var outputs = initialRoots
         var frames = initialFrames
@@ -518,6 +544,7 @@ final class DeckFXOutput: @unchecked Sendable {
             read = outputs.reduce(read) { $0 | $1.chain.sourceDecks }
             if read & ~resolved == 0 || attempt == 3 {
                 defer { for output in locked.reversed() { output.lock.unlock() } }
+                if let master { for output in outputs { output.noteDrawnByMaster(at: master) } }
                 return encodeLocked(roots: initialRoots, frames: frames, numbers: numbers,
                                     decks: decks, at: time, into: buffer, preservingAlpha: preservingAlpha)
             }
@@ -683,14 +710,16 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         // Readers get the plain picture of a deck without effects.
         guard !chain.steps.isEmpty || forReaders, chain.steps.isEmpty || processor.isReady else { return nil }
-        // Each view brings the frame due at its own vsync (`copyDeckFrame`),
-        // so views on displays of different phases or refresh rates take
-        // turns. Effects that keep earlier frames must get them in playback
-        // order: a view asking for an earlier vsync than the last result gets
-        // that newer result instead of drawing its older frame after it. It
-        // can show that frame early, by up to how much further ahead the
-        // other view asks (8.3 ms for a 60 Hz output beside a 120 Hz deck
-        // screen). Other chains draw each view its own frame.
+        // Each view brings the frame due when it shows (`copyDeckFrame`), at
+        // `time`, so views on displays of different phases or refresh rates
+        // take turns. The deck's own view draws for Master's time while
+        // Master draws the deck (`PlayerViewModel.ownViewLead`). Effects that
+        // keep earlier frames must get them in playback order: a view asking
+        // for an earlier time than the last result gets that newer result
+        // instead of drawing its older frame after it. It can show that frame
+        // early, by up to how much further ahead the other view asks (8.3 ms
+        // for a 60 Hz output beside a 120 Hz deck screen). Other chains draw
+        // each view its own frame.
         let limit = chain.magnifies ? 0 : sizeLimit
         if let result, time < lastTime, chain.keepsHistory,
            resultVersion == chain.version, limit == resultLimit {

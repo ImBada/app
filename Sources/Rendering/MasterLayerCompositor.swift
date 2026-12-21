@@ -167,7 +167,8 @@ final class MasterLayerCompositor {
         frameCounter &+= 1
         defer { trimIdleCanvases() }
         if masterOpacity <= 0 {
-            let (_, pictures) = DeckFXOutput.encode(frames: [], reading: reads, at: targetTimestamp, into: commandBuffer)
+            let (_, pictures) = DeckFXOutput.encode(frames: [], reading: reads, at: targetTimestamp, into: commandBuffer,
+                                                    byMasterAt: CACurrentMediaTime())
             clearStillImageResources()
             return host.clearTextureLocked(composite, commandBuffer: commandBuffer) ? pictures : nil
         }
@@ -197,7 +198,8 @@ final class MasterLayerCompositor {
             reading: reads,
             at: targetTimestamp,
             into: commandBuffer,
-            preservingAlpha: true
+            preservingAlpha: true,
+            byMasterAt: CACurrentMediaTime()
         )
 
         let ctx = RenderContext(

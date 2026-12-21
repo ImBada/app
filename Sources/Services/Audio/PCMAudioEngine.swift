@@ -1324,14 +1324,60 @@ final class PCMAudioEngine {
     /// neither. While callbacks are late, as during a device switch, it waits
     /// where the last render ends instead of running on: the player stops at
     /// an out point by it.
+    ///
+    /// `time` may be when the frame reaches the screen rather than its vsync
+    /// (`PresentationLatency`): the position is carried that much further
+    /// past the last render, or back before it for a time already past.
     func videoFrameTime(at time: CFTimeInterval) -> Double {
         let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
-        let margin = callbacksStalledLocked(at: now) ? 0 : Self.displayExtrapolationMargin
-        let position = displayedPositionLocked(at: time, extrapolationMargin: margin)
+        let margin = callbacksStalledLocked(at: now) ? 0 : Self.displayExtrapolationMargin + max(0, time - now)
+        let position = displayedPositionLocked(at: time, extrapolationMargin: margin,
+                                               backwardMargin: max(0, now - time))
         os_unfair_lock_unlock(stateLock)
         return max(0, position / sampleRate)
     }
+
+    /// `videoFrameTime(at:)`, and the loop pass it falls in against the one
+    /// the video decoder is in, which restarts a loop once `takeLoopWrap()`
+    /// reports its wrap: 1 for the pass after, −1 for the pass before, else 0.
+    /// Between now and `time` the loop wrapped if the position ran from what
+    /// is heard now over the loop's end and on from its start, as far as that
+    /// time takes it: a position that only reads earlier (as while playback
+    /// starts) is no wrap. A time before the last wrap heard is in the pass
+    /// before also once the loop is off: the position there is still the
+    /// pass's end (`audiblePositionLocked`).
+    func videoFrameTimeAndPass(at time: CFTimeInterval) -> (seconds: Double, pass: Int) {
+        let now = CACurrentMediaTime()
+        os_unfair_lock_lock(stateLock)
+        let stalled = callbacksStalledLocked(at: now)
+        let margin = stalled ? 0 : Self.displayExtrapolationMargin + max(0, time - now)
+        let position = displayedPositionLocked(at: time, extrapolationMargin: margin,
+                                               backwardMargin: max(0, now - time))
+        let heard = displayedPositionLocked(at: now, extrapolationMargin: stalled ? 0 : Self.displayExtrapolationMargin)
+        let loop = _isLooping ? _loopEndSample.map { (start: max(0, _loopStartSample), end: $0) } : nil
+        let speed = max(1, abs(_playbackRate))
+        let untakenWrap = _wrapTimesCount > 0 && now >= _wrapAudibleTimes[_wrapTimesHead]
+        let lastWrapHeard = _loopWrapAudibleAt > 0 && _loopWrapAudibleAt <= now ? _loopWrapAudibleAt : nil
+        os_unfair_lock_unlock(stateLock)
+        var pass = 0
+        if let loop, loop.end > loop.start {
+            // How far the position can run from now to `time`, with room for
+            // the tempo easing and the render's steps.
+            let reach = (abs(time - now) * speed * 1.5 + Self.passSlack) * sampleRate
+            if time > now, position < heard, (loop.end - heard) + (position - loop.start) <= reach {
+                pass = 1
+            } else if time < now, position > heard, (loop.end - position) + (heard - loop.start) <= reach {
+                pass = -1
+            }
+        }
+        if pass == 0, let lastWrapHeard, time < lastWrapHeard { pass = -1 }
+        if untakenWrap { pass += 1 }
+        return (max(0, position / sampleRate), pass)
+    }
+
+    /// Room for a wrap's reach (`videoFrameTimeAndPass`), in seconds.
+    private static let passSlack = 0.02
 
     /// `videoFrameTime(at:)` while playing; nil while paused or stopped. One read under the
     /// lock, so a pause and the seek after it (CUE, Stop) are never read as a jump in playback.
