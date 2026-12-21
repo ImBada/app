@@ -791,6 +791,65 @@ final class WebBrowserDeckTests: XCTestCase {
 
     // MARK: - Video Tracker Candidate Selection (PiP & Muted Banners)
 
+    func testAPauseThatKeepsTheShownTimeMovesTheVideoItPaused() throws {
+        let harness = try TrackerScriptHarness()
+        // A small video plays; a larger one, also unmuted, sits paused. Once both are paused the
+        // larger one would be the target, so the move must reach the one just paused.
+        harness.eval("""
+            const playing = __makeVideo('playing', { rectW: 320, rectH: 180, paused: false, currentTime: 40 });
+            const idle = __makeVideo('idle', { rectW: 1280, rectH: 720, paused: true, currentTime: 7 });
+            __setVideos([idle, playing]);
+            window.__vjdeckForceReport();
+            window.__vjdeckPauseAt(40.05, 3);
+            window.__vjdeckForceReport();
+        """)
+        XCTAssertEqual(harness.evalDouble("playing.paused ? 1 : 0"), 1)
+        XCTAssertEqual(harness.evalDouble("playing.currentTime"), 40.05, accuracy: 0.001)
+        XCTAssertEqual(harness.evalDouble("idle.currentTime"), 7, accuracy: 0.001)
+        XCTAssertEqual(harness.lastPayload?["seekSerial"] as? Int, 3)
+    }
+
+    func testAPauseThatKeepsTheShownTimeLeavesAPausedVideoAndATogglePlaysIt() throws {
+        // VJDeck's waveform may still show the video playing (a CUE preview just stopped).
+        let harness = try TrackerScriptHarness()
+        harness.eval("""
+            const video = __makeVideo('video', { paused: true, currentTime: 7 });
+            __setVideos([video]);
+            window.__vjdeckForceReport();
+            window.__vjdeckPauseAt(10.05, 4, false);
+        """)
+        XCTAssertEqual(harness.evalDouble("video.paused ? 1 : 0"), 1)
+        XCTAssertEqual(harness.evalDouble("video.currentTime"), 7, accuracy: 0.001, "a paused video is not moved")
+        XCTAssertEqual(harness.lastPayload?["seekSerial"] as? Int, 4, "echoed, so VJDeck takes the time reported")
+
+        harness.eval("window.__vjdeckPauseAt(10.05, 5, true);")
+        XCTAssertEqual(harness.evalDouble("video.paused ? 1 : 0"), 0, "Play/Pause plays it")
+        XCTAssertEqual(harness.evalDouble("video.currentTime"), 7, accuracy: 0.001)
+    }
+
+    func testAPauseThatKeepsTheShownTimeDoesNotUndoTheVideosOwnMove() throws {
+        // The page's seek bar moved the playing video from 40 s to 70 s; VJDeck has not heard yet.
+        let harness = try TrackerScriptHarness()
+        harness.eval("""
+            const video = __makeVideo('video', { paused: false, currentTime: 70 });
+            __setVideos([video]);
+            window.__vjdeckForceReport();
+            window.__vjdeckPauseAt(40.17, 6, true);
+        """)
+        XCTAssertEqual(harness.evalDouble("video.paused ? 1 : 0"), 1)
+        XCTAssertEqual(harness.evalDouble("video.currentTime"), 70, accuracy: 0.001)
+
+        // A seek still running: paused where it goes.
+        harness.eval("""
+            video.paused = false;
+            video.seeking = true;
+            video.currentTime = 40.1;
+            window.__vjdeckPauseAt(40.17, 7, true);
+        """)
+        XCTAssertEqual(harness.evalDouble("video.paused ? 1 : 0"), 1)
+        XCTAssertEqual(harness.evalDouble("video.currentTime"), 40.1, accuracy: 0.001)
+    }
+
     func testTrackerKeepsInPagePiPActiveOverLargerMutedHomepageBanner() throws {
         let harness = try TrackerScriptHarness()
 

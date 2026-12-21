@@ -1245,7 +1245,7 @@ final class PlayerViewModel: ObservableObject {
     func stop() {
         if let tab = linkedBrowserTab {
             guard browserVideoLinked else { return }
-            tab.setPlaying(false)
+            tab.setPlaying(false, holdsShownTime: false)
             if hasSeekableTimeline {
                 seek(toNormalized: playbackRange?.start ?? 0)
             }
@@ -1667,10 +1667,19 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// The normalized position the scratch starts from, where the waveform
-    /// shows it; nil for a web tab or a deck without audio.
+    /// shows it; nil for a deck without audio, or a web tab whose waveform
+    /// does not show its video running (see `WebBrowserDeckClock.heldTime`).
     @discardableResult
     func startScratch(initialDisplacementSeconds: Double = 0) -> Double? {
-        guard browserLink == nil else { return nil }
+        if let link = browserLink {
+            // A web scratch is a run of seeks; it moves on from where the waveform shows the
+            // video, which draws ahead of the page by its delay to the screen.
+            // Only while the page plays it: paused (a CUE just went back), a frame of it playing
+            // drawn before the pause reached the waveform shows a time from before.
+            guard durationSeconds > 0, link.tab?.detectedMedia?.isPlaying == true,
+                  let seconds = link.clock.heldTime(at: CACurrentMediaTime()) else { return nil }
+            return clampedToPlaybackRange(seconds / durationSeconds)
+        }
         // Started whatever the duration, as `endScratch` always follows.
         let seconds = playerService.startScratch(initialDisplacementSeconds: initialDisplacementSeconds)
         guard let seconds, durationSeconds > 0 else { return nil }

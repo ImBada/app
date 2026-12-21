@@ -26,6 +26,87 @@ final class WebBrowserDeckClockTests: XCTestCase {
         clock.reading(atUptime: uptime, wallTime: wall)
     }
 
+    private func draw(_ seconds: Double, at target: CFTimeInterval, rate: Double = 1) {
+        clock.noteDrawn(seconds: seconds, at: target, rate: rate, generation: clock.drawGeneration)
+    }
+
+    /// The page plays the video, at `seconds` now.
+    private func playing(at seconds: Double, rate: Double = 1) {
+        sample(seconds, at: Date().timeIntervalSince1970, rate: rate)
+    }
+
+    func testAPauseKeepsTheTimeTheWaveformDrewForTheComingVsync() throws {
+        linked()
+        playing(at: 49.96, rate: 1.5)
+        let now = CACurrentMediaTime()
+        draw(50, at: now + 0.008, rate: 1.5)
+        XCTAssertEqual(try XCTUnwrap(clock.heldTime(at: now)), 50, accuracy: 1e-9)
+        // A pause after that frame's vsync carries it on at its rate.
+        XCTAssertEqual(try XCTUnwrap(clock.heldTime(at: now + 0.018)), 50.015, accuracy: 1e-9)
+    }
+
+    func testAPauseKeepsNoDrawnTimeThatHeldOrIsOld() {
+        linked()
+        playing(at: 50)
+        let now = CACurrentMediaTime()
+        draw(50, at: now, rate: 0)
+        XCTAssertNil(clock.heldTime(at: now), "a held time is the page's own")
+        // Carried on at its rate it would match the video's time now: only its age rules it out.
+        draw(49.4, at: now - 0.6)
+        XCTAssertNil(clock.heldTime(at: now), "the waveform stopped drawing")
+    }
+
+    func testAPauseKeepsNoDrawnTimeFarFromTheVideosTimeNow() {
+        // The waveform drew 40 s, then its window was hidden; the page's own seek bar moved the
+        // video to 70 s.
+        linked()
+        playing(at: 70)
+        let now = CACurrentMediaTime()
+        draw(40.05, at: now - 0.1)
+        XCTAssertNil(clock.heldTime(at: now))
+    }
+
+    func testAPauseKeepsNoDrawnTimeFromBeforeTheVideoMoved() {
+        linked()
+        playing(at: 50)
+        let now = CACurrentMediaTime()
+        draw(50, at: now)
+        clock.forgetDrawnFrame()
+        XCTAssertNil(clock.heldTime(at: now))
+        // A frame read before the move and noted after it is dropped too.
+        let generation = clock.drawGeneration
+        clock.forgetDrawnFrame()
+        clock.noteDrawn(seconds: 50, at: now, rate: 1, generation: generation)
+        XCTAssertNil(clock.heldTime(at: now))
+        draw(50.03, at: now)
+        XCTAssertEqual(clock.heldTime(at: now), 50.03)
+    }
+
+    func testAPauseRightBeforeWhereTheVideoStopsKeepsThePagesTime() throws {
+        // Resumed within the page's margin of the range end, the page starts over at the in point.
+        linked { $0.playbackRange = PlaybackRange(start: 0.1, end: 0.2) }  // 18–36 s
+        playing(at: 35.92)
+        let now = CACurrentMediaTime()
+        draw(35.97, at: now)
+        XCTAssertNil(clock.heldTime(at: now))
+        draw(35.9, at: now)
+        XCTAssertEqual(try XCTUnwrap(clock.heldTime(at: now)), 35.9, accuracy: 1e-9)
+        // Without a range, the video's end.
+        linked()
+        playing(at: 179.92)
+        draw(179.97, at: now)
+        XCTAssertNil(clock.heldTime(at: now))
+    }
+
+    func testAPauseKeepsNoTimeBeforeThePlaybackRangesStart() throws {
+        // A negative fine offset draws behind the page: just past the loop, before the in point.
+        linked { $0.playbackRange = PlaybackRange(start: 0.1, end: 0.2) }  // 18–36 s
+        playing(at: 18.02)
+        let now = CACurrentMediaTime()
+        draw(17.97, at: now)
+        XCTAssertEqual(try XCTUnwrap(clock.heldTime(at: now)), 18, accuracy: 1e-9)
+    }
+
     func testNothingToReadWithoutAVideo() {
         sample(10, at: 1000)
         XCTAssertNil(read(wall: 1000))
@@ -257,11 +338,14 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
     private var browser: WebBrowserViewModel!
     private var tab: WebBrowserTab!
     private var deck: PlayerViewModel!
+    /// The tab holds it weakly.
+    private var page: ClockRecordingPageController!
 
     override func setUp() async throws {
         browser = WebBrowserViewModel(captureService: capture)
         tab = browser.selectedTab
-        tab.pageController = ClockRecordingPageController()
+        page = ClockRecordingPageController()
+        tab.pageController = page
         deck = PlayerViewModel()
     }
 
@@ -270,6 +354,7 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
         deck = nil
         tab = nil
+        page = nil
         browser = nil
     }
 
@@ -288,6 +373,127 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
 
     private func reading() -> WebBrowserDeckClock.Reading? {
         deck.browserVideoClock()?.reading(atUptime: CACurrentMediaTime())
+    }
+
+    private var scripts: [String] { page.scripts }
+
+    /// The Deck's waveform plays a video and has just drawn `shown` for the coming vsync.
+    private func playing(drawn shown: Double) throws -> WebBrowserDeckClock {
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        report(playing: true, time: 40.0, precise: (40.0, Date().timeIntervalSince1970, true), seekSerial: 1_000)
+        let clock = try XCTUnwrap(deck.browserVideoClock())
+        draw(shown, on: clock, at: CACurrentMediaTime() + 0.008)
+        return clock
+    }
+
+    private func draw(_ seconds: Double, on clock: WebBrowserDeckClock, at target: CFTimeInterval) {
+        clock.noteDrawn(seconds: seconds, at: target, rate: 1, generation: clock.drawGeneration)
+    }
+
+    func testAPauseFromTheDeckKeepsTheTimeTheWaveformShows() throws {
+        _ = try playing(drawn: 40.05)
+        let sent = scripts.count
+        deck.pause()
+        // Paused and moved in one call, so both act on the same video.
+        XCTAssertEqual(Array(scripts.dropFirst(sent)).filter { $0.contains("__vjdeck") }.count, 1)
+        XCTAssertTrue(scripts.dropFirst(sent).contains { $0.contains("__vjdeckPauseAt(40.05,") && $0.contains("false)") })
+        let held = try XCTUnwrap(reading())
+        XCTAssertEqual(held.seconds, 40.05, accuracy: 1e-9, "the waveform does not step back by the lead")
+        XCTAssertEqual(held.rate, 0)
+
+        // The page paused another video it then picked, or found the video paused already: the
+        // time it reports shows, in the playback bar too.
+        report(playing: false, time: 7.0, precise: (7.0, Date().timeIntervalSince1970, false), seekSerial: 1_000_000)
+        XCTAssertEqual(try XCTUnwrap(tab.detectedMedia?.currentTime), 7, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(reading()).seconds, 7, accuracy: 1e-9)
+    }
+
+    func testThePlayButtonsPauseKeepsTheTimeTheWaveformShowsAndPlaysAgain() throws {
+        _ = try playing(drawn: 40.05)
+        var sent = scripts.count
+        deck.togglePlayPause()
+        XCTAssertFalse(scripts.dropFirst(sent).contains { $0.contains("__vjdeckTogglePlayPause") })
+        XCTAssertTrue(scripts.dropFirst(sent).contains { $0.contains("__vjdeckPauseAt(40.05,") && $0.contains("true)") })
+        XCTAssertEqual(try XCTUnwrap(reading()).seconds, 40.05, accuracy: 1e-9)
+
+        // Pressed again before the waveform draws the paused video: it plays.
+        sent = scripts.count
+        deck.togglePlayPause()
+        XCTAssertTrue(scripts.dropFirst(sent).contains { $0.contains("__vjdeckTogglePlayPause") })
+        XCTAssertFalse(scripts.dropFirst(sent).contains { $0.contains("__vjdeckPauseAt") })
+    }
+
+    func testAPauseRightAfterAHotCueKeepsNoTimeFromBeforeIt() throws {
+        _ = try playing(drawn: 40.05)
+        // A hot cue 0.2 s on (40.2 s), before the waveform draws there: close enough that only
+        // forgetting the frame keeps the pause from moving the video back.
+        XCTAssertTrue(deck.seek(toNormalized: 40.2 / 180))
+        let sent = scripts.count
+        deck.pause()
+        XCTAssertFalse(scripts.dropFirst(sent).contains { $0.contains("__vjdeckPauseAt") })
+        XCTAssertEqual(try XCTUnwrap(reading()).seconds, 40.2, accuracy: 1e-6)
+        XCTAssertNil(deck.startScratch(), "a jog starts from the Deck's clock, not the old frame")
+    }
+
+    func testAPauseRightAfterPickingAnotherSourceKeepsNoTimeFromBeforeIt() throws {
+        let clock = try playing(drawn: 40.05)
+        tab.selectDetectedSource(id: 1)
+        XCTAssertNil(clock.lastDrawnFrame)
+        draw(40.05, on: clock, at: CACurrentMediaTime() + 0.008)
+        tab.cycleDetectedSource()
+        XCTAssertNil(clock.lastDrawnFrame)
+    }
+
+    func testAVideoThePageLostOrReplacedKeepsNoDrawnTime() throws {
+        let clock = try playing(drawn: 40.05)
+        tab.clearPlaybackClockSample()
+        XCTAssertNil(clock.lastDrawnFrame)
+        // Drawn again before the new video reports, from the link's own clock.
+        draw(40.05, on: clock, at: CACurrentMediaTime() + 0.008)
+        tab.recordPlaybackClockSample(
+            WebBrowserPlaybackClockSample(mediaTime: 1, wallTime: Date().timeIntervalSince1970, rate: 1, isAdvancing: true),
+            seekSerial: 1_000, mediaSrc: "https://example.com/next.mp4")
+        XCTAssertNil(clock.lastDrawnFrame, "the new video's first time comes from no source")
+    }
+
+    func testCUEKeepsNoDrawnTimeOfThePlayingVideo() throws {
+        let clock = try playing(drawn: 40.05)
+        tab.cuePress()
+        XCTAssertNil(clock.lastDrawnFrame)
+        tab.cueRelease()
+    }
+
+    func testAJogRightAfterThePagePausedStartsFromTheDecksClock() throws {
+        let clock = try playing(drawn: 40.05)
+        // The page reports the pause (a CUE back to 39.9 s) before the waveform draws it.
+        report(playing: false, time: 39.9, precise: (39.9, Date().timeIntervalSince1970, false), seekSerial: 1_000)
+        draw(40.05, on: clock, at: CACurrentMediaTime() + 0.008)
+        XCTAssertNil(deck.startScratch())
+    }
+
+    func testStopDoesNotKeepTheTimeTheWaveformShows() throws {
+        _ = try playing(drawn: 40.05)
+        let sent = scripts.count
+        deck.stop()
+        XCTAssertFalse(scripts.dropFirst(sent).contains { $0.contains("__vjdeckPauseAt") })
+        XCTAssertEqual(try XCTUnwrap(reading()).seconds, 0, accuracy: 1e-9)
+    }
+
+    func testAPauseKeepsThePagesTimeWithoutAWaveformDrawingIt() throws {
+        let clock = try playing(drawn: 40.05)
+        // The waveform last drew a while ago (its window was hidden).
+        draw(40.05, on: clock, at: CACurrentMediaTime() - 0.6)
+        let sent = scripts.count
+        deck.pause()
+        XCTAssertTrue(scripts.dropFirst(sent).contains { $0.contains("__vjdeckSetPlaying(false)") })
+        XCTAssertFalse(scripts.dropFirst(sent).contains { $0.contains("__vjdeckPauseAt") })
+    }
+
+    func testAJogScratchWhilePlayingStartsWhereTheWaveformShows() throws {
+        _ = try playing(drawn: 40.05)
+        let start = try XCTUnwrap(deck.startScratch())
+        XCTAssertEqual(start * 180, 40.05, accuracy: 1e-6)
+        deck.endScratch()
     }
 
     func testAScratchSeekTheTabHasNotBeenSentShowsOverThePagesEarlierTime() throws {
@@ -425,7 +631,8 @@ private final class ClockRecordingPageController: WebBrowserPageController {
     func goForward() {}
     func reload() {}
     func stopLoading() {}
-    func evaluateJavaScript(_ script: String) {}
+    private(set) var scripts: [String] = []
+    func evaluateJavaScript(_ script: String) { scripts.append(script) }
     func setAudioMuted(_ muted: Bool) {}
     func updateMirrorSize(width: Int, height: Int) {}
     func close() {}

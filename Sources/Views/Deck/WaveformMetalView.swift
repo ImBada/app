@@ -301,6 +301,7 @@ final class WaveformMetalDriver {
             playheadSeconds = state.seconds
             heardTempo = state.tempo
         } else if let clock = playerViewModel?.browserVideoClock(),
+                  case let generation = clock.drawGeneration,
                   let reading = clock.reading(atUptime: targetTime, lead: lead) {
             // Another tab's video is another time: start over from it.
             if webClock !== clock {
@@ -308,6 +309,8 @@ final class WaveformMetalDriver {
                 webClockSmoother.reset()
             }
             playheadSeconds = webClockSmoother.seconds(for: reading, at: shownAt)
+            // A pause keeps this frame's time (`WebBrowserDeckClock.heldTime`).
+            clock.noteDrawn(seconds: playheadSeconds, at: targetTime, rate: reading.rate, generation: generation)
             heardTempo = deckTempo
         } else {
             webClock = nil
