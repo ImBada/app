@@ -751,11 +751,14 @@ final class WebBrowserViewModel: ObservableObject {
               time.isFinite, time >= 0, wallMs.isFinite, wallMs > 0 else {
             return nil
         }
+        let duration = (dict["preciseDuration"] as? NSNumber)?.doubleValue ?? 0
         return WebBrowserPlaybackClockSample(
             mediaTime: time,
             wallTime: wallMs / 1000,
             rate: rate,
-            isAdvancing: (dict["clockAdvancing"] as? Bool) ?? false
+            isAdvancing: (dict["clockAdvancing"] as? Bool) ?? false,
+            duration: duration.isFinite && duration > 0 ? duration : 0,
+            isSeeking: (dict["clockSeeking"] as? Bool) ?? false
         )
     }
 

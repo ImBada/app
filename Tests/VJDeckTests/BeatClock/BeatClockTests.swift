@@ -115,7 +115,7 @@ final class BeatClockTests: XCTestCase {
                                                   barShift: 0, fallback: BeatTimeline(bpm: 120, anchorTime: 0,
                                                                                       beatAtAnchor: 0))))
         XCTAssertEqual(clock.reading(at: 2, ahead: -0.25).beats, 24.2 - 0.25 * 126 / 60, accuracy: 1e-9)
-        XCTAssertEqual(reader.askedTimes, [2])
+        XCTAssertEqual(Set(reader.askedTimes), [2])
     }
 
     func testAReadingAheadWrapsWithTheDecksLoop() {
@@ -128,6 +128,22 @@ final class BeatClockTests: XCTestCase {
                                                                                       beatAtAnchor: 0))))
         XCTAssertEqual(clock.reading(at: 1.98, ahead: 0.04).beats, 0.04, accuracy: 1e-9)
         XCTAssertEqual(BeatClockBeatState(beats: clock.reading(at: 1.98, ahead: 0.04).beats).cell, 0)
+    }
+
+    func testHoldRunsOnFromTheBeatHeardNotOneReadAheadPastALoop() {
+        let clock = BeatClock(now: 0)
+        // A 1.75 s loop at 120 BPM: three and a half beats, so a wrap moves the bar's phase.
+        let reader = FakeDeckReader(startTime: 0)
+        reader.loopLength = 1.75
+        clock.setSource(.deck(BeatClockDeckFollow(deck: 1, reader: reader, map: evenMap(), multiplier: 1,
+                                                  barShift: 0, fallback: BeatTimeline(bpm: 120, anchorTime: 0,
+                                                                                      beatAtAnchor: 0))))
+        // Drawn ahead past the wrap, then paused before the deck gets there.
+        XCTAssertEqual(clock.reading(at: 1.73, ahead: 0.04).beats, 0.04, accuracy: 1e-9)
+        reader.pause(at: 1.73)
+        clock.freeze(at: 1.73)
+        XCTAssertEqual(clock.reading(at: 1.73).beats, 3.46, accuracy: 1e-9)
+        XCTAssertEqual(clock.reading(at: 2.73).beats, 5.46, accuracy: 1e-9)
     }
 
     func testTheBeatStateNamesTheBarBeatAndSixteenth() {

@@ -743,7 +743,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             mediaTime: last.mediaTime(atWallTime: now),
             wallTime: now,
             rate: last.rate,
-            isAdvancing: false
+            isAdvancing: false,
+            duration: last.duration
         )
     }
 

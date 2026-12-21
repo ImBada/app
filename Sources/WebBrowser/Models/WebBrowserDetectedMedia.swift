@@ -63,6 +63,10 @@ struct WebBrowserPlaybackClockSample: Equatable {
     let rate: Double
     /// Playing and not seeking or starved, so the time moves on from `mediaTime`.
     let isAdvancing: Bool
+    /// `<video>.duration`, unrounded; 0 when unknown or endless.
+    var duration: Double = 0
+    /// The page read it while the video sought (`<video>.seeking`); never a time VJDeck set.
+    var isSeeking = false
 
     /// The time at `wallTime`: carried on at `rate` while it runs, for at most
     /// `WebBrowserDeckClock.maxPreciseExtrapolation` (past that the page has stalled).

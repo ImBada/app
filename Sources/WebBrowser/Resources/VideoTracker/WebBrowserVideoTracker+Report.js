@@ -164,6 +164,11 @@
     // sample regardless of delivery lag.
     if (hasClock) {
       payload.preciseTime = clockVideo.currentTime;
+      // The report's length is rounded; the exact time is looped at the exact one.
+      const exactDuration = clockVideo.duration;
+      payload.preciseDuration = Number.isFinite(exactDuration) && exactDuration > 0 ? exactDuration : 0;
+      // Held for a seek (a loop's among them), not paused or starved.
+      payload.clockSeeking = !!clockVideo.seeking;
       payload.clockWallMs = nowMs;
       payload.seekSerial = lastSeekSerial;
       lastClockSentMs = nowMs;

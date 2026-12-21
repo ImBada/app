@@ -37,6 +37,8 @@ final class WebBrowserDeckClock: Sendable {
         var rateMediaTime: Double = 0
         var rateSampleWallTime: Double?
         var isPlaying = false
+        /// The page loops the video at the range's end (or the video's): see `reading`.
+        var isLooping = false
         /// A scratch seek the tab has not been sent yet: the page's time is from before it.
         var followsLink = false
     }
@@ -89,12 +91,16 @@ final class WebBrowserDeckClock: Sendable {
         var seconds: Double
         var rate: Double
         let plays: Bool
+        // The link's length is the page's report, rounded to a tenth of a second.
+        var duration = state.duration
         if !state.followsLink, let sample = samples.current {
+            if duration > 0, sample.duration > 0 { duration = sample.duration }
             base = sample.mediaTime
             seconds = base
             rate = 0
-            plays = sample.isAdvancing
-            if let carried = Self.carried(sample, state: state, to: wallTime) {
+            let running = sample.isAdvancing ? sample : Self.loopSeek(sample, state: state, duration: duration)
+            plays = running != nil
+            if let running, let carried = Self.carried(running, state: state, to: wallTime) {
                 seconds = carried.seconds
                 if wallTime - sample.wallTime < Self.maxPreciseExtrapolation { rate = carried.rate }
             }
@@ -110,12 +116,47 @@ final class WebBrowserDeckClock: Sendable {
                 if uptime - state.anchorUptime < Self.maxExtrapolation, !state.followsLink { rate = state.rate }
             }
         }
-        if let limit = Self.limit(from: base, playing: plays, duration: state.duration, range: state.playbackRange),
+        if let limit = Self.limit(from: base, playing: plays, duration: duration, range: state.playbackRange),
            seconds >= limit {
-            seconds = limit
-            rate = 0
+            if plays, state.isLooping, let loop = Self.loop(duration: duration, range: state.playbackRange) {
+                // The page loops there: the time past the end goes on from the start, as it is
+                // heard, rather than wait at the end for the page to report from there. A view
+                // drawing ahead (`PresentationLatency`) gets to the end that much before the page
+                // does; a video with few frames is looped up to a timeupdate late, and its time
+                // read past the end meanwhile.
+                seconds = loop.start + (seconds - loop.end).truncatingRemainder(dividingBy: loop.end - loop.start)
+            } else {
+                seconds = limit
+                rate = 0
+            }
         }
         return Reading(seconds: max(0, seconds), rate: rate.isFinite ? max(0, rate) : 0)
+    }
+
+    /// How close to the loop's start a held time is the page's own loop seek (see `loopSeek`).
+    static let loopSeekTolerance: Double = 0.05
+
+    /// A time the page read while it sought to the loop's start, looping a playing video, taken
+    /// as running from there; nil for any other held time (paused, starved, a seek VJDeck set).
+    /// Held, it would read as a pause until the seek is done: the BPM Clock would run on from
+    /// before the loop meanwhile.
+    private static func loopSeek(
+        _ sample: WebBrowserPlaybackClockSample, state: LinkState, duration: Double
+    ) -> WebBrowserPlaybackClockSample? {
+        guard sample.isSeeking, state.isPlaying, state.isLooping,
+              let loop = loop(duration: duration, range: state.playbackRange),
+              abs(sample.mediaTime - loop.start) < loopSeekTolerance else { return nil }
+        return WebBrowserPlaybackClockSample(mediaTime: sample.mediaTime, wallTime: sample.wallTime, rate: sample.rate,
+                                             isAdvancing: true, duration: sample.duration)
+    }
+
+    /// The span a looping video plays over: the playback range, else the whole video. Nil
+    /// without a length.
+    static func loop(duration: Double, range: PlaybackRange?) -> (start: Double, end: Double)? {
+        guard duration > 0 else { return nil }
+        let start = (range?.start ?? 0) * duration
+        let end = (range?.end ?? 1) * duration
+        return end > start ? (start, end) : nil
     }
 
     /// How far a video's time runs from `base`: the range end while it plays or sits inside the
