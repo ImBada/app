@@ -159,6 +159,79 @@ final class BeatGridTests: XCTestCase {
     }
 }
 
+/// Halving and doubling a tempo the analysis heard at twice or half the track's.
+final class BeatGridTempoStepTests: XCTestCase {
+    private static func record(bpm: Double, beats: [Double], bars: [Double]) -> BeatGridRecord {
+        BeatGridRecord(analyzer: "Fake", system: "Test", bpm: bpm, beats: beats, bars: bars)
+    }
+
+    func testDoublingPutsABeatBetweenEveryTwoAndHalvingUndoesIt() throws {
+        let beats = Array(stride(from: 0.0, through: 6.0, by: 1.0))
+        let grid = try XCTUnwrap(BeatGrid(Self.record(bpm: 60, beats: beats, bars: [0, 4])))
+        let doubled = try XCTUnwrap(grid.steppingTempo(doubling: true))
+        XCTAssertEqual(doubled.bpm, 120)
+        XCTAssertEqual(doubled.times, Array(stride(from: 0.0, through: 6.0, by: 0.5)))
+        XCTAssertEqual(doubled.beatInterval, 0.5)
+        XCTAssertEqual(doubled.record?.tempoDoublings, 1)
+
+        let back = try XCTUnwrap(doubled.steppingTempo(doubling: false))
+        XCTAssertEqual(back.bpm, 60)
+        XCTAssertEqual(back.times, grid.times)
+        XCTAssertNil(back.record?.tempoDoublings, "back where the analysis was")
+        XCTAssertEqual(back.record, grid.record)
+    }
+
+    func testHalvingKeepsTheBeatsTheBarsFallOn() throws {
+        let beats = Array(stride(from: 0.0, through: 7.5, by: 0.5))
+        // The bars fall on the odd beats.
+        let grid = try XCTUnwrap(BeatGrid(Self.record(bpm: 120, beats: beats, bars: [0.5, 2.5, 4.5, 6.5])))
+        let halved = try XCTUnwrap(grid.steppingTempo(doubling: false))
+        XCTAssertEqual(halved.bpm, 60)
+        XCTAssertEqual(halved.times, Array(stride(from: 0.5, through: 7.5, by: 1.0)))
+        XCTAssertEqual(halved.startsBar.filter { $0 }.count, 4, "every bar is still on a beat")
+    }
+
+    func testABreakIsNotFilledOrCountedAcross() throws {
+        // A beat is missing between 2 and 4: a break.
+        let beats: [Double] = [0, 1, 2, 4, 5, 6]
+        let grid = try XCTUnwrap(BeatGrid(Self.record(bpm: 100, beats: beats, bars: [5])))
+        let doubled = try XCTUnwrap(grid.steppingTempo(doubling: true))
+        XCTAssertEqual(doubled.times, [0, 0.5, 1, 1.5, 2, 4, 4.5, 5, 5.5, 6])
+        let halved = try XCTUnwrap(grid.steppingTempo(doubling: false))
+        XCTAssertEqual(halved.times, [0, 2, 5], "after the break its bar picks the half")
+    }
+
+    func testTheTempoStaysBetween40And300() throws {
+        let beats = Array(stride(from: 0.0, through: 8.0, by: 0.4))
+        let fast = try XCTUnwrap(BeatGrid(Self.record(bpm: 160, beats: beats, bars: [])))
+        XCTAssertFalse(fast.canStepTempo(doubling: true))
+        XCTAssertNil(fast.steppingTempo(doubling: true))
+        XCTAssertTrue(fast.canStepTempo(doubling: false))
+        let slow = try XCTUnwrap(fast.steppingTempo(doubling: false)?.steppingTempo(doubling: false))
+        XCTAssertEqual(slow.bpm, 40)
+        XCTAssertFalse(slow.canStepTempo(doubling: false))
+
+        let two = try XCTUnwrap(BeatGrid(Self.record(bpm: 120, beats: [0, 0.5], bars: [])))
+        XCTAssertTrue(two.canStepTempo(doubling: false))
+        XCTAssertNil(two.steppingTempo(doubling: false), "one beat is no grid")
+
+        let bare = try XCTUnwrap(BeatGrid(bpm: 120, beats: [0, 0.5, 1], bars: []))
+        XCTAssertFalse(bare.canStepTempo(doubling: true), "nothing to save it in")
+    }
+
+    func testRecordsSavedBeforeTheStepsReadTheSame() throws {
+        let json = #"{"version":1,"analyzer":"A","system":"S","bpm":90,"beats":[0,1,2],"bars":[]}"#
+        let record = try JSONDecoder().decode(BeatGridRecord.self, from: Data(json.utf8))
+        XCTAssertNil(record.tempoDoublings)
+        var stepped = record
+        stepped.tempoDoublings = -1
+        let decoded = try JSONDecoder().decode(BeatGridRecord.self, from: JSONEncoder().encode(stepped))
+        XCTAssertEqual(decoded, stepped)
+        XCTAssertTrue(decoded.isSameAnalysis(as: record))
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(record), as: UTF8.self).contains("tempoDoublings"))
+    }
+}
+
 final class RhythmActivityTests: XCTestCase {
     func testOnlyAudioThatKeepsRisingHasRhythm() {
         let seconds = 8.0
@@ -318,6 +391,63 @@ final class BeatGridCacheTests: XCTestCase {
         reloaded.loadWaveform(from: audioURL, cacheKey: sourceURL)
         XCTAssertNil(reloaded.waveformData?.beatGrid, "a cleared deck reads the grid again")
         try await waitUntil({ reloaded.waveformData?.beatGrid != nil }, "the cached grid never came back")
+    }
+
+    func testAHalvedOrDoubledTempoIsKeptWithTheTrack() async throws {
+        AudioUtils.putCachedPCM(drumLoop(bpm: 120, seconds: 8), for: audioURL)
+        let model = WaveformViewModel()
+        model.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: 8)
+        model.loadWaveform(from: audioURL, cacheKey: sourceURL)
+        try await waitUntil({ model.waveformData?.beatGrid != nil }, "the grid never arrived")
+        let found = try XCTUnwrap(model.waveformData?.beatGrid)
+
+        model.stepBeatGridTempo(doubling: false)
+        XCTAssertEqual(model.waveformData?.beatGrid?.bpm, 60, "shown at once")
+        try await waitUntil({
+            if case .grid(let saved) = WaveformCache.loadBeatGrid(for: self.sourceURL) { return saved.bpm == 60 }
+            return false
+        }, "the halved tempo was not saved")
+
+        // Loaded again, the track keeps it.
+        let reloaded = WaveformViewModel()
+        reloaded.beatAnalyzer = FakeBeatAnalyzer(nil)
+        reloaded.loadWaveform(from: audioURL, cacheKey: sourceURL)
+        try await waitUntil({ reloaded.waveformData?.beatGrid != nil }, "the cached grid never arrived")
+        XCTAssertEqual(reloaded.waveformData?.beatGrid?.bpm, 60)
+
+        reloaded.stepBeatGridTempo(doubling: true)
+        XCTAssertEqual(reloaded.waveformData?.beatGrid?.times, found.times)
+        try await waitUntil({
+            if case .grid(let saved) = WaveformCache.loadBeatGrid(for: self.sourceURL) { return saved.bpm == 120 }
+            return false
+        }, "the doubled tempo was not saved")
+    }
+
+    func testAnotherDecksLaterAnalysisKeepsAStepSavedMeanwhile() async throws {
+        AudioUtils.putCachedPCM(drumLoop(bpm: 120, seconds: 8), for: audioURL)
+        let slow = GatedBeatAnalyzer(bpm: 120, seconds: 8)
+        let first = WaveformViewModel()
+        first.beatAnalyzer = slow
+        first.loadWaveform(from: audioURL, cacheKey: sourceURL)
+        try await waitUntil({ slow.calls == 1 }, "the first deck's analysis never began")
+
+        let fast = GatedBeatAnalyzer(bpm: 120, seconds: 8)
+        fast.open()
+        let second = WaveformViewModel()
+        second.beatAnalyzer = fast
+        second.loadWaveform(from: audioURL, cacheKey: sourceURL)
+        try await waitUntil({ second.waveformData?.beatGrid != nil }, "the second deck's grid never arrived")
+        second.stepBeatGridTempo(doubling: false)
+        try await waitUntil({
+            if case .grid(let saved) = WaveformCache.loadBeatGrid(for: self.sourceURL) { return saved.bpm == 60 }
+            return false
+        }, "the halved tempo was not saved")
+
+        slow.open()
+        try await waitUntil({ first.waveformData?.beatGrid != nil }, "the first deck's grid never arrived")
+        XCTAssertEqual(first.waveformData?.beatGrid?.bpm, 60, "it shows the saved grid")
+        guard case .grid(let saved) = WaveformCache.loadBeatGrid(for: sourceURL) else { return XCTFail("no grid") }
+        XCTAssertEqual(saved.bpm, 60)
     }
 
     func testAudioWithoutBeatsIsRememberedAndNotAnalyzedAgain() async throws {

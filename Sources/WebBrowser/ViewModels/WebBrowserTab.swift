@@ -179,6 +179,13 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private var beatGridTask: Task<Void, Never>?
     private weak var beatGridTaskAudio: WebBrowserReferenceAudio?
     private var beatGridGeneration: Int = 0
+    /// The service `beatGrid` came from, and where it keeps it: a halved or doubled tempo is kept there.
+    private var beatGridService: WebBrowserWaveformService?
+    private var beatGridPlace: WebBrowserWaveformService.BeatGridPlace?
+    /// The last save of a halved or doubled tempo: each waits for the one before.
+    private var beatGridSave: Task<Void, Never>?
+    /// Counts the tempo steps taken here, so a lookup begun before one keeps the stepped grid.
+    private var beatGridSteps = 0
     /// The audio the grid (or its absence) was checked against: a grid found without audio can be
     /// another video's, so it is checked once the audio comes. A failed analysis is not retried
     /// for the same audio.
@@ -1281,6 +1288,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
             resetBeatGrid()
             beatGridVideo = video
         }
+        beatGridService = service
         guard let analyzer = beatAnalyzer else { return }
         if let audio {
             guard audio !== beatGridCheckedAudio, audio !== beatGridTaskAudio else { return }
@@ -1291,6 +1299,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         beatGridTask?.cancel()
         beatGridGeneration &+= 1
         let generation = beatGridGeneration
+        let steps = beatGridSteps
         beatGridTaskAudio = audio
         beatGridTask = Task.detached(priority: .utility) { [weak self] in
             let result = await service.beatGrid(
@@ -1309,6 +1318,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
                     }
                 }
             )
+            let place = service.beatGridPlace(pageURL: video.pageURL, mediaSrc: video.mediaSrc,
+                                              duration: video.duration, activeSourceID: video.activeSourceID)
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled, self.beatGridGeneration == generation else { return }
                 self.beatGridTask = nil
@@ -1320,6 +1331,9 @@ final class WebBrowserTab: Identifiable, ObservableObject {
                 }
                 switch result {
                 case .grid(let grid):
+                    // A lookup that began before the tempo was halved or doubled here finds the grid as it was.
+                    if self.beatGridSteps != steps, self.beatGrid != nil { break }
+                    self.beatGridPlace = place
                     if self.beatGrid !== grid { self.beatGrid = grid }
                 case .noRhythm:
                     if self.beatGrid != nil { self.beatGrid = nil }
@@ -1329,6 +1343,21 @@ final class WebBrowserTab: Identifiable, ObservableObject {
                     break
                 }
             }
+        }
+    }
+
+    /// Halves or doubles the shown video's tempo and grid, for a video the analysis heard at
+    /// twice or half its tempo, and keeps the change with its beats.
+    func stepBeatGridTempo(doubling: Bool) {
+        guard let grid = beatGrid, let next = grid.steppingTempo(doubling: doubling) else { return }
+        beatGridSteps &+= 1
+        beatGrid = next
+        guard let service = beatGridService, let place = beatGridPlace,
+              let stored = service.stepBeatGrid(to: next, at: place), let diskKey = place.diskKey else { return }
+        let previous = beatGridSave
+        beatGridSave = Task.detached(priority: .utility) {
+            await previous?.value
+            service.saveBeatGrid(stored, forKey: diskKey)
         }
     }
 
@@ -1347,6 +1376,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private func resetBeatGrid() {
         cancelBeatGridAnalysis()
         beatGridVideo = nil
+        beatGridPlace = nil
         beatGridCheckedAudio = nil
         didLookUpBeatGridWithoutAudio = false
         if beatGrid != nil { beatGrid = nil }

@@ -97,6 +97,15 @@ final class DeckWindowRootView: DeckModelView {
             showSettings: { SettingsWindowController.shared.showWindow() },
             closeWindow: { [weak self] in self?.window?.close() }
         )
+        // The tempo the fader shows: the linked browser tab's while its input is active.
+        rateFader.onStepTempo = { [weak deck, weak player] doubling in
+            guard let deck, let player else { return }
+            if player.browserInputActive {
+                player.linkedBrowserTab?.stepBeatGridTempo(doubling: doubling)
+            } else {
+                deck.waveform.stepBeatGridTempo(doubling: doubling)
+            }
+        }
         controlsRow.onToggleHotCues = { [weak self] in self?.toggleHotCues() }
         controlsRow.onShowEffects = { [weak self] in self?.titleRow.actions.showEffects() }
         resizer.onRevealHeightChange = { [weak self] height in

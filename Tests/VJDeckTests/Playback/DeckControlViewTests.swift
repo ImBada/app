@@ -538,6 +538,61 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertTrue(fader.bpmLabel.isHidden, "another track without beats")
     }
 
+    func testRateFaderTempoButtonsShowUnderThePointerInThePercentsPlace() {
+        let player = makePlayer()
+        let midi = makeMIDI()
+        let beats = Array(stride(from: 0.0, through: 4.0, by: 0.5))
+        let record = BeatGridRecord(analyzer: "Fake", system: "Test", bpm: 120, beats: beats, bars: [0, 2])
+        let grids = CurrentValueSubject<BeatGrid?, Never>(BeatGrid(record))
+        let fader = DeckRateFaderView(player: player, midi: midi, settings: .shared,
+                                      beatGrid: grids.eraseToAnyPublisher(), showsTempo: true)
+        var steps: [Bool] = []
+        fader.onStepTempo = { steps.append($0) }
+        fader.frame = NSRect(x: 0, y: 0, width: DeckRateFaderView.width, height: 100)
+        nextTurn()
+        fader.layoutSubtreeIfNeeded()
+        XCTAssertTrue(fader.halveTempoButton.isHidden)
+        XCTAssertFalse(fader.percentLabel.isHidden)
+        let trackFrame = fader.track.frame
+
+        fader.tempoHoverArea.setHovering(true)
+        fader.layoutSubtreeIfNeeded()
+        XCTAssertFalse(fader.halveTempoButton.isHidden)
+        XCTAssertFalse(fader.doubleTempoButton.isHidden)
+        XCTAssertTrue(fader.percentLabel.isHidden)
+        XCTAssertFalse(fader.bpmLabel.isHidden, "the tempo stays to show the step")
+        XCTAssertEqual(fader.track.frame, trackFrame)
+        XCTAssertLessThan(fader.halveTempoButton.frame.maxX, fader.doubleTempoButton.frame.minX)
+        XCTAssertLessThanOrEqual(fader.doubleTempoButton.frame.maxY, trackFrame.minY)
+        XCTAssertLessThanOrEqual(fader.bpmLabel.frame.maxY, fader.doubleTempoButton.frame.minY + 1)
+        fader.halveTempoButton.performClick(nil)
+        fader.doubleTempoButton.performClick(nil)
+        XCTAssertEqual(steps, [false, true])
+
+        // At 160 BPM it can't be doubled within 300.
+        grids.send(BeatGrid(BeatGridRecord(analyzer: "Fake", system: "Test", bpm: 160, beats: beats, bars: [])))
+        nextTurn()
+        XCTAssertFalse(fader.doubleTempoButton.isEnabled)
+        XCTAssertTrue(fader.halveTempoButton.isEnabled)
+
+        midi.toggleMappingMode()
+        nextTurn()
+        XCTAssertTrue(fader.halveTempoButton.isHidden, "not in input mapping mode")
+        midi.toggleMappingMode()
+        nextTurn()
+
+        grids.send(nil)
+        nextTurn()
+        XCTAssertTrue(fader.halveTempoButton.isHidden, "no tempo to step")
+        XCTAssertFalse(fader.percentLabel.isHidden)
+
+        grids.send(BeatGrid(record))
+        nextTurn()
+        fader.tempoHoverArea.setHovering(false)
+        XCTAssertTrue(fader.halveTempoButton.isHidden)
+        XCTAssertFalse(fader.percentLabel.isHidden)
+    }
+
     func testRateFaderWithoutTempoKeepsItsOneLineHeader() {
         let tempo = DeckRateFaderView(player: makePlayer(), midi: makeMIDI(), settings: .shared, showsTempo: true)
         let plain = DeckRateFaderView(player: makePlayer(), midi: makeMIDI(), settings: .shared, showsTempo: false)
