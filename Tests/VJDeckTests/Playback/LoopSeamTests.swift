@@ -236,12 +236,14 @@ final class LoopSeamTests: XCTestCase {
             heard < 0.375
         }
         XCTAssertGreaterThanOrEqual(result.loops, 3)
-        XCTAssertGreaterThan(result.asks.count, 50)
+        // A 1 ms sleep takes 7–9 ms on CI's VM, and only some loop turns count as asks.
+        XCTAssertGreaterThan(result.asks.count, 20)
         let wrong = result.asks.filter { ask in
             (ask.pts ?? ask.linkPTS).map { abs($0 - dueFrame(at: ask.shown)) > 0.002 } ?? true
         }
         // Each pass the view may get to a frame up to a refresh before the display link.
-        XCTAssertLessThanOrEqual(wrong.count, result.asks.count / 10, "\(wrong.prefix(40))")
+        // Those wrong asks don't shrink with fewer asks: at least the 5 a 50-ask floor allowed.
+        XCTAssertLessThanOrEqual(wrong.count, max(5, result.asks.count / 10), "\(wrong.prefix(40))")
     }
 
     /// A negative fine offset holds the display link back, here across the
@@ -257,14 +259,15 @@ final class LoopSeamTests: XCTestCase {
             shown < 0.3 && heard < 0.5
         }
         XCTAssertGreaterThanOrEqual(result.loops, 3)
-        XCTAssertGreaterThan(result.asks.count, 40)
+        // A 1 ms sleep takes 7–9 ms on CI's VM, and only some loop turns count as asks.
+        XCTAssertGreaterThan(result.asks.count, 20)
         // Inside the frame the display link took, the view gets nil and shows
         // that frame. Each pass the view gets to its start up to a refresh
         // before the display link does.
         let wrong = result.asks.filter { ask in
             (ask.pts ?? ask.linkPTS).map { abs($0 - dueFrame(at: ask.shown)) > 0.002 } ?? true
         }
-        XCTAssertLessThanOrEqual(wrong.count, result.asks.count / 8, "\(wrong)")
+        XCTAssertLessThanOrEqual(wrong.count, max(5, result.asks.count / 8), "\(wrong)")
     }
 
     /// A loop of two frames, shorter than the stale frame tolerance plus the
@@ -280,11 +283,12 @@ final class LoopSeamTests: XCTestCase {
             true
         }
         XCTAssertGreaterThanOrEqual(result.loops, 3)
-        XCTAssertGreaterThan(result.asks.count, 40)
+        // A 1 ms sleep takes 7–9 ms on CI's VM, and only some loop turns count as asks.
+        XCTAssertGreaterThan(result.asks.count, 20)
         let wrong = result.asks.filter { ask in
             (ask.pts ?? ask.linkPTS).map { abs($0 - dueFrame(at: ask.shown)) > 0.002 } ?? true
         }
-        XCTAssertLessThanOrEqual(wrong.count, result.asks.count / 10, "\(wrong.prefix(40))")
+        XCTAssertLessThanOrEqual(wrong.count, max(5, result.asks.count / 10), "\(wrong.prefix(40))")
     }
 
     /// Looping turned off just after the decoder restarted the loop: the
@@ -352,17 +356,34 @@ final class LoopSeamTests: XCTestCase {
         let shownWhilePaused = try XCTUnwrap(player.shownWhilePausedPTSForTesting)
         XCTAssertGreaterThan(shownWhilePaused, audio.currentTime + 0.05)
         player.play()
+        var turns = 0
         var asks = 0
         var stepsBack = 0
+        var turnsBeforeDue = 0
+        var holds = 0
         let resumed = clock.now
         while clock.now < resumed.advanced(by: .milliseconds(300)) {
-            if let pts = player.queuedFramePTSForTesting(for: CACurrentMediaTime() + ahead) {
+            turns += 1
+            let asked = CACurrentMediaTime() + ahead
+            let shown = audio.videoFrameTime(at: asked)
+            let beforeDue = shown < shownWhilePaused - 0.002
+            if beforeDue { turnsBeforeDue += 1 }
+            if let pts = player.queuedFramePTSForTesting(for: asked) {
                 asks += 1
                 if pts < shownWhilePaused - 0.002 { stepsBack += 1 }
+                if beforeDue, abs(pts - shownWhilePaused) <= 0.002 { holds += 1 }
             }
             try await Task.sleep(for: .milliseconds(1))
         }
-        XCTAssertGreaterThan(asks, 50)
+        // A 1 ms sleep takes 7–9 ms on CI's VM. Most turns get a frame; some
+        // find the queue still refilling after play.
+        XCTAssertGreaterThan(asks, 10)
+        XCTAssertGreaterThan(asks, turns / 4)
+        // Before its time the held frame answers, from the second turn on: the
+        // display link starts in a task after play. The window is 50–200 ms, so
+        // a stall on a busy machine may leave few turns in it.
+        XCTAssertGreaterThanOrEqual(holds, (turnsBeforeDue - 1) / 2,
+                                    "The frame shown while paused did not answer before its time")
         XCTAssertEqual(stepsBack, 0)
     }
 
