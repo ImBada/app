@@ -5,8 +5,9 @@ import Combine
 /// and settings; then the BPM with why it was picked, the bar : beat : 16th over four bars of
 /// beats, and the beat's phase; a tile per open deck; and the mappable buttons.
 ///
-/// The source and the tiles change only with the model's status. The beat moves with a display
-/// link that runs while the window shows, and reads the clock without the main thread's models.
+/// The source and the tiles change only with the model's status. The beat moves while the window
+/// shows, drawn off the main thread for when each frame reaches the screen (`BeatClockBeatView`);
+/// the BPM and the tiles' run times move with a display link on the main thread.
 @MainActor
 final class BeatClockWindowView: DeckModelView {
     static let defaultWidth: CGFloat = 312
@@ -53,11 +54,7 @@ final class BeatClockWindowView: DeckModelView {
     // Plain labels, unlike the passive ones: they show tooltips.
     private let reasonLabel = BeatClockWindowView.label("", font: .systemFont(ofSize: 10),
                                                         color: .white.withAlphaComponent(0.65))
-    private let positionLabel = BeatClockWindowView.label("1 : 1 : 1",
-                                                          font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-                                                          color: .white.withAlphaComponent(0.85))
-    private let cellsView = BeatClockCellsView()
-    private let pieView = BeatClockPieView()
+    private let beatView: BeatClockBeatView
     private var tileViews: [BeatClockTileView] = []
 
     private let tapButton: MappableControlButton
@@ -72,9 +69,9 @@ final class BeatClockWindowView: DeckModelView {
     private var displayLink: CADisplayLink?
     private var occlusionObserver: NSObjectProtocol?
     private var shownStatus: BeatClockModel.Status?
-    private var settingsPopover: NSPopover?
 
-    init(model: BeatClockModel) {
+    /// `showDisplayTiming` opens Settings at Display Timing, where the beat's timing is set.
+    init(model: BeatClockModel, showDisplayTiming: @escaping () -> Void = {}) {
         self.model = model
         let midi = model.midi ?? MIDIViewModel(deck: MIDIMappingStore.clockDeck, liveInputsEnabled: false)
         tapButton = MappableControlButton(action: .clockTap, midi: midi) { [weak model] in
@@ -92,6 +89,7 @@ final class BeatClockWindowView: DeckModelView {
             model?.resync(at: NSApp.currentEvent?.timestamp)
         }
         mappingButton = InputMappingButton(midi: midi, pointSize: 11, size: Self.toolbarButtonSize)
+        beatView = BeatClockBeatView(clock: model.clock)
         super.init(frame: NSRect(x: 0, y: 0, width: Self.defaultWidth, height: Self.contentHeight(showsDecks: true)))
         appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
@@ -100,15 +98,11 @@ final class BeatClockWindowView: DeckModelView {
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         titleLabel.textColor = .white.withAlphaComponent(0.88)
         picker.onSelect = { [weak model] in model?.select($0) }
-        settingsButton.toolTip = "BPM Clock Settings: output offset"
-        settingsButton.onPress = { [weak self] in self?.showSettings() }
+        settingsButton.toolTip = "Display Timing in Settings: when beats show against the sound"
+        settingsButton.onPress = showDisplayTiming
         headerSeparator.wantsLayer = true
         headerSeparator.layer?.backgroundColor = FXLook.hairline.cgColor
 
-        positionLabel.alignment = .right
-        positionLabel.toolTip = "Bar : Beat : 16th"
-        cellsView.toolTip = "Four bars: the current beat"
-        pieView.toolTip = "Beat phase"
         reasonLabel.lineBreakMode = .byTruncatingTail
 
         // A tap counts when the button goes down, not when it comes up.
@@ -128,7 +122,7 @@ final class BeatClockWindowView: DeckModelView {
         resyncButton.help = "Resync: this beat becomes beat 1"
 
         for view in [titleLabel, picker, settingsButton, headerSeparator, bpmLabel, unitLabel, multiplierChip,
-                     reasonLabel, positionLabel, cellsView, pieView, tapButton, halfButton, doubleButton,
+                     reasonLabel, beatView, tapButton, halfButton, doubleButton,
                      downButton, upButton, resyncButton, mappingButton] as [NSView] {
             addSubview(view)
         }
@@ -227,7 +221,9 @@ final class BeatClockWindowView: DeckModelView {
 
     /// The beat moves only while the window shows.
     private func updateDisplayLinkPaused() {
-        displayLink?.isPaused = !(window?.occlusionState.contains(.visible) ?? false)
+        let shows = window?.occlusionState.contains(.visible) ?? false
+        displayLink?.isPaused = !shows
+        beatView.setRunning(shows)
     }
 
     /// Stops the display link while the window is closed; it starts again when it shows. Opening,
@@ -239,7 +235,7 @@ final class BeatClockWindowView: DeckModelView {
             reconcile()
         } else {
             displayLink?.isPaused = true
-            settingsPopover?.close()
+            beatView.setRunning(false)
         }
     }
 
@@ -247,42 +243,16 @@ final class BeatClockWindowView: DeckModelView {
         step(at: link.targetTimestamp)
     }
 
+    /// The BPM and the tiles' run times; the beat draws itself.
     private func step(at time: CFTimeInterval) {
-        let reading = model.clock.reading(at: time)
-        let bpm = String(format: "%.1f", reading.bpm)
+        let bpm = String(format: "%.1f", model.clock.reading(at: time).bpm)
         if bpmLabel.stringValue != bpm {
             bpmLabel.stringValue = bpm
             needsLayout = true
         }
-        let beats = reading.beats.isFinite ? reading.beats : 0
-        let whole = beats.rounded(.down)
-        let fraction = beats - whole
-        let beat = Int(whole)
-        let bar = Int((whole / 4).rounded(.down)) + 1
-        let beatInBar = ((beat % 4) + 4) % 4 + 1
-        let sixteenth = min(4, Int(fraction * 4) + 1)
-        let position = "\(bar) : \(beatInBar) : \(sixteenth)"
-        if positionLabel.stringValue != position {
-            positionLabel.stringValue = position
-            if positionLabel.textSize.width > positionLabel.frame.width { needsLayout = true }
-        }
-        cellsView.current = ((beat % 16) + 16) % 16
-        pieView.fraction = fraction
         for (view, tile) in zip(tileViews, model.status.tiles) {
             view.runSeconds = runSeconds(of: tile, at: time)
         }
-    }
-
-    // MARK: Settings
-
-    private func showSettings() {
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.animates = false
-        popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentViewController = BeatClockSettingsController(model: model)
-        settingsPopover = popover
-        settingsButton.show(popover, preferredEdge: .maxY)
     }
 
     // MARK: Window
@@ -351,7 +321,9 @@ final class BeatClockWindowView: DeckModelView {
 
     var layoutFrames: LayoutFrames {
         LayoutFrames(picker: picker.frame, pickerPreferredWidth: picker.preferredWidth, settings: settingsButton.frame,
-                     position: positionLabel.frame, pie: pieView.frame, tiles: tileViews.map(\.frame),
+                     position: beatView.parts.position.offsetBy(dx: beatView.frame.minX, dy: beatView.frame.minY),
+                     pie: beatView.parts.pie.offsetBy(dx: beatView.frame.minX, dy: beatView.frame.minY),
+                     tiles: tileViews.map(\.frame),
                      lastButton: resyncButton.frame, mapping: mappingButton.frame)
     }
 
@@ -400,13 +372,20 @@ final class BeatClockWindowView: DeckModelView {
         placeLabel(reasonLabel, textRect: NSRect(x: padding, y: reasonTop + (Self.reasonRowHeight - reasonSize.height) / 2,
                                                  width: leftWidth, height: reasonSize.height))
 
-        let positionSize = positionLabel.textSize
-        placeLabel(positionLabel, textRect: NSRect(x: middleX, y: top + Self.bpmRowHeight - 2 - positionSize.height,
-                                                   width: Self.cellsWidth, height: positionSize.height))
-        cellsView.frame = round(NSRect(x: middleX, y: reasonTop + (Self.reasonRowHeight - 6) / 2,
-                                       width: Self.cellsWidth, height: 6))
-        pieView.frame = round(NSRect(x: pieX, y: top + (Self.mainHeight - Self.pieSize) / 2,
-                                     width: Self.pieSize, height: Self.pieSize))
+        // The position's text sits on a baseline 2 pt above the BPM row's bottom, as the labels'.
+        let font = BeatClockBeatView.positionFont
+        let baseline = top + Self.bpmRowHeight - 2 + font.descender
+        let position = NSRect(x: middleX, y: baseline - font.ascender, width: Self.cellsWidth,
+                              height: font.ascender - font.descender)
+        let cells = round(NSRect(x: middleX, y: reasonTop + (Self.reasonRowHeight - 6) / 2,
+                                 width: Self.cellsWidth, height: 6))
+        let pie = round(NSRect(x: pieX, y: top + (Self.mainHeight - Self.pieSize) / 2,
+                               width: Self.pieSize, height: Self.pieSize))
+        let beatFrame = round(position.union(cells).union(pie).insetBy(dx: -1, dy: -1))
+        beatView.frame = beatFrame
+        func local(_ rect: NSRect) -> NSRect { rect.offsetBy(dx: -beatFrame.minX, dy: -beatFrame.minY) }
+        beatView.parts = BeatClockBeatView.Layout(position: local(position), positionBaseline: baseline - beatFrame.minY,
+                                                  cells: local(cells), pie: local(pie))
 
         // One tile per open deck, sharing the width.
         var y = top + Self.mainHeight + Self.rowGap
@@ -577,74 +556,6 @@ enum BeatClockLook {
     static let orange = NSColor(srgbRed: 1, green: 159 / 255, blue: 10 / 255, alpha: 1)
 }
 
-/// Four bars of four beats: the current one lit, the ones before it in its four bars dimmer.
-@MainActor
-private final class BeatClockCellsView: NSView {
-    var current = 0 { didSet { if current != oldValue { needsDisplay = true } } }
-
-    override var isFlipped: Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let barGap: CGFloat = 4, cellGap: CGFloat = 1.5
-        let barWidth = (bounds.width - barGap * 3) / 4
-        let cellWidth = (barWidth - cellGap * 3) / 4
-        for index in 0..<16 {
-            let bar = CGFloat(index / 4), cell = CGFloat(index % 4)
-            let rect = NSRect(x: bar * (barWidth + barGap) + cell * (cellWidth + cellGap), y: 0,
-                              width: cellWidth, height: bounds.height)
-            let isDownbeat = index % 4 == 0
-            let color: NSColor
-            if index == current {
-                color = isDownbeat ? BeatClockLook.paleCyan : BeatClockLook.cyan
-            } else if index < current {
-                color = BeatClockLook.cyan.withAlphaComponent(0.22)
-            } else {
-                color = .white.withAlphaComponent(isDownbeat ? 0.15 : 0.07)
-            }
-            color.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5).fill()
-        }
-    }
-}
-
-/// The beat's phase as a filling circle, from the top, clockwise.
-@MainActor
-private final class BeatClockPieView: NSView {
-    var fraction: Double = 0 {
-        didSet {
-            // About two degrees from what is drawn: finer steps would redraw it on every frame
-            // for nothing.
-            if abs(fraction - drawnFraction) > 0.005 || fraction < drawnFraction { needsDisplay = true }
-        }
-    }
-    private var drawnFraction: Double = -1
-
-    override var isFlipped: Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let radius = min(bounds.width, bounds.height) / 2 - 1
-        let center = NSPoint(x: bounds.midX, y: bounds.midY)
-        let circle = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius,
-                                                 width: radius * 2, height: radius * 2))
-        NSColor.white.withAlphaComponent(0.07).setFill()
-        circle.fill()
-        NSColor.white.withAlphaComponent(0.14).setStroke()
-        circle.lineWidth = 0.9
-        circle.stroke()
-        drawnFraction = fraction
-        let fraction = min(max(fraction, 0), 1)
-        guard fraction > 0.001 else { return }
-        let wedge = NSBezierPath()
-        wedge.move(to: center)
-        // Flipped: -90° is the top, and angles grow clockwise.
-        wedge.appendArc(withCenter: center, radius: radius, startAngle: -90, endAngle: -90 + 360 * fraction,
-                        clockwise: false)
-        wedge.close()
-        BeatClockLook.cyan.withAlphaComponent(0.9).setFill()
-        wedge.fill()
-    }
-}
-
 /// One open deck: its number, its place on Master Output, its BPM or why it has none, and how
 /// much Master Output shows of it (or, with Master Output closed, how long it has played).
 @MainActor
@@ -758,81 +669,5 @@ private final class BeatClockTileView: NSView {
         let size = (text as NSString).size(withAttributes: attributes)
         (text as NSString).draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2),
                                 withAttributes: attributes)
-    }
-}
-
-// MARK: - Settings
-
-/// The settings popover: the output offset.
-@MainActor
-private final class BeatClockSettingsController: NSViewController, NSTextFieldDelegate {
-    private let model: BeatClockModel
-    private let field = NSTextField()
-    private let stepper = NSStepper()
-
-    init(model: BeatClockModel) {
-        self.model = model
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func loadView() {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 250, height: 74))
-        let title = NSTextField(labelWithString: "Output offset")
-        title.font = .systemFont(ofSize: 11, weight: .medium)
-        let unit = NSTextField(labelWithString: "ms")
-        unit.font = .systemFont(ofSize: 11)
-        unit.textColor = .secondaryLabelColor
-        let note = NSTextField(wrappingLabelWithString: "Runs the beat ahead by this much, for video outputs that show late.")
-        note.font = .systemFont(ofSize: 10)
-        note.textColor = .secondaryLabelColor
-
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.maximumFractionDigits = 0
-        formatter.minimum = NSNumber(value: BeatClockModel.outputOffsetRange.lowerBound)
-        formatter.maximum = NSNumber(value: BeatClockModel.outputOffsetRange.upperBound)
-        field.formatter = formatter
-        field.alignment = .right
-        field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        field.delegate = self
-        field.target = self
-        field.action = #selector(fieldChanged)
-        stepper.minValue = BeatClockModel.outputOffsetRange.lowerBound
-        stepper.maxValue = BeatClockModel.outputOffsetRange.upperBound
-        stepper.increment = 1
-        stepper.valueWraps = false
-        stepper.controlSize = .small
-        stepper.target = self
-        stepper.action = #selector(stepperChanged)
-
-        title.frame = NSRect(x: 12, y: 44, width: 90, height: 16)
-        field.frame = NSRect(x: 112, y: 42, width: 56, height: 21)
-        stepper.frame = NSRect(x: 170, y: 42, width: 16, height: 21)
-        unit.frame = NSRect(x: 190, y: 44, width: 30, height: 16)
-        note.frame = NSRect(x: 12, y: 8, width: 226, height: 28)
-        for subview in [title, field, stepper, unit, note] { view.addSubview(subview) }
-        self.view = view
-        show(model.outputOffsetMilliseconds)
-    }
-
-    private func show(_ milliseconds: Double) {
-        field.doubleValue = milliseconds
-        stepper.doubleValue = milliseconds
-    }
-
-    @objc private func fieldChanged() {
-        model.outputOffsetMilliseconds = field.doubleValue
-        show(model.outputOffsetMilliseconds)
-    }
-
-    @objc private func stepperChanged() {
-        model.outputOffsetMilliseconds = stepper.doubleValue
-        show(model.outputOffsetMilliseconds)
-    }
-
-    func controlTextDidEndEditing(_ obj: Notification) {
-        fieldChanged()
     }
 }

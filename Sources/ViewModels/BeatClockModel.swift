@@ -56,8 +56,6 @@ final class BeatClockModel {
     static let multiplierRange: ClosedRange<Double> = 0.25...4
     /// Where ×2, ÷2, − and + keep the BPM in Tap and Hold.
     static let freeBPMRange: ClosedRange<Double> = 20...480
-    static let outputOffsetKey = "beatClockOutputOffsetMs"
-    static let outputOffsetRange: ClosedRange<Double> = -250...250
 
     @Published private(set) var status = Status()
     let clock: BeatClock
@@ -113,8 +111,6 @@ final class BeatClockModel {
         self.master = master
         self.midi = midi
         self.now = now
-        let savedOffset = UserDefaults.standard.double(forKey: Self.outputOffsetKey)
-        clock.outputOffset = Self.clampedOffset(savedOffset) / 1000
 
         decks
             .sink { [weak self] players in
@@ -216,20 +212,6 @@ final class BeatClockModel {
         update()
     }
 
-    var outputOffsetMilliseconds: Double {
-        get { clock.outputOffset * 1000 }
-        set {
-            let offset = Self.clampedOffset(newValue)
-            clock.outputOffset = offset / 1000
-            UserDefaults.standard.set(offset, forKey: Self.outputOffsetKey)
-        }
-    }
-
-    private static func clampedOffset(_ milliseconds: Double) -> Double {
-        guard milliseconds.isFinite else { return 0 }
-        return min(max(milliseconds.rounded(), outputOffsetRange.lowerBound), outputOffsetRange.upperBound)
-    }
-
     private func perform(_ action: MIDIAction, at time: CFTimeInterval?) {
         switch action {
         case .clockTap: tap(at: time)
@@ -310,7 +292,7 @@ final class BeatClockModel {
         if case .deck = clock.source {
             // The deck's place now, so Hold has its BPM and beat even if no window or parameter
             // has read the clock since it was followed.
-            _ = clock.musicReading(at: time)
+            _ = clock.reading(at: time)
         }
 
         var next = status
@@ -341,7 +323,7 @@ final class BeatClockModel {
         let media = PlayerBeatClockReader.media(of: deck.player)
         let key = FollowKey(deck: number, grid: grid, media: media)
         if key.matches(followKey), case .deck = clock.source { return }
-        let reading = clock.musicReading(at: time)
+        let reading = clock.reading(at: time)
         let fallback = BeatTimeline(bpm: reading.bpm, anchorTime: time, beatAtAnchor: reading.beats)
         let reader = PlayerBeatClockReader(player: deck.player, media: media)
         clock.setSource(.deck(BeatClockDeckFollow(deck: number, reader: reader, map: map, multiplier: 1,
@@ -464,16 +446,16 @@ final class PlayerBeatClockReader: BeatClockDeckReader, @unchecked Sendable {
         self.media = media
     }
 
-    func playbackSeconds(at time: CFTimeInterval) -> Double? {
+    func playbackSeconds(at time: CFTimeInterval, ahead: Double) -> Double? {
         switch media {
         case .tab(let clock):
             guard let clock, player.browserVideoClock() === clock,
-                  let reading = clock.reading(atUptime: time), reading.rate > 0 else { return nil }
+                  let reading = clock.reading(atUptime: time, lead: ahead), reading.rate > 0 else { return nil }
             return reading.seconds
         case .file(let loadID):
             guard player.currentLoadID() == loadID else { return nil }
         }
-        let audio = player.playerService.playingAudioTime(at: time)
+        let audio = player.playerService.playingAudioTime(at: time, lead: ahead)
         if audio.hasAudio { return audio.seconds }
         // Without audio there is no play state off the main thread; this is the rare video whose
         // audio could not be prepared for playback.

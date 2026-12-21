@@ -435,6 +435,23 @@ struct SettingsView: View {
             } footer: {
                 Text(verbatim: "Changes apply immediately to Master Output (\(settings.masterWidth) × \(settings.masterResolution)).")
             }
+
+            Section {
+                LabeledContent("Offset") {
+                    HStack(spacing: 10) {
+                        SteppedSlider(value: displayTimingOffsetMsBinding, in: -100...100, step: 1)
+                            .frame(width: 200)
+                        Text(displayTimingOffsetText)
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 66, alignment: .trailing)
+                    }
+                }
+            } header: {
+                Text("Display Timing")
+            } footer: {
+                Text("\(Ver2Features.isEnabled ? "Waveforms and the BPM Clock are" : "Waveforms are") drawn for the moment each frame reaches the screen, measured as they draw. If beats still show after you hear them, raise the offset (+); if before, lower it (−).")
+            }
         }
         .formStyle(.grouped)
     }
@@ -565,6 +582,12 @@ struct SettingsView: View {
         return String(format: "%+.0f ms", ms)
     }
 
+    private var displayTimingOffsetText: String {
+        let ms = (settings.displayTimingOffset * 1000).rounded()
+        if ms == 0 { return "0 ms" }
+        return String(format: "%+.0f ms", ms)
+    }
+
     private static func rateRangeLabel(_ percent: Int) -> String {
         let range = DeckPlaybackRate.Range(percent: percent)
         let rates = String(format: "%.2f× – %.2f×", range.minimum, range.maximum)
@@ -642,6 +665,18 @@ struct SettingsView: View {
                 let seconds = snappedMs == 0 ? 0 : snappedMs / 1000
                 if settings.latencyOffset != seconds {
                     settings.latencyOffset = seconds
+                }
+            }
+        )
+    }
+
+    private var displayTimingOffsetMsBinding: Binding<Double> {
+        Binding(
+            get: { settings.displayTimingOffset * 1000 },
+            set: {
+                let seconds = $0.rounded() / 1000
+                if settings.displayTimingOffset != seconds {
+                    settings.displayTimingOffset = seconds
                 }
             }
         )

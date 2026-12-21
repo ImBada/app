@@ -8,6 +8,8 @@ private final class FakeDeckReader: BeatClockDeckReader, @unchecked Sendable {
     var rate: Double
     var isPlaying = true
     var hasMedia = true
+    /// A loop from 0: the place wraps back at its end.
+    var loopLength: Double?
     private(set) var askedTimes: [CFTimeInterval] = []
 
     init(startTime: CFTimeInterval, startSeconds: Double = 0, rate: Double = 1) {
@@ -20,10 +22,11 @@ private final class FakeDeckReader: BeatClockDeckReader, @unchecked Sendable {
         isPlaying = false
     }
 
-    func playbackSeconds(at time: CFTimeInterval) -> Double? {
+    func playbackSeconds(at time: CFTimeInterval, ahead: Double) -> Double? {
         askedTimes.append(time)
         guard hasMedia, isPlaying else { return nil }
-        return startSeconds + (time - startTime) * rate
+        let seconds = startSeconds + (time + ahead - startTime) * rate
+        return loopLength.map { seconds.truncatingRemainder(dividingBy: $0) } ?? seconds
     }
 
     func tempo() -> Double { rate }
@@ -100,23 +103,54 @@ final class BeatClockTests: XCTestCase {
         XCTAssertEqual(many.count, BeatTapTempo.maximumTaps)
     }
 
-    func testOutputOffsetRunsTheReadingAhead() {
+    func testAReadingAheadRunsTheBeatOnAtItsBPM() {
         let clock = BeatClock(now: 0)
         XCTAssertEqual(clock.reading(at: 1).beats, 2, accuracy: 1e-9)
-        clock.outputOffset = 0.25
-        XCTAssertEqual(clock.reading(at: 1).beats, 2.5, accuracy: 1e-9)
-        // What a tap lands on is the music's beat, not the offset one.
-        XCTAssertEqual(clock.musicReading(at: 1).beats, 2, accuracy: 1e-9)
+        XCTAssertEqual(clock.reading(at: 1, ahead: 0.25).beats, 2.5, accuracy: 1e-9)
+        XCTAssertEqual(clock.reading(at: 1, ahead: 0.25).bpm, 120, accuracy: 1e-9)
 
-        // A deck is asked where it is at the frame's time, and the offset carries its beat on at
-        // its BPM: decks read their place only close to now.
+        // A deck is asked, at the frame's target, where it is heard the lead later.
         let reader = FakeDeckReader(startTime: 0, startSeconds: 10, rate: 1.05)
         clock.setSource(.deck(BeatClockDeckFollow(deck: 1, reader: reader, map: evenMap(), multiplier: 1,
                                                   barShift: 0, fallback: BeatTimeline(bpm: 120, anchorTime: 0,
                                                                                       beatAtAnchor: 0))))
-        clock.outputOffset = -0.25
-        XCTAssertEqual(clock.reading(at: 2).beats, 24.2 - 0.25 * 126 / 60, accuracy: 1e-9)
+        XCTAssertEqual(clock.reading(at: 2, ahead: -0.25).beats, 24.2 - 0.25 * 126 / 60, accuracy: 1e-9)
         XCTAssertEqual(reader.askedTimes, [2])
+    }
+
+    func testAReadingAheadWrapsWithTheDecksLoop() {
+        let clock = BeatClock(now: 0)
+        // A 2 s loop at 120 BPM: four beats, then back to beat 0.
+        let reader = FakeDeckReader(startTime: 0)
+        reader.loopLength = 2
+        clock.setSource(.deck(BeatClockDeckFollow(deck: 1, reader: reader, map: evenMap(), multiplier: 1,
+                                                  barShift: 0, fallback: BeatTimeline(bpm: 120, anchorTime: 0,
+                                                                                      beatAtAnchor: 0))))
+        XCTAssertEqual(clock.reading(at: 1.98, ahead: 0.04).beats, 0.04, accuracy: 1e-9)
+        XCTAssertEqual(BeatClockBeatState(beats: clock.reading(at: 1.98, ahead: 0.04).beats).cell, 0)
+    }
+
+    func testTheBeatStateNamesTheBarBeatAndSixteenth() {
+        let first = BeatClockBeatState(beats: 0)
+        XCTAssertEqual(first.position, "1 : 1 : 1")
+        XCTAssertEqual(first.cell, 0)
+        let later = BeatClockBeatState(beats: 21.8)
+        XCTAssertEqual(later.position, "6 : 2 : 4")
+        XCTAssertEqual(later.cell, 5)
+        XCTAssertEqual(later.fraction, 0.8, accuracy: 1e-9)
+        // Before beat 1 (a pickup), counted back from bar 1.
+        let pickup = BeatClockBeatState(beats: -0.5)
+        XCTAssertEqual(pickup.position, "0 : 4 : 3")
+        XCTAssertEqual(pickup.cell, 15)
+        XCTAssertEqual(BeatClockBeatState(beats: .nan).position, "1 : 1 : 1")
+    }
+
+    func testTheBeatIsRedrawnWhenItsPieMovesTwoDegreesOrStartsOver() {
+        let drawn = BeatClockBeatState(beats: 4.5)
+        XCTAssertTrue(BeatClockBeatState(beats: 4.504).looksLike(drawn))
+        XCTAssertFalse(BeatClockBeatState(beats: 4.51).looksLike(drawn))
+        XCTAssertFalse(BeatClockBeatState(beats: 4.499).looksLike(drawn))
+        XCTAssertFalse(BeatClockBeatState(beats: 5.0).looksLike(BeatClockBeatState(beats: 4.999)))
     }
 
     // MARK: Following a deck
@@ -436,12 +470,12 @@ final class BeatClockModelTests: XCTestCase {
         model.tap(at: time + 0.5)
         XCTAssertEqual(model.status.mode, .tap)
         XCTAssertEqual(model.status.reason, "Tap · 2 taps")
-        XCTAssertEqual(clock.musicReading(at: time + 0.5).bpm, 120, accuracy: 1e-9)
-        XCTAssertEqual(clock.musicReading(at: time + 0.5).beats.truncatingRemainder(dividingBy: 1), 0, accuracy: 1e-9)
+        XCTAssertEqual(clock.reading(at: time + 0.5).bpm, 120, accuracy: 1e-9)
+        XCTAssertEqual(clock.reading(at: time + 0.5).beats.truncatingRemainder(dividingBy: 1), 0, accuracy: 1e-9)
 
         // Resync in Tap: now is bar 1, beat 1.
         model.resync(at: time + 2)
-        XCTAssertEqual(clock.musicReading(at: time + 2).beats, 0, accuracy: 1e-9)
+        XCTAssertEqual(clock.reading(at: time + 2).beats, 0, accuracy: 1e-9)
         master.deactivate()
     }
 

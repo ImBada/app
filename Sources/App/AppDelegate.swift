@@ -521,7 +521,9 @@ extension BeatClockWindowController {
     /// Built on first use.
     static var shared: BeatClockWindowController {
         if let instance { return instance }
-        let controller = BeatClockWindowController(model: .shared)
+        let controller = BeatClockWindowController(model: .shared, showDisplayTiming: {
+            SettingsWindowController.shared.showWindow(section: .output)
+        })
         instance = controller
         return controller
     }

@@ -67,6 +67,16 @@ final class WebBrowserDeckClock: Sendable {
     /// A scratch seek the Deck has not sent the tab yet.
     var followsLink: Bool { link.withLock { $0.followsLink } }
 
+    /// The time heard `lead` seconds after `uptime`, for a frame aimed at `uptime` that reaches
+    /// the screen that much later (`PresentationLatency`). A negative lead (a negative fine
+    /// offset) takes the time back at its rate: the page's time is carried only forward.
+    func reading(atUptime uptime: CFTimeInterval, lead: Double) -> Reading? {
+        let lead = lead.isFinite ? lead : 0
+        guard let reading = reading(atUptime: uptime + max(0, lead)) else { return nil }
+        guard lead < 0 else { return reading }
+        return Reading(seconds: max(0, reading.seconds + lead * reading.rate), rate: reading.rate)
+    }
+
     /// The video's time at `uptime` (`CACurrentMediaTime`); nil without a video.
     func reading(atUptime uptime: CFTimeInterval) -> Reading? {
         reading(atUptime: uptime, wallTime: Date().timeIntervalSince1970 + (uptime - CACurrentMediaTime()))

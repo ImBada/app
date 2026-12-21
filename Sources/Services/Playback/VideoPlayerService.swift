@@ -377,17 +377,20 @@ final class VideoPlayerService: @unchecked Sendable {
     /// seconds), moving between audio callbacks, and the tempo the waveform is
     /// drawn at for it: `deckTempo`, the deck's sustained rate, as it reaches
     /// the ears. For views redrawn every frame; ask only for frames that will
-    /// be drawn, since a pause keeps the last one.
-    func audioDisplayState(at time: CFTimeInterval, deckTempo: Double) -> (seconds: Double, tempo: Double)? {
-        pcmAudioForCurrentPlayer?.displayState(at: time, deckTempo: deckTempo)
+    /// be drawn, since a pause keeps the last one. `lead`: the frame shows
+    /// that long after `time` (see `PCMAudioEngine.displayState`).
+    func audioDisplayState(at time: CFTimeInterval, lead: Double = 0,
+                           deckTempo: Double) -> (seconds: Double, tempo: Double)? {
+        pcmAudioForCurrentPlayer?.displayState(at: time, lead: lead, deckTempo: deckTempo)
     }
 
     /// Whether the deck has audio, and if so `audioCurrentTime` for a video frame shown at `time`
     /// (`CACurrentMediaTime` seconds) while it plays, nil while it does not; without changing
-    /// what a pause or the waveform keeps. Safe from any thread, for the BPM Clock.
-    func playingAudioTime(at time: CFTimeInterval) -> (hasAudio: Bool, seconds: Double?) {
+    /// what a pause or the waveform keeps. Safe from any thread, for the BPM Clock. `lead`: the
+    /// frame shows that long after `time` (see `PCMAudioEngine.displayState`).
+    func playingAudioTime(at time: CFTimeInterval, lead: Double = 0) -> (hasAudio: Bool, seconds: Double?) {
         guard let audio = pcmAudioForCurrentPlayer else { return (false, nil) }
-        return (true, audio.playingVideoFrameTime(at: time))
+        return (true, audio.playingVideoFrameTime(at: time, lead: lead))
     }
 
     var videoFPS: Double {

@@ -96,6 +96,7 @@ final class WaveformMetalDriver {
     private weak var metalLayer: CAMetalLayer?
     private var invalidated = false
     private let invalidationLock = NSLock()
+    private let renderLock = NSLock()
 
     private let lock = NSLock()
     private var waveform: WaveformData?
@@ -123,6 +124,8 @@ final class WaveformMetalDriver {
     private var smoothedSeconds = SmoothedValue()
     private var webClockSmoother = WebBrowserDeckClock.Smoother()
     private var webClock: WebBrowserDeckClock?
+    /// When this strip's frames reach the screen: each frame shows the playhead heard then.
+    private let latency = PresentationLatency(name: "Deck waveform")
     private var uploadedVersion = -1
     private var drawn: DrawnWaveform?
     /// Bound in place of the bins while there are none to draw, so the marks still are.
@@ -232,6 +235,10 @@ final class WaveformMetalDriver {
     }
 
     private func render(targetTime: CFTimeInterval) {
+        // A driver stopped while its render waits for a drawable keeps rendering on its own
+        // queue after the next driver starts: one render at a time owns the render state.
+        guard renderLock.try() else { return }
+        defer { renderLock.unlock() }
         let now = CACurrentMediaTime()
         guard throttle.shouldRender(at: now, interval: frameInterval) else { return }
         autoreleasepool {
@@ -278,24 +285,29 @@ final class WaveformMetalDriver {
 
         let renderSnapshot = playerViewModel?.renderSnapshot()
         let mediaDuration = renderSnapshot.map { $0.duration.isFinite ? $0.duration : 0 } ?? 0
-        // Where the playhead is when this frame appears, in seconds. Local
-        // audio moves between its callbacks; a linked web video moves on from
-        // the page's last exact time.
+        // Where the playhead is when this frame reaches the screen, in
+        // seconds: `lead` after the display link's target. Local audio moves
+        // between its callbacks; a linked web video moves on from the page's
+        // last exact time.
+        let lead = latency.lead(at: targetTime)
+        let shownAt = targetTime + lead
         let playheadSeconds: Double
         let heardTempo: Double
         let deckTempo = renderSnapshot?.tempo ?? 1
-        if let state = playerViewModel?.playerService.audioDisplayState(at: targetTime, deckTempo: deckTempo) {
+        if let state = playerViewModel?.playerService.audioDisplayState(at: targetTime, lead: lead,
+                                                                         deckTempo: deckTempo) {
             webClock = nil
             webClockSmoother.reset()
             playheadSeconds = state.seconds
             heardTempo = state.tempo
-        } else if let clock = playerViewModel?.browserVideoClock(), let reading = clock.reading(atUptime: targetTime) {
+        } else if let clock = playerViewModel?.browserVideoClock(),
+                  let reading = clock.reading(atUptime: targetTime, lead: lead) {
             // Another tab's video is another time: start over from it.
             if webClock !== clock {
                 webClock = clock
                 webClockSmoother.reset()
             }
-            playheadSeconds = webClockSmoother.seconds(for: reading, at: targetTime)
+            playheadSeconds = webClockSmoother.seconds(for: reading, at: shownAt)
             heardTempo = deckTempo
         } else {
             webClock = nil
@@ -440,6 +452,7 @@ final class WaveformMetalDriver {
         cb.addCompletedHandler { _ in
             semaphore.signal()
         }
+        latency.track(drawable, target: targetTime)
         cb.present(drawable)
         frameBufferIndex = (bufferIndex + 1) % frameBuffers.count
         submittedCommandBuffer = true
