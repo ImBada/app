@@ -100,6 +100,7 @@ struct VideoPreviewView: NSViewRepresentable {
         private static let frameInterval: Double = 1.0 / 60.0
         private var presentedEmptyFrame = false
         private let stats = FrameStats.make("Deck preview")
+        private let latency = PresentationLatency(name: "Deck video")
 
         init(playerViewModel: PlayerViewModel) {
             self.playerViewModel = playerViewModel
@@ -180,7 +181,7 @@ struct VideoPreviewView: NSViewRepresentable {
                 }
 
                 stats?.begin(period: max(Self.frameInterval, refreshPeriod))
-                playerViewModel.renderToLayer(layer, targetTimestamp: targetTimestamp, stats: stats)
+                playerViewModel.renderToLayer(layer, targetTimestamp: targetTimestamp, latency: latency, stats: stats)
                 presentedEmptyFrame = !hasContent
             }
         }

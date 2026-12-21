@@ -287,7 +287,8 @@ final class FXProcessor {
         historyVersion = chain.version
     }
 
-    /// targetTimestamp is CADisplayLink.targetTimestamp in seconds. On resource
+    /// targetTimestamp is when the frame shows, in `CACurrentMediaTime` seconds:
+    /// the view's vsync plus its `PresentationLatency` lead. On resource
     /// failure return the original input. A gap in Feedback starts fresh.
     /// Display links of different rates may call this at any interval, so
     /// Feedback shaders scale by `historyAge` rather than counting calls.

@@ -76,6 +76,9 @@ struct MasterPreviewView: NSViewRepresentable {
         private var throttle = DisplayLinkFrameThrottle()
         private let timingLock = NSLock()
         private let stats: FrameStats?
+        /// Each view measures its own path to the screen: a window's frames
+        /// show later than the fullscreen output's.
+        private let latency: PresentationLatency
 
         init(
             viewModel: MasterOutputViewModel,
@@ -88,6 +91,7 @@ struct MasterPreviewView: NSViewRepresentable {
             self.syphonService = syphonService
             self.kind = kind
             stats = FrameStats.make(kind == .preview ? "Master preview" : "Master output")
+            latency = PresentationLatency(name: kind == .preview ? "Master preview" : "Master output")
         }
 
         @MainActor
@@ -178,29 +182,44 @@ struct MasterPreviewView: NSViewRepresentable {
                 let period = max(currentFrameInterval(), refreshPeriod)
                 let role = renderer.role(for: renderSessionID, period: period, isOutput: kind == .output)
                 guard case .render(let sharing, let publishing) = role else {
-                    show(renderSessionID: renderSessionID, layer: layer, period: period)
+                    show(renderSessionID: renderSessionID, layer: layer, period: period, target: targetTimestamp)
                     return
                 }
                 guard let drawable = layer.nextDrawable() else { return }
                 stats?.begin(period: period)
                 stats?.present(drawable)
+                latency.track(drawable, target: targetTimestamp)
 
                 let snapshot = viewModel.renderSnapshot()
                 let transformTime = CACurrentMediaTime()
-                // Both views pick the deck frames due at their own vsync, so
-                // a view that also draws the other's frames shows them in order.
+                // Drawn for when the frame reaches this view's screen: the
+                // views showing it and Syphon follow the leader's.
+                let lead = latency.lead(at: targetTimestamp)
+                let shownAt = targetTimestamp + lead
+                // Both views pick the deck frames due when they show, so a
+                // view that also draws the other's frames shows them in order.
                 let needAB = !snapshot.layerStack.isEnabled || snapshot.layerStack.isABMixerEffectivelyVisible
-                let frameA = needAB ? snapshot.playerA?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime) : nil
-                let frameB = needAB ? snapshot.playerB?.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime) : nil
+                var drawn: [PlayerViewModel] = []
+                func copyFrame(_ player: PlayerViewModel?) -> MediaFrameSnapshot? {
+                    guard let player else { return nil }
+                    drawn.append(player)
+                    return player.copyDeckFrame(at: targetTimestamp, lead: lead, presentationTime: transformTime)
+                }
+                let frameA = needAB ? copyFrame(snapshot.playerA) : nil
+                let frameB = needAB ? copyFrame(snapshot.playerB) : nil
                 var layerFrames: [Int: MediaFrameSnapshot] = [:]
                 if snapshot.layerStack.isEnabled {
                     for (deckNumber, player) in snapshot.layerPlayers {
-                        layerFrames[deckNumber] = player.copyDeckFrame(at: targetTimestamp, presentationTime: transformTime)
+                        layerFrames[deckNumber] = copyFrame(player)
                     }
+                }
+                // The decks' own views draw shared effects for the same time.
+                if publishing {
+                    for player in drawn { player.noteMasterLead(lead, at: transformTime) }
                 }
                 if let (commandBuffer, texture) = renderer.renderBlended(
                     renderSessionID: renderSessionID,
-                    frameA: frameA, frameB: frameB, targetTimestamp: targetTimestamp,
+                    frameA: frameA, frameB: frameB, targetTimestamp: shownAt,
                     crossfade: snapshot.crossfade,
                     transitionDirection: snapshot.transitionDirection,
                     transitionOrigin: snapshot.transitionOrigin,
@@ -220,21 +239,24 @@ struct MasterPreviewView: NSViewRepresentable {
                     }
                     stats?.commit(commandBuffer)
                     commandBuffer.commit()
-                } else if let frame = renderer.latestSharedFrame(), frame.target > targetTimestamp,
+                } else if let frame = renderer.latestSharedFrame(), frame.target > shownAt,
                           frame.serial != shownSerial {
                     // The chain keeps history and the other view already
-                    // rendered a later vsync: show that frame instead.
+                    // rendered a later time: show that frame instead.
                     draw(frame, renderSessionID: renderSessionID, drawable: drawable, publishing: publishing)
                 }
             }
         }
 
         /// Another view rendered Master: draw its newest frame, once.
-        private func show(renderSessionID: UInt64, layer: CAMetalLayer, period: CFTimeInterval) {
+        private func show(renderSessionID: UInt64, layer: CAMetalLayer, period: CFTimeInterval,
+                          target targetTimestamp: CFTimeInterval) {
             guard let frame = renderer.latestSharedFrame(), frame.serial != shownSerial,
                   let drawable = layer.nextDrawable() else { return }
             stats?.begin(period: period)
             stats?.present(drawable)
+            // Measured while it shows the leader's frames too, ready for when it leads.
+            latency.track(drawable, target: targetTimestamp)
             draw(frame, renderSessionID: renderSessionID, drawable: drawable, publishing: false)
         }
 

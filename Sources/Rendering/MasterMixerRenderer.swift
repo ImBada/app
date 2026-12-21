@@ -33,7 +33,7 @@ final class MasterMixerRenderer {
     struct SharedFrame {
         let texture: MTLTexture
         let serial: UInt64
-        /// The vsync it was rendered for.
+        /// The time it was rendered for: when the rendering view shows it.
         let target: CFTimeInterval
     }
 
@@ -233,8 +233,10 @@ final class MasterMixerRenderer {
 
     /// Display and Syphon consume the same final texture. The caller must
     /// commit the returned buffer, which already has a queue reservation.
-    /// A chain that keeps history renders in vsync order: nil when another
-    /// view already rendered a later vsync, whose frame `latestSharedFrame()`
+    /// `targetTimestamp`: when the view shows the frame, its vsync plus its
+    /// lead (`PresentationLatency`); decks' frames and effects are drawn for it.
+    /// A chain that keeps history renders in that order: nil when another
+    /// view already rendered a later time, whose frame `latestSharedFrame()`
     /// then holds if that view shares.
     func renderBlended(
         renderSessionID: UInt64,
@@ -321,7 +323,7 @@ final class MasterMixerRenderer {
             let frameA = showA ? frameA : nil
             let frameB = showB ? frameB : nil
             let (fxA, fxB, abPictures) = DeckFXOutput.encode(frameA, frameB, reading: reads, at: targetTimestamp,
-                                                             into: commandBuffer)
+                                                             into: commandBuffer, byMasterAt: CACurrentMediaTime())
             pictures = abPictures
 
             if opacity <= 0 {

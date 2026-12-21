@@ -111,6 +111,31 @@ final class FrameQueueLifecycleTests: XCTestCase {
         XCTAssertEqual(queue.count, 2)
     }
 
+    /// A view drawing ahead of or behind the display link takes the frame due
+    /// at its time from the caches: never a later one, however near.
+    func testTheCacheGivesTheFrameDueNotTheNearest() throws {
+        let cache = BidirectionalFrameCache()
+        for pts in [0.0, 0.125, 0.25] {
+            cache.insert(CachedFrame(nv12Data: [UInt8](repeating: 0, count: 24), pts: pts, width: 4, height: 4))
+        }
+        XCTAssertEqual(cache.frame(dueBy: 0.12, oldest: -1)?.pts, 0.0, "0.125 is nearer but not due")
+        XCTAssertEqual(cache.frame(dueBy: 0.124, oldest: -1)?.pts, 0.125, "due within the queue's tolerance")
+        XCTAssertEqual(cache.frame(dueBy: 0.3, oldest: -1)?.pts, 0.25)
+        XCTAssertNil(cache.frame(dueBy: -0.01, oldest: -1))
+        XCTAssertNil(cache.frame(dueBy: 0.5, oldest: 0.3), "too old")
+        XCTAssertNotNil(cache.frame(dueBy: 0.12, oldest: -1).flatMap(cache.displayPixelBuffer(for:)))
+    }
+
+    func testPeekNewestLeavesTheQueueAsItIs() throws {
+        let queue = FrameQueue(capacity: 4)
+        XCTAssertNil(queue.peekNewest())
+        for pts in [1.0, 2.0, 3.0, 4.0] { XCTAssertTrue(queue.enqueue(try frame(pts))) }
+        XCTAssertEqual(queue.dequeue()?.pts, 1)
+        XCTAssertTrue(queue.enqueue(try frame(5)))
+        XCTAssertEqual(queue.peekNewest()?.pts, 5, "across the ring's wrap")
+        XCTAssertEqual(queue.count, 4)
+    }
+
     func testSortedCacheRejectsDuplicatesAndEvictsFarthestFromPlayback() {
         let cache = BidirectionalFrameCache()
         cache.resize(byteBudget: 4 * 1024 * 1024)
