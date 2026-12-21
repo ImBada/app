@@ -366,6 +366,59 @@ final class LoopSeamTests: XCTestCase {
         XCTAssertEqual(stepsBack, 0)
     }
 
+    /// A pause within a lead before a short loop's wrap: the waveform holds
+    /// in the next pass, while the display link last took a frame near the
+    /// ending pass's end. Resuming must not hold that frame, a pass behind,
+    /// until the views' time reaches it. Paused well into the next pass,
+    /// where that frame is nearer ahead than back across the loop's end.
+    @MainActor
+    func testResumingInTheNextPassHoldsNoFrameFromTheEndingPass() async throws {
+        let (player, audio, pump) = try await playingClip(loadID: 95, range: PlaybackRange(start: 0, end: 0.375))
+        defer { player.cleanup() }
+        defer { _ = pump.stop() }
+        let ahead = 0.1
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(4))
+        var paused = false
+        while clock.now < deadline {
+            let now = CACurrentMediaTime()
+            let waveform = audio.displayState(at: now, lead: ahead, deckTempo: 1).seconds
+            _ = player.queuedFramePTSForTesting(for: now + ahead, marksShown: true)
+            if (0.05..<0.09).contains(waveform), audio.videoFrameTime(at: now) > 0.28 {
+                player.pause()
+                paused = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        guard paused else { throw XCTSkip("never paused within the lead before the wrap") }
+        let position = audio.currentTime
+        // A stalled pump drops the lead (the clock holds at the last render's end).
+        guard position < 0.2 else { throw XCTSkip("the pause did not keep the waveform's place in the next pass") }
+        guard let held = player.shownWhilePausedPTSForTesting, held > position + 0.1 else {
+            throw XCTSkip("the display link had not kept a frame from the ending pass")
+        }
+        player.play()
+        // Only while the held frame is not yet due does holding it show a pass behind.
+        var asksBeforeItsTime = 0
+        var wrong: [(shown: Double, pts: Double)] = []
+        let resumed = clock.now
+        while clock.now < resumed.advanced(by: .milliseconds(200)) {
+            let asked = CACurrentMediaTime() + ahead
+            let shown = audio.videoFrameTime(at: asked)
+            let pts = player.queuedFramePTSForTesting(for: asked)
+            // Not a sample a render landed in, between reading the clock and picking.
+            let due = dueFrame(at: shown)
+            if let pts, due < held - 0.002, dueFrame(at: audio.videoFrameTime(at: asked)) == due {
+                asksBeforeItsTime += 1
+                if pts == held { wrong.append((shown, pts)) }
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        guard asksBeforeItsTime > 20 else { throw XCTSkip("too few frames asked before the held frame's time to tell") }
+        XCTAssertEqual(wrong.count, 0, "\(wrong.prefix(20))")
+    }
+
     /// Frames are picked for the vsync they are shown at, a refresh or so
     /// ahead of the audio rendered so far; the deck still stops at a
     /// non-looping out point only once the audio has reached it.

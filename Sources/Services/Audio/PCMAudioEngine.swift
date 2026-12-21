@@ -189,6 +189,10 @@ final class PCMAudioEngine {
     /// The lead `displayState` last drew that frame with: it shows the
     /// position this long after its target, which a pause or a scratch keeps.
     private var _lastDisplayLead: Double = 0
+    /// The last pause kept a position in a later loop pass than the display
+    /// link's last frame (see `heldPositionLocked`). Cleared by play, seek and
+    /// stop.
+    private var _pausedInALaterLoopPass = false
     // The tempo heard out of the device. A rate change reaches the ears only
     // once the audio rendered before it has played out, so on average the
     // audio waiting in the output moves from the old rate to the new one over
@@ -1194,6 +1198,7 @@ final class PCMAudioEngine {
 
     func play() {
         os_unfair_lock_lock(stateLock)
+        _pausedInALaterLoopPass = false
         // Flag render to prime Signalsmith; all ctx access stays on the render
         // thread (cross-thread access caused EXC_BAD_ACCESS during scrub).
         _pendingStretchReset = true
@@ -1210,7 +1215,8 @@ final class PCMAudioEngine {
     func pause() {
         let now = CACurrentMediaTime()
         os_unfair_lock_lock(stateLock)
-        let shown = heldPositionLocked(at: now)
+        let held = heldPositionLocked(at: now)
+        let shown = held.position
         let wasPlaying = _isPlaying
         _isPlaying = false
         _stretchInputRemainder = 0
@@ -1227,6 +1233,7 @@ final class PCMAudioEngine {
             // rendered; resuming then skips that. Both are trade-offs accepted
             // for smooth visuals.
             _position = max(0, shown)
+            _pausedInALaterLoopPass = held.inALaterLoopPass
         }
         if _latencyDisplay && _playbackRate > 0 {
             // `_position` above is already what is shown.
@@ -1242,6 +1249,7 @@ final class PCMAudioEngine {
 
     func stop() {
         os_unfair_lock_lock(stateLock)
+        _pausedInALaterLoopPass = false
         _isPlaying = false
         _position = 0
         _positionGeneration &+= 1
@@ -1254,6 +1262,7 @@ final class PCMAudioEngine {
 
     func seek(to seconds: Double) {
         os_unfair_lock_lock(stateLock)
+        _pausedInALaterLoopPass = false
         if !_isScrubbing {
             // Video can outlast its audio. The render path already outputs
             // silence beyond the samples while advancing this master clock.
@@ -1450,20 +1459,41 @@ final class PCMAudioEngine {
     /// back by the lead. Resuming then skips the audio between the end of
     /// the output's pre-pause tail and that position (the lead less the
     /// output latency); across a pause that is not heard as a jump. A
-    /// waveform not drawn lately leaves no lead to keep. If callbacks have
+    /// waveform not drawn lately leaves no lead to keep, and neither does
+    /// reverse playback: carried back by the lead, its hold could land before
+    /// the in point, which stops it only as the audio reaches it. If callbacks have
     /// stalled, nothing past the last render plays, so it is held at most
     /// where that render ends. stateLock held.
-    private func heldPositionLocked(at now: CFTimeInterval) -> Double {
-        let lead = now - _lastDisplayTarget <= Self.waveformReappearGap ? _lastDisplayLead : 0
+    /// `inALaterLoopPass`: playing forward, the position is in a later loop
+    /// pass than the decoder, so than the frame the display link last took.
+    /// The decoder restarts a loop only once its wrap is heard
+    /// (`takeLoopWrap`): the position is past a wrap it has not taken when the
+    /// time it shows comes after the wrap is heard, or when carrying it on
+    /// from the last render wrapped it past a loop end the render has not
+    /// reached (the vsync ahead of now, the lead, master tempo's latency).
+    private func heldPositionLocked(at now: CFTimeInterval) -> (position: Double, inALaterLoopPass: Bool) {
+        let lead = now - _lastDisplayTarget <= Self.waveformReappearGap && _playbackRate > 0 ? _lastDisplayLead : 0
         let stalled = callbacksStalledLocked(at: now)
-        var position = displayedPositionLocked(at: max(now, _lastDisplayTarget) + lead,
-                                               extrapolationMargin: stalled ? 0 : Self.displayExtrapolationMargin + max(0, lead),
-                                               backwardMargin: max(0, -lead))
+        let target = max(now, _lastDisplayTarget)
         // The waveform holds at the deck's end; so does what it keeps.
-        if !_isScrubbing, _playbackRate > 0 {
-            position = min(position, Double(_displayEndSample))
-        }
-        return position
+        let endsAtTheDeckEnd = !_isScrubbing && _playbackRate > 0
+        let shownAt = target + lead
+        let shown = displayedPositionAndWrapLocked(at: shownAt,
+                                                   extrapolationMargin: stalled ? 0 : Self.displayExtrapolationMargin + max(0, lead),
+                                                   backwardMargin: max(0, -lead))
+        let position = endsAtTheDeckEnd ? min(shown.position, Double(_displayEndSample)) : shown.position
+        let pastAnUntakenWrap = _wrapTimesCount > 0 && shownAt >= _wrapAudibleTimes[_wrapTimesHead]
+        let inALaterLoopPass = _playbackRate > 0 && (shown.pastTheRendersLoopEnd || pastAnUntakenWrap)
+        return (position, inALaterLoopPass)
+    }
+
+    /// The last pause kept a position in a later loop pass than the frame the
+    /// display link last took (see `heldPositionLocked`). Until play, seek or
+    /// stop.
+    var pausedInALaterLoopPass: Bool {
+        os_unfair_lock_lock(stateLock)
+        defer { os_unfair_lock_unlock(stateLock) }
+        return _pausedInALaterLoopPass
     }
 
     /// The next render callback is overdue at `now`. stateLock held.
@@ -1477,7 +1507,16 @@ final class PCMAudioEngine {
     /// left it. stateLock held.
     private func displayedPositionLocked(at now: CFTimeInterval, extrapolationMargin: Double?,
                                          backwardMargin: Double = 0) -> Double {
-        if _isScrubbing { return _scratchPrevPos }
+        displayedPositionAndWrapLocked(at: now, extrapolationMargin: extrapolationMargin,
+                                       backwardMargin: backwardMargin).position
+    }
+
+    /// `displayedPositionLocked`, and whether carrying it on from the last
+    /// render took it across that render's loop end, into a pass the render
+    /// has not reached. stateLock held.
+    private func displayedPositionAndWrapLocked(at now: CFTimeInterval, extrapolationMargin: Double?,
+                                                backwardMargin: Double = 0) -> (position: Double, pastTheRendersLoopEnd: Bool) {
+        if _isScrubbing { return (_scratchPrevPos, false) }
         var position = _position
         // Where `position` is on the output clock: the end of the last render.
         var clock = _outputClock
@@ -1499,17 +1538,22 @@ final class PCMAudioEngine {
         // a 2×latency snap. Raw pos → display lags audible by `latency`, but
         // no jumps at enter/exit — and reverse exit pairs with the
         // `setRate()` `_latencyDisplay` clear for clean forward handoff.
-        if !_latencyDisplay || _playbackRate < 0 { return Self.wrapped(position, into: anchorLoop) }
+        if !_latencyDisplay || _playbackRate < 0 { return Self.wrappedAndWhether(position, into: anchorLoop) }
         // Until the first render after play/seek/endScratch nothing is
         // audible and the position has not moved, however long the output
         // takes to (re)start, for example during a device switch.
         let freezeDuration = outputLatency
         if _isPlaying && (_needsPlayStartAnchor || now - _playStartWallTime < freezeDuration) {
-            return _playStartPos
+            return (_playStartPos, false)
         }
         let audible = audiblePositionLocked(from: position, at: now, freezeDuration: freezeDuration,
                                             tempo: _heardTempo.value(at: clock))
-        return Self.wrapped(audible, into: anchorLoop)
+        return Self.wrappedAndWhether(audible, into: anchorLoop)
+    }
+
+    private static func wrappedAndWhether(_ position: Double, into loop: LoopRegion?) -> (Double, Bool) {
+        let wrapped = wrapped(position, into: loop)
+        return (wrapped, wrapped != position)
     }
 
     /// A position extrapolated past `loop`'s end, from a render that started
@@ -1721,7 +1765,7 @@ final class PCMAudioEngine {
         os_unfair_lock_lock(stateLock)
         // Scratch from what is shown, not from the render ahead of it, which
         // may already be back at a loop's start.
-        let heard = max(0, heldPositionLocked(at: now))
+        let heard = max(0, heldPositionLocked(at: now).position)
         _isScrubbing = true
         _position = heard
         _positionGeneration &+= 1
