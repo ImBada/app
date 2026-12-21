@@ -15,14 +15,23 @@ final class BeatGrid: Sendable {
     /// (0 without bars). The strip leaves out lines that would sit too close.
     let beatInterval: Double
     let barInterval: Double
+    /// The analysis this grid was drawn from, with the user's tempo steps: what is saved
+    /// when the tempo is halved or doubled. Nil for a grid made from bare times.
+    let record: BeatGridRecord?
+
+    /// The tempos the deck halves or doubles a grid within: past them a track found at half
+    /// or twice its tempo has nothing left to fix.
+    static let tempoRange: ClosedRange<Double> = 40...300
 
     /// Nil without a tempo or with fewer than two beats: there is no grid to draw.
     convenience init?(_ record: BeatGridRecord) {
         guard let bpm = record.bpm else { return nil }
-        self.init(bpm: bpm, beats: record.beats, bars: record.bars)
+        let doublings = record.tempoDoublings ?? 0
+        let beats = Self.beats(record.beats, bars: record.bars, doublings: doublings)
+        self.init(bpm: bpm * pow(2, Double(doublings)), beats: beats, bars: record.bars, record: record)
     }
 
-    init?(bpm: Double, beats: [Double], bars: [Double]) {
+    init?(bpm: Double, beats: [Double], bars: [Double], record: BeatGridRecord? = nil) {
         let beats = Self.cleaned(beats)
         // Bars fade by their spacing (see `visibility`): a lone bar has none and would hide its
         // beat, so it draws as a plain beat.
@@ -50,10 +59,79 @@ final class BeatGrid: Sendable {
         }
 
         self.bpm = bpm
+        self.record = record
         times = lines.map(\.time)
         startsBar = lines.map(\.startsBar)
         self.beatInterval = beatInterval
         barInterval = Self.median(of: bars)
+    }
+
+    /// Whether the tempo stays within `tempoRange` halved (`doubling` false) or doubled.
+    func canStepTempo(doubling: Bool) -> Bool {
+        record != nil && Self.tempoRange.contains(doubling ? bpm * 2 : bpm / 2)
+    }
+
+    /// The grid at half or twice its tempo, for a track the analysis heard that way: a beat
+    /// between every two, or every other beat. Steps start from the analysis each time, so
+    /// halving undoes doubling exactly. Nil where `canStepTempo` is false or no grid is left.
+    func steppingTempo(doubling: Bool) -> BeatGrid? {
+        guard canStepTempo(doubling: doubling), var next = record else { return nil }
+        let doublings = (next.tempoDoublings ?? 0) + (doubling ? 1 : -1)
+        next.tempoDoublings = doublings == 0 ? nil : doublings
+        return BeatGrid(next)
+    }
+
+    /// The analysis's beats at 2^`doublings` times their tempo.
+    private static func beats(_ beats: [Double], bars: [Double], doublings: Int) -> [Double] {
+        var beats = cleaned(beats)
+        guard doublings != 0 else { return beats }
+        let bars = cleaned(bars)
+        for _ in 0..<abs(doublings) {
+            beats = doublings > 0 ? doubled(beats) : halved(beats, bars: bars)
+        }
+        return beats
+    }
+
+    /// Gaps longer than this many usual beats are breaks, where the analysis found no beat.
+    private static let breakGap = 1.5
+
+    /// A beat halfway between every two, except across a break.
+    private static func doubled(_ beats: [Double]) -> [Double] {
+        let interval = median(of: beats)
+        guard interval > 0 else { return beats }
+        var result: [Double] = []
+        result.reserveCapacity(beats.count * 2)
+        for (beat, next) in zip(beats, beats.dropFirst()) {
+            result.append(beat)
+            if next - beat <= interval * breakGap { result.append((beat + next) / 2) }
+        }
+        if let last = beats.last { result.append(last) }
+        return result
+    }
+
+    /// Every other beat. Each run of beats between breaks keeps the half its bars fall on,
+    /// so the bars stay on beats; without bars, its first beat.
+    private static func halved(_ beats: [Double], bars: [Double]) -> [Double] {
+        let interval = median(of: beats)
+        guard interval > 0 else { return beats }
+        let tolerance = min(0.05, interval / 4)
+        var result: [Double] = []
+        var start = 0
+        while start < beats.count {
+            var end = start + 1
+            while end < beats.count, beats[end] - beats[end - 1] <= interval * breakGap { end += 1 }
+            var barsOnPhase = [0, 0]
+            for index in start..<end {
+                let bar = firstIndex(in: bars, atOrAfter: beats[index] - tolerance)
+                if bar < bars.count, abs(bars[bar] - beats[index]) <= tolerance {
+                    barsOnPhase[(index - start) % 2] += 1
+                }
+            }
+            let phase = barsOnPhase[1] > barsOnPhase[0] ? 1 : 0
+            result += stride(from: start + phase, to: end, by: 2).map { beats[$0] }
+            start = end
+        }
+        return result
     }
 
     /// How strongly to draw beats and bars, 0…1, when a point covers
@@ -115,6 +193,17 @@ struct BeatGridRecord: Codable, Equatable, Sendable {
     /// In seconds of the track's audio.
     var beats: [Double]
     var bars: [Double]
+    /// How many times the user doubled the found tempo; below zero, halved it. Nil when
+    /// untouched, so records saved before it read the same.
+    var tempoDoublings: Int?
+
+    /// Whether both hold the same analysis, whatever was done to its tempo.
+    func isSameAnalysis(as other: BeatGridRecord) -> Bool {
+        var mine = self, theirs = other
+        mine.tempoDoublings = nil
+        theirs.tempoDoublings = nil
+        return mine == theirs
+    }
 
     static func noRhythm(analyzer: String, system: String) -> BeatGridRecord {
         BeatGridRecord(analyzer: analyzer, system: system, bpm: nil, beats: [], bars: [])

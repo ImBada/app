@@ -2,8 +2,9 @@ import AppKit
 import Combine
 
 /// The deck's pitch fader: the rate offset in percent over a vertical track, centered at 0%.
-/// Where the system finds beats, the track's tempo at that rate sits above the percent.
-/// A right-click resets it. In input mapping mode a RESET target replaces the readouts and a
+/// Where the system finds beats, the track's tempo at that rate sits above the percent; under
+/// the pointer the percent gives way to buttons that halve and double a tempo found at twice or
+/// half the track's. A right-click resets the rate. In input mapping mode a RESET target replaces the readouts and a
 /// click on the track picks the fader for the next MIDI or OSC input.
 final class DeckRateFaderView: DeckModelView {
     static let width: CGFloat = 38
@@ -12,13 +13,21 @@ final class DeckRateFaderView: DeckModelView {
     private let player: PlayerViewModel
     private let midi: MIDIViewModel
     private let settings: AppSettings
-    private let percentLabel = DeckPassiveLabel(font: .monospacedSystemFont(ofSize: 8, weight: .semibold), color: .white)
+    let percentLabel = DeckPassiveLabel(font: .monospacedSystemFont(ofSize: 8, weight: .semibold), color: .white)
     let bpmLabel = DeckPassiveLabel(font: .monospacedSystemFont(ofSize: 9, weight: .bold),
                                     color: .white.withAlphaComponent(0.92))
     /// Keeps a line for the tempo whether or not the track has one, so the track never
     /// changes height when its beats arrive.
     private let showsTempo: Bool
     private var beatGrid: BeatGrid?
+    /// Whether the grid's tempo can be halved and doubled, worked out once for each grid.
+    private var tempoSteps = (halve: false, double: false)
+    /// Over the tempo and percent lines: shows the tempo buttons while the pointer is in it.
+    let tempoHoverArea = DeckHoverAreaView()
+    let halveTempoButton = DeckTempoStepButton(text: "/2", help: "Halve the tempo")
+    let doubleTempoButton = DeckTempoStepButton(text: "×2", help: "Double the tempo")
+    /// Halves (false) or doubles (true) the shown track's tempo.
+    var onStepTempo: (_ doubling: Bool) -> Void = { _ in }
     let resetTarget: DeckRateResetMappingButton
     let track: DeckRateTrackView
     let hint = DeckHintOverlayView(cornerRadius: 0, opacity: 0.88)
@@ -48,7 +57,15 @@ final class DeckRateFaderView: DeckModelView {
             self?.dismissHint()
         }
         hintHost.addSubview(hint)
-        for view in [background, bpmLabel, percentLabel, resetTarget, track, hintHost] as [NSView] { addSubview(view) }
+        halveTempoButton.onPress = { [weak self] in self?.onStepTempo(false) }
+        doubleTempoButton.onPress = { [weak self] in self?.onStepTempo(true) }
+        tempoHoverArea.addSubview(halveTempoButton)
+        tempoHoverArea.addSubview(doubleTempoButton)
+        tempoHoverArea.onHoverChange = { [weak self] _ in self?.reconcile() }
+        // Under the labels, which take no clicks, so its highlight stays behind the tempo.
+        for view in [background, tempoHoverArea, bpmLabel, percentLabel, resetTarget, track, hintHost] as [NSView] {
+            addSubview(view)
+        }
         hint.setShown(!UserDefaults.standard.bool(forKey: Self.hintShownKey), animated: false)
 
         observe(player.$basePlaybackRate)
@@ -60,6 +77,7 @@ final class DeckRateFaderView: DeckModelView {
         observe(settings.$playbackRateRangePercent)
         beatGrid.sink { [weak self] grid in
             self?.beatGrid = grid
+            self?.tempoSteps = (grid?.steppingTempo(doubling: false) != nil, grid?.steppingTempo(doubling: true) != nil)
             self?.setNeedsReconcile()
         }.store(in: &subscriptions)
         observe(midi.mappingChanges)
@@ -119,10 +137,16 @@ final class DeckRateFaderView: DeckModelView {
         let percent = pitchPercent
         setPercentText(String(format: "%+.1f%%", percent))
         percentLabel.textColor = abs(percent) < 0.05 ? .white.withAlphaComponent(0.7) : .systemOrange
-        percentLabel.isHidden = isMappingMode
         let bpm = bpmText(tempo: player.sustainedTempo)
         setText(bpm, of: bpmLabel, fontSize: Self.bpmFontSize, weight: .bold)
         bpmLabel.isHidden = isMappingMode || bpm.isEmpty
+        let showsTempoSteps = tempoHoverArea.isHovering && !bpmLabel.isHidden && beatGrid?.record != nil
+        percentLabel.isHidden = isMappingMode || showsTempoSteps
+        halveTempoButton.isHidden = !showsTempoSteps
+        doubleTempoButton.isHidden = !showsTempoSteps
+        halveTempoButton.isEnabled = tempoSteps.halve
+        doubleTempoButton.isEnabled = tempoSteps.double
+        tempoHoverArea.highlightsTop = showsTempoSteps
         resetTarget.isHidden = !isMappingMode
         resetTarget.refresh()
         hintHost.isHidden = isMappingMode
@@ -213,6 +237,15 @@ final class DeckRateFaderView: DeckModelView {
         let size = percentLabel.textSize
         placeLabel(percentLabel, textRect: NSRect(x: content.midX - min(size.width, content.width) / 2, y: percentTop + 1,
                                                   width: min(size.width, content.width), height: size.height))
+        // The tempo buttons take the percent's line, halves of its width.
+        let stepTop = content.minY + bpmHeight
+        let stepWidth = (content.width - 2) / 2
+        halveTempoButton.place(in: NSRect(x: content.minX, y: stepTop, width: stepWidth, height: percentHeight))
+        doubleTempoButton.place(in: NSRect(x: content.maxX - stepWidth, y: stepTop, width: stepWidth,
+                                           height: percentHeight))
+        tempoHoverArea.frame = NSRect(x: 0, y: 0, width: bounds.width, height: stepTop + percentHeight)
+        tempoHoverArea.highlightRect = NSRect(x: content.minX, y: content.minY - 1, width: content.width,
+                                              height: bpmHeight + 1)
         let trackTop = content.minY + topHeight + 2
         track.frame = NSRect(x: content.minX, y: trackTop, width: content.width, height: max(0, content.maxY - trackTop))
         background.frame = bounds
@@ -400,6 +433,90 @@ final class DeckRateResetMappingButton: RoundedControlButton {
         let base = NSFont.systemFont(ofSize: size, weight: .bold)
         guard let rounded = base.fontDescriptor.withDesign(.rounded) else { return base }
         return NSFont(descriptor: rounded, size: size) ?? base
+    }
+}
+
+/// Halves or doubles a deck's tempo. It cannot be mapped, so it has no border; a cyan fill
+/// that no other part of the fader uses shows it is a button.
+final class DeckTempoStepButton: RoundedControlButton {
+    /// The text, and the fill at rest, under the pointer and while pressed.
+    private static let tint = NSColor(srgbRed: 100 / 255, green: 210 / 255, blue: 1, alpha: 1)
+    private static let fillAlphas = (rest: 0.15, hover: 0.28, pressed: 0.4)
+
+    init(text: String, help: String) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 13, height: 11))
+        cornerRadius = 3
+        borderWidth = 0
+        bordersInside = true
+        disabledAlpha = 0.3
+        setText(text, font: .monospacedSystemFont(ofSize: 8, weight: .bold), color: Self.tint)
+        toolTip = help
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hoverDidChange() { refresh() }
+
+    override var isHighlighted: Bool {
+        didSet { refresh() }
+    }
+
+    override var isEnabled: Bool {
+        didSet { refresh() }
+    }
+
+    private func refresh() {
+        let alphas = Self.fillAlphas
+        let alpha = !isEnabled ? alphas.rest : isHighlighted ? alphas.pressed : isHovering ? alphas.hover : alphas.rest
+        fillColor = Self.tint.withAlphaComponent(alpha)
+    }
+}
+
+/// Tells when the pointer comes in or leaves, and takes no clicks itself: a click reaches
+/// what is under it unless it lands on one of its subviews.
+final class DeckHoverAreaView: NSView {
+    var onHoverChange: (Bool) -> Void = { _ in }
+    private(set) var isHovering = false
+    private var hoverArea: NSTrackingArea?
+    /// Lit behind the views over it while `highlightsTop` is on.
+    var highlightRect: NSRect = .zero { didSet { if highlightsTop { needsDisplay = true } } }
+    var highlightsTop = false { didSet { if highlightsTop != oldValue { needsDisplay = true } } }
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard highlightsTop else { return }
+        NSColor.white.withAlphaComponent(0.08).setFill()
+        NSBezierPath(roundedRect: highlightRect, xRadius: 3, yRadius: 3).fill()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                  owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { setHovering(true) }
+    override func mouseExited(with event: NSEvent) { setHovering(false) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { setHovering(false) }
+    }
+
+    func setHovering(_ hovering: Bool) {
+        guard hovering != isHovering else { return }
+        isHovering = hovering
+        onHoverChange(hovering)
     }
 }
 

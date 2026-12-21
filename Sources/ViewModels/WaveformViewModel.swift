@@ -19,6 +19,10 @@ final class WaveformViewModel: ObservableObject {
     private var beatTask: Task<Void, Never>?
     /// The loaded track's grid, given to every waveform shown for it.
     private var beatGrid: BeatGrid?
+    /// Where `beatGrid` is kept, named when the track loaded.
+    private var beatGridFile: URL?
+    /// The last save of a halved or doubled tempo: each waits for the one before.
+    private var beatGridSave: Task<Void, Never>?
 
     /// Currently loaded source URL (for marker save)
     private(set) var currentSourceURL: URL?
@@ -53,6 +57,7 @@ final class WaveformViewModel: ObservableObject {
         beatTask?.cancel()
         beatTask = nil
         beatGrid = nil
+        beatGridFile = nil
         waveformData = nil
         rawWaveformData = nil
         isLoading = false
@@ -65,6 +70,7 @@ final class WaveformViewModel: ObservableObject {
         // The same track again, its audio now from another file: its levels stay.
         let loadedLevels = currentSourceURL == cacheURL ? rawWaveformData?.detail : nil
         let loadedGrid = currentSourceURL == cacheURL ? beatGrid : nil
+        let loadedGridFile = loadedGrid == nil ? nil : beatGridFile
         print("[Waveform] loadWaveform called for: \(url.lastPathComponent) (cache key: \(cacheURL.lastPathComponent))")
         loadGeneration += 1
         let generation = loadGeneration
@@ -73,6 +79,7 @@ final class WaveformViewModel: ObservableObject {
         beatTask?.cancel()
         beatTask = nil
         beatGrid = loadedGrid
+        beatGridFile = loadedGridFile
         waveformData = nil
         rawWaveformData = nil
         isLoading = true
@@ -160,7 +167,7 @@ final class WaveformViewModel: ObservableObject {
             let file = WaveformCache.beatGridFile(for: cacheURL)
             switch WaveformCache.loadBeatGrid(from: file) {
             case .grid(let grid):
-                await self?.showBeatGrid(grid, generation: generation, cacheURL: cacheURL)
+                await self?.showBeatGrid(grid, file: file, generation: generation, cacheURL: cacheURL)
                 return
             case .noRhythm:
                 return
@@ -176,19 +183,42 @@ final class WaveformViewModel: ObservableObject {
             }
             // A failed analysis is not saved, so the next load tries again.
             guard let record, !Task.isCancelled else { return }
+            // Another deck may have found the same track's beats meanwhile and had its tempo
+            // halved or doubled: that grid stays.
+            if case .grid(let kept) = WaveformCache.loadBeatGrid(from: file) {
+                await self?.showBeatGrid(kept, file: file, generation: generation, cacheURL: cacheURL)
+                return
+            }
             WaveformCache.saveBeatGrid(record, to: file)
             guard let grid = BeatGrid(record) else { return }
             print("[Waveform] beat grid: \(String(format: "%.2f", grid.bpm)) BPM, \(grid.times.count) lines")
-            await self?.showBeatGrid(grid, generation: generation, cacheURL: cacheURL)
+            await self?.showBeatGrid(grid, file: file, generation: generation, cacheURL: cacheURL)
         }
     }
 
-    private func showBeatGrid(_ grid: BeatGrid, generation: Int, cacheURL: URL) {
+    private func showBeatGrid(_ grid: BeatGrid, file: URL, generation: Int, cacheURL: URL) {
         guard loadGeneration == generation, currentSourceURL == cacheURL else { return }
         beatGrid = grid
+        beatGridFile = file
         beatTask = nil
         if let raw = rawWaveformData {
             waveformData = applyNormalize(raw)
+        }
+    }
+
+    /// Halves or doubles the loaded track's tempo and grid, for a track the analysis heard at
+    /// twice or half its tempo, and keeps the change with its beats.
+    func stepBeatGridTempo(doubling: Bool) {
+        guard let file = beatGridFile, let next = beatGrid?.steppingTempo(doubling: doubling),
+              let record = next.record else { return }
+        beatGrid = next
+        if let raw = rawWaveformData {
+            waveformData = applyNormalize(raw)
+        }
+        let previous = beatGridSave
+        beatGridSave = Task.detached(priority: .utility) {
+            await previous?.value
+            WaveformCache.saveBeatGrid(record, to: file)
         }
     }
 

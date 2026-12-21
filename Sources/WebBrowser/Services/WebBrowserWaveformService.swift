@@ -42,7 +42,7 @@ final class WebBrowserWaveformService: @unchecked Sendable {
 
     typealias YTDLPAudioFetcher = @Sendable (_ pageURL: URL, _ maxBytes: Int) async -> Data?
 
-    private struct CacheKey: Hashable {
+    fileprivate struct CacheKey: Hashable {
         let pageURL: String
         let mediaSrc: String
         let activeSourceID: Int
@@ -56,7 +56,8 @@ final class WebBrowserWaveformService: @unchecked Sendable {
     private var referenceAudioCacheOrder: [CacheKey] = []
     /// Beat grids looked up or analyzed this session (`.grid` or `.noRhythm`), with the
     /// fingerprint of the audio each was found in.
-    private var beatGridCache: [CacheKey: (result: BeatGridCacheResult, audioFingerprint: String)] = [:]
+    /// With the key the grid is saved under on disk, if it is.
+    private var beatGridCache: [CacheKey: (result: BeatGridCacheResult, audioFingerprint: String, diskKey: String?)] = [:]
     private var beatGridCacheOrder: [CacheKey] = []
     /// Where each cached waveform with audio was saved: the beat grid analyzed from that audio is
     /// saved under the same key, so it is kept only where the waveform is.
@@ -229,9 +230,10 @@ final class WebBrowserWaveformService: @unchecked Sendable {
             duration: duration,
             sourceCount: sourceCount
            ),
-           let stored = diskStore.beatGrid(forKeys: identity.lookupKeys, audioFingerprint: fingerprint) {
+           let (diskKey, stored) = diskStore.keyedBeatGrid(forKeys: identity.lookupKeys, audioFingerprint: fingerprint) {
             let result = BeatGrid(stored.record).map(BeatGridCacheResult.grid) ?? .noRhythm
-            storeBeatGrid(result, audioFingerprint: stored.audioFingerprint, saving: nil, for: key, generation: generation)
+            storeBeatGrid(result, audioFingerprint: stored.audioFingerprint, savedUnder: diskKey, for: key,
+                          generation: generation)
             return result
         }
         guard let audio, let fingerprint, !Task.isCancelled else { return .missing }
@@ -244,8 +246,7 @@ final class WebBrowserWaveformService: @unchecked Sendable {
             return .missing
         }
         let result = BeatGrid(record).map(BeatGridCacheResult.grid) ?? .noRhythm
-        storeBeatGrid(result, audioFingerprint: fingerprint, saving: record, for: key, generation: generation)
-        return result
+        return storeBeatGrid(result, audioFingerprint: fingerprint, saving: record, for: key, generation: generation)
     }
 
     /// Names decoded audio by its content. Every 64th sample and the length are enough to tell
@@ -500,6 +501,47 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         }
     }
 
+    /// Where a video's beat grid is kept: its entry this session, and the key it is saved under
+    /// on disk, if it is, with the fingerprint of the audio it was found in.
+    struct BeatGridPlace: Equatable, Sendable {
+        fileprivate let cacheKey: CacheKey
+        let diskKey: String?
+        let audioFingerprint: String
+    }
+
+    /// Where the grid `beatGrid(...)` last kept for the video is. Nil when none is kept.
+    func beatGridPlace(pageURL: URL, mediaSrc: String?, duration: Double, activeSourceID: Int = 0) -> BeatGridPlace? {
+        let key = makeCacheKey(pageURL: pageURL, mediaSrc: mediaSrc, duration: duration, activeSourceID: activeSourceID)
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard let kept = beatGridCache[key] else { return nil }
+        return BeatGridPlace(cacheKey: key, diskKey: kept.diskKey, audioFingerprint: kept.audioFingerprint)
+    }
+
+    /// Keeps `grid`, a grid kept at `place` with its tempo halved or doubled, in place of every
+    /// grid of the same analysis kept there this session, also under another address of the same
+    /// video. The last step wins, as the tab that took it shows. Returns what to save under
+    /// `place.diskKey`, even when the session no longer keeps it; nil for a grid kept only this session.
+    func stepBeatGrid(to grid: BeatGrid, at place: BeatGridPlace) -> WebBrowserVideoStore.StoredBeatGrid? {
+        guard let record = grid.record else { return nil }
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        for (key, kept) in beatGridCache {
+            let samePlace = key == place.cacheKey
+                || (place.diskKey != nil && kept.diskKey == place.diskKey && kept.audioFingerprint == place.audioFingerprint)
+            guard samePlace, case .grid(let keptGrid) = kept.result, let keptRecord = keptGrid.record,
+                  keptRecord.isSameAnalysis(as: record) else { continue }
+            beatGridCache[key] = (.grid(grid), kept.audioFingerprint, kept.diskKey)
+        }
+        guard place.diskKey != nil else { return nil }
+        return WebBrowserVideoStore.StoredBeatGrid(audioFingerprint: place.audioFingerprint, record: record)
+    }
+
+    /// Saves a grid `stepBeatGrid` handed back. Encodes it: call it off the main thread.
+    func saveBeatGrid(_ grid: WebBrowserVideoStore.StoredBeatGrid, forKey diskKey: String) {
+        diskStore?.saveBeatGrid(grid, forKey: diskKey)
+    }
+
     private func lookupBeatGrid(_ key: CacheKey) -> (result: BeatGridCacheResult, audioFingerprint: String)? {
         cacheLock.lock()
         defer { cacheLock.unlock() }
@@ -508,22 +550,38 @@ final class WebBrowserWaveformService: @unchecked Sendable {
             beatGridCacheOrder.remove(at: idx)
             beatGridCacheOrder.append(key)
         }
-        return value
+        return (value.result, value.audioFingerprint)
     }
 
     /// Keeps a beat grid in RAM, and saves an analyzed one (`record`) where the waveform drawn
-    /// from the same audio was saved.
+    /// from the same audio was saved; `savedUnder` names the key of one read from disk. Returns
+    /// the grid to show: an analysis that ends after another tab's for the same audio keeps that
+    /// one, whose tempo may have been halved or doubled meanwhile.
+    @discardableResult
     private func storeBeatGrid(
         _ result: BeatGridCacheResult,
         audioFingerprint: String,
-        saving record: BeatGridRecord?,
+        saving record: BeatGridRecord? = nil,
+        savedUnder savedKey: String? = nil,
         for key: CacheKey,
         generation: UInt64
-    ) {
+    ) -> BeatGridCacheResult {
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        guard generation == cacheGeneration else { return }
-        beatGridCache[key] = (result, audioFingerprint)
+        guard generation == cacheGeneration else { return result }
+        let diskKey = record == nil ? savedKey : diskKeys[key]
+        var result = result
+        var record = record
+        // Another tab's analysis of the same audio, here or under another address of the video,
+        // ended first and may have been stepped since: it stays.
+        if record != nil, let kept = beatGridCache.first(where: { entry in
+            guard entry.value.audioFingerprint == audioFingerprint, case .grid = entry.value.result else { return false }
+            return entry.key == key || (diskKey != nil && entry.value.diskKey == diskKey)
+        })?.value {
+            result = kept.result
+            record = nil
+        }
+        beatGridCache[key] = (result, audioFingerprint, diskKey)
         if let idx = beatGridCacheOrder.firstIndex(of: key) {
             beatGridCacheOrder.remove(at: idx)
         }
@@ -531,12 +589,13 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         while beatGridCacheOrder.count > Self.maxSessionCacheEntries {
             beatGridCache.removeValue(forKey: beatGridCacheOrder.removeFirst())
         }
-        if let record, let diskKey = diskKeys[key] {
+        if let record, let diskKey {
             diskStore?.saveBeatGrid(
                 WebBrowserVideoStore.StoredBeatGrid(audioFingerprint: audioFingerprint, record: record),
                 forKey: diskKey
             )
         }
+        return result
     }
 
     private func storeCache(

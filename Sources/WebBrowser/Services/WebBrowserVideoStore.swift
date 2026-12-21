@@ -152,9 +152,14 @@ final class WebBrowserVideoStore: @unchecked Sendable {
     /// (any, when nil); one in another format counts as none. Waits for queued writes and reads
     /// the disk: call it off the main thread.
     func beatGrid(forKeys keys: [String], audioFingerprint: String? = nil) -> StoredBeatGrid? {
-        let files = keys.compactMap { fileURL(forKey: $0, extension: Self.beatGridExtension) }
+        keyedBeatGrid(forKeys: keys, audioFingerprint: audioFingerprint)?.grid
+    }
+
+    /// `beatGrid(forKeys:audioFingerprint:)` with the key it was saved under.
+    func keyedBeatGrid(forKeys keys: [String], audioFingerprint: String? = nil) -> (key: String, grid: StoredBeatGrid)? {
+        let files = keys.compactMap { key in fileURL(forKey: key, extension: Self.beatGridExtension).map { (key, $0) } }
         return ioQueue.sync {
-            for file in files {
+            for (key, file) in files {
                 guard let data = try? Data(contentsOf: file),
                       let stored = try? JSONDecoder().decode(StoredBeatGrid.self, from: data),
                       stored.record.version == BeatGridRecord.formatVersion,
@@ -162,7 +167,7 @@ final class WebBrowserVideoStore: @unchecked Sendable {
                     continue
                 }
                 Self.touch(file)
-                return stored
+                return (key, stored)
             }
             return nil
         }

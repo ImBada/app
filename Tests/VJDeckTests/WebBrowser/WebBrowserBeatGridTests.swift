@@ -142,6 +142,164 @@ final class WebBrowserBeatGridTests: XCTestCase {
         }
     }
 
+    private static let mediaSrc = "blob:https://www.youtube.com/first"
+
+    private static func place(
+        _ service: WebBrowserWaveformService,
+        pageURL: URL = pageURL
+    ) -> WebBrowserWaveformService.BeatGridPlace? {
+        service.beatGridPlace(pageURL: pageURL, mediaSrc: mediaSrc, duration: seconds)
+    }
+
+    private static func savedBPM(_ store: WebBrowserVideoStore) -> Double? {
+        store.waitForPendingWrites()
+        guard let key = WebBrowserVideoIdentity(pageURL: pageURL, mediaSrc: mediaSrc, duration: seconds)?.storageKey
+        else { return nil }
+        return store.beatGrid(forKeys: [key]).flatMap { BeatGrid($0.record) }?.bpm
+    }
+
+    /// Steps the grid kept at `place` as a tab does, saving it at once.
+    private static func step(_ service: WebBrowserWaveformService, to grid: BeatGrid,
+                             at place: WebBrowserWaveformService.BeatGridPlace) {
+        guard let stored = service.stepBeatGrid(to: grid, at: place), let diskKey = place.diskKey else { return }
+        service.saveBeatGrid(stored, forKey: diskKey)
+    }
+
+    func testAHalvedTempoIsSavedWhereTheGridIsAndReadNextSession() async throws {
+        let wav = WebBrowserWaveformTests.makeWAVData(durationSeconds: Self.seconds)
+        let store = makeStore()
+        let service = WebBrowserWaveformService(ytDLPFetcher: { _, _ in wav }, targetSampleCount: 200, diskStore: store)
+        let analyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+        _ = await service.analyze(Self.request())
+        guard case .grid(let grid) = await Self.grid(service, audio: drumLoop(bpm: 120, seconds: Self.seconds),
+                                                     analyzer: analyzer) else {
+            return XCTFail("the audio has a beat")
+        }
+        let place = try XCTUnwrap(Self.place(service))
+        XCTAssertNotNil(place.diskKey, "the grid is saved, so its steps are too")
+        let halved = try XCTUnwrap(grid.steppingTempo(doubling: false))
+        Self.step(service, to: halved, at: place)
+        guard case .grid(let kept) = await Self.grid(service, audio: nil, analyzer: analyzer) else {
+            return XCTFail("the grid is kept")
+        }
+        XCTAssertTrue(kept === halved)
+        XCTAssertEqual(Self.savedBPM(store), 60)
+
+        // Another tab still showing the grid as found steps it too: the last step wins.
+        let doubled = try XCTUnwrap(grid.steppingTempo(doubling: true))
+        Self.step(service, to: doubled, at: place)
+        guard case .grid(let last) = await Self.grid(service, audio: nil, analyzer: analyzer) else {
+            return XCTFail("the grid is kept")
+        }
+        XCTAssertTrue(last === doubled)
+        XCTAssertEqual(Self.savedBPM(store), 240)
+        // A grid of another analysis does not take its place this session.
+        let other = try XCTUnwrap(BeatGrid(Self.record(bpm: 100))?.steppingTempo(doubling: true))
+        _ = service.stepBeatGrid(to: other, at: place)
+        guard case .grid(let still) = await Self.grid(service, audio: nil, analyzer: analyzer) else {
+            return XCTFail("the grid is kept")
+        }
+        XCTAssertTrue(still === doubled)
+
+        Self.step(service, to: halved, at: place)
+        XCTAssertEqual(savedFiles(withSuffix: ".beats").count, 1, "in place of the analyzed grid")
+        let relaunched = WebBrowserWaveformService(ytDLPFetcher: { _, _ in nil }, diskStore: store)
+        guard case .grid(let read) = await Self.grid(relaunched, audio: nil, analyzer: analyzer) else {
+            return XCTFail("the grid was saved")
+        }
+        XCTAssertEqual(read.bpm, 60)
+        XCTAssertNotNil(Self.place(relaunched)?.diskKey, "a grid read from disk is saved back under its key")
+        XCTAssertEqual(analyzer.calls, 1)
+    }
+
+    func testAStepIsSavedAfterTheSessionDroppedItsGrid() async throws {
+        let wav = WebBrowserWaveformTests.makeWAVData(durationSeconds: Self.seconds)
+        let store = makeStore()
+        let service = WebBrowserWaveformService(ytDLPFetcher: { _, _ in wav }, targetSampleCount: 200, diskStore: store)
+        let analyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+        _ = await service.analyze(Self.request())
+        guard case .grid(let grid) = await Self.grid(service, audio: drumLoop(bpm: 120, seconds: Self.seconds),
+                                                     analyzer: analyzer) else {
+            return XCTFail("the audio has a beat")
+        }
+        let place = try XCTUnwrap(Self.place(service))
+        // Other videos push it out of the session.
+        for index in 0..<WebBrowserWaveformService.maxSessionCacheEntries {
+            _ = await service.beatGrid(pageURL: URL(string: "https://example.org/clip/\(index)")!, mediaSrc: nil,
+                                       duration: Self.seconds, audio: WebBrowserReferenceAudio(samples: [Float](repeating: 0, count: 44_100 * 8)),
+                                       analyzer: analyzer)
+        }
+        Self.step(service, to: try XCTUnwrap(grid.steppingTempo(doubling: false)), at: place)
+        XCTAssertEqual(Self.savedBPM(store), 60)
+    }
+
+    func testAStepUnderAnotherAddressOfTheVideoReachesItsGrid() async throws {
+        let wav = WebBrowserWaveformTests.makeWAVData(durationSeconds: Self.seconds)
+        let store = makeStore()
+        let service = WebBrowserWaveformService(ytDLPFetcher: { _, _ in wav }, targetSampleCount: 200, diskStore: store)
+        let analyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+        let drums = drumLoop(bpm: 120, seconds: Self.seconds)
+        let startTime = URL(string: Self.pageURL.absoluteString + "&t=1")!
+        for page in [Self.pageURL, startTime] {
+            _ = await service.analyze(WebBrowserWaveformRequest(pageURL: page, mediaSrc: Self.mediaSrc,
+                                                                browserDuration: Self.seconds, observedManifests: [],
+                                                                fetcher: nil))
+        }
+        guard case .grid(let grid) = await Self.grid(service, audio: drums, analyzer: analyzer),
+              case .grid(let atStart) = await service.beatGrid(pageURL: startTime, mediaSrc: Self.mediaSrc,
+                                                               duration: Self.seconds,
+                                                               audio: WebBrowserReferenceAudio(samples: drums),
+                                                               analyzer: analyzer) else {
+            return XCTFail("the audio has a beat")
+        }
+        XCTAssertEqual(atStart.record, grid.record, "the other address finds the same analysis")
+
+        let halved = try XCTUnwrap(grid.steppingTempo(doubling: false))
+        Self.step(service, to: halved, at: try XCTUnwrap(Self.place(service, pageURL: startTime)))
+        guard case .grid(let kept) = await Self.grid(service, audio: drums, analyzer: analyzer) else {
+            return XCTFail("the grid is kept")
+        }
+        XCTAssertTrue(kept === halved, "the first address shows the step")
+        XCTAssertEqual(Self.savedBPM(store), 60)
+    }
+
+    func testAnAnalysisEndingAfterAnotherTabsKeepsItsStep() async throws {
+        let wav = WebBrowserWaveformTests.makeWAVData(durationSeconds: Self.seconds)
+        let store = makeStore()
+        let service = WebBrowserWaveformService(ytDLPFetcher: { _, _ in wav }, targetSampleCount: 200, diskStore: store)
+        let drums = drumLoop(bpm: 120, seconds: Self.seconds)
+        let startTime = URL(string: Self.pageURL.absoluteString + "&t=1")!
+        for page in [Self.pageURL, startTime] {
+            _ = await service.analyze(WebBrowserWaveformRequest(pageURL: page, mediaSrc: Self.mediaSrc,
+                                                                browserDuration: Self.seconds, observedManifests: [],
+                                                                fetcher: nil))
+        }
+        // The same address, and another address of the video, each analyzed late.
+        let slow = GatedBeatAnalyzer(bpm: 120, seconds: Self.seconds)
+        let late = Task { await Self.grid(service, audio: drums, analyzer: slow) }
+        let lateElsewhere = Task {
+            await service.beatGrid(pageURL: startTime, mediaSrc: Self.mediaSrc, duration: Self.seconds,
+                                   audio: WebBrowserReferenceAudio(samples: drums), analyzer: slow)
+        }
+        while slow.calls < 2 { try await Task.sleep(for: .milliseconds(5)) }
+
+        let fast = GatedBeatAnalyzer(bpm: 120, seconds: Self.seconds)
+        fast.open()
+        guard case .grid(let grid) = await Self.grid(service, audio: drums, analyzer: fast) else {
+            return XCTFail("the audio has a beat")
+        }
+        let halved = try XCTUnwrap(grid.steppingTempo(doubling: false))
+        Self.step(service, to: halved, at: try XCTUnwrap(Self.place(service)))
+
+        slow.open()
+        guard case .grid(let shown) = await late.value, case .grid(let shownElsewhere) = await lateElsewhere.value else {
+            return XCTFail("the late analyses found no grid")
+        }
+        XCTAssertTrue(shown === halved, "the late tab shows the step")
+        XCTAssertTrue(shownElsewhere === halved, "under the other address too")
+        XCTAssertEqual(Self.savedBPM(store), 60, "and it stays saved")
+    }
+
     func testAGridFoundInOtherAudioUnderTheSameIdentityIsAnalyzedAgain() async {
         let wav = WebBrowserWaveformTests.makeWAVData(durationSeconds: Self.seconds)
         let store = makeStore()
@@ -257,6 +415,140 @@ final class WebBrowserBeatGridTests: XCTestCase {
         while !condition() && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    @MainActor
+    func testATabOnAnotherAddressOfTheVideoShowsAndSavesAStep() async throws {
+        let wav = Self.wavData(drumLoop(bpm: 120, seconds: Self.seconds))
+        let store = makeStore()
+        let service = WebBrowserWaveformService(ytDLPFetcher: { _, _ in wav }, targetSampleCount: 200, diskStore: store)
+        let capture = WebBrowserCaptureService.shared
+        let browser = WebBrowserViewModel(captureService: capture, waveformService: service)
+        let first = browser.selectedTab
+        let deck = PlayerViewModel()
+        PlaylistViewModel.shared.activeDecks[95] = deck
+        defer {
+            deck.cleanup()
+            PlaylistViewModel.shared.activeDecks.removeValue(forKey: 95)
+            capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
+        }
+        func link(_ tab: WebBrowserTab) {
+            tab.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+            XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+            report(browser, tab: tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
+        }
+
+        browser.handleAddressChange(Self.pageURL.absoluteString, for: first.id)
+        link(first)
+        await waitUntil { first.beatGrid != nil }
+        // The same video from its start time, in another tab.
+        let second = try XCTUnwrap(browser.duplicateTab(first.id))
+        browser.handleAddressChange(Self.pageURL.absoluteString + "&t=1", for: second.id)
+        deck.disconnectBrowserInput()
+        link(second)
+        await waitUntil { second.referenceAudio != nil && second.beatGrid != nil && !second.isLookingUpBeatGrid }
+        second.stepBeatGridTempo(doubling: false)
+        XCTAssertEqual(second.beatGrid?.bpm, 60)
+        let key = try XCTUnwrap(WebBrowserVideoIdentity(pageURL: Self.pageURL, mediaSrc: nil, duration: Self.seconds))
+            .storageKey
+        let saved = { store.beatGrid(forKeys: [key]).flatMap { BeatGrid($0.record) }?.bpm }
+        await waitUntil { saved() == 60 }
+        XCTAssertEqual(saved(), 60)
+
+        deck.disconnectBrowserInput()
+        link(first)
+        await waitUntil { first.referenceAudio != nil && !first.isLookingUpBeatGrid }
+        XCTAssertEqual(first.beatGrid?.bpm, 60, "the first tab shows the step")
+        first.stepBeatGridTempo(doubling: true)
+        await waitUntil { saved() == 120 }
+        XCTAssertEqual(saved(), 120, "and saves its own")
+    }
+
+    @MainActor
+    func testATabRelinkedAfterAnotherTabsStepShowsAndSavesTheStep() async throws {
+        let wav = Self.wavData(drumLoop(bpm: 120, seconds: Self.seconds))
+        let store = makeStore()
+        let service = WebBrowserWaveformService(ytDLPFetcher: { _, _ in wav }, targetSampleCount: 200, diskStore: store)
+        let capture = WebBrowserCaptureService.shared
+        let browser = WebBrowserViewModel(captureService: capture, waveformService: service)
+        let first = browser.selectedTab
+        let deck = PlayerViewModel()
+        PlaylistViewModel.shared.activeDecks[95] = deck
+        defer {
+            deck.cleanup()
+            PlaylistViewModel.shared.activeDecks.removeValue(forKey: 95)
+            capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
+        }
+        func link(_ tab: WebBrowserTab) {
+            tab.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+            XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+            report(browser, tab: tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
+        }
+
+        browser.handleAddressChange(Self.pageURL.absoluteString, for: first.id)
+        link(first)
+        await waitUntil { first.beatGrid != nil }
+        let second = try XCTUnwrap(browser.duplicateTab(first.id))
+        browser.handleAddressChange(Self.pageURL.absoluteString, for: second.id)
+        deck.disconnectBrowserInput()
+        link(second)
+        await waitUntil { second.beatGrid != nil }
+        second.stepBeatGridTempo(doubling: false)
+        XCTAssertEqual(second.beatGrid?.bpm, 60)
+
+        // The first tab, linked again, shows the step and builds on it.
+        deck.disconnectBrowserInput()
+        link(first)
+        await waitUntil { first.referenceAudio != nil && !first.isLookingUpBeatGrid }
+        XCTAssertEqual(first.beatGrid?.bpm, 60)
+        first.stepBeatGridTempo(doubling: true)
+        XCTAssertEqual(first.beatGrid?.bpm, 120)
+        let key = try XCTUnwrap(WebBrowserVideoIdentity(pageURL: Self.pageURL, mediaSrc: nil, duration: Self.seconds))
+            .storageKey
+        let saved = { store.beatGrid(forKeys: [key]).flatMap { BeatGrid($0.record) }?.bpm }
+        await waitUntil { saved() == 120 }
+        XCTAssertEqual(saved(), 120, "saved as the tab shows it")
+    }
+
+    @MainActor
+    func testAStepAfterTheLengthMovedIsSavedWithTheGrid() async throws {
+        let wav = Self.wavData(drumLoop(bpm: 120, seconds: Self.seconds))
+        let store = makeStore()
+        let service = WebBrowserWaveformService(ytDLPFetcher: { _, _ in wav }, targetSampleCount: 200, diskStore: store)
+        let capture = WebBrowserCaptureService.shared
+        let browser = WebBrowserViewModel(captureService: capture, waveformService: service)
+        let tab = browser.selectedTab
+        tab.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+        let deck = PlayerViewModel()
+        PlaylistViewModel.shared.activeDecks[95] = deck
+        defer {
+            deck.cleanup()
+            PlaylistViewModel.shared.activeDecks.removeValue(forKey: 95)
+            capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
+        }
+
+        browser.handleAddressChange(Self.pageURL.absoluteString, for: tab.id)
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        report(browser, tab: tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
+        await waitUntil { tab.beatGrid != nil && !tab.isLookingUpBeatGrid }
+        XCTAssertEqual(tab.beatGrid?.bpm, 120)
+
+        // The player refines the length past a whole second, and the tab is linked again.
+        deck.disconnectBrowserInput()
+        report(browser, tab: tab, duration: Self.seconds + 0.6, mediaSrc: "blob:https://www.youtube.com/1")
+        XCTAssertTrue(deck.connectBrowserInput(tab: tab))
+        report(browser, tab: tab, duration: Self.seconds + 0.6, mediaSrc: "blob:https://www.youtube.com/1")
+        await waitUntil { tab.referenceAudio != nil && !tab.isLookingUpBeatGrid }
+        try? await Task.sleep(for: .milliseconds(100))
+        await waitUntil { !tab.isLookingUpBeatGrid }
+
+        tab.stepBeatGridTempo(doubling: false)
+        XCTAssertEqual(tab.beatGrid?.bpm, 60)
+        let key = try XCTUnwrap(WebBrowserVideoIdentity(pageURL: Self.pageURL, mediaSrc: nil, duration: Self.seconds))
+            .storageKey
+        let saved = { store.beatGrid(forKeys: [key]).flatMap { BeatGrid($0.record) }?.bpm }
+        await waitUntil { saved() == 60 }
+        XCTAssertEqual(saved(), 60, "saved as the tab shows it")
     }
 
     @MainActor
