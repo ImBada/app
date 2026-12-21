@@ -1333,6 +1333,17 @@ final class PCMAudioEngine {
         return max(0, position / sampleRate)
     }
 
+    /// `videoFrameTime(at:)` while playing; nil while paused or stopped. One read under the
+    /// lock, so a pause and the seek after it (CUE, Stop) are never read as a jump in playback.
+    func playingVideoFrameTime(at time: CFTimeInterval) -> Double? {
+        let now = CACurrentMediaTime()
+        os_unfair_lock_lock(stateLock)
+        defer { os_unfair_lock_unlock(stateLock) }
+        guard _isPlaying else { return nil }
+        let margin = callbacksStalledLocked(at: now) ? 0 : Self.displayExtrapolationMargin
+        return max(0, displayedPositionLocked(at: time, extrapolationMargin: margin) / sampleRate)
+    }
+
     /// `displayTime(at:)` and the tempo the waveform is drawn at for that
     /// frame. `deckTempo` is the deck's sustained rate (its fader or Auto
     /// Sync, not a nudge); nil keeps the last one. While playing, a change to

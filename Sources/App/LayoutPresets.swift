@@ -17,7 +17,8 @@ enum WindowLayouts {
             layers: master.openWindow == nil ? nil : LayersWindowController.shared.layoutFrame,
             effects: effectsFrame,
             effectsTab: effectsFrame == nil ? nil : effects?.model.selection.path,
-            webBrowser: WebBrowserWindowController.shared.layoutFrame
+            webBrowser: WebBrowserWindowController.shared.layoutFrame,
+            bpmClock: BeatClockWindowController.loaded?.layoutFrame
         )
     }
 
@@ -68,7 +69,7 @@ enum WindowLayouts {
             PlaylistViewModel.shared.midiViewModel,
             master.midiViewModel,
             browser.midiController.midi,
-        ]
+        ] + [Self.beatClockMIDI].compactMap { $0 }
         let feedbackInputs = stayingHandlers.map { $0.stateFeedbackInputs() }
         MIDIMappingStore.replaceAllMappings(with: preset.mappings) {
             FXPresetLibrary.shared.preset(id: $0) != nil
@@ -95,6 +96,16 @@ enum WindowLayouts {
         // Closing Master Output closes Layers too.
         if layout.masterOutput == nil { master.applyLayout(frame: nil) }
         if layout.webBrowser == nil { browser.applyLayout(frame: nil) }
+        if Ver2Features.isEnabled, let frame = layout.bpmClock {
+            BeatClockWindowController.shared.applyLayout(frame: frame)
+        } else {
+            BeatClockWindowController.loaded?.applyLayout(frame: nil)
+        }
+    }
+
+    /// The BPM Clock's mappings handler, in builds that have it.
+    private static var beatClockMIDI: MIDIViewModel? {
+        Ver2Features.isEnabled ? BeatClockModel.shared.midi : nil
     }
 
     /// Ends input learning wherever it waits, so the alerts' keys and the mappings about to change
@@ -108,6 +119,7 @@ enum WindowLayouts {
             WebBrowserWindowController.shared.midiController.midi,
             FXMappingEngine.shared.midi,
         ]
+        handlers += [beatClockMIDI].compactMap { $0 }
         handlers += AppDelegate.deckWindows().compactMap { ($0.contentView as? DeckWindowRootView)?.deck.midi }
         handlers += MiniDeckWindows.all().compactMap { ($0.contentView as? MiniDeckWindowRootView)?.deck.midi }
         for handler in handlers where releasingHeldInputs || handler.isMappingMode {

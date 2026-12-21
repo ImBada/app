@@ -1,0 +1,344 @@
+import Foundation
+import QuartzCore
+import os
+
+/// The app's one beat clock: how many beats have passed and at what BPM, for any time. The BPM
+/// Clock window shows it, and beat-timed parameters read it from the render thread.
+///
+/// It follows a deck's beat grid, or runs free from where it was last set (Tap and Hold). The
+/// main thread swaps the whole state when the source changes; readers copy it under a lock held
+/// for nothing else, then work out the beat from it, so a busy main thread never stops the clock.
+///
+/// Beats count from bar 1, beat 1 at 0: every multiple of four starts a bar. Following a deck,
+/// the count is the deck's place in its track, so bars line up with the track's.
+final class BeatClock: @unchecked Sendable {
+    static let shared = BeatClock()
+
+    /// BPM where the clock starts before it has had a source.
+    static let defaultBPM: Double = 120
+
+    enum Source {
+        /// Tap and Hold: free-running beats.
+        case free(BeatTimeline)
+        case deck(BeatClockDeckFollow)
+    }
+
+    struct Reading: Equatable {
+        let beats: Double
+        let bpm: Double
+    }
+
+    private struct State {
+        var source: Source
+        /// Seconds the clock runs ahead of the time asked for, to make up for the delay of the
+        /// video output.
+        var outputOffset: Double
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+
+    init(now: CFTimeInterval = CACurrentMediaTime()) {
+        let timeline = BeatTimeline(bpm: Self.defaultBPM, anchorTime: now, beatAtAnchor: 0)
+        state = OSAllocatedUnfairLock(initialState: State(source: .free(timeline), outputOffset: 0))
+    }
+
+    /// The beats and BPM for a frame shown at `time` (`CACurrentMediaTime` seconds), the output
+    /// offset included. Safe from any thread.
+    ///
+    /// The offset moves the beat on at the BPM there rather than asking for a later time: a deck
+    /// reads its place only close to now.
+    func reading(at time: CFTimeInterval) -> Reading {
+        let state = self.state.withLock { $0 }
+        let reading = Self.reading(of: state.source, atMusicTime: time)
+        guard state.outputOffset != 0 else { return reading }
+        return Reading(beats: reading.beats + state.outputOffset * reading.bpm / 60, bpm: reading.bpm)
+    }
+
+    /// The beats and BPM where the music is at `time`, without the output offset: what a tap at
+    /// `time` lands on.
+    func musicReading(at time: CFTimeInterval) -> Reading {
+        let source = state.withLock { $0.source }
+        return Self.reading(of: source, atMusicTime: time)
+    }
+
+    var source: Source {
+        state.withLock { $0.source }
+    }
+
+    var outputOffset: Double {
+        get { state.withLock { $0.outputOffset } }
+        set {
+            let offset = newValue.isFinite ? newValue : 0
+            state.withLock { $0.outputOffset = offset }
+        }
+    }
+
+    func setSource(_ source: Source) {
+        state.withLock { $0.source = source }
+    }
+
+    /// Runs free from `time` on at the BPM and beat it has there: following a deck, as if the
+    /// deck had played on at its last BPM.
+    @discardableResult
+    func freeze(at time: CFTimeInterval) -> BeatTimeline {
+        let reading = musicReading(at: time)
+        let timeline = BeatTimeline(bpm: reading.bpm, anchorTime: time, beatAtAnchor: reading.beats)
+        setSource(.free(timeline))
+        return timeline
+    }
+
+    private static func reading(of source: Source, atMusicTime time: CFTimeInterval) -> Reading {
+        switch source {
+        case .free(let timeline):
+            return Reading(beats: timeline.beats(at: time), bpm: timeline.bpm)
+        case .deck(let follow):
+            return follow.reading(at: time)
+        }
+    }
+}
+
+/// Free-running beats: the beat at `anchorTime` and how fast they go on from there.
+struct BeatTimeline: Equatable, Sendable {
+    var bpm: Double
+    /// `CACurrentMediaTime` seconds.
+    var anchorTime: CFTimeInterval
+    var beatAtAnchor: Double
+
+    func beats(at time: CFTimeInterval) -> Double {
+        beatAtAnchor + (time - anchorTime) * bpm / 60
+    }
+
+    /// The same beats at a new BPM from `time` on: the beat at `time` stays where it is, so the
+    /// phase does not jump.
+    func withBPM(_ bpm: Double, at time: CFTimeInterval) -> BeatTimeline {
+        BeatTimeline(bpm: bpm, anchorTime: time, beatAtAnchor: beats(at: time))
+    }
+}
+
+/// Where a deck is in its track, read from any thread.
+protocol BeatClockDeckReader: AnyObject, Sendable {
+    /// The track's time, in seconds of its audio, for a frame shown at `time`
+    /// (`CACurrentMediaTime` seconds), while it moves on; nil while it holds (paused, stopped)
+    /// and without media.
+    func playbackSeconds(at time: CFTimeInterval) -> Double?
+    /// The deck's sustained rate: its fader or Auto Sync, not a nudge.
+    func tempo() -> Double
+}
+
+/// The clock following one deck: its beat is the deck's place on the track's grid.
+struct BeatClockDeckFollow {
+    let deck: Int
+    let reader: BeatClockDeckReader
+    let map: BeatMap
+    /// ×2 and ÷2 while following this deck.
+    let multiplier: Double
+    /// Beats taken off so that Resync's beat is the first of a bar, 0..<4.
+    let barShift: Double
+    /// Where the clock stood when the deck was picked: a deck that holds before it was ever read
+    /// moving runs on from there, at its own BPM.
+    let fallback: BeatTimeline
+    /// The deck's last place read while it moved. A deck that stops (and may jump to its cue or
+    /// in point, or lose its tab) before the main thread picks again plays on from there, so the
+    /// clock holds where it was.
+    var lastMoving = BeatClockDeckPlace()
+
+    func reading(at time: CFTimeInterval) -> BeatClock.Reading {
+        guard let place = place(at: time) else {
+            let bpm = map.bpm * abs(reader.tempo()) * multiplier
+            let start = BeatTimeline(bpm: bpm, anchorTime: fallback.anchorTime, beatAtAnchor: fallback.beatAtAnchor)
+            return BeatClock.Reading(beats: start.beats(at: time), bpm: bpm)
+        }
+        return BeatClock.Reading(beats: map.position(atSeconds: place.seconds) * multiplier - barShift,
+                                 bpm: map.bpm * place.tempo * multiplier)
+    }
+
+    /// The count's beat nearest `time` on a beat of the grid, before the bar shift; nil before the
+    /// deck was ever read moving. From ×1 up any grid beat; at ÷2 and ÷4 one the count shows
+    /// (every second or fourth number). Past a bar of three the numbers skip one, so the nearest
+    /// in time is not always the rounded count.
+    ///
+    /// A deck reads its place only close to `now`: for an earlier `time` (a press handled late)
+    /// the place now is carried back at its tempo.
+    func nearestBeat(at time: CFTimeInterval, now: CFTimeInterval) -> Double? {
+        let readTime = max(time, now)
+        guard let place = place(at: readTime) else { return nil }
+        let seconds = place.seconds - (readTime - time) * place.tempo
+        let step = multiplier < 1 ? (1 / multiplier).rounded() : 1
+        return map.nearestBeatNumber(atSeconds: seconds, multipleOf: step) * multiplier
+    }
+
+    /// The deck's place in its track at `time` and its tempo: read, or carried on from its last
+    /// place read moving.
+    private func place(at time: CFTimeInterval) -> (seconds: Double, tempo: Double)? {
+        let tempo = abs(reader.tempo())
+        if let seconds = reader.playbackSeconds(at: time), seconds.isFinite {
+            lastMoving.note(seconds: seconds, tempo: tempo, at: time)
+            return (seconds, tempo)
+        }
+        guard let last = lastMoving.place else { return nil }
+        return (last.seconds + (time - last.time) * last.tempo, last.tempo)
+    }
+
+    func with(multiplier: Double? = nil, barShift: Double? = nil) -> BeatClockDeckFollow {
+        BeatClockDeckFollow(deck: deck, reader: reader, map: map, multiplier: multiplier ?? self.multiplier,
+                            barShift: barShift ?? self.barShift, fallback: fallback, lastMoving: lastMoving)
+    }
+}
+
+/// A followed deck's last place read while it moved, kept for any thread.
+final class BeatClockDeckPlace: Sendable {
+    struct Place: Equatable {
+        /// `CACurrentMediaTime` seconds.
+        let time: CFTimeInterval
+        /// The track's time then.
+        let seconds: Double
+        let tempo: Double
+    }
+
+    private let state = OSAllocatedUnfairLock<Place?>(initialState: nil)
+
+    var place: Place? { state.withLock { $0 } }
+
+    /// Readers may ask for times out of order; the latest time is kept.
+    func note(seconds: Double, tempo: Double, at time: CFTimeInterval) {
+        state.withLock { place in
+            guard time >= place?.time ?? -.infinity else { return }
+            place = Place(time: time, seconds: seconds, tempo: tempo.isFinite ? tempo : 0)
+        }
+    }
+}
+
+/// A beat grid as the clock counts it. Each beat gets a number; every bar line falls on the next
+/// multiple of four, so the beat within a bar always matches the grid's bars, also where the
+/// analysis found a bar of three or five beats. Beats before the first bar line count back from
+/// it; a grid without bars counts from its first beat.
+struct BeatMap: Sendable {
+    let bpm: Double
+    /// The beats in seconds of the track's audio, ascending.
+    let times: [Double]
+    /// Each beat's number.
+    let numbers: [Double]
+    /// The usual time from one beat to the next, which carries the count on before the first
+    /// beat and after the last.
+    let beatInterval: Double
+
+    init?(_ grid: BeatGrid) {
+        self.init(bpm: grid.bpm, beats: grid.beats, startsBar: grid.beatStartsBar, beatInterval: grid.beatInterval)
+    }
+
+    init?(bpm: Double, beats: [Double], startsBar: [Bool], beatInterval: Double) {
+        guard bpm.isFinite, bpm > 0, beats.count >= 2, startsBar.count == beats.count,
+              beatInterval.isFinite, beatInterval > 0 else { return nil }
+        var numbers = [Double](repeating: 0, count: beats.count)
+        if let firstBar = startsBar.firstIndex(of: true) {
+            for index in 0..<firstBar { numbers[index] = Double(index - firstBar) }
+            var number = 0
+            for index in firstBar..<beats.count {
+                if index > firstBar {
+                    number += 1
+                    if startsBar[index] { number = (number + 3) / 4 * 4 }
+                }
+                numbers[index] = Double(number)
+            }
+        } else {
+            for index in beats.indices { numbers[index] = Double(index) }
+        }
+        self.bpm = bpm
+        times = beats
+        self.numbers = numbers
+        self.beatInterval = beatInterval
+    }
+
+    /// The beat number at `seconds` of the track: the last beat's number and how far it is to
+    /// the next beat.
+    func position(atSeconds seconds: Double) -> Double {
+        guard let first = times.first, let last = times.last else { return 0 }
+        if seconds < first {
+            return numbers[0] - (first - seconds) / beatInterval
+        }
+        if seconds >= last {
+            return numbers[numbers.count - 1] + (seconds - last) / beatInterval
+        }
+        let low = lastBeat(atOrBefore: seconds)
+        let gap = times[low + 1] - times[low]
+        let fraction = gap > 0 ? (seconds - times[low]) / gap : 0
+        return numbers[low] + fraction
+    }
+
+    /// The number of the beat nearest `seconds` in time whose number is a multiple of `step`;
+    /// before the first beat and after the last, the count carried on by `beatInterval`.
+    func nearestBeatNumber(atSeconds seconds: Double, multipleOf step: Double = 1) -> Double {
+        guard let first = times.first, let last = times.last else { return 0 }
+        let lastIndex = times.count - 1
+        // The last beat at or before `seconds`, counting the carried-on beats outside the grid.
+        let below: Int
+        if seconds < first {
+            below = Int(((seconds - first) / beatInterval).rounded(.down))
+        } else if seconds >= last {
+            below = lastIndex + Int(((seconds - last) / beatInterval).rounded(.down))
+        } else {
+            below = lastBeat(atOrBefore: seconds)
+        }
+        func beat(_ index: Int) -> (time: Double, number: Double) {
+            if index < 0 { return (first + Double(index) * beatInterval, numbers[0] + Double(index)) }
+            if index > lastIndex {
+                let past = Double(index - lastIndex)
+                return (last + past * beatInterval, numbers[lastIndex] + past)
+            }
+            return (times[index], numbers[index])
+        }
+        func counts(_ number: Double) -> Bool { number.truncatingRemainder(dividingBy: step) == 0 }
+        // A few beats either way always hold one: numbers grow by one or two from beat to beat.
+        let span = Int(step) * 2 + 2
+        let earlier = (0...span).lazy.map { beat(below - $0) }.first { counts($0.number) }
+        let later = (1...span).lazy.map { beat(below + $0) }.first { counts($0.number) }
+        switch (earlier, later) {
+        case let (earlier?, later?):
+            return seconds - earlier.time <= later.time - seconds ? earlier.number : later.number
+        case let (earlier?, nil): return earlier.number
+        case let (nil, later?): return later.number
+        case (nil, nil): return (position(atSeconds: seconds) / step).rounded() * step
+        }
+    }
+
+    /// The index of the last beat at or before `seconds`, which is inside the grid.
+    private func lastBeat(atOrBefore seconds: Double) -> Int {
+        var low = 0, high = times.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if times[mid] <= seconds { low = mid } else { high = mid - 1 }
+        }
+        return low
+    }
+}
+
+/// Tap tempo: the average of the recent gaps between taps, counted again after a pause.
+struct BeatTapTempo: Equatable {
+    /// A longer gap starts a new count.
+    static let resetGap: Double = 2
+    /// Taps kept for the average.
+    static let maximumTaps = 9
+    static let bpmRange: ClosedRange<Double> = 40...240
+
+    private(set) var times: [CFTimeInterval] = []
+
+    var count: Int { times.count }
+
+    /// Adds a tap at `time` (when its input arrived) and returns the BPM the taps so far give,
+    /// nil with a single tap.
+    mutating func tap(at time: CFTimeInterval) -> Double? {
+        if let last = times.last, time - last > Self.resetGap || time <= last {
+            times.removeAll()
+        }
+        times.append(time)
+        if times.count > Self.maximumTaps { times.removeFirst(times.count - Self.maximumTaps) }
+        guard times.count >= 2, let first = times.first, let last = times.last else { return nil }
+        let interval = (last - first) / Double(times.count - 1)
+        guard interval > 0 else { return nil }
+        return min(max(60 / interval, Self.bpmRange.lowerBound), Self.bpmRange.upperBound)
+    }
+
+    mutating func reset() {
+        times.removeAll()
+    }
+}

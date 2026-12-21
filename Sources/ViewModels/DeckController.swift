@@ -108,6 +108,12 @@ final class DeckController: ObservableObject {
         Publishers.MergeMany(changes)
             .sink { [weak self] in self?.setNeedsReconcile() }
             .store(in: &subscriptions)
+        // The grid the deck shows, for the BPM Clock: the routed tab's while one plays here.
+        Publishers.CombineLatest3(player.$browserInputActive, player.$browserWaveformData, waveform.$waveformData)
+            .map { browserActive, browserData, fileData in (browserActive ? browserData : fileData)?.beatGrid }
+            .removeDuplicates(by: ===)
+            .sink { [weak player] in player?.shownBeatGrid = $0 }
+            .store(in: &subscriptions)
         AppSettings.shared.$normalizeAudio.dropFirst()
             .sink { [weak self] in self?.player.setNormalize($0) }
             .store(in: &subscriptions)
@@ -134,6 +140,7 @@ final class DeckController: ObservableObject {
         sync.stopSync()
         // The levels and beat analyses would otherwise run on, and decode again, for no deck.
         waveform.clear()
+        player.shownBeatGrid = nil
         player.cleanup()
     }
 
@@ -178,7 +185,8 @@ final class DeckController: ObservableObject {
              .playlistLoadDeck3, .playlistLoadDeck4,
              .masterCrossfade, .masterCrossfadeA, .masterCrossfadeB,
              .masterOpacity, .masterToggle,
-             .seekBackward, .seekForward, .restart, .layerOpacity, .layerVisible:
+             .seekBackward, .seekForward, .restart, .layerOpacity, .layerVisible,
+             .clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync:
             break // Handled by respective controllers
         }
     }

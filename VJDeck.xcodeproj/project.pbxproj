@@ -31,6 +31,7 @@
 		06350040D9E73701D3678BF6 /* DeckRateFaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0773F0822B0F2FA2E92FB7D8 /* DeckRateFaderView.swift */; };
 		06577628A012E426C01DCAB7 /* FXPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0249F89B2A18DA2C434FDEB1 /* FXPicker.swift */; };
 		06800A6E55F138A553E36B40 /* VJDeckUpdateSwap in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = A7F0F7BF69BE3C2E75072C1F /* VJDeckUpdateSwap */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		07A190402AC9B4A3D28A10C6 /* BeatClockModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3B440C20400FB81FB07899C /* BeatClockModel.swift */; };
 		0901B90206981F4EBA30DDA4 /* WebBrowserDeckClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A5169F62594E64705B5F914 /* WebBrowserDeckClock.swift */; };
 		0908A88C3958A781DA464C76 /* WebBrowserTabItemView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BA17CB39A64ECC949D64F43 /* WebBrowserTabItemView.swift */; };
 		0974A7C9808FCC81F8BCF243 /* PlaylistSearchRowData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18929123769BAF546A6FCB4E /* PlaylistSearchRowData.swift */; };
@@ -142,6 +143,7 @@
 		329D2145AADA1C669ECA91CD /* WebBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD02DC88E56029E67A56E5D9 /* WebBrowserView.swift */; };
 		33543012F7FBB9F0C6CD9334 /* WebBrowserCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58B8FC312C5663261B909E14 /* WebBrowserCommand.swift */; };
 		34ADCF9BA2753B4D0E335DD4 /* WebBrowserVideoTracker+Core.js in Resources */ = {isa = PBXBuildFile; fileRef = DCB991B1E7D59153C169A71B /* WebBrowserVideoTracker+Core.js */; };
+		357CAD8C5C40175C54CA8142 /* BeatClockWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA3960AED666DF7B8BBBF94C /* BeatClockWindowController.swift */; };
 		36085C7AC1E3980287A40CD0 /* FXDisplace.metal in Sources */ = {isa = PBXBuildFile; fileRef = F4E92CB7F4C4EA59C925B1E6 /* FXDisplace.metal */; };
 		3625C5487DEA422647A45B37 /* WindowHeaderDrag.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A35E95D7BD8ADEE244AE99 /* WindowHeaderDrag.swift */; };
 		366E0C1B2B2BBCA930112BAD /* DeckWebBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54E30BF2962E20580EF4DE6A /* DeckWebBrowser.swift */; };
@@ -261,6 +263,7 @@
 		5D34DCCCC025F77EF92B1D51 /* FXEngine.metal in Sources */ = {isa = PBXBuildFile; fileRef = D88A956D8B93760BD500E015 /* FXEngine.metal */; };
 		5DBE2A5C59434CC43FFAF741 /* DefaultInputChangeForwarder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62D8364D4D32E070B69EDE9C /* DefaultInputChangeForwarder.swift */; };
 		5DEFEB816BE2A7BB27EAC2EF /* MusicUnderstandingBeatAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2BB34BF7048909B80C7B7 /* MusicUnderstandingBeatAnalyzer.swift */; };
+		5DFA371BE3958D175F8268EA /* BeatClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 168CCD74AB3B271032B54F17 /* BeatClock.swift */; };
 		5E93837C302BED797CCB735E /* VJDeckCEFManifestObserver.mm in Sources */ = {isa = PBXBuildFile; fileRef = 631B0AE97842FD26C17ABC6C /* VJDeckCEFManifestObserver.mm */; };
 		5E9FDCE4525BBE6883E8D167 /* FXLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59B5CBD38D4C0DB6D1E6309C /* FXLibrary.swift */; };
 		5F1EE08F882BF617C3E5D9E7 /* AudioSyncClockTrackerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD772FCCCE6D6BCF30141424 /* AudioSyncClockTrackerTests.swift */; };
@@ -346,6 +349,7 @@
 		7D423AE6FD476391399158E2 /* FXMappingEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22B0E0B6F49C4F1F9218C2D2 /* FXMappingEngine.swift */; };
 		7D656CB60E7469BA8824EEC4 /* PCMAudioOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD6DFC5ABF79FF43C2CFA4CA /* PCMAudioOutput.swift */; };
 		7DFA4A350FDE6B79E1C182B6 /* FXLumaKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = A48D87D2AD2F67DE94318C1C /* FXLumaKey.swift */; };
+		7E452C088C4130E2B1649A84 /* BeatClockWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5CD31D8C5495ADF08E7C64 /* BeatClockWindowView.swift */; };
 		7F174854E38734E87A91A7ED /* WebBrowserToolbarControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBDA0557214E1C4FD85A7B07 /* WebBrowserToolbarControls.swift */; };
 		7F791715B7AB08093F592909 /* WebBrowserHistoryRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9DB6A490838C6A507001F3B /* WebBrowserHistoryRecorderTests.swift */; };
 		7F86899B5B694CA46F4F4914 /* FXEcho.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9699CB1FC3507D5D1DAF0CA5 /* FXEcho.swift */; };
@@ -363,6 +367,7 @@
 		83787012F938AC1D361C37DD /* WebBrowserHistoryStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD85AA77BCDCD092DEB2DD39 /* WebBrowserHistoryStoreTests.swift */; };
 		83B55B132EE4CE3399E3FE54 /* FXBlur.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CC7C2E6D4A345497DAF8F62 /* FXBlur.swift */; };
 		83CF5C76C0BD4FA69FC48E02 /* core-red-silent.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 0ECAD4DC20DD3A455B2321FF /* core-red-silent.mp4 */; };
+		83FA5262DAA0B71C9BC81406 /* BeatClockWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5CD31D8C5495ADF08E7C64 /* BeatClockWindowView.swift */; };
 		841D3DE126914FEFA7EF902B /* WebBrowserMIDIController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 264A0BD5E417384586E071DA /* WebBrowserMIDIController.swift */; };
 		84E77A640BFCFC48F08C5911 /* EffectsWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6F3A2FA4E728DDE3DD33DB5 /* EffectsWindowController.swift */; };
 		8592279B8F86161B3C3EA38B /* FXInvert.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7041600D7CE32189FEDE3A3 /* FXInvert.swift */; };
@@ -396,6 +401,7 @@
 		8FFE8D036BF377639805F98B /* DeckStillImageControlsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B32395002D7C9B753AA9A11D /* DeckStillImageControlsView.swift */; };
 		90006D122D2F45D9224A5112 /* AVCaptureMicSampleBufferDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBE7D5389508868475CAAC94 /* AVCaptureMicSampleBufferDelegate.swift */; };
 		9078C9F00820FDFA73514CF7 /* M3UPlaylistParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7475E4E4243561C4F3550D12 /* M3UPlaylistParser.swift */; };
+		916917BA89DE412472AAA2A4 /* BeatClockSourceRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEFE0E87919208AC907DDBC0 /* BeatClockSourceRules.swift */; };
 		920598B1F1F04BF99376271D /* PlaylistViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D577785289329CD20EC9026 /* PlaylistViewModel.swift */; };
 		9231E2B184F97BE48EF1F33B /* XcodeDebugMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25FB22942B5D63C6A5E6578F /* XcodeDebugMode.swift */; };
 		92D11BEB1CA8CC8D4653C1F1 /* WebBrowserVideoTracker+SiteRules.js in Resources */ = {isa = PBXBuildFile; fileRef = 16CA7D8E88A7F5BBA8BBB6C3 /* WebBrowserVideoTracker+SiteRules.js */; };
@@ -465,6 +471,7 @@
 		A5AAEF7CC5DA6ADF8B39504F /* TimeFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55D9FC3F869001028671841D /* TimeFormatter.swift */; };
 		A6913B23DF3441FFB45F15A5 /* ControlButtons.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE63FCA11570759284E0D67 /* ControlButtons.swift */; };
 		A73228E99B4C3F93B61FEF94 /* FXChain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28260AC53ECF04F436F9FB44 /* FXChain.swift */; };
+		A815795B8E0AA8B8230A8716 /* BeatClockWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA3960AED666DF7B8BBBF94C /* BeatClockWindowController.swift */; };
 		A8CE78BB810F878AB19F9F7B /* DeckWaveformStripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC8E138291920616B5793D7C /* DeckWaveformStripView.swift */; };
 		A8D556EFC5E9E6B6A9A98129 /* AppSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABA9705275EDBE536E0BAAEE /* AppSettingsTests.swift */; };
 		A91B1D67A370E9B4B9CF2E00 /* FXDuotone.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6EDC342BBB8084486243FC5 /* FXDuotone.swift */; };
@@ -595,12 +602,14 @@
 		D5097AA85AF1A33D6CC870B7 /* WaveformViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF478B49371721B404C0B58 /* WaveformViewModel.swift */; };
 		D551F58FEA9933770DE82573 /* HotCueCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A6F0834B2EDB434B10B726A /* HotCueCacheTests.swift */; };
 		D59E22606721B53B1D668154 /* LayoutPresets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70EB6BADCBA027A4AADC6D3B /* LayoutPresets.swift */; };
+		D5C08FCDB3B1B8F49E775B40 /* BeatClockModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3B440C20400FB81FB07899C /* BeatClockModel.swift */; };
 		D5E5DDF20CF24B90E246D365 /* WebBrowserWaveformService+ObservedManifests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 868B745355ECBE19A17CA19D /* WebBrowserWaveformService+ObservedManifests.swift */; };
 		D5EEC28B14B96590AC97049B /* MasterLayerRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBD79022986C297D63CACB66 /* MasterLayerRowView.swift */; };
 		D6C223569368900BCAB6D2EF /* MIDIViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31CFD68F800C547546D16EBF /* MIDIViewModel.swift */; };
 		D6F3D27A81F6AAD3429784E5 /* SettingsPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45601DC0CE64A1844F040762 /* SettingsPopover.swift */; };
 		D775D443785B5943EF9FBC10 /* LayoutPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF7F58903EB920514C08C52C /* LayoutPreset.swift */; };
 		D7A5B58D2AF860A1ACC6EF0F /* DeckVideoOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BD0F509BE62F6C0E50E0D05 /* DeckVideoOverlayView.swift */; };
+		D8388C7EF4670765D52673DA /* BeatClockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7A82661AEB0C55794316526 /* BeatClockTests.swift */; };
 		D87B5EE464483E385C8FE351 /* DeckHotCueRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 571C89F2D70E529AB09C0AE5 /* DeckHotCueRowView.swift */; };
 		D8AD46415571021B1E45E845 /* VJDeckRaisingAudioEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = 5B2AD1FB5185E64AF3CEB954 /* VJDeckRaisingAudioEngine.m */; };
 		D8B004EC4505070F09F9CAEB /* WebBrowserViewModel+Bookmarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A4FEB6C5A77CD90D853976B /* WebBrowserViewModel+Bookmarks.swift */; };
@@ -651,6 +660,7 @@
 		E6801526E243DD89C7A3532C /* DeckOverviewBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A81C77BD655049B566591D3 /* DeckOverviewBarView.swift */; };
 		E6F42FFB39EC1A26FE6DDC58 /* AVCaptureMicSampleBufferDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBE7D5389508868475CAAC94 /* AVCaptureMicSampleBufferDelegate.swift */; };
 		E7BD1301E6680A32C884B13F /* PlaylistWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9BD24FB2B8D4DF948138531 /* PlaylistWindowView.swift */; };
+		E7C74014DD8D45075A64776C /* BeatClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 168CCD74AB3B271032B54F17 /* BeatClock.swift */; };
 		E7E7EEFB177841F9DCD6856D /* DeckLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 942998708E27EED066E9CB2D /* DeckLayout.swift */; };
 		E7FAB8A363A6A772BBDAF81F /* DeckMediaLockedNoticeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1A91ADE669F0457BD36825 /* DeckMediaLockedNoticeView.swift */; };
 		E81008F6BFB547BEE3F094BE /* CaptureDeviceLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BAF5E37EE5A175B477AE881 /* CaptureDeviceLookup.swift */; };
@@ -673,6 +683,7 @@
 		EDEB731CA0DBBB7B31F92FCA /* WebBrowserSeekBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12309407C2A9973FC98EDDAB /* WebBrowserSeekBar.swift */; };
 		EE12ABC505F85B101F50C5E9 /* FXPresets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DEE24273A855016B8264149 /* FXPresets.swift */; };
 		EE417801FB08DA6658C92EA1 /* WebBrowserHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCEF4B8268C0138B36D7EEF1 /* WebBrowserHistoryStore.swift */; };
+		EE48B751828BDC2F0B04C325 /* BeatClockSourceRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEFE0E87919208AC907DDBC0 /* BeatClockSourceRules.swift */; };
 		EFC12C70ECBA70A6D663E7BC /* WebBrowserWaveformService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D797BB87A270CB9E6299D94C /* WebBrowserWaveformService.swift */; };
 		F035065B8B2294E18BBB4260 /* libavutil.dylib in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 32CAFC30C224312317DD96F6 /* libavutil.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		F0390BB63D9E5B1E40DF3220 /* PlaylistSearchHeightReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 029FBCE16D6565F78038E5D8 /* PlaylistSearchHeightReviewTests.swift */; };
@@ -840,6 +851,7 @@
 		16174DA8A6F7E8B159120C96 /* DeckController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckController.swift; sourceTree = "<group>"; };
 		16529359C4DF6293E60A1735 /* libavcodec.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libavcodec.dylib; path = .ffmpeg/arm64/lib/libavcodec.dylib; sourceTree = "<group>"; };
 		165510B4554663EEA8137B7B /* DeckLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckLayoutTests.swift; sourceTree = "<group>"; };
+		168CCD74AB3B271032B54F17 /* BeatClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeatClock.swift; sourceTree = "<group>"; };
 		16C7DB67533AC0A28B019817 /* SettingsMappingSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsMappingSection.swift; sourceTree = "<group>"; };
 		16CA7D8E88A7F5BBA8BBB6C3 /* WebBrowserVideoTracker+SiteRules.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "WebBrowserVideoTracker+SiteRules.js"; sourceTree = "<group>"; };
 		1706F8C90C5F71F0DCC7CB45 /* AudioDeviceMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDeviceMonitor.swift; sourceTree = "<group>"; };
@@ -1165,12 +1177,14 @@
 		C6EDC342BBB8084486243FC5 /* FXDuotone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXDuotone.swift; sourceTree = "<group>"; };
 		C6F907846E82E57D7A1E86D5 /* FXHalftone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXHalftone.swift; sourceTree = "<group>"; };
 		C8D45C22A448782A086598D0 /* FXPresetFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXPresetFileTests.swift; sourceTree = "<group>"; };
+		CA3960AED666DF7B8BBBF94C /* BeatClockWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeatClockWindowController.swift; sourceTree = "<group>"; };
 		CD6DFC5ABF79FF43C2CFA4CA /* PCMAudioOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMAudioOutput.swift; sourceTree = "<group>"; };
 		CDE4FDE9362990E56B1E4F80 /* WebBrowserManifestModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserManifestModels.swift; sourceTree = "<group>"; };
 		CE0516CEFE87F1053042C30E /* libavfilter.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libavfilter.dylib; path = .ffmpeg/arm64/lib/libavfilter.dylib; sourceTree = "<group>"; };
 		CE5BB67B706FC3579602B137 /* VJDeckCEFVideoExport.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VJDeckCEFVideoExport.h; sourceTree = "<group>"; };
 		CED624138AFE285832A61325 /* SignalsmithStretchBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = SignalsmithStretchBridge.mm; sourceTree = "<group>"; };
 		CEDBE62BA5BA116CAE62E766 /* FXTransform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXTransform.swift; sourceTree = "<group>"; };
+		CEFE0E87919208AC907DDBC0 /* BeatClockSourceRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeatClockSourceRules.swift; sourceTree = "<group>"; };
 		CF265A5B0D499056A3587C77 /* yt-dlp */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "yt-dlp"; path = ".web-tools/yt-dlp"; sourceTree = SOURCE_ROOT; };
 		CF3BF560BDD0F37C38AB34E0 /* WebBrowserMIDIControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserMIDIControllerTests.swift; sourceTree = "<group>"; };
 		CF5ACD564BA176B08263AC42 /* WebBrowserVideoTrackerScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserVideoTrackerScript.swift; sourceTree = "<group>"; };
@@ -1213,6 +1227,7 @@
 		DCFB583B6776E16379121124 /* BeatAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeatAnalysis.swift; sourceTree = "<group>"; };
 		DD828A629AE291FECAB2CF6E /* DeckWindowRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckWindowRootView.swift; sourceTree = "<group>"; };
 		DDFEBD668243D9A1808D84B0 /* WebVideoProgressParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebVideoProgressParserTests.swift; sourceTree = "<group>"; };
+		DE5CD31D8C5495ADF08E7C64 /* BeatClockWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeatClockWindowView.swift; sourceTree = "<group>"; };
 		DEFF86B2ED0339D9026F082B /* PlaylistContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistContentView.swift; sourceTree = "<group>"; };
 		E09428049F024D0969C0A0E0 /* FXMirror.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = FXMirror.metal; sourceTree = "<group>"; };
 		E0EEC8FDF028BFE198983A5D /* WebBrowserVideoStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserVideoStoreTests.swift; sourceTree = "<group>"; };
@@ -1222,6 +1237,7 @@
 		E23DD1D79D50B0459FF37792 /* WebBrowserCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserCommandTests.swift; sourceTree = "<group>"; };
 		E2DEECBCDD019B7E4109FA25 /* ShazamSignatureBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShazamSignatureBuilder.swift; sourceTree = "<group>"; };
 		E30083D7184B1C82F751C03D /* VJDeckRaisingAudioEngine.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VJDeckRaisingAudioEngine.h; sourceTree = "<group>"; };
+		E3B440C20400FB81FB07899C /* BeatClockModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeatClockModel.swift; sourceTree = "<group>"; };
 		E42077965AE41BF147524301 /* PlaylistSearchMIDI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchMIDI.swift; sourceTree = "<group>"; };
 		E4F8D8CDBA4D6229FAFB7007 /* WebBrowserMiniPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserMiniPreviewView.swift; sourceTree = "<group>"; };
 		E58063BB9E8B3C8DE6D78FF5 /* PlaylistHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistHistoryTests.swift; sourceTree = "<group>"; };
@@ -1230,6 +1246,7 @@
 		E6F3A2FA4E728DDE3DD33DB5 /* EffectsWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EffectsWindowController.swift; sourceTree = "<group>"; };
 		E6F49FD5B8D31E9891E4E276 /* LayersWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayersWindowController.swift; sourceTree = "<group>"; };
 		E79D45E682A92911AA08D6B2 /* MicInputChooser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicInputChooser.swift; sourceTree = "<group>"; };
+		E7A82661AEB0C55794316526 /* BeatClockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeatClockTests.swift; sourceTree = "<group>"; };
 		E8819525C1B1B756A444B7E5 /* WebBrowserDeckTests+CanvasFocusHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WebBrowserDeckTests+CanvasFocusHold.swift"; sourceTree = "<group>"; };
 		E8E0A260B05317990EA6B0A3 /* HotCuePalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotCuePalette.swift; sourceTree = "<group>"; };
 		E91DD48BE9980BEC032A9BD5 /* VJDeckCEFTabController.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = VJDeckCEFTabController.mm; sourceTree = "<group>"; };
@@ -1346,6 +1363,14 @@
 			path = WebVideo;
 			sourceTree = "<group>";
 		};
+		0D71447F549D12C6E2600C7C /* BeatClock */ = {
+			isa = PBXGroup;
+			children = (
+				E7A82661AEB0C55794316526 /* BeatClockTests.swift */,
+			);
+			path = BeatClock;
+			sourceTree = "<group>";
+		};
 		10AD93B3719FC9009D09FCA3 /* PublicSuffix */ = {
 			isa = PBXGroup;
 			children = (
@@ -1385,6 +1410,7 @@
 				5F58E50081842ADB6BC0F0CE /* BridgingHeader.h */,
 				487F0389A1970E1330B3FA00 /* App */,
 				9E8F2A3D342B9FCD33D8D914 /* Audio */,
+				0D71447F549D12C6E2600C7C /* BeatClock */,
 				07259BB0A7B4BFEB28FC9269 /* Control */,
 				EE6D43250327240679D5D2C1 /* Effects */,
 				4668DFEB02E9D20E6C38EE60 /* FastFind */,
@@ -1526,6 +1552,15 @@
 				CFEB51A217AD9F53749AE563 /* WebBrowser */,
 			);
 			path = Sources;
+			sourceTree = "<group>";
+		};
+		50CB1D9290A9A42FF2ACABF7 /* Clock */ = {
+			isa = PBXGroup;
+			children = (
+				168CCD74AB3B271032B54F17 /* BeatClock.swift */,
+				CEFE0E87919208AC907DDBC0 /* BeatClockSourceRules.swift */,
+			);
+			path = Clock;
 			sourceTree = "<group>";
 		};
 		522B318CF895BF551E912531 /* Tests */ = {
@@ -1688,6 +1723,15 @@
 				3DAB3C157EF12150A32D6D74 /* VJDeckMediaPageIdentity.m */,
 			);
 			path = CEF;
+			sourceTree = "<group>";
+		};
+		9282469531FA4782FCD16ECB /* BeatClock */ = {
+			isa = PBXGroup;
+			children = (
+				CA3960AED666DF7B8BBBF94C /* BeatClockWindowController.swift */,
+				DE5CD31D8C5495ADF08E7C64 /* BeatClockWindowView.swift */,
+			);
+			path = BeatClock;
 			sourceTree = "<group>";
 		};
 		9CB9EF0AA11D008F0003A639 /* Models */ = {
@@ -1954,6 +1998,7 @@
 		B2FE7CF6FF52735C93959547 /* ViewModels */ = {
 			isa = PBXGroup;
 			children = (
+				E3B440C20400FB81FB07899C /* BeatClockModel.swift */,
 				16174DA8A6F7E8B159120C96 /* DeckController.swift */,
 				51EA20F30C0A26FE93862A93 /* DeckMIDIHoldState.swift */,
 				39A875DAC4A541C53851FE07 /* EffectsViewModel.swift */,
@@ -1991,6 +2036,7 @@
 				65A465DD0124A182E5F2C799 /* AppUpdater.swift */,
 				E14504DD6441D90FB311C8FB /* AppUpdater+Components.swift */,
 				D51F721FF5B70F1AC67C9DF4 /* Audio */,
+				50CB1D9290A9A42FF2ACABF7 /* Clock */,
 				6E49B61C17FD2F22A9D374F5 /* Control */,
 				221B444D08A955675BD98AD5 /* Playback */,
 				47146E955B0F113A320DAF89 /* Sync */,
@@ -2186,6 +2232,7 @@
 		DF5F53FFA3538FE061316F7E /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				9282469531FA4782FCD16ECB /* BeatClock */,
 				DC7A5319C99DF720BC6DCAB7 /* Components */,
 				CDB6336481017970356AD1D0 /* Deck */,
 				A2CDE2322DDA797B115DF03A /* Effects */,
@@ -2650,6 +2697,11 @@
 				F34FCE50B83228D3D9CA650B /* AudioSyncOrchestrator.swift in Sources */,
 				323E0D43363B8E2FAF25ADB6 /* AudioUtils.swift in Sources */,
 				E8E5222968ACE744737124DC /* BeatAnalysis.swift in Sources */,
+				5DFA371BE3958D175F8268EA /* BeatClock.swift in Sources */,
+				D5C08FCDB3B1B8F49E775B40 /* BeatClockModel.swift in Sources */,
+				916917BA89DE412472AAA2A4 /* BeatClockSourceRules.swift in Sources */,
+				A815795B8E0AA8B8230A8716 /* BeatClockWindowController.swift in Sources */,
+				7E452C088C4130E2B1649A84 /* BeatClockWindowView.swift in Sources */,
 				38EB64346DA1BFA63027F171 /* BeatGrid.swift in Sources */,
 				F0B15D4BD9E64BF9CAF5B707 /* BilibiliPlayInfoParser.swift in Sources */,
 				3F044D9D5D6B9F0DE198D7B7 /* BlendModePillButton.swift in Sources */,
@@ -2970,6 +3022,12 @@
 				AB50F43C76D6FAC3A972369F /* AudioSyncOrchestratorLifecycleTests.swift in Sources */,
 				FD9217741F2D898D16F6645B /* AudioUtils.swift in Sources */,
 				97B8A0C9E5C2C3CA464B3A9C /* BeatAnalysis.swift in Sources */,
+				E7C74014DD8D45075A64776C /* BeatClock.swift in Sources */,
+				07A190402AC9B4A3D28A10C6 /* BeatClockModel.swift in Sources */,
+				EE48B751828BDC2F0B04C325 /* BeatClockSourceRules.swift in Sources */,
+				D8388C7EF4670765D52673DA /* BeatClockTests.swift in Sources */,
+				357CAD8C5C40175C54CA8142 /* BeatClockWindowController.swift in Sources */,
+				83FA5262DAA0B71C9BC81406 /* BeatClockWindowView.swift in Sources */,
 				B0513DBFE7F58FC769728C6E /* BeatGrid.swift in Sources */,
 				6B95EE5EE8EE0BAF76E8ECC6 /* BeatGridTests.swift in Sources */,
 				E8F16EC6836AFA9673809872 /* BilibiliPlayInfoParser.swift in Sources */,

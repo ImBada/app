@@ -382,6 +382,14 @@ final class VideoPlayerService: @unchecked Sendable {
         pcmAudioForCurrentPlayer?.displayState(at: time, deckTempo: deckTempo)
     }
 
+    /// Whether the deck has audio, and if so `audioCurrentTime` for a video frame shown at `time`
+    /// (`CACurrentMediaTime` seconds) while it plays, nil while it does not; without changing
+    /// what a pause or the waveform keeps. Safe from any thread, for the BPM Clock.
+    func playingAudioTime(at time: CFTimeInterval) -> (hasAudio: Bool, seconds: Double?) {
+        guard let audio = pcmAudioForCurrentPlayer else { return (false, nil) }
+        return (true, audio.playingVideoFrameTime(at: time))
+    }
+
     var videoFPS: Double {
         libPlayer?.fpsValue ?? 30.0
     }

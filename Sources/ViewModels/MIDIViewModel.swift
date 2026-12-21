@@ -121,6 +121,9 @@ final class MIDIViewModel: ObservableObject {
     /// Whether the owner can act on input now. While false, mapped keys go on to the rest of the
     /// app instead of being consumed (e.g. the Web Browser's mappings while its window is closed).
     var isInputActive: () -> Bool = { true }
+    /// When the input being handled arrived, in `CACurrentMediaTime` seconds, while its callbacks
+    /// run; nil otherwise. Tap tempo measures from it, not from when the main thread got to it.
+    private(set) var currentInputTime: CFTimeInterval?
     /// True for a key typed into a text field of a web page in the Web Browser, which keyboard
     /// mappings leave alone like keys typed into the app's own text fields.
     static var isTextEntryInWebPage: (NSEvent) -> Bool = { _ in false }
@@ -464,6 +467,8 @@ final class MIDIViewModel: ObservableObject {
 
     private func handleKeyboardEventResult(_ event: NSEvent) -> KeyboardEventHandling {
         guard event.type == .keyDown || event.type == .keyUp else { return .ignored }
+        currentInputTime = event.timestamp
+        defer { currentInputTime = nil }
         let input = KeyboardInput(event: event)
 
         if event.type == .keyDown,
@@ -536,6 +541,8 @@ final class MIDIViewModel: ObservableObject {
     }
 
     private func handleMIDI(_ msg: MIDIMessageWithSource) {
+        currentInputTime = Double(msg.receivedAtNanoseconds) / 1_000_000_000
+        defer { currentInputTime = nil }
         let statusType = msg.status & 0xF0
         let isNoteOff = statusType == 0x80 || (statusType == 0x90 && msg.data2 == 0)
         let isCCRelease = statusType == 0xB0 && msg.data2 == 0
@@ -744,6 +751,8 @@ final class MIDIViewModel: ObservableObject {
     // MARK: - OSC
 
     private func handleOSC(_ message: OSCInputMessage) {
+        currentInputTime = Double(message.receivedAtNanoseconds) / 1_000_000_000
+        defer { currentInputTime = nil }
         let address = message.address
         let gesture = message.buttonGesture
         let receivedAt = message.receivedAtNanoseconds
