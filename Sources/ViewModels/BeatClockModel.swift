@@ -59,6 +59,8 @@ final class BeatClockModel {
 
     @Published private(set) var status = Status()
     let clock: BeatClock
+    /// The window's Q button turns it.
+    let quantizer: BeatQuantizer
     let midi: MIDIViewModel?
     private let master: MasterOutputViewModel
     private let now: () -> CFTimeInterval
@@ -109,6 +111,7 @@ final class BeatClockModel {
          now: @escaping () -> CFTimeInterval = { CACurrentMediaTime() }) {
         self.clock = clock
         self.master = master
+        quantizer = master.quantizer
         self.midi = midi
         self.now = now
 
@@ -133,6 +136,13 @@ final class BeatClockModel {
             midi.onAction = { [weak self, weak midi] action in
                 self?.perform(action, at: midi?.currentInputTime)
             }
+            midi.onFeedbackSyncRequested = { [weak self, weak midi] in
+                guard let self else { return }
+                midi?.updateFeedback(action: .clockQuantize, isOn: self.quantizer.isOn)
+            }
+            quantizer.$mode
+                .sink { [weak midi] mode in midi?.updateFeedback(action: .clockQuantize, isOn: mode != .off) }
+                .store(in: &subscriptions)
         }
         update()
     }
@@ -220,6 +230,7 @@ final class BeatClockModel {
         case .clockDown: nudge(by: -0.1)
         case .clockUp: nudge(by: 0.1)
         case .clockResync: resync(at: time)
+        case .clockQuantize: quantizer.cycle()
         default: break
         }
     }

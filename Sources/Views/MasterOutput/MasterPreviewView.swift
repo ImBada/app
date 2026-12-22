@@ -197,12 +197,12 @@ struct MasterPreviewView: NSViewRepresentable {
                     guard feedsSyphon, drawables.takesWindowlessFrame else { return }
                 }
 
-                let snapshot = viewModel.renderSnapshot()
                 let transformTime = CACurrentMediaTime()
                 // Drawn for when the frame reaches this view's screen: the
                 // views showing it and Syphon follow the leader's.
                 let lead = latency.lead(at: targetTimestamp)
                 let shownAt = targetTimestamp + lead
+                let snapshot = viewModel.renderSnapshot(at: shownAt)
                 // Both views pick the deck frames due when they show, so a
                 // view that also draws the other's frames shows them in order.
                 let needAB = !snapshot.layerStack.isEnabled || snapshot.layerStack.isABMixerEffectivelyVisible
@@ -233,6 +233,7 @@ struct MasterPreviewView: NSViewRepresentable {
                     blendMode: snapshot.blendMode,
                     opacity: snapshot.masterOpacity,
                     fxChain: snapshot.fxChain,
+                    nextFXChain: snapshot.nextFXChain,
                     toDrawable: drawable,
                     viewSize: size,
                     sharing: sharing,

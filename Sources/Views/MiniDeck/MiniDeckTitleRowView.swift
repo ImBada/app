@@ -146,7 +146,7 @@ struct MiniDeckBlendPill: View {
     let onSelect: (MasterLayerBlendMode) -> Void
 
     var body: some View {
-        BlendModePillButton(modes: MasterLayerBlendMode.allCases, title: \.title, selection: selection,
+        ChoicePillButton(choices: MasterLayerBlendMode.allCases, title: \.title, selection: selection, help: "Blend Mode",
                             height: Self.height, onSelect: onSelect)
             .disabled(!isEnabled)
             .environment(\.colorScheme, .dark)

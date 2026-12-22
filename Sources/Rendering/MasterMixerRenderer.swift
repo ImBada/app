@@ -237,7 +237,8 @@ final class MasterMixerRenderer {
     /// lead (`PresentationLatency`); decks' frames and effects are drawn for it.
     /// A chain that keeps history renders in that order: nil when another
     /// view already rendered a later time, whose frame `latestSharedFrame()`
-    /// then holds if that view shares. Without a drawable the frame is only
+    /// then holds if that view shares. `nextFXChain` waits to take over from
+    /// `fxChain` at a beat. Without a drawable the frame is only
     /// for Syphon and the views it is shared with.
     func renderBlended(
         renderSessionID: UInt64,
@@ -250,6 +251,7 @@ final class MasterMixerRenderer {
         blendMode: Int32 = 0,
         opacity: Float = 1.0,
         fxChain: FXChain? = nil,
+        nextFXChain: FXChain? = nil,
         toDrawable drawable: CAMetalDrawable?,
         viewSize: CGSize,
         sharing: Bool = false,
@@ -375,6 +377,10 @@ final class MasterMixerRenderer {
         // the picture, and clocks keep their phase.
         let processed: MTLTexture
         if let fxChain {
+            if fxChain.steps.isEmpty, let nextFXChain {
+                fxProcessor.prepareTextures(forNext: nextFXChain, width: composite.width, height: composite.height,
+                                            at: targetTimestamp)
+            }
             processed = fxProcessor.process(input: composite, chain: fxChain, targetTimestamp: targetTimestamp,
                                             commandBuffer: commandBuffer, sources: pictures)
             // `fxProcessor.process` rotated Feedback / frame-history textures on the CPU side;

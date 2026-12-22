@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import QuartzCore
 
 enum MasterBlendMode: Int32, CaseIterable, Identifiable {
     case cut = 0
@@ -66,6 +67,8 @@ final class MasterOutputViewModel: ObservableObject {
         let blendMode: Int32
         let masterOpacity: Float
         let fxChain: FXChain
+        /// The chain waiting to take over from it at a beat.
+        let nextFXChain: FXChain?
         let playerA: PlayerViewModel?
         let playerB: PlayerViewModel?
         let layerStack: MasterLayerStack
@@ -78,11 +81,43 @@ final class MasterOutputViewModel: ObservableObject {
         var transitionOrigin: Float = 0.5
         var blendMode: Int32 = MasterBlendMode.crossfade.rawValue
         var masterOpacity: Float = 1.0
-        var fxChain = FXChain()
+        var fx = FXChainTurn()
         var playerA: PlayerViewModel?
         var playerB: PlayerViewModel?
         var layerStack = MasterLayerStack()
         var layerPlayers: [Int: PlayerViewModel] = [:]
+        /// → A or → B on its way: it places the crossfader instead of `crossfade`.
+        var fade: MasterFade?
+        var next: Next?
+
+        /// What presses waiting for Quantize change at its moment (#243), besides `fx`, which
+        /// keeps its own.
+        struct Next {
+            let moment: BeatMoment
+            var masterOpacity: Float?
+            var layers: NextLayers?
+            var fade: MasterFade?
+        }
+
+        /// For a frame that shows once `next`'s moment has come.
+        mutating func takeNext() {
+            guard let next else { return }
+            if let opacity = next.masterOpacity { masterOpacity = opacity }
+            if let layers = next.layers {
+                layerStack = layers.stack
+                layerPlayers = layers.players
+            }
+            if let fade = next.fade {
+                let start = next.moment.due ?? CACurrentMediaTime()
+                fade.begin(from: self.fade?.value(at: start) ?? crossfade, at: start)
+                self.fade = fade
+            }
+        }
+    }
+
+    private struct NextLayers {
+        let stack: MasterLayerStack
+        let players: [Int: PlayerViewModel]
     }
 
     private static let deckAKey = "masterOutputDeckA"
@@ -90,6 +125,7 @@ final class MasterOutputViewModel: ObservableObject {
     private static let crossfadeKey = "masterOutputCrossfade"
     private static let blendModeKey = "masterOutputBlendMode"
     private static let layerStackKey = "masterOutputLayerStack"
+    private static let fadeBeatsKey = "masterOutputFadeBeats"
 
     /// Saved deck numbers to apply once decks register (survives Picker resets)
     private var pendingDeckA: Int?
@@ -107,28 +143,59 @@ final class MasterOutputViewModel: ObservableObject {
             UserDefaults.standard.set(deckB ?? 0, forKey: Self.deckBKey)
         }
     }
+    /// Setting it is a hand on the fader: a fade on its way, or waiting to begin, stops there.
+    /// During a fade it follows a few times a second; `fader` moves with every frame.
     @Published var crossfade: Float = 0.5 {
         didSet {
+            guard !isFollowingFade else { return }
             let now = Date().timeIntervalSinceReferenceDate
+            // The fade's place now, which `crossfade` may be a little behind.
+            let previous = fade?.value(at: CACurrentMediaTime()) ?? oldValue
+            endFade()
+            if waitingFade != nil {
+                waitingFade = nil
+                quantizer.cancel(.crossfader)
+            }
             updateRenderState { state in
-                if crossfade > oldValue {
+                if crossfade > previous {
                     if state.transitionDirection < 0.0 || now - lastCrossfadeChangeTime > Self.transitionGestureResetInterval {
-                        state.transitionOrigin = oldValue
+                        state.transitionOrigin = previous
                     }
                     state.transitionDirection = 1.0
-                } else if crossfade < oldValue {
+                } else if crossfade < previous {
                     if state.transitionDirection > 0.0 || now - lastCrossfadeChangeTime > Self.transitionGestureResetInterval {
-                        state.transitionOrigin = oldValue
+                        state.transitionOrigin = previous
                     }
                     state.transitionDirection = -1.0
                 }
                 state.crossfade = crossfade
+                state.fade = nil
+                state.next?.fade = nil
             }
-            if crossfade != oldValue {
+            if crossfade != previous {
                 lastCrossfadeChangeTime = now
             }
+            fader.show(crossfade)
+            refreshLook()
             debounceCrossfadeSave()
         }
+    }
+    let fader = MasterFaderPosition()
+
+    /// How many beats → A and → B take; 0 goes there at once.
+    static let fadeLengths = [0, 1, 2, 4, 8, 16]
+    @Published var fadeBeats: Int = 0 {
+        didSet { UserDefaults.standard.set(fadeBeats, forKey: Self.fadeBeatsKey) }
+    }
+
+    static func fadeLengthTitle(_ beats: Int) -> String {
+        beats == 0 ? "Instant" : beats == 1 ? "1 beat" : "\(beats) beats"
+    }
+
+    /// "8 beats (2 bars)", for the menu.
+    static func fadeLengthMenuTitle(_ beats: Int) -> String {
+        let bars = beats / 4
+        return fadeLengthTitle(beats) + (bars == 0 ? "" : bars == 1 ? " (1 bar)" : " (\(bars) bars)")
     }
     @Published var blendMode: MasterBlendMode = .crossfade {
         didSet {
@@ -136,9 +203,41 @@ final class MasterOutputViewModel: ObservableObject {
             UserDefaults.standard.set(blendMode.rawValue, forKey: Self.blendModeKey)
         }
     }
+    /// Setting it takes the place of an On/Off press that waits.
     @Published var masterOpacity: Float = 1.0 {
-        didSet { updateRenderState { $0.masterOpacity = masterOpacity } }
+        didSet {
+            if waitingMasterOpacity != nil {
+                waitingMasterOpacity = nil
+                quantizer.cancel(.master)
+            }
+            updateRenderState {
+                $0.masterOpacity = masterOpacity
+                $0.next?.masterOpacity = nil
+            }
+        }
     }
+
+    /// Presses here wait for its beat or bar while it is on (#243).
+    let quantizer: BeatQuantizer
+    /// How → A, → B and Master's On/Off look, where that is not what they are now.
+    struct PressLook: Equatable {
+        /// The end of the fader whose button is lit: a fade goes there, or waits to.
+        var crossfadeTarget: Float?
+        /// A waiting On/Off shows this turn by turn with what it is.
+        var masterIsOn: Bool?
+    }
+    @Published private(set) var pressLook = PressLook()
+    /// The fade on its way, and the one waiting to begin.
+    private var fade: MasterFade?
+    private var waitingFade: MasterFade?
+    private var fadeTimer: DispatchSourceTimer?
+    private var isFollowingFade = false
+    private var lastFadeFollow: CFTimeInterval = 0
+    private var waitingMasterOpacity: Float?
+    /// Layers that wait to be shown (true) or hidden.
+    private var waitingLayers: [UUID: Bool] = [:]
+    /// The layers once those have changed, as the renderer has them.
+    private var nextLayers: NextLayers?
     @Published var isActive: Bool = false
     @Published private(set) var layerStack: MasterLayerStack = MasterLayerStack()
     /// Live display subtitle per open deck (loaded file, Syphon server, Browser title, or "Empty"),
@@ -208,7 +307,8 @@ final class MasterOutputViewModel: ObservableObject {
         layerStack.regularLayer(forDeck: deck)
     }
 
-    init() {
+    init(quantizer: BeatQuantizer? = nil) {
+        self.quantizer = quantizer ?? .shared
         // Read saved values — store as pending until decks actually register
         pendingDeckA = Self.savedDeck(forKey: Self.deckAKey, default: 1)
         pendingDeckB = Self.savedDeck(forKey: Self.deckBKey, default: 2)
@@ -236,7 +336,17 @@ final class MasterOutputViewModel: ObservableObject {
             state.blendMode = blendMode.rawValue
             state.masterOpacity = masterOpacity
             state.layerStack = layerStack
+            state.fx = FXChainTurn(fxChain)
         }
+        fader.show(crossfade)
+        // Without the ver2 buttons there is no way to set it back.
+        if Ver2Features.isEnabled,
+           case let beats = UserDefaults.standard.integer(forKey: Self.fadeBeatsKey), Self.fadeLengths.contains(beats) {
+            fadeBeats = beats
+        }
+        self.quantizer.changes
+            .sink { [weak self] in self?.refreshLook() }
+            .store(in: &cancellables)
 
         // Watch deck registration — apply pending assignments when decks appear
         // Mini decks show only as layers; A/B and its menus keep to decks 1–4.
@@ -384,7 +494,7 @@ final class MasterOutputViewModel: ObservableObject {
         return "Empty"
     }
 
-    var fxChain: FXChain { renderState.fxChain }
+    private(set) var fxChain = FXChain()
 
     #if VJDECK_TESTING
     /// Chains received, so tests can tell one replacement from several.
@@ -393,13 +503,17 @@ final class MasterOutputViewModel: ObservableObject {
 
     /// Every edit also reaches each Master renderer's processor, like a deck's
     /// `setChain`, so bypass resets Feedback trails and Strobe phase even while
-    /// Master draws nothing.
-    func setFXChain(_ chain: FXChain) {
+    /// Master draws nothing. `next` takes over at a beat (#243); `fxChain` stays the one set
+    /// until then.
+    func setFXChain(_ chain: FXChain, next: FXChainNext? = nil) {
         #if VJDECK_TESTING
         fxChainSetCount += 1
         #endif
-        updateRenderState { $0.fxChain = chain }
-        for renderer in fxRenderers { renderer.value?.prepareFX(for: chain) }
+        fxChain = chain
+        updateRenderState { $0.fx = FXChainTurn(chain, next: next) }
+        // Past its moment, frames already run the next one.
+        let running = if let next, next.moment.due != nil { next.chain } else { chain }
+        for renderer in fxRenderers { renderer.value?.prepareFX(for: running) }
     }
 
     /// The preview and fullscreen renderers each keep their own FX history.
@@ -467,6 +581,46 @@ final class MasterOutputViewModel: ObservableObject {
 
     func toggleLayerEnabled(id: UUID) {
         updateLayer(id: id, debounceSave: false) { $0.enabled.toggle() }
+    }
+
+    /// The layer's eye button, here, on a mini deck or mapped: shows or hides the layer, or while
+    /// Quantize is on waits to. Pressed again while it waits, it no longer does.
+    func pressLayerEnabled(id: UUID) {
+        quantizer.settle()
+        guard quantizer.isOn else { return toggleLayerEnabled(id: id) }
+        guard let layer = layerStack.node(for: id) else { return }
+        if waitingLayers.removeValue(forKey: id) != nil {
+            quantizer.cancel(.layer(id))
+            nextLayers = layersAfterWait(from: layerStack, decks: layerDecks)
+            updateRenderState { $0.next?.layers = nextLayers }
+        } else {
+            waitingLayers[id] = !layer.enabled
+            nextLayers = layersAfterWait(from: layerStack, decks: layerDecks)
+            let moment = quantizer.wait(for: .layer(id)) { [weak self] in self?.applyWaitingLayers() }
+            updateNext(at: moment) { $0.layers = nextLayers }
+        }
+    }
+
+    /// What the eye of a layer that waits shows now, where that is not what it is.
+    func waitingLayerLook(id: UUID) -> Bool? {
+        guard let enabled = waitingLayers[id], quantizer.showsNext(.layer(id)) == true else { return nil }
+        return enabled
+    }
+
+    /// All waiting layers at once: they change in the same frame.
+    private func applyWaitingLayers() {
+        guard !waitingLayers.isEmpty else { return }
+        waitingLayers = [:]
+        if let nextLayers { applyLayerStack(nextLayers.stack, debounceSave: false) }
+    }
+
+    /// `stack` once the waiting layers have changed; nil when none waits.
+    private func layersAfterWait(from stack: MasterLayerStack, decks: [Int: PlayerViewModel]) -> NextLayers? {
+        guard !waitingLayers.isEmpty else { return nil }
+        var next = stack
+        for (id, enabled) in waitingLayers { _ = next.update(id: id) { $0.enabled = enabled } }
+        if next.isABMixerEnabled != stack.isABMixerEnabled { syncDecks(in: &next, with: decks) }
+        return NextLayers(stack: next, players: Self.resolvedLayerPlayers(for: next, from: decks))
     }
 
     func setLayerOpacity(id: UUID, opacity: Float) {
@@ -564,9 +718,11 @@ final class MasterOutputViewModel: ObservableObject {
         layerStack = updated
         let d = decks ?? layerDecks
         let players = Self.resolvedLayerPlayers(for: updated, from: d)
+        nextLayers = layersAfterWait(from: updated, decks: d)
         updateRenderState { state in
             state.layerStack = updated
             state.layerPlayers = players
+            state.next?.layers = nextLayers
         }
         if debounceSave {
             debounceLayerStackSave()
@@ -589,6 +745,129 @@ final class MasterOutputViewModel: ObservableObject {
         return result
     }
 
+    // MARK: - Presses that Quantize holds back, and fades (#243)
+
+    /// Master's On/Off button, here or mapped. Pressed again while it waits, it no longer does.
+    func pressMasterToggle() {
+        quantizer.settle()
+        let target: Float = masterOpacity > 0 ? 0 : 1
+        guard quantizer.isOn else {
+            masterOpacity = target
+            return
+        }
+        if waitingMasterOpacity != nil {
+            waitingMasterOpacity = nil
+            quantizer.cancel(.master)
+            updateRenderState { $0.next?.masterOpacity = nil }
+        } else {
+            waitingMasterOpacity = target
+            let moment = quantizer.wait(for: .master) { [weak self] in self?.masterOpacity = target }
+            updateNext(at: moment) { $0.masterOpacity = target }
+        }
+        refreshLook()
+    }
+
+    /// → A (0) or → B (1), here or mapped: the fader goes there over `fadeBeats`, from the next
+    /// beat or bar while Quantize is on. Pressed again while it waits, it no longer does.
+    func pressCrossfade(to target: Float) {
+        quantizer.settle()
+        if let waiting = waitingFade {
+            waitingFade = nil
+            quantizer.cancel(.crossfader)
+            updateRenderState { $0.next?.fade = nil }
+            refreshLook()
+            if waiting.target == target { return }
+        }
+        // There, or on its way there.
+        guard (fade?.target ?? crossfade) != target else { return }
+        let next = MasterFade(to: target, beats: Double(fadeBeats), clock: quantizer.clock)
+        guard quantizer.isOn else { return begin(next, at: CACurrentMediaTime()) }
+        waitingFade = next
+        let moment = quantizer.wait(for: .crossfader) { [weak self] in
+            guard let self, let next = self.waitingFade else { return }
+            self.waitingFade = nil
+            self.begin(next, at: self.quantizer.moment?.due ?? CACurrentMediaTime())
+        }
+        updateNext(at: moment) { $0.fade = next }
+        refreshLook()
+    }
+
+    private func begin(_ next: MasterFade, at time: CFTimeInterval) {
+        guard next.beats > 0 else {
+            crossfade = next.target
+            return
+        }
+        next.begin(from: fade?.value(at: time) ?? crossfade, at: time)
+        fade = next
+        let from = next.from
+        updateRenderState { state in
+            state.fade = next
+            state.next?.fade = nil
+            state.transitionOrigin = from
+            state.transitionDirection = next.target > from ? 1 : -1
+        }
+        if fadeTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            timer.schedule(deadline: .now(), repeating: 1.0 / 60, leeway: .milliseconds(1))
+            timer.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.followFade() } }
+            timer.resume()
+            fadeTimer = timer
+        }
+        refreshLook()
+    }
+
+    /// How often `crossfade` follows a fade, for what depends on it (the BPM Clock's source).
+    private static let fadeFollowInterval: CFTimeInterval = 0.1
+
+    /// Brings the main thread's side of a fade up to `now`, and ends it once every frame still to
+    /// come shows its end.
+    func followFade(at now: CFTimeInterval = BeatQuantizer.shownNow()) {
+        guard let fade else { return }
+        let value = fade.value(at: now)
+        fader.show(value)
+        let ended = fade.hasEnded(at: now)
+        guard ended || now - lastFadeFollow >= Self.fadeFollowInterval else { return }
+        lastFadeFollow = now
+        isFollowingFade = true
+        crossfade = value
+        isFollowingFade = false
+        if ended { endFade() }
+        updateRenderState { state in
+            state.crossfade = value
+            if ended { state.fade = nil }
+        }
+        if ended {
+            lastCrossfadeChangeTime = Date().timeIntervalSinceReferenceDate
+            refreshLook()
+            debounceCrossfadeSave()
+        }
+    }
+
+    private func endFade() {
+        fade = nil
+        fadeTimer?.cancel()
+        fadeTimer = nil
+    }
+
+    private func refreshLook() {
+        var look = PressLook()
+        if let waitingFade, quantizer.showsNext(.crossfader) == true {
+            look.crossfadeTarget = waitingFade.target
+        } else {
+            look.crossfadeTarget = fade?.target
+        }
+        if let waitingMasterOpacity, quantizer.showsNext(.master) == true { look.masterIsOn = waitingMasterOpacity > 0 }
+        if look != pressLook { pressLook = look }
+    }
+
+    private func updateNext(at moment: BeatMoment, _ change: (inout RenderState.Next) -> Void) {
+        updateRenderState { state in
+            var next = state.next.flatMap { $0.moment === moment ? $0 : nil } ?? RenderState.Next(moment: moment)
+            change(&next)
+            state.next = next
+        }
+    }
+
     @Published var availableScreens: [NSScreen] = NSScreen.screens
     @Published var fullscreenDisplayID: CGDirectDisplayID? = nil
 
@@ -609,6 +888,7 @@ final class MasterOutputViewModel: ObservableObject {
             state.playerA = nil
             state.playerB = nil
             state.layerPlayers = [:]
+            state.next?.layers = nil
         }
     }
 
@@ -621,7 +901,7 @@ final class MasterOutputViewModel: ObservableObject {
         // stays the choice; only an explicit None (`setDeckA/B(nil)` clears pending) saves 0.
         UserDefaults.standard.set(deckA ?? pendingDeckA ?? 0, forKey: Self.deckAKey)
         UserDefaults.standard.set(deckB ?? pendingDeckB ?? 0, forKey: Self.deckBKey)
-        UserDefaults.standard.set(crossfade, forKey: Self.crossfadeKey)
+        UserDefaults.standard.set(fade?.target ?? crossfade, forKey: Self.crossfadeKey)
         UserDefaults.standard.set(blendMode.rawValue, forKey: Self.blendModeKey)
         saveLayerStackNow()
     }
@@ -642,17 +922,36 @@ final class MasterOutputViewModel: ObservableObject {
         #endif
     }
 
-    nonisolated func renderSnapshot() -> RenderSnapshot {
+    /// What a frame that shows at `time` draws: with presses that waited for a beat by then, and
+    /// a fade where it is then.
+    nonisolated func renderSnapshot(at time: CFTimeInterval = CACurrentMediaTime()) -> RenderSnapshot {
         renderStateLock.lock()
-        defer { renderStateLock.unlock() }
-        let state = renderState
+        var state = renderState
+        renderStateLock.unlock()
+        // Without the lock: the beat of a followed deck takes locks of its own.
+        let waiting = state.fx.next
+        let fxChain = state.fx.chain(at: time)
+        if let waiting, state.fx.next == nil {
+            // The next chain took over for good (`FXChainTurn.chain(at:)`).
+            renderStateLock.lock()
+            if renderState.fx.next?.chain.version == waiting.chain.version { renderState.fx = state.fx }
+            renderStateLock.unlock()
+        }
+        if let next = state.next, next.moment.hasCome(at: time) { state.takeNext() }
+        if let fade = state.fade {
+            let from = fade.from
+            state.crossfade = fade.value(at: time)
+            state.transitionOrigin = from
+            state.transitionDirection = fade.target > from ? 1 : -1
+        }
         return RenderSnapshot(
             crossfade: state.crossfade,
             transitionDirection: state.transitionDirection,
             transitionOrigin: state.transitionOrigin,
             blendMode: state.blendMode,
             masterOpacity: state.masterOpacity,
-            fxChain: state.fxChain,
+            fxChain: fxChain,
+            nextFXChain: state.fx.next?.chain,
             playerA: state.playerA,
             playerB: state.playerB,
             layerStack: state.layerStack,
@@ -666,9 +965,11 @@ final class MasterOutputViewModel: ObservableObject {
         let layerPlayers = Self.resolvedLayerPlayers(for: stack, from: decks)
         let playerA = deckA.flatMap { decks[$0] }
         let playerB = deckB.flatMap { decks[$0] }
+        nextLayers = layersAfterWait(from: stack, decks: decks)
         updateRenderState { state in
             state.layerStack = stack
             state.layerPlayers = layerPlayers
+            state.next?.layers = nextLayers
             state.playerA = playerA
             state.playerB = playerB
         }

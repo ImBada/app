@@ -110,7 +110,7 @@ final class MiniDeckController {
 
     func toggleLayerVisible() {
         guard let master, let id = layer?.id else { return }
-        master.toggleLayerEnabled(id: id)
+        master.pressLayerEnabled(id: id)
     }
 
     func setLayerOpacity(_ opacity: Float) {

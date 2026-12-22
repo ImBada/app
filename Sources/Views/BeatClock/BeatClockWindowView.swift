@@ -63,6 +63,7 @@ final class BeatClockWindowView: DeckModelView {
     private let downButton: MappableControlButton
     private let upButton: MappableControlButton
     private let resyncButton: MappableControlButton
+    private let quantizeButton: MappableControlButton
     private let mappingButton: InputMappingButton
 
     private var headerDrag = WindowHeaderDrag()
@@ -87,6 +88,9 @@ final class BeatClockWindowView: DeckModelView {
         }
         resyncButton = MappableControlButton(action: .clockResync, midi: midi) { [weak model] in
             model?.resync(at: NSApp.currentEvent?.timestamp)
+        }
+        quantizeButton = MappableControlButton(action: .clockQuantize, midi: midi) { [weak model] in
+            model?.quantizer.cycle()
         }
         mappingButton = InputMappingButton(midi: midi, pointSize: 11, size: Self.toolbarButtonSize)
         beatView = BeatClockBeatView(clock: model.clock)
@@ -120,14 +124,16 @@ final class BeatClockWindowView: DeckModelView {
         downButton.help = "BPM −0.1 (Shift −1), in Tap and Hold"
         upButton.help = "BPM +0.1 (Shift +1), in Tap and Hold"
         resyncButton.help = "Resync: this beat becomes beat 1"
+        quantizeButton.help = "Quantize: effects, presets, layers and Master wait for the next beat or bar. Hold mappings act at once"
 
         for view in [titleLabel, picker, settingsButton, headerSeparator, bpmLabel, unitLabel, multiplierChip,
                      reasonLabel, beatView, tapButton, halfButton, doubleButton,
-                     downButton, upButton, resyncButton, mappingButton] as [NSView] {
+                     downButton, upButton, resyncButton, quantizeButton, mappingButton] as [NSView] {
             addSubview(view)
         }
 
         observe(model.$status)
+        observe(model.quantizer.$mode)
         // − and + wait for Tap or Hold, except to be picked for mapping.
         midi.mappingChanges
             .sink { [weak self] in self?.setNeedsReconcile() }
@@ -171,6 +177,10 @@ final class BeatClockWindowView: DeckModelView {
         let mapping = model.midi?.isMappingMode ?? false
         downButton.isEnabled = status.adjustsBPM || mapping
         upButton.isEnabled = status.adjustsBPM || mapping
+        let quantizes = model.quantizer.isOn
+        quantizeButton.isActive = quantizes
+        quantizeButton.setText("Q \(model.quantizer.mode.title)", font: .systemFont(ofSize: 11),
+                               color: quantizes ? .systemCyan : .white.withAlphaComponent(0.88))
 
         if tileViews.count != status.tiles.count {
             tileViews.forEach { $0.removeFromSuperview() }
@@ -324,7 +334,7 @@ final class BeatClockWindowView: DeckModelView {
                      position: beatView.parts.position.offsetBy(dx: beatView.frame.minX, dy: beatView.frame.minY),
                      pie: beatView.parts.pie.offsetBy(dx: beatView.frame.minX, dy: beatView.frame.minY),
                      tiles: tileViews.map(\.frame),
-                     lastButton: resyncButton.frame, mapping: mappingButton.frame)
+                     lastButton: quantizeButton.frame, mapping: mappingButton.frame)
     }
 
     override func layout() {
@@ -408,6 +418,7 @@ final class BeatClockWindowView: DeckModelView {
         place(tapButton, width: 46)
         for button in [halfButton, doubleButton, downButton, upButton] { place(button, width: 26) }
         place(resyncButton, width: 50)
+        place(quantizeButton, width: 50)
         mappingButton.setFrame(shape: round(NSRect(
             x: width - padding - Self.toolbarButtonSize.width, y: y,
             width: Self.toolbarButtonSize.width, height: Self.toolbarButtonSize.height)))

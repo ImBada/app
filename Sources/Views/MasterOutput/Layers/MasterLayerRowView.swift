@@ -9,6 +9,9 @@ struct MasterLayerRowDisplayState: Equatable {
     let abRouteSummary: String
     /// Live media summary for a regular deck layer (filename, Syphon server, Browser title, or "Empty").
     let deckSubtitle: String
+    /// What the eye shows this turn while its press waits for Quantize, where that is not the
+    /// layer's own state.
+    var waitingEnabled: Bool?
 }
 
 /// One row in the Master Layers table: drag grip, indentation guides, type badge/icon,
@@ -276,7 +279,7 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
 
         nameLabel.textColor = .white.withAlphaComponent(effective ? (node.isGroup ? 0.86 : 0.92) : 0.38)
 
-        let isOn = node.enabled
+        let isOn = newState.waitingEnabled ?? node.enabled
         enabledButton.setSymbol(isOn ? "eye" : "eye.slash", pointSize: 10.5, weight: .medium)
         enabledButton.isActive = isOn
         enabledButton.toolTip = isOn ? "Visible — Click to hide" : "Hidden — Click to show"

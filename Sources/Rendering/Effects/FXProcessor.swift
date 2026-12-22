@@ -651,6 +651,16 @@ final class FXProcessor {
         return false
     }
 
+    /// For a chain without steps whose `next` waits to take over on a beat (#243): what an idle
+    /// release took is made again meanwhile, so the effects start on the beat and not a few
+    /// frames after it.
+    func prepareTextures(forNext next: FXChain, width: Int, height: Int, at time: TimeInterval) {
+        guard !next.steps.isEmpty else { return }
+        // The wait counts as use, or the next idle check would take them again.
+        noteActive(at: time)
+        prepareTextures(width: width, height: height, chain: next)
+    }
+
     /// Frames larger than `FXFrameHistory.maxPixels` are stored halved, as
     /// often as it takes.
     static func frameSize(width: Int, height: Int) -> (width: Int, height: Int) {

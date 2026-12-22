@@ -89,6 +89,9 @@ final class FXRowView: NSView {
     let disclosure: ToolbarControlButton
     let enabled = RoundedControlButton(frame: .zero)
     private(set) var isOn = false
+    /// What On/Off shows this turn while its press waits for Quantize (#243), where that is not
+    /// what it is.
+    private var waitingOn: Bool?
     /// On/Off's pattern (#241), and whether it is in a dark cell now.
     private var gate: FXPatternCurve?
     private var isResting = false
@@ -136,15 +139,7 @@ final class FXRowView: NSView {
         enabled.cornerRadius = 4
         enabled.bordersInside = true
         enabled.toolTip = "Turn the effect on or off"
-        enabled.onPress = { [weak self] in
-            guard let self else { return }
-            // Toggles the live value: a mapping may have changed it since the row last showed it.
-            var on = !self.isOn
-            model.update(id) { $0.enabled.toggle(); on = $0.enabled }
-            self.setEnabled(on)
-            // Its pattern goes on, or rests with it.
-            if model.pattern(id, .on) != nil { model.automationDidChange() }
-        }
+        enabled.onPress = { model.pressOnOff(id) }
         mix.toolTip = "Mix"
         for (control, view, name) in [(FXControl.on, enabled as NSView, "On/Off"), (.mix, mix, "Mix")] {
             let menu = NSMenu()
@@ -167,6 +162,7 @@ final class FXRowView: NSView {
         showAutomation(of: effect)
         [title, disclosure, enabled, mix, blend, remove].forEach { addSubview($0) }
         parameters.forEach { addSubview($0) }
+        showWaiting()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -181,11 +177,20 @@ final class FXRowView: NSView {
     /// ON or OFF. In a dark cell of its pattern the button says OFF but keeps the blue border:
     /// the effect is on, and the pattern lights it again.
     private func showSwitch() {
+        let isOn = waitingOn ?? self.isOn
         let runs = isOn && !isResting
         enabled.setText(runs ? "ON" : "OFF", font: .systemFont(ofSize: 9, weight: .bold),
                         color: runs ? .systemCyan : .white.withAlphaComponent(0.45))
         enabled.fillColor = runs ? .systemCyan.withAlphaComponent(0.13) : .white.withAlphaComponent(0.03)
         enabled.borderColor = isOn ? .systemCyan.withAlphaComponent(0.45) : .white.withAlphaComponent(0.12)
+    }
+
+    /// While its press waits for Quantize, On/Off turns between what it is and what it will be.
+    func showWaiting() {
+        let waitingOn = model.engine.waitingOnLook(id, in: target(.on).scope)
+        guard waitingOn != self.waitingOn else { return }
+        self.waitingOn = waitingOn
+        showSwitch()
     }
 
     /// Normal, the usual mode, stays quiet; the others stand out.
@@ -199,6 +204,7 @@ final class FXRowView: NSView {
     /// Shows values set elsewhere, such as by a mapping, without sending them back.
     func show(_ effect: FXInstance) {
         if effect.enabled != isOn { setEnabled(effect.enabled) }
+        showWaiting()
         mix.show(effect.mix)
         showAutomation(of: effect)
         showBlend(effect.blendMode)

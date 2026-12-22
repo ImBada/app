@@ -136,7 +136,8 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
         WindowChrome.hideZoomButton(window)
         window.contentView = NSHostingView(rootView: contentView.preferredColorScheme(.dark))
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 480, height: 310)
+        // The title row's fade length and Layers need the width where they show.
+        window.minSize = NSSize(width: Ver2Features.isEnabled ? 520 : 480, height: 310)
         window.delegate = self
         if let frame {
             window.setFrame(frame, display: false)
@@ -295,15 +296,15 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
             switch action {
             case .masterCrossfadeA:
                 if !self.midiViewModel.isLocallyEditing(.masterCrossfade) {
-                    self.viewModel.crossfade = 0
+                    self.viewModel.pressCrossfade(to: 0)
                 }
             case .masterCrossfadeB:
                 if !self.midiViewModel.isLocallyEditing(.masterCrossfade) {
-                    self.viewModel.crossfade = 1
+                    self.viewModel.pressCrossfade(to: 1)
                 }
             case .masterToggle:
                 if !self.midiViewModel.isLocallyEditing(.masterOpacity) {
-                    self.viewModel.masterOpacity = self.viewModel.masterOpacity > 0 ? 0 : 1
+                    self.viewModel.pressMasterToggle()
                 }
             default:
                 break

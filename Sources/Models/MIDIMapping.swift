@@ -53,6 +53,7 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
     case clockDown = "BPM Down"
     case clockUp = "BPM Up"
     case clockResync = "Resync"
+    case clockQuantize = "Quantize"
 
     var id: String { rawValue }
 
@@ -134,7 +135,7 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
                 return [.playPause, .restart, .playbackRate, .muteToggle, .volume, .layerOpacity, .layerVisible]
             // The BPM Clock window's bottom row, left to right.
             case .clock:
-                return [.clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync]
+                return [.clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync, .clockQuantize]
             }
         }
     }

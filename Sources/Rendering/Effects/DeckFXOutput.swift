@@ -96,10 +96,13 @@ final class DeckFXOutput: @unchecked Sendable {
     private let pipelineLoader: FXPipelines.Loader
     private let processor: FXProcessor
     private let lock = NSLock()
+    /// The chain that runs, for the time of the last encode.
     private var chain = FXChain()
+    /// The chain set, and the one that takes over from it at a beat.
+    private var turn = FXChainTurn()
     /// The newest value edit, which the next encode applies, so that a mapped
     /// knob never waits for a frame being encoded.
-    private let pendingChain = Mutex<FXChain?>(nil)
+    private let pendingChain = Mutex<FXChainTurn?>(nil)
     /// Main thread only: the history layout last applied under the lock.
     private var appliedSignature: FXChain.HistorySignature?
     private var conversion: MTLTexture?
@@ -270,12 +273,14 @@ final class DeckFXOutput: @unchecked Sendable {
     /// encoded. So does one that leaves no steps, since no encode would follow
     /// to free the last frame, or to release the effects' textures once they
     /// have been idle for `FXProcessor.idleRelease`.
-    func setChain(_ snapshot: FXChain) {
-        keyed.store(snapshot.producesAlpha, ordering: .relaxed)
+    /// `next` takes over in the first frame that shows at its moment or later.
+    func setChain(_ snapshot: FXChain, next: FXChainNext? = nil) {
+        let turn = FXChainTurn(snapshot, next: next)
+        keyed.store(turn.producesAlpha, ordering: .relaxed)
         perView.store(snapshot.drawsForEachView, ordering: .relaxed)
-        readDecks.store(snapshot.sourceDecks, ordering: .relaxed)
+        readDecks.store(turn.sourceDecks, ordering: .relaxed)
         if !snapshot.steps.isEmpty, snapshot.historySignature == appliedSignature {
-            pendingChain.withLock { $0 = snapshot }
+            pendingChain.withLock { $0 = turn }
             return
         }
         appliedSignature = snapshot.historySignature
@@ -285,8 +290,9 @@ final class DeckFXOutput: @unchecked Sendable {
         lockedChainCount += 1
         #endif
         pendingChain.withLock { $0 = nil }
-        applyLocked(snapshot)
-        if snapshot.steps.isEmpty { scheduleReleaseLocked(after: FXProcessor.idleRelease) }
+        self.turn = turn
+        applyTurnLocked(at: max(CACurrentMediaTime(), lastTime))
+        if chain.steps.isEmpty { scheduleReleaseLocked(after: FXProcessor.idleRelease) }
     }
 
     private func scheduleReleaseLocked(after delay: TimeInterval) {
@@ -306,7 +312,7 @@ final class DeckFXOutput: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         releaseScheduled = false
-        applyPendingLocked()
+        applyPendingLocked(at: max(now, lastTime))
         var laneWait: TimeInterval?
         if let alphaLane {
             let left = alphaLane.lastUsed + FXProcessor.idleRelease - now
@@ -346,10 +352,16 @@ final class DeckFXOutput: @unchecked Sendable {
         if let wait { scheduleReleaseLocked(after: wait) }
     }
 
-    private func applyPendingLocked() {
+    /// Brings the chain up to date for a frame that shows at `time`.
+    private func applyPendingLocked(at time: TimeInterval) {
         if let edit = pendingChain.withLock({ pending in defer { pending = nil }; return pending }) {
-            applyLocked(edit)
+            turn = edit
         }
+        applyTurnLocked(at: time)
+    }
+
+    private func applyTurnLocked(at time: TimeInterval) {
+        applyLocked(turn.chain(at: time))
     }
 
     private func applyLocked(_ snapshot: FXChain) {
@@ -428,7 +440,7 @@ final class DeckFXOutput: @unchecked Sendable {
         guard !uniqueOutputs.isEmpty else { return ([:], [:]) }
         let locked = uniqueOutputs.sorted { ObjectIdentifier($0) < ObjectIdentifier($1) }
         for output in locked { output.lock.lock() }
-        for output in locked { output.applyPendingLocked() }
+        for output in locked { output.applyPendingLocked(at: time) }
         if locked.contains(where: { $0.chain.sourceDecks != 0 }) {
             for output in locked.reversed() { output.lock.unlock() }
             return encodeReading(uniqueOutputs, frames: frameByID, decks: decks, at: time, into: buffer,
@@ -475,8 +487,8 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         first?.lock.lock()
         second?.lock.lock()
-        first?.applyPendingLocked()
-        second?.applyPendingLocked()
+        first?.applyPendingLocked(at: time)
+        second?.applyPendingLocked(at: time)
         // A value edit since the check may have started reading a deck.
         if (first?.chain.sourceDecks ?? 0) | (second?.chain.sourceDecks ?? 0) != 0 {
             second?.lock.unlock()
@@ -555,7 +567,7 @@ final class DeckFXOutput: @unchecked Sendable {
             }
             let locked = outputs.sorted { ObjectIdentifier($0) < ObjectIdentifier($1) }
             for output in locked { output.lock.lock() }
-            for output in locked { output.applyPendingLocked() }
+            for output in locked { output.applyPendingLocked(at: time) }
             read = outputs.reduce(read) { $0 | $1.chain.sourceDecks }
             if read & ~resolved == 0 || attempt == 3 {
                 defer { for output in locked.reversed() { output.lock.unlock() } }
@@ -723,6 +735,7 @@ final class DeckFXOutput: @unchecked Sendable {
             forgetFrameLocked()
             return nil
         }
+        if chain.steps.isEmpty, let next = turn.next?.chain { prepareLocked(next, for: frame, at: time) }
         // Readers get the plain picture of a deck without effects.
         guard !chain.steps.isEmpty || forReaders, chain.steps.isEmpty || processor.isReady else { return nil }
         // Each view brings the frame due when it shows (`copyDeckFrame`), at
@@ -819,6 +832,27 @@ final class DeckFXOutput: @unchecked Sendable {
                                   touchLastUsed: false, forceStep: true, into: buffer)
         }
         return result
+    }
+
+    /// Makes what an idle release took again for `next`, which waits for a beat to take over
+    /// from no effects at all, so that they start on it.
+    private func prepareLocked(_ next: FXChain, for frame: Frame, at time: TimeInterval) {
+        guard !next.steps.isEmpty else { return }
+        let source: (width: Int, height: Int)
+        var converts = true
+        if let texture = frame.syphonTexture {
+            source = (texture.width, texture.height)
+        } else if let pixels = frame.pixelBuffer {
+            source = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
+            converts = MetalRenderer.isNV12(pixels)
+        } else {
+            return
+        }
+        let size = Self.inputSize(width: source.width, height: source.height, limit: next.magnifies ? 0 : sizeLimit)
+        processor.prepareTextures(forNext: next, width: size.width, height: size.height, at: time)
+        guard conversionReleased, converts || size != source else { return }
+        conversionUsed = max(conversionUsed, time)
+        _ = takePreparedConversion(width: size.width, height: size.height, mipmapped: next.mipmappedTextures)
     }
 
     /// Sources whose alpha Master Layers composites: Syphon frames and BGRA
@@ -1018,7 +1052,9 @@ final class DeckFXOutput: @unchecked Sendable {
                 // get no picture, which only happens after 30 s unused: the
                 // read comes in 1–4 frames late, like an effect added back.
                 processor.prepareTextures(width: width, height: height, chain: chain)
-                guard takePreparedConversion(width: width, height: height) else { return nil }
+                guard takePreparedConversion(width: width, height: height, mipmapped: chain.mipmappedTextures) else {
+                    return nil
+                }
             } else {
                 setConversion(width: width, height: height, mipmapped: chain.mipmappedTextures)
             }
@@ -1058,8 +1094,8 @@ final class DeckFXOutput: @unchecked Sendable {
 
     /// After a release, starts making the conversion texture off the render
     /// thread, and takes it once it is ready. True when `conversion` is set.
-    private func takePreparedConversion(width: Int, height: Int) -> Bool {
-        let size = ConversionSize(width: width, height: height, mipmapped: chain.mipmappedTextures)
+    private func takePreparedConversion(width: Int, height: Int, mipmapped: Bool) -> Bool {
+        let size = ConversionSize(width: width, height: height, mipmapped: mipmapped)
         guard let prepared = preparedConversion, prepared.size == size else {
             let descriptor = Self.conversionDescriptor(width: width, height: height, mipmapped: size.mipmapped)
             preparedConversion = (size, FXTexturePreparation([descriptor], device: renderer.device, group: preparations))

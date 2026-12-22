@@ -43,7 +43,7 @@ final class FXMappingEngine {
         let control: FXControl
     }
     private struct Hold {
-        let wasOn: Float
+        var wasOn: Float
         var count: Int
     }
     /// Controls of effect instances that Hold buttons keep on, with the state
@@ -69,6 +69,16 @@ final class FXMappingEngine {
     /// Fixed preset addresses and names that matched no preset, logged once each.
     private var loggedPresetNames = Set<String>()
     private var publishScheduled = false
+    /// Effects whose On/Off waits for a beat or bar (#243), with what it will be.
+    private var waitingOn: [FXScope: [UUID: Bool]] = [:]
+    /// A preset waiting to load, with its chain as it will be: the renderer has it already.
+    private struct WaitingPreset {
+        let id: UUID
+        let chain: FXChain
+    }
+    private var waitingPresets: [FXScope: WaitingPreset] = [:]
+    /// Each waiting scope's chain once its wait is over.
+    private var nextChains: [FXScope: FXChain] = [:]
     /// The app's engine follows the open decks (AppDelegate).
     var deckSubscription: AnyCancellable?
     private var lastPublishAt: UInt64 = 0
@@ -84,7 +94,7 @@ final class FXMappingEngine {
         self.autosave = autosave
         midi = MIDIViewModel(deck: MIDIMappingStore.effectsDeck, liveInputsEnabled: liveInputsEnabled)
         midi.onEffect = { [weak self] target, event, input in self?.apply(event, to: target, from: input) }
-        midi.onPreset = { [weak self] target in self?.loadPreset(target.id, into: target.scope) }
+        midi.onPreset = { [weak self] target in self?.pressPreset(target.id, into: target.scope) }
         midi.onUnmappedOSC = { [weak self] message in self?.receiveFixedOSC(message) }
         if let autosave {
             autosave.liveChain = { [weak self] scope in self?.chain(for: scope) }
@@ -102,6 +112,12 @@ final class FXMappingEngine {
         let leaving = Set(decks.compactMap { number, player in players[number] === player ? nil : FXScope.deck(number) })
         for press in presses.keys where leaving.contains(press.target.scope) { endHold(press) }
         flush()
+        // So does what waits for a beat on it.
+        for scope in leaving {
+            for id in (waitingOn.removeValue(forKey: scope) ?? [:]).keys { quantizer.cancel(.effect(scope, id)) }
+            if waitingPresets.removeValue(forKey: scope) != nil { quantizer.cancel(.preset(scope)) }
+            nextChains[scope] = nil
+        }
         if let autosave {
             for (number, player) in decks where players[number] !== player {
                 autosave.remember(player.fxChain, for: .deck(number))
@@ -123,11 +139,136 @@ final class FXMappingEngine {
     /// Publishes a chain built from the latest one. Call `flush()` first, as
     /// the Effects window does, so pending mapped values are part of it.
     func set(_ chain: FXChain, for scope: FXScope) {
+        // An edit made while something waits stays once the wait is over.
+        nextChains[scope] = chainAfterWait(from: chain, in: scope)
+        let next = nextChains[scope].flatMap { next in quantizer.moment.map { FXChainNext(chain: next, moment: $0) } }
         switch scope {
-        case .deck(let number): decks[number]?.setFXChain(chain)
-        case .master: master.setFXChain(chain)
+        case .deck(let number): decks[number]?.setFXChain(chain, next: next)
+        case .master: master.setFXChain(chain, next: next)
         }
         autosave?.chainDidChange()
+    }
+
+    // MARK: - Waiting for a beat (#243)
+
+    /// Presses here wait for its beat or bar while it is on.
+    var quantizer: BeatQuantizer { master.quantizer }
+
+    /// `chain` once what waits on it has changed; nil when nothing waits.
+    private func chainAfterWait(from chain: FXChain, in scope: FXScope) -> FXChain? {
+        if let preset = waitingPresets[scope] { return preset.chain }
+        guard let waiting = waitingOn[scope], !waiting.isEmpty else { return nil }
+        var effects = chain.effects
+        for index in effects.indices {
+            guard let isOn = waiting[effects[index].id] else { continue }
+            // Under a held button it stays on until the release.
+            effects[index].enabled = isOn || holds[heldOnOff(effects[index].id, in: scope)] != nil
+        }
+        var next = chain
+        next.effects = effects
+        return next
+    }
+
+    private func heldOnOff(_ id: UUID, in scope: FXScope) -> HeldControl {
+        HeldControl(scope: scope, effect: id, control: .on)
+    }
+
+    /// Gives the renderer the scope's chain again, after what waits on it changed.
+    private func setNext(for scope: FXScope) {
+        flush()
+        if let chain = chain(for: scope) { set(chain, for: scope) }
+    }
+
+    /// Turns the effect on or off, or while Quantize is on waits to. `isOn` nil is a press of its
+    /// button, which takes the press before it back while that waits; a given state only changes
+    /// what is waited for.
+    func pressOnOff(_ id: UUID, in scope: FXScope, to isOn: Bool? = nil) {
+        quantizer.settle()
+        flush()
+        guard let effect = chain(for: scope)?.effects.first(where: { $0.id == id }) else { return }
+        if let waiting = waitingOn[scope]?[id] {
+            guard isOn != waiting else { return }
+            waitingOn[scope]?[id] = nil
+            quantizer.cancel(.effect(scope, id))
+            setNext(for: scope)
+            return
+        }
+        let target = isOn ?? !effect.enabled
+        guard target != effect.enabled else { return }
+        guard quantizer.isOn else {
+            setEnabled([id: target], in: scope)
+            return
+        }
+        waitingOn[scope, default: [:]][id] = target
+        quantizer.wait(for: .effect(scope, id)) { [weak self] in self?.applyWaitingOnOff(in: scope) }
+        setNext(for: scope)
+    }
+
+    private func setEnabled(_ states: [UUID: Bool], in scope: FXScope) {
+        guard var chain = chain(for: scope) else { return }
+        var effects = chain.effects
+        for index in effects.indices {
+            if let isOn = states[effects[index].id] { effects[index].enabled = isOn }
+        }
+        chain.effects = effects
+        set(chain, for: scope)
+        published.send(scope)
+    }
+
+    /// All of the scope's waiting On/Offs at once, as the chain the renderer has turned to.
+    private func applyWaitingOnOff(in scope: FXScope) {
+        guard let waiting = waitingOn[scope], !waiting.isEmpty else { return }
+        flush()
+        waitingOn[scope] = nil
+        // The release of a button held over the beat goes to the new state, not back to the old.
+        for (id, isOn) in waiting { holds[heldOnOff(id, in: scope)]?.wasOn = isOn ? 1 : 0 }
+        // A preset waiting too takes the effects away.
+        guard waitingPresets[scope] == nil, let next = nextChains[scope] else { return }
+        set(next, for: scope)
+        published.send(scope)
+    }
+
+    /// Loads the preset, or while Quantize is on waits to. `isPress`: a button, which takes the
+    /// press before it back while that waits. Another preset takes the place of the one waiting.
+    /// True when it loaded now.
+    @discardableResult
+    func pressPreset(_ id: UUID, into scope: FXScope, isPress: Bool = true) -> Bool {
+        quantizer.settle()
+        guard quantizer.isOn else { return loadPreset(id, into: scope) }
+        guard let preset = presets?.preset(id: id), chain(for: scope) != nil else { return false }
+        if waitingPresets[scope]?.id == id {
+            if isPress { stopWaitingForPreset(in: scope) }
+            return false
+        }
+        // Made now, so the frames before and after the main thread's turn run the same chain.
+        waitingPresets[scope] = WaitingPreset(id: id, chain: preset.chain.withNewInstanceIDs())
+        quantizer.wait(for: .preset(scope)) { [weak self] in self?.applyWaitingPreset(in: scope) }
+        setNext(for: scope)
+        return false
+    }
+
+    private func stopWaitingForPreset(in scope: FXScope) {
+        guard waitingPresets.removeValue(forKey: scope) != nil else { return }
+        quantizer.cancel(.preset(scope))
+        setNext(for: scope)
+    }
+
+    private func applyWaitingPreset(in scope: FXScope) {
+        guard let waiting = waitingPresets.removeValue(forKey: scope) else { return }
+        for id in (waitingOn.removeValue(forKey: scope) ?? [:]).keys { quantizer.cancel(.effect(scope, id)) }
+        replaceChain(with: waiting.chain, preset: waiting.id, in: scope)
+    }
+
+    /// What the effect's On/Off shows now while it waits, where that is not what it is.
+    func waitingOnLook(_ id: UUID, in scope: FXScope) -> Bool? {
+        guard let isOn = waitingOn[scope]?[id], quantizer.showsNext(.effect(scope, id)) == true else { return nil }
+        return isOn
+    }
+
+    /// The preset waiting to load, and whether its name shows now rather than the current one's.
+    func waitingPreset(in scope: FXScope) -> (preset: FXPreset, shows: Bool)? {
+        guard let waiting = waitingPresets[scope], let preset = presets?.preset(id: waiting.id) else { return nil }
+        return (preset, quantizer.showsNext(.preset(scope)) == true)
     }
 
     // MARK: - Presets
@@ -151,12 +292,16 @@ final class FXMappingEngine {
     @discardableResult
     func loadPreset(_ id: UUID, into scope: FXScope) -> Bool {
         guard let preset = presets?.preset(id: id), chain(for: scope) != nil else { return false }
+        replaceChain(with: preset.chain.withNewInstanceIDs(), preset: id, in: scope)
+        return true
+    }
+
+    private func replaceChain(with chain: FXChain, preset id: UUID, in scope: FXScope) {
         working[scope] = nil
         flush()
-        set(preset.chain.withNewInstanceIDs(), for: scope)
+        set(chain, for: scope)
         autosave?.setCurrentPreset(id, for: scope)
         published.send(scope)
-        return true
     }
 
     @discardableResult
@@ -184,6 +329,7 @@ final class FXMappingEngine {
     func deletePreset(_ id: UUID) -> Int {
         presets?.delete(id)
         autosave?.forgetPreset(id)
+        for (scope, waiting) in waitingPresets where waiting.id == id { stopWaitingForPreset(in: scope) }
         // A button pressed next must not learn a preset that is gone.
         if midi.store.pendingPreset?.id == id { midi.store.pendingPreset = nil }
         return MIDIMappingStore.effects.removePresetMappings(id)
@@ -195,6 +341,7 @@ final class FXMappingEngine {
     /// one mapping of each kind, so it tells which button a Hold release ends.
     func apply(_ event: FXInputEvent, to target: FXMappingTarget, from input: MappingInputKind? = nil) {
         guard let role = target.role else { return }
+        if target.control == .on, quantizer.isOn, waitForOnOff(event, target) { return }
         switch (role, event) {
         case (.range(let range, let whole), .value(let value)), (.range(let range, let whole), .nearest(let value)):
             let scaled = range.lowerBound + value * (range.upperBound - range.lowerBound)
@@ -221,6 +368,7 @@ final class FXMappingEngine {
             presses[press] = effect
             holds[HeldControl(scope: target.scope, effect: effect, control: target.control),
                   default: Hold(wasOn: wasOn, count: 0)].count += 1
+            holdDidChange(effect, target)
         case (.onOff, .release(.hold)):
             endHold(Press(target: target, input: input))
         case (.choice(let options), .value(let value)):
@@ -233,6 +381,20 @@ final class FXMappingEngine {
         default:
             return
         }
+    }
+
+    /// An On/Off input while Quantize is on. False for a Hold button, which acts at once: the
+    /// hand plays it, press and release.
+    private func waitForOnOff(_ event: FXInputEvent, _ target: FXMappingTarget) -> Bool {
+        let isOn: Bool?
+        switch event {
+        case .value(let value): isOn = value > 0
+        case .nearest(let value): isOn = value >= 0.5
+        case .press(.toggle), .tap: isOn = nil
+        default: return false
+        }
+        if let id = modify(target, { _ in false }) { pressOnOff(id, in: target.scope, to: isOn) }
+        return true
     }
 
     /// Releases what the button's press holds on: the last release on an
@@ -248,6 +410,12 @@ final class FXMappingEngine {
         }
         holds[key] = nil
         update(press.target, effect: effect) { _ in hold.wasOn }
+        holdDidChange(effect, press.target)
+    }
+
+    /// An On/Off that waits comes out otherwise while a button holds the effect on.
+    private func holdDidChange(_ effect: UUID, _ target: FXMappingTarget) {
+        if target.control == .on, waitingOn[target.scope]?[effect] != nil { setNext(for: target.scope) }
     }
 
     /// An OSC message no learned mapping claimed. Addresses under `/deck{n}/fx/`,
@@ -295,7 +463,7 @@ final class FXMappingEngine {
                 }
                 return
             }
-            loadPreset(preset.id, into: scope)
+            pressPreset(preset.id, into: scope, isPress: false)
         case .invalid:
             if loggedAddresses.count < 64, loggedAddresses.insert(address).inserted {
                 print("[OSC] Effects: ignored \(address), which names no mappable effect control (docs/osc.md)")

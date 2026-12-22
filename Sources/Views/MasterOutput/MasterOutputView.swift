@@ -45,11 +45,11 @@ struct MasterOutputView: View {
                         )
                     }
 
-                    MappableButton(action: .masterToggle, midi: midi, perform: {
-                        viewModel.masterOpacity = viewModel.masterOpacity > 0 ? 0 : 1
-                    }) {
-                        Image(systemName: viewModel.masterOpacity > 0 ? "eye" : "eye.slash")
-                            .foregroundColor(viewModel.masterOpacity > 0 ? .white : .white.opacity(0.35))
+                    // While it waits for Quantize it turns between what it is and what it will be.
+                    let isOn = viewModel.pressLook.masterIsOn ?? (viewModel.masterOpacity > 0)
+                    MappableButton(action: .masterToggle, midi: midi, perform: { viewModel.pressMasterToggle() }) {
+                        Image(systemName: isOn ? "eye" : "eye.slash")
+                            .foregroundColor(isOn ? .white : .white.opacity(0.35))
                     }
                 }
                 .padding(.vertical, 8)
@@ -75,28 +75,19 @@ struct MasterOutputView: View {
                     .labelsHidden()
                 }
 
-                MappableButton(action: .masterCrossfadeA, midi: midi, perform: {
-                    viewModel.crossfade = 0
-                }) {
-                    Text("A").font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundColor(.orange.opacity(0.7))
-                }
+                crossfadeButton("A", action: .masterCrossfadeA, target: 0, color: .orange)
 
                 MappableFader(action: .masterCrossfade, midi: midi) {
                     CrossfaderView(
-                        value: $viewModel.crossfade,
+                        fader: viewModel.fader,
+                        setValue: { viewModel.crossfade = $0 },
                         onEditingChanged: {
                             midi.setLocalEditing(.masterCrossfade, isEditing: $0)
                         }
                     )
                 }
 
-                MappableButton(action: .masterCrossfadeB, midi: midi, perform: {
-                    viewModel.crossfade = 1
-                }) {
-                    Text("B").font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundColor(.cyan.opacity(0.7))
-                }
+                crossfadeButton("B", action: .masterCrossfadeB, target: 1, color: .cyan)
 
                 HStack(spacing: 4) {
                     Picker("", selection: Binding(
@@ -121,7 +112,18 @@ struct MasterOutputView: View {
         }
     }
 
-    /// Title, blend mode and Layers, then fullscreen output and input mapping at the trailing
+    /// → A or → B. It stays lit while the fader goes there, and blinks while that waits for Quantize.
+    private func crossfadeButton(_ title: String, action: MIDIAction, target: Float, color: Color) -> some View {
+        let isLit = viewModel.pressLook.crossfadeTarget == target
+        return MappableButton(action: action, midi: midi, isActive: isLit, activeBorderColor: color, perform: {
+            viewModel.pressCrossfade(to: target)
+        }) {
+            Text(title).font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundColor(color.opacity(isLit ? 1 : 0.7))
+        }
+    }
+
+    /// Title, blend mode, the fade length of → A and → B, and Layers, then fullscreen output and input mapping at the trailing
     /// edge. None of them can be mapped, so they are borderless toolbar buttons. Free space
     /// moves the window, and a double-click there runs the system's title-bar action.
     private var titleRow: some View {
@@ -135,12 +137,18 @@ struct MasterOutputView: View {
                 .allowsHitTesting(false)
                 .padding(.trailing, 6 - ToolbarButtonLook.spacing)
 
-            BlendModePillButton(modes: MasterBlendMode.allCases, title: \.label, selection: viewModel.blendMode,
-                                height: Self.controlHeight) {
+            ChoicePillButton(choices: MasterBlendMode.allCases, title: \.label, selection: viewModel.blendMode,
+                             help: "Blend Mode", height: Self.controlHeight) {
                 viewModel.blendMode = $0
             }
 
             if Ver2Features.isEnabled {
+                ChoicePillButton(choices: MasterOutputViewModel.fadeLengths, title: MasterOutputViewModel.fadeLengthTitle,
+                                 menuTitle: MasterOutputViewModel.fadeLengthMenuTitle, selection: viewModel.fadeBeats,
+                                 help: "How long → A and → B take, in the BPM Clock's beats", height: Self.controlHeight) {
+                    viewModel.fadeBeats = $0
+                }
+
                 MasterLayersButton(
                     isActive: viewModel.isLayersModeEnabled,
                     openLayers: { LayersWindowController.shared.showWindow() },
@@ -348,7 +356,9 @@ private struct VerticalFaderView: View {
 
 /// DJ-style crossfader — no directional tint, real-time drag updates.
 private struct CrossfaderView: View {
-    @Binding var value: Float
+    /// Where the knob is: a fade moves it, and only this view follows.
+    @ObservedObject var fader: MasterFaderPosition
+    let setValue: (Float) -> Void
     var onEditingChanged: (Bool) -> Void = { _ in }
     @State private var isDragging = false
 
@@ -358,7 +368,7 @@ private struct CrossfaderView: View {
             let knobW: CGFloat = 14
             let knobH: CGFloat = 22
             let usable = max(1, geo.size.width - knobW)
-            let clampedValue = max(0, min(1, value))
+            let clampedValue = max(0, min(1, fader.value))
             let x = knobW / 2 + usable * CGFloat(clampedValue)
 
             ZStack {
@@ -390,7 +400,7 @@ private struct CrossfaderView: View {
                         // Magnetic snap to 0/1 within 3px of edges
                         if px < 3 { pct = 0 }
                         else if px > usable - 3 { pct = 1 }
-                        value = max(0, min(1, pct))
+                        setValue(max(0, min(1, pct)))
                     }
                     .onEnded { _ in
                         isDragging = false

@@ -2405,16 +2405,17 @@ final class PlayerViewModel: ObservableObject {
     private(set) var fxChainSetCount = 0
     #endif
 
-    func setFXChain(_ chain: FXChain) {
+    /// `next` takes over at a beat (#243). `fxChain` stays the one set until then.
+    func setFXChain(_ chain: FXChain, next: FXChainNext? = nil) {
         #if VJDECK_TESTING
         fxChainSetCount += 1
         #endif
         fxChain = chain
         let active = !chain.steps.isEmpty
         if hasActiveFX != active { hasActiveFX = active }
-        deckFX?.setChain(chain)
+        deckFX?.setChain(chain, next: next)
         syphonInputLock.lock()
-        activeFX = chain.steps.isEmpty ? nil : deckFX
+        activeFX = FXChainTurn(chain, next: next).isEmpty ? nil : deckFX
         syphonInputLock.unlock()
     }
 

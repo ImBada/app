@@ -54,7 +54,7 @@ final class EffectsWindowController: NSWindowController, RestorableWindowControl
         model.selectionDidChange = { [weak self] in self?.stateRecorder.setNeedsSave() }
         deminiaturizeSubscription = NotificationCenter.default
             .publisher(for: NSWindow.didDeminiaturizeNotification, object: window)
-            .sink { [weak window] _ in (window?.contentView as? EffectsWindowView)?.showChainValuesIfPending() }
+            .sink { [weak window] _ in (window?.contentView as? EffectsWindowView)?.showWaiting() }
     }
 
     private var closeSubscription: AnyCancellable?
@@ -284,6 +284,9 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         model.engine.published
             .sink { [weak self] scope in self?.setNeedsChainValues(scope) }
             .store(in: &subscriptions)
+        model.engine.quantizer.changes
+            .sink { [weak self] in self?.showWaiting() }
+            .store(in: &subscriptions)
         // Input mapping mode and automation mode never show at once.
         midi.$store
             .map { $0.$isMappingMode }
@@ -390,6 +393,15 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         }
     }
 
+    /// What waits for Quantize turns between what it is and what it will be (#243), and shows its
+    /// change as soon as that is made. A hidden window catches up when it shows again.
+    func showWaiting() {
+        guard window?.isVisible == true else { return }
+        showChainValuesIfPending()
+        rows.forEach { $0.showWaiting() }
+        refreshPresetTitle()
+    }
+
     /// `@Published` sends before the value is stored, so the redraw reads it on the next turn.
     private func setNeedsMappingRefresh() {
         guard !needsMappingRefresh else { return }
@@ -420,9 +432,14 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         let title: String
         let help: String
         let pending = pendingPreset
+        let waiting = model.engine.waitingPreset(in: model.selection)
         if let pending {
             title = "Waiting: \(pending.name)"
             help = "Press a MIDI button, OSC control, or keyboard key to load “\(pending.name)” on \(model.selection.title)..."
+        } else if let waiting {
+            title = waiting.shows ? waiting.preset.name : model.presetTitle
+            let bar = model.engine.quantizer.mode == .bar ? "bar" : "beat"
+            help = "“\(waiting.preset.name)” loads on \(model.selection.title) at the next \(bar) · Choose it again to cancel"
         } else {
             title = model.presetTitle
             help = model.engine.midi.isMappingMode
@@ -434,7 +451,8 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
             presets.item(at: 0)?.title = title
             presets.needsDisplay = true
         }
-        presets.effectsCell?.titleColor = pending != nil ? .systemOrange : .white.withAlphaComponent(0.88)
+        presets.effectsCell?.titleColor = pending != nil ? .systemOrange
+            : waiting != nil ? .systemCyan : .white.withAlphaComponent(0.88)
         if presets.toolTip != help { presets.toolTip = help }
     }
 

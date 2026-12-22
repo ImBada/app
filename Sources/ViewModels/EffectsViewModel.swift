@@ -165,7 +165,8 @@ final class EffectsViewModel {
     }
 
     func loadPreset(_ id: UUID) {
-        guard engine.loadPreset(id, into: selection) else { return }
+        // One that waits for Quantize shows once it loads.
+        guard engine.pressPreset(id, into: selection) else { return }
         // New effect IDs: the rows are rebuilt, collapsed.
         expanded.removeAll()
         reload()
@@ -222,6 +223,13 @@ final class EffectsViewModel {
             let effect = list.remove(at: from)
             list.insert(effect, at: gap > from ? gap - 1 : gap)
         }
+    }
+
+    /// The effect's On/Off button: while Quantize is on it waits for the next beat or bar (#243).
+    func pressOnOff(_ id: UUID) {
+        engine.pressOnOff(id, in: selection)
+        // It shows at once, and its pattern goes on or rests with it.
+        automationDidChange()
     }
 
     func toggleDisclosure(_ id: UUID) {
