@@ -41,7 +41,7 @@ final class BeatClockWindowView: DeckModelView {
     let model: BeatClockModel
 
     private let titleLabel = NSTextField(labelWithString: BeatClockWindowController.windowTitle)
-    private let picker = BeatClockSourcePicker()
+    private let picker = SegmentedPicker<BeatClockModel.Mode>()
     private let settingsButton = ToolbarControlButton(
         symbol: "slider.horizontal.3", pointSize: 11, weight: .medium,
         size: NSSize(width: 24, height: WindowChrome.headerControlHeight))
@@ -161,7 +161,7 @@ final class BeatClockWindowView: DeckModelView {
         super.reconcile()
         let status = model.status
         let openDecks = status.tiles.map(\.number)
-        picker.update(decks: openDecks, mode: status.mode)
+        picker.update(segments: Self.sources(openDecks: openDecks), selection: status.mode)
 
         reasonLabel.stringValue = status.reason
         reasonLabel.toolTip = status.reason
@@ -196,6 +196,14 @@ final class BeatClockWindowView: DeckModelView {
         shownStatus = status
         step(at: CACurrentMediaTime())
         needsLayout = true
+    }
+
+    /// Auto, a segment per open deck, and Tap.
+    private static func sources(openDecks: [Int]) -> [SegmentedPicker<BeatClockModel.Mode>.Segment] {
+        [.init(choice: .auto, title: "Auto",
+               help: "Auto: follow the deck Master Output shows most, or with Master Output closed, the deck that last played 5 s")]
+            + openDecks.map { .init(choice: .deck($0), title: "\($0)", help: "Follow Deck \($0) only", width: 18) }
+            + [.init(choice: .tap, title: "Tap", help: "Tap: the BPM you tap")]
     }
 
     private static func factorText(_ value: Double) -> String {
@@ -431,106 +439,6 @@ private extension NSTextField {
     var baselineDrop: CGFloat {
         guard let font else { return 0 }
         return -font.descender
-    }
-}
-
-// MARK: - Source picker
-
-/// Auto, a segment per open deck, and Tap, on a segmented control's rounded ground.
-@MainActor
-private final class BeatClockSourcePicker: NSView {
-    var onSelect: (BeatClockModel.Mode) -> Void = { _ in }
-    private var segments: [BeatClockSegmentButton] = []
-    private var decks: [Int]?
-
-    override var isFlipped: Bool { true }
-    /// Its edge passes presses up to the header, which moves the window from the first click.
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
-
-    var preferredWidth: CGFloat {
-        segments.reduce(1) { $0 + $1.preferredWidth + 1 }
-    }
-
-    func update(decks: [Int], mode: BeatClockModel.Mode) {
-        if decks != self.decks {
-            self.decks = decks
-            segments.forEach { $0.removeFromSuperview() }
-            let modes: [BeatClockModel.Mode] = [.auto] + decks.map(BeatClockModel.Mode.deck) + [.tap]
-            segments = modes.map { mode in
-                let button = BeatClockSegmentButton(mode: mode)
-                button.onPress = { [weak self] in self?.onSelect(mode) }
-                addSubview(button)
-                return button
-            }
-            superview?.needsLayout = true
-            needsLayout = true
-        }
-        for segment in segments { segment.isSelected = segment.mode == mode }
-    }
-
-    override func layout() {
-        super.layout()
-        var x: CGFloat = 1
-        for segment in segments {
-            segment.frame = NSRect(x: x, y: 1, width: segment.preferredWidth, height: bounds.height - 2)
-            x += segment.preferredWidth + 1
-        }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-        NSColor.white.withAlphaComponent(0.06).setFill()
-        shape.fill()
-        NSColor.white.withAlphaComponent(0.08).setStroke()
-        shape.stroke()
-    }
-}
-
-/// One segment of the source picker. It can't be mapped, so it has no border.
-@MainActor
-private final class BeatClockSegmentButton: RoundedControlButton {
-    let mode: BeatClockModel.Mode
-    var isSelected = false { didSet { if isSelected != oldValue { refresh() } } }
-
-    init(mode: BeatClockModel.Mode) {
-        self.mode = mode
-        super.init(frame: .zero)
-        bordersInside = true
-        borderWidth = 0
-        borderColor = .clear
-        cornerRadius = 4
-        switch mode {
-        case .auto: toolTip = "Auto: follow the deck Master Output shows most, or with Master Output closed, the deck that last played 5 s"
-        case .deck(let number): toolTip = "Follow Deck \(number) only"
-        case .tap: toolTip = "Tap: the BPM you tap"
-        }
-        refresh()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private var segmentTitle: String {
-        switch mode {
-        case .auto: return "Auto"
-        case .deck(let number): return "\(number)"
-        case .tap: return "Tap"
-        }
-    }
-
-    var preferredWidth: CGFloat {
-        if case .deck = mode { return 18 }
-        let size = (segmentTitle as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)])
-        return ceil(size.width) + 10
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func hoverDidChange() { refresh() }
-
-    private func refresh() {
-        fillColor = isSelected ? .white.withAlphaComponent(0.22) : isHovering ? .white.withAlphaComponent(0.08) : .clear
-        setText(segmentTitle, font: .systemFont(ofSize: 11, weight: isSelected ? .semibold : .regular),
-                color: isSelected ? .white : .white.withAlphaComponent(0.72))
     }
 }
 

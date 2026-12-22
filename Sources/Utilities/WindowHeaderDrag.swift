@@ -132,6 +132,8 @@ extension WindowHeaderDrag {
         switch action {
         case "Minimize": window.performMiniaturize(nil)
         case "None": break
+        // A window of a fixed size (Timecode) keeps it, as with a title bar.
+        case _ where !window.styleMask.contains(.resizable): break
         case "Fill": toggleFill(window)
         // `zoom`, not `performZoom`: the zoom button is hidden.
         default: window.zoom(nil)

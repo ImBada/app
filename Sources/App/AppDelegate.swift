@@ -39,8 +39,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OSCService.shared.bind(to: AppSettings.shared)
         // Effect mappings work whether or not the Effects window is open.
         _ = FXMappingEngine.shared
-        // The beat clock follows the decks, and its mappings work, with its window closed too.
-        if Ver2Features.isEnabled { _ = BeatClockModel.shared }
+        // The beat clock follows the decks, and its and the timecode's mappings work, with their
+        // windows closed too.
+        if Ver2Features.isEnabled {
+            _ = BeatClockModel.shared
+            _ = TimecodeModel.shared
+        }
 
         NSWindow.allowsAutomaticWindowTabbing = false
         let mainMenu = makeMainMenu()
@@ -77,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WebBrowserWindowController.shared.restoreIfNeeded()
         if Ver2Features.isEnabled {
             BeatClockWindowController.shared.restoreIfNeeded()
+            TimecodeWindowController.shared.restoreIfNeeded()
         }
     }
 
@@ -154,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WebBrowserWindowController.shared.saveState()
         EffectsWindowController.loaded?.saveState()
         BeatClockWindowController.loaded?.saveState()
+        TimecodeWindowController.loaded?.saveState()
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
@@ -416,6 +422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if Ver2Features.isEnabled {
             openMenu.addItem(menuItem("BPM Clock", action: #selector(openBPMClock), key: ""))
+            openMenu.addItem(menuItem("Timecode", action: #selector(openTimecode), key: ""))
         }
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openItem.submenu = openMenu
@@ -474,6 +481,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         BeatClockWindowController.shared.showWindow()
     }
 
+    @objc private func openTimecode() {
+        TimecodeWindowController.shared.showWindow()
+    }
+
     @objc private func openNewDeck() {
         Self.openNewDeck()
     }
@@ -530,6 +541,27 @@ extension BeatClockWindowController {
 
     /// Nil until first used. Its window was then never open, so there is nothing to save.
     static var loaded: BeatClockWindowController? { instance }
+}
+
+@MainActor
+extension TimecodeModel {
+    static let shared = TimecodeModel(midi: MIDIViewModel(deck: MIDIMappingStore.timecodeDeck))
+}
+
+@MainActor
+extension TimecodeWindowController {
+    private static var instance: TimecodeWindowController?
+
+    /// Built on first use.
+    static var shared: TimecodeWindowController {
+        if let instance { return instance }
+        let controller = TimecodeWindowController(model: .shared)
+        instance = controller
+        return controller
+    }
+
+    /// Nil until first used. Its window was then never open, so there is nothing to save.
+    static var loaded: TimecodeWindowController? { instance }
 }
 
 @MainActor
