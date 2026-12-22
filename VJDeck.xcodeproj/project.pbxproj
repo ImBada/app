@@ -462,6 +462,7 @@
 		8FFE8D036BF377639805F98B /* DeckStillImageControlsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B32395002D7C9B753AA9A11D /* DeckStillImageControlsView.swift */; };
 		90006D122D2F45D9224A5112 /* AVCaptureMicSampleBufferDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBE7D5389508868475CAAC94 /* AVCaptureMicSampleBufferDelegate.swift */; };
 		9078C9F00820FDFA73514CF7 /* M3UPlaylistParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7475E4E4243561C4F3550D12 /* M3UPlaylistParser.swift */; };
+		90CE73C04F37FB6DAC53B375 /* HeldPictureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF80CF822CA267B02A3C40D8 /* HeldPictureTests.swift */; };
 		916917BA89DE412472AAA2A4 /* BeatClockSourceRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEFE0E87919208AC907DDBC0 /* BeatClockSourceRules.swift */; };
 		920598B1F1F04BF99376271D /* PlaylistViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D577785289329CD20EC9026 /* PlaylistViewModel.swift */; };
 		9231E2B184F97BE48EF1F33B /* XcodeDebugMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25FB22942B5D63C6A5E6578F /* XcodeDebugMode.swift */; };
@@ -1464,6 +1465,7 @@
 		FDE63FCA11570759284E0D67 /* ControlButtons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlButtons.swift; sourceTree = "<group>"; };
 		FE5BFE6AF638CFF504C24ADC /* PlaylistWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistWindowController.swift; sourceTree = "<group>"; };
 		FEA5E267C0D07A8728FD0878 /* WebVideoImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebVideoImportView.swift; sourceTree = "<group>"; };
+		FF80CF822CA267B02A3C40D8 /* HeldPictureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeldPictureTests.swift; sourceTree = "<group>"; };
 		FFE70CEAFBB342FFEF06DA26 /* WindowState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowState.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -2172,6 +2174,7 @@
 				FB6AED4E645339B7572639ED /* FrameCacheScrubTests.swift */,
 				37990D5FE0D1640ABCB04581 /* FrameQueueLifecycleTests.swift */,
 				04C4FA53E002E4141AE1CDF4 /* FrameStatsTests.swift */,
+				FF80CF822CA267B02A3C40D8 /* HeldPictureTests.swift */,
 				2A6F0834B2EDB434B10B726A /* HotCueCacheTests.swift */,
 				28C5C0A891A7B50CCFD5ABD3 /* LoopSeamTests.swift */,
 				0C4C0DC7AAE90DF8CB884FAC /* MediaDurationProbeTests.swift */,
@@ -3516,6 +3519,7 @@
 				7109249B649573ED79C291D7 /* FrameStats.swift in Sources */,
 				0579545ECAEE7BF8644D6B36 /* FrameStatsTests.swift in Sources */,
 				1B7EFA979308CB4A48916E76 /* HLSManifestParser.swift in Sources */,
+				90CE73C04F37FB6DAC53B375 /* HeldPictureTests.swift in Sources */,
 				D551F58FEA9933770DE82573 /* HotCueCacheTests.swift in Sources */,
 				F7EC2CD9E83F287A9058ADF7 /* HotCuePalette.swift in Sources */,
 				E25851294432711A1A9FE111 /* InMemoryAudioDecoder.swift in Sources */,

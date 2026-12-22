@@ -637,6 +637,36 @@ final class CueStageTests: XCTestCase {
         XCTAssertTrue(stage.loadAhead(play, after: [hide, hideDeck]))
     }
 
+    /// A cue may show the layer of a deck while another of the same time opens a file there: the
+    /// picture that was hidden stays out of sight. One on Master stays until the file is there.
+    func testAHiddenDecksPictureDoesNotComeBackWithItsNextFile() async throws {
+        let deck = openDeck(3)
+        master.activate()
+        master.setLayersModeEnabled(true)
+        let old = try media("core-red-silent.mp4"), new = try media("core-blue-silent.mp4")
+        let files = try await follow([old, new])
+        // Hidden before, shown together with the file.
+        let turns: [(before: Cue?, with: Cue?)] = [
+            (cue(.layer(3), .hide), cue(.layer(3), .show)), (cue(.master, .off), cue(.master, .on)), (nil, nil)
+        ]
+        for (turn, cues) in turns.enumerated() {
+            try await load(old, on: deck)
+            deck.play()
+            XCTAssertEqual(stage.run([cues.before].compactMap { $0 }, at: start), [], "\(turn)")
+            var isHeld: Bool?
+            let subscription = deck.$isOpeningFile.dropFirst().filter { $0 }.sink { _ in
+                isHeld = deck.copyMediaFrameSnapshot().pixelBuffer != nil
+            }
+            defer { subscription.cancel() }
+            let play = cue(.deck(3), .play) { $0.file = files[1] }
+            XCTAssertEqual(stage.run([play, cues.with].compactMap { $0 }, at: start), [], "\(turn)")
+            try await waitUntil("opened") { self.isSame(deck, new) }
+            XCTAssertEqual(isHeld, cues.before == nil, "\(turn)")
+            try await waitUntil("played") { deck.playbackState == .playing }
+            deck.pause()
+        }
+    }
+
     /// It would never play: its deck does not play yet, so nothing else says it is in use.
     func testAFileACueIsOpeningIsNotReplacedByTheNext() async throws {
         let deck = openDeck(1)

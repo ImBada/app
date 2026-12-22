@@ -276,7 +276,9 @@ final class CueStage: CueStaging {
     private func open(_ file: CueFile, at url: URL, on number: Int, _ player: PlayerViewModel, then start: Start, for cue: UUID?) -> Bool {
         // Set first: a still picture may be there before this returns.
         openings[number] = Opening(file: file, url: url, start: start, cue: cue)
-        guard player.loadVideo(url: url) else {
+        // A cue of the same time may show the deck, or turn Master on: not with the picture nobody saw.
+        let holdsPicture = !master.isActive || (master.masterOpacity > 0 && isSeen(number))
+        guard player.loadVideo(url: url, holdsPicture: holdsPicture) else {
             openings[number] = nil
             return false
         }
