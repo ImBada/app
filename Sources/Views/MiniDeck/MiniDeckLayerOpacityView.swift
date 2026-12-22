@@ -40,6 +40,8 @@ final class MiniDeckLayerOpacityView: DeckModelView {
         addSubview(mappingOutline)
         addSubview(layerButton)
         observe(master.$layerStack)
+        // The eye turns while its press waits for Quantize.
+        observe(master.quantizer.changes)
         observe(midi.mappingChanges)
         reconcile()
     }
@@ -73,7 +75,7 @@ final class MiniDeckLayerOpacityView: DeckModelView {
         }
         if toolTip != help { toolTip = help }
 
-        let enabled = layer?.enabled ?? true
+        let enabled = layer.flatMap { master.waitingLayerLook(id: $0.id) } ?? layer?.enabled ?? true
         layerButton.isActive = enabled && layersOn && layer != nil
         layerButton.setSymbol(enabled ? "eye" : "eye.slash", pointSize: 11)
         layerButton.help = !layersOn ? "Master Layers is off, so this mini deck is not in Master Output"

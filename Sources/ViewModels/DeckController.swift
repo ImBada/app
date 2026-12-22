@@ -186,7 +186,8 @@ final class DeckController: ObservableObject {
              .masterCrossfade, .masterCrossfadeA, .masterCrossfadeB,
              .masterOpacity, .masterToggle,
              .seekBackward, .seekForward, .restart, .layerOpacity, .layerVisible,
-             .clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync:
+             .clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync,
+             .clockQuantize:
             break // Handled by respective controllers
         }
     }

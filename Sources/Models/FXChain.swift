@@ -411,7 +411,11 @@ struct FXChain: Codable, Sendable {
     /// changes on the beat in all of them. Other chains draw once for every view. So do those
     /// that must run in playback order, which views at different times would break: ones that
     /// keep earlier frames, or read a deck whose chain may.
-    var drawsForEachView: Bool { followsBeat && !keepsHistory && sourceDecks == 0 }
+    var drawsForEachView: Bool { followsBeat && !runsInOrder }
+
+    /// Its frames must run in playback order: it keeps earlier frames, or reads a deck whose
+    /// chain may.
+    var runsInOrder: Bool { keepsHistory || sourceDecks != 0 }
 
     init(_ effects: [FXInstance] = []) {
         self.effects = effects

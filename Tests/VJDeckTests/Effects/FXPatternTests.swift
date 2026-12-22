@@ -370,6 +370,8 @@ final class FXPatternTests: XCTestCase {
         let keyer = FXInstance(.lumaKey, patterns: [.on: FXPattern(.cells(FXPattern.alternating))])
         func alpha(_ chain: FXChain, atBeats beats: Double) throws -> Bool {
             _ = try rig.draw(chain, atBeats: beats)
+            // Echo and Time Glitch show their stored frames once those textures, made elsewhere, are here.
+            rig.processor.waitForFrameRings()
             return rig.processor.producedAlpha
         }
         let alone = FXChain([keyer, FXInstance(.invert)])

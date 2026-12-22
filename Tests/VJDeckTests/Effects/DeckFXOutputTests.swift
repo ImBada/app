@@ -103,6 +103,50 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(try encode(input, at: 1.013 + 1.0 / 60).revision, first.revision + 2, "one view at 60 Hz")
     }
 
+    /// Each view's frame runs the chain of its own time (#243): one that shows on the beat has the
+    /// next chain, one that shows a refresh earlier not yet.
+    func testTheNextChainTakesOverInTheFrameThatShowsOnItsBeat() throws {
+        let beatClock = BeatClock()
+        let now = CACurrentMediaTime()
+        beatClock.setSource(.free(BeatTimeline(bpm: 120, anchorTime: now, beatAtAnchor: 0)))
+        var input = frame(try pixels())
+        func next(_ chain: FXChain) -> FXChainNext {
+            FXChainNext(chain: chain, moment: BeatMoment(clock: beatClock, period: 1, now: now + 0.1))
+        }
+        func isDrawn(at time: Double) throws -> Bool {
+            let cb = try command()
+            let result = DeckFXOutput.encode(input, at: now + time, into: cb).0
+            if result != nil {
+                cb.commit()
+                cb.waitUntilCompleted()
+            }
+            return result != nil
+        }
+        var off = FXChain([FXInstance(.invert, enabled: false)])
+        var on = off
+        on.effects[0].enabled = true
+        output.setChain(off, next: next(on))
+        XCTAssertEqual(try [0.45, 0.501, 0.49, 0.51].map(isDrawn), [false, true, false, true])
+        // The main thread's turn: nothing changes.
+        output.setChain(on)
+        XCTAssertTrue(try isDrawn(at: 0.52))
+        output.setChain(on, next: next(off))
+        XCTAssertEqual(try [0.45, 0.501, 0.49, 0.51].map(isDrawn), [true, false, true, false])
+        // Taken back.
+        output.setChain(on, next: next(off))
+        output.setChain(on)
+        XCTAssertTrue(try isDrawn(at: 0.51))
+
+        // A trail begun is not dropped for a view a little behind.
+        output = DeckFXOutput(renderer: renderer)
+        input = frame(try pixels())
+        off = FXChain([FXInstance(.feedback, enabled: false)])
+        on = off
+        on.effects[0].enabled = true
+        output.setChain(off, next: next(on))
+        XCTAssertEqual(try [0.45, 0.501, 0.49].map(isDrawn), [false, true, true])
+    }
+
     /// The deck's window and Master can reach their screens a refresh apart. A
     /// chain that moves with the beat draws for each view's time, the earlier
     /// one after the later one too.

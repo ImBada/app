@@ -388,10 +388,10 @@ final class BeatClockTests: XCTestCase {
         XCTAssertEqual(MIDIMappingStore.forDeck(MIDIMappingStore.clockDeck).deck, MIDIMappingStore.clockDeck)
         XCTAssertFalse(MiniDeckNumbers.isMini(MIDIMappingStore.clockDeck))
         XCTAssertEqual(MIDIAction.Category.clock.actions,
-                       [.clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync])
+                       [.clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync, .clockQuantize])
         // The raw values name saved mappings.
         XCTAssertEqual(MIDIAction.Category.clock.actions.map(\.rawValue),
-                       ["Tap Tempo", "Half BPM", "Double BPM", "BPM Down", "BPM Up", "Resync"])
+                       ["Tap Tempo", "Half BPM", "Double BPM", "BPM Down", "BPM Up", "Resync", "Quantize"])
         for action in MIDIAction.Category.clock.actions {
             XCTAssertFalse(action.isContinuous)
             XCTAssertFalse(MIDIAction.Category.transport.actions.contains(action))

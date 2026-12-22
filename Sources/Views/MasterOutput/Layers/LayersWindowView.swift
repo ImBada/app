@@ -233,6 +233,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
         viewModel.$deckSubtitles.dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
         viewModel.$deckA.dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
         viewModel.$deckB.dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+        viewModel.quantizer.changes.sink(receiveValue: refresh).store(in: &subscriptions)
     }
 
     private func setNeedsReconcile() {
@@ -303,7 +304,8 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
                 isEditing: editingID == value.id,
                 dropHighlight: highlight,
                 abRouteSummary: abRouteSummary(),
-                deckSubtitle: deckSubtitle(for: value)
+                deckSubtitle: deckSubtitle(for: value),
+                waitingEnabled: viewModel.waitingLayerLook(id: value.id)
             ),
             editName: editingInitialName
         )
@@ -494,7 +496,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
         let cell = MasterLayerRowView()
         cell.identifier = Self.cellID
         cell.onToggleExpanded = { [weak self] id in self?.viewModel.toggleGroupExpanded(id: id) }
-        cell.onToggleEnabled = { [weak self] id in self?.viewModel.toggleLayerEnabled(id: id) }
+        cell.onToggleEnabled = { [weak self] id in self?.viewModel.pressLayerEnabled(id: id) }
         cell.onChangeOpacity = { [weak self] id, value in self?.viewModel.setLayerOpacity(id: id, opacity: value) }
         cell.onChangeBlendMode = { [weak self] id, mode in self?.viewModel.setLayerBlendMode(id: id, blendMode: mode) }
         cell.onToggleAlphaMode = { [weak self] id in self?.viewModel.toggleLayerAlphaMode(id: id) }
@@ -527,7 +529,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
         switch row.node {
         case .abMixer(let ab):
             menu.addItem(LayerClosureMenuItem(title: ab.enabled ? "Disable A-B Mix" : "Enable A-B Mix") { [weak self] in
-                self?.viewModel.toggleLayerEnabled(id: id)
+                self?.viewModel.pressLayerEnabled(id: id)
             })
             menu.addItem(LayerClosureMenuItem(title: "Reset Opacity, Blend & Alpha") { [weak self] in
                 self?.viewModel.setLayerOpacity(id: id, opacity: 1.0)
@@ -541,7 +543,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
             menu.addItem(LayerClosureMenuItem(title: "Ungroup") { [weak self] in self?.removeGroup(id: id) })
         case .regular(let regular):
             menu.addItem(LayerClosureMenuItem(title: regular.enabled ? "Disable Layer" : "Enable Layer") { [weak self] in
-                self?.viewModel.toggleLayerEnabled(id: id)
+                self?.viewModel.pressLayerEnabled(id: id)
             })
             menu.addItem(LayerClosureMenuItem(title: "Rename") { [weak self] in self?.beginEditing(id: id, name: regular.name) })
             if let deck = regular.source.deckNumber, regular.name != MiniDeckNumbers.title(for: deck) {
