@@ -111,6 +111,20 @@ final class EffectsViewModel {
         automationDidChange()
     }
 
+    /// The control's period in beats in the selected chain (#242).
+    func snap(_ id: UUID, _ control: FXControl) -> FXBeatSnap? {
+        chain.effects.first { $0.id == id }?.snaps[control]
+    }
+
+    /// Edits the control's period in beats.
+    func setSnap(_ id: UUID, _ control: FXControl, _ snap: FXBeatSnap) {
+        engine.flush()
+        guard let effect = chain.effects.first(where: { $0.id == id }), effect.definition.beatChoices(control) != nil,
+              effect.snaps[control] != snap else { return }
+        update(id) { $0.snaps[control] = snap }
+        automationDidChange()
+    }
+
     /// Picks a dropdown's option. One that a pattern moves shows it at once and goes on from it.
     func choose(_ option: String, _ id: UUID, parameter: String) {
         update(id) { effect in

@@ -43,6 +43,8 @@ struct FXParameter: Sendable {
     /// effect stores frames (`FXFrameHistory`), which the chain sets up for one value, or a rate
     /// shaders multiply the whole clock by (`fxPhase`, `fxTick`), whose phase would jump.
     var automatable = true
+    /// Set for a time that can be set in beats instead (`FXBeatSnap`).
+    var beats: FXBeatChoices? = nil
     var displayName: String { label ?? id.capitalized }
 
     // Resolve missing or incompatible preset values on edit, off the render thread.

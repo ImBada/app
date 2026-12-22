@@ -275,9 +275,11 @@ final class FXFixedOSCTests: XCTestCase {
         XCTAssertEqual(FXFixedAddress("/deck1/fx/blur/on/auto/on"), .automation(target("blur", .on), .on))
         XCTAssertEqual(FXFixedAddress("/deck1/fx/halftone/shape/auto/every"),
                        .automation(target("halftone", .parameter("shape")), .every))
+        XCTAssertEqual(FXFixedAddress("/deck1/fx/echo/interval/auto/on"),
+                       .automation(target("echo", .parameter("interval")), .on))
         for address in [
             "/deck1/fx/blur/on/auto/depth", "/deck1/fx/halftone/shape/auto/depth", "/deck1/fx/blur/radius/auto/shape", "/deck1/fx/blur/size/auto/on",
-            "/deck1/fx/transform/position/auto/on", "/deck1/fx/echo/interval/auto/on", "/deck1/fx/strobe/color/auto/on",
+            "/deck1/fx/transform/position/auto/on", "/deck1/fx/echo/interval/auto/depth", "/deck1/fx/time-glitch/delay/auto/on", "/deck1/fx/strobe/color/auto/on",
             "/deck9/fx/blur/radius/auto/on", "/deck1/fx/blur/auto/on", "/deck1/fx/blur/radius/auto",
         ] {
             XCTAssertEqual(FXFixedAddress(address), .invalid, address)
@@ -357,6 +359,35 @@ final class FXFixedOSCTests: XCTestCase {
         send("/deck1/fx/halftone/shape/auto/every", .float32(1))
         send("/deck1/fx/halftone/shape/auto/every")
         XCTAssertEqual(pattern(shape)?.step, 0.25, "and wraps around")
+    }
+
+    func testAutomationAddressesSetASpeedInBeats() throws {
+        let id = setChain([FXInstance(.strobe)])[0]
+        let speed = FXControl.parameter("speed")
+        func snap() -> FXBeatSnap? {
+            engine.flush()
+            return engine.chain(for: .deck(1))?.effects.first { $0.id == id }?.snaps[speed]
+        }
+        send("/deck1/fx/strobe/speed/auto/on", .int32(0))
+        XCTAssertNil(snap())
+        send("/deck1/fx/strobe/speed/auto/on", .int32(1))
+        XCTAssertEqual(snap(), FXBeatSnap(every: 1))
+        send("/deck1/fx/strobe/speed/auto/every", .float32(0))
+        XCTAssertEqual(snap(), FXBeatSnap(every: 0.25))
+        send("/deck1/fx/strobe/speed/auto/every")
+        XCTAssertEqual(snap()?.every, 0.5, "an impulse steps to the next period")
+        send("/deck1/fx/strobe/speed/auto/every", .float32(1))
+        send("/deck1/fx/strobe/speed/auto/every")
+        XCTAssertEqual(snap()?.every, 0.25, "and wraps around")
+        send("/deck1/fx/strobe/speed/auto/on")
+        XCTAssertEqual(snap(), FXBeatSnap(every: 0.25, isOn: false))
+        send("/deck1/fx/strobe/speed", .float32(1))
+        XCTAssertEqual(value(id, speed), 30, "its own value")
+
+        // A period alone leaves it off.
+        setChain([FXInstance(.strobe, id: id)])
+        send("/deck1/fx/strobe/speed/auto/every", .float32(0.75))
+        XCTAssertEqual(snap(), FXBeatSnap(every: 2, isOn: false))
     }
 
     /// Setting a dropdown that a pattern moves shows that option now, and a button steps on

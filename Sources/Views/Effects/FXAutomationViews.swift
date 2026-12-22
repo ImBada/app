@@ -9,8 +9,8 @@ extension FXControl {
 }
 
 /// In automation mode (#130), covers a control that can move with the beat, like an input
-/// mapping marker in cyan: the automation's shape and period, or the pattern and its step
-/// (#241), when it has one, otherwise empty. On/Off is too narrow and keeps a power sign. A
+/// mapping marker in cyan: the automation's shape and period, the pattern and its step (#241) or
+/// the time in beats (#242), when it has one, otherwise empty. On/Off is too narrow and keeps a power sign. A
 /// click opens the settings.
 final class FXAutomationMarker: RoundedControlButton {
     let control: FXControl
@@ -18,19 +18,29 @@ final class FXAutomationMarker: RoundedControlButton {
     private let controlTitle: String
     private var automation: FXAutomation?
     private var pattern: FXPattern?
+    private var snap: FXBeatSnap?
+    /// A speed or an interval, which is set in beats rather than moved.
+    private var isTime = false
 
-    /// Shows the effect's automation or pattern of the control.
+    /// Shows the effect's automation or pattern of the control, or its time in beats.
     func show(_ effect: FXInstance) {
         let automation = effect.automations[control]
         let pattern = effect.patterns[control]
-        guard automation != self.automation || pattern != self.pattern else { return }
+        let snap = effect.snaps[control]
+        let isTime = effect.definition.beatChoices(control) != nil
+        guard automation != self.automation || pattern != self.pattern || snap != self.snap || isTime != self.isTime else {
+            return
+        }
         self.automation = automation
         self.pattern = pattern
+        self.snap = snap
+        self.isTime = isTime
         refresh()
     }
 
-    /// "Pulse · 1" or "Steps · 1" while the control moves.
+    /// "Pulse · 1", "Steps · 1" or "½ beat" while the control moves or is set in beats.
     var movingTitle: String? {
+        if let snap, snap.isOn { return snap.title }
         if let automation, automation.isOn { return automation.shortTitle }
         if let pattern, pattern.isOn { return pattern.shortTitle }
         return nil
@@ -59,8 +69,8 @@ final class FXAutomationMarker: RoundedControlButton {
         borderColor = .systemCyan.withAlphaComponent(isSet ? 0.75 : 0.4)
         borderWidth = 1
         let depth = automation.map { " · Depth \(Int(($0.depth * 100).rounded()))%" } ?? ""
-        let help = movingTitle.map { "\(controlTitle)\nMoves: \($0)\(depth)\nClick to change" }
-            ?? "Click to make \(controlTitle) move with the beat"
+        let help = movingTitle.map { "\(controlTitle)\n\(isTime ? "Every" : "Moves:") \($0)\(depth)\nClick to change" }
+            ?? (isTime ? "Click to set \(controlTitle) in beats" : "Click to make \(controlTitle) move with the beat")
         if toolTip != help { toolTip = help }
         needsDisplay = true
     }
@@ -395,6 +405,82 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
             change(&automation)
         }
         refresh()
+    }
+}
+
+/// A speed's or an interval's settings (#242): whether it is set in beats, and how many. Picking
+/// a period turns it on.
+final class FXBeatSnapPopover: NSViewController, FXAutomationSettings {
+    let followsBeat = false
+    func showBeat(_ beats: Double) {}
+
+    private let model: EffectsViewModel
+    let effectID: UUID
+    let control: FXControl
+    private let choices: FXBeatChoices
+    private let titleLabel: NSTextField
+    private let detailLabel: NSTextField
+    let snaps = NSButton(checkboxWithTitle: "Snap to beat", target: nil, action: nil)
+    let every: FXAutomationSegments
+    private let everyLabel = NSTextField(labelWithString: "Every")
+
+    init(model: EffectsViewModel, effect: UUID, control: FXControl, target: FXMappingTarget, choices: FXBeatChoices) {
+        self.model = model
+        effectID = effect
+        self.control = control
+        self.choices = choices
+        titleLabel = NSTextField(labelWithString: target.controlTitle)
+        detailLabel = NSTextField(labelWithString: "\(target.scope.title) · \(target.effectTitle)")
+        every = FXAutomationSegments(choices.periods.map(FXAutomation.everyTitle))
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let view = FXAutomationLook.FlippedView(frame: NSRect(x: 0, y: 0, width: FXAutomationPopover.width, height: 88))
+        let inset: CGFloat = 8
+        let width = view.bounds.width - inset * 2
+        FXAutomationLook.placeHeader(titleLabel, detailLabel, inset: inset, width: width)
+        FXAutomationLook.styleSettingLabels([everyLabel])
+        snaps.controlSize = .small
+        snaps.font = .systemFont(ofSize: 11)
+        snaps.toolTip = "Follow the BPM Clock instead of the set value"
+        snaps.target = self
+        snaps.action = #selector(toggle)
+        snaps.frame = NSRect(x: inset, y: 31, width: width, height: 18)
+        everyLabel.frame = NSRect(x: inset, y: 60, width: 38, height: 14)
+        every.frame = NSRect(x: inset + 40, y: 58, width: width - 40, height: 18)
+        every.toolTip = choices.use == .rate ? "How long each cycle lasts" : "How far apart they are"
+        every.changed = { [weak self] index in
+            guard let self else { return }
+            set(FXBeatSnap(every: choices.periods[index]))
+        }
+        [titleLabel, detailLabel, snaps, everyLabel, every].forEach(view.addSubview)
+        self.view = view
+        preferredContentSize = view.frame.size
+        refresh()
+    }
+
+    private var snap: FXBeatSnap {
+        model.snap(effectID, control) ?? FXBeatSnap(every: choices.initial, isOn: false)
+    }
+
+    /// Shows the chain's setting for the control.
+    func refresh() {
+        let snap = snap
+        snaps.state = snap.isOn ? .on : .off
+        every.selected = choices.index(nearest: snap.every)
+        every.alphaValue = snap.isOn ? 1 : 0.4
+    }
+
+    private func set(_ snap: FXBeatSnap) {
+        model.setSnap(effectID, control, snap)
+        refresh()
+    }
+
+    @objc private func toggle() {
+        set(FXBeatSnap(every: snap.every, isOn: snaps.state == .on))
     }
 }
 

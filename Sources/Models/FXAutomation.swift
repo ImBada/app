@@ -87,7 +87,7 @@ struct FXAutomation: Equatable, Sendable {
         self.depth = Self.clampedDepth(depth)
     }
 
-    private static func clampedEvery(_ beats: Double) -> Double {
+    static func clampedEvery(_ beats: Double) -> Double {
         beats.isFinite ? min(max(beats, everyRange.lowerBound), everyRange.upperBound) : 1
     }
 
@@ -95,11 +95,12 @@ struct FXAutomation: Equatable, Sendable {
         depth.isFinite ? min(max(depth, 0), 1) : 0
     }
 
-    /// "½", "1", "2", "Bar" or "4 Bars"; other periods in beats or bars.
+    /// "⅛", "½", "1", "Bar" or "4 Bars"; other periods in beats or bars.
     static func everyTitle(_ beats: Double) -> String {
         switch beats {
         case 0.5: return "½"
         case 0.25: return "¼"
+        case 0.125: return "⅛"
         case 4: return "Bar"
         default:
             if beats > 4, beats.truncatingRemainder(dividingBy: 4) == 0 { return "\(Int(beats / 4)) Bars" }
