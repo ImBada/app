@@ -17,7 +17,7 @@ final class RealPlayerLifecycleTests: XCTestCase {
         /// the display link reports from its own thread.
         var timeReportedOnMain: Double? { lock.withLock { mainThreadTime } }
 
-        func playerDidLoadVideo(_ item: VideoItem, loadID: Int) {
+        func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, loadID: Int) {
             lock.withLock { loadedIDs.append(loadID) }
         }
         func playerDidUpdateTime(_ time: CMTime, loadID: Int) {
@@ -34,9 +34,11 @@ final class RealPlayerLifecycleTests: XCTestCase {
             lock.withLock { outputIDs.append(loadID) }
         }
         #endif
-        func playerDidExtractAudio(_ audioURL: URL, loadID: Int) {
+        func playerDidPrepareSound(_ audioURL: URL?, hasSound: Bool, loadID: Int) {
+            guard let audioURL else { return }
             lock.withLock { extractedAudioURLs.append(audioURL) }
         }
+        func playerWillStartSound(loadID: Int) {}
     }
 
     private let settings = AppSettingsSnapshot(

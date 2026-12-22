@@ -305,6 +305,9 @@ final class DeckController: ObservableObject {
             sync.stopSync()
             if new.loadedVideoURL == nil {
                 resetFileSyncAudio()
+            } else if !player.isStillImage, let file = player.markerSourceURL {
+                // Before the sound is there: the video can be played, and cued, already.
+                waveform.restoreSaved(for: file)
             }
         }
         if new.browserSyncAudioURL != old.browserSyncAudioURL {

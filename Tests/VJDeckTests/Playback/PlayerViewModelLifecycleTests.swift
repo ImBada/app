@@ -91,9 +91,9 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         try await waitUntil { model.loadedVideoURL == blue }
         XCTAssertEqual(model.copyMediaFrameSnapshot().sourceID?.loadID, 2)
 
-        model.playerDidLoadVideo(VideoItem(url: red, title: "Stale"), loadID: 1)
+        model.playerDidLoadVideo(VideoItem(url: red, title: "Stale"), firstFrame: nil, loadID: 1)
         model.playerDidUpdateTime(CMTime(seconds: 99, preferredTimescale: 600), loadID: 1)
-        model.playerDidExtractAudio(URL(string: "vjdeck-audio:///stale")!, loadID: 1)
+        model.playerDidPrepareSound(URL(string: "vjdeck-audio:///stale")!, hasSound: true, loadID: 1)
         await Task.yield()
         XCTAssertEqual(model.loadedVideoURL, blue)
         XCTAssertEqual(model.videoTitle, "Blue")
@@ -102,7 +102,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         XCTAssertEqual(model.copyMediaFrameSnapshot().sourceID?.loadID, 2)
 
         XCTAssertTrue(model.unloadVideo())
-        model.playerDidLoadVideo(VideoItem(url: blue, title: "After unload"), loadID: 2)
+        model.playerDidLoadVideo(VideoItem(url: blue, title: "After unload"), firstFrame: nil, loadID: 2)
         await Task.yield()
         XCTAssertFalse(model.isVideoLoaded)
         XCTAssertNil(model.loadedVideoURL)
@@ -258,7 +258,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         XCTAssertNil(cachedAfterReplacement)
         XCTAssertNil(oldEngine)
 
-        model.playerDidExtractAudio(oldHandle, loadID: 1)
+        model.playerDidPrepareSound(oldHandle, hasSound: true, loadID: 1)
         await Task.yield()
         XCTAssertNil(model.earlyAudioURL)
 
@@ -285,7 +285,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         XCTAssertTrue(model.loadVideo(url: audio, displayTitle: "Reverse"))
         await fulfillment(of: [gate.entered], timeout: 6)
         guard await waitForCurrentLoadCompletion(model) else { return }
-        try await waitUntil { model.isVideoLoaded }
+        try await waitUntil { model.isVideoLoaded && model.playerService.audioCurrentTime != nil }
 
         let reader = PlayerBeatClockReader(player: model, media: PlayerBeatClockReader.media(of: model), needsAudio: true)
         XCTAssertNil(reader.playbackSeconds(at: CACurrentMediaTime(), ahead: 0), "stopped")
@@ -326,7 +326,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         let cachedAfterUnload = await AudioUtils.extractPCM(from: oldHandle)
         XCTAssertNil(cachedAfterUnload)
         XCTAssertNil(oldEngine)
-        model.playerDidExtractAudio(oldHandle, loadID: 1)
+        model.playerDidPrepareSound(oldHandle, hasSound: true, loadID: 1)
         await Task.yield()
         XCTAssertNil(model.earlyAudioURL)
         XCTAssertNil(model.loadedVideoURL)

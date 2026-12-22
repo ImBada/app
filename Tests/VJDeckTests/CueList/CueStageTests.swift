@@ -394,6 +394,44 @@ final class CueStageTests: XCTestCase {
         }
     }
 
+    /// The video plays before its sound is there, with what the file has saved, and an edit made
+    /// meanwhile stays.
+    func testADeckHasTheFilesCuesBeforeItsSoundIsThere() async throws {
+        let url = try media("core-green-audio.mp4")
+        FFmpegDecoder.setExecutableForTesting(try BundledFFmpegForTests.executablePath(), for: url)
+        defer { FFmpegDecoder.setExecutableForTesting(nil, for: url) }
+        WaveformCache.savePlaybackRange(PlaybackRange(start: 0.25, end: 1), for: url)
+        XCTAssertNotNil(WaveformCache.mutateHotCue(at: 0, mutation: .assignIfEmpty(0.5), for: url))
+        let controller = DeckController(
+            player: PlayerViewModel(), sync: SyncViewModel(orchestrator: IdleOrchestrator(), inputDevice: Empty().eraseToAnyPublisher()),
+            midi: MIDIViewModel(deck: 1, liveInputsEnabled: false))
+        controller.start()
+        defer { controller.stop() }
+        let player = controller.player
+        players.append(player)
+        player.playerService.makeOfflineAudioEngineForTesting = { samples in
+            let engine = PCMAudioEngine()
+            engine.prepareOffline(samples: samples)
+            return engine
+        }
+        // Held before the deck hears of the sound.
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        defer { open.finish() }
+        player.playerService.soundExtractedGateForTesting = { for await _ in gate {} }
+        XCTAssertTrue(player.loadVideo(url: url))
+        try await waitUntil("the range") { player.playbackRange?.start == 0.25 }
+        XCTAssertNil(player.earlyAudioURL)
+        XCTAssertEqual(player.hotCues[0], 0.5)
+        XCTAssertEqual(player.normalizedPosition, 0.25, accuracy: 0.01)
+        // Not saved yet, as while an edge is dragged.
+        player.setPlaybackRangeEdge(.start, to: 0.4, persist: false)
+
+        open.finish()
+        try await waitUntil("the sound") { player.earlyAudioURL != nil && controller.waveform.waveformData != nil }
+        XCTAssertEqual(player.playbackRange?.start, 0.4)
+        XCTAssertEqual(player.hotCues[0], 0.5)
+    }
+
     /// Load and a Hot Cue at one time: the hot cue of the new file.
     func testLoadAndHotCueAtOneTime() async throws {
         let deck = openDeck(1)
@@ -468,6 +506,36 @@ final class CueStageTests: XCTestCase {
                        "Deck 2 is in use: opens at its time")
         other.browserInputActive = false
         XCTAssertTrue(stage.loadAhead(cue(.deck(2), .play) { $0.file = file }, after: []))
+    }
+
+    /// Opened ahead, a deck is ready once its sound is; at its time a cue plays the video without it.
+    func testACueDoesNotWaitForTheSoundAtItsTime() async throws {
+        let deck = openDeck(1)
+        let sound = try media("core-green-audio.mp4")
+        FFmpegDecoder.setExecutableForTesting(try BundledFFmpegForTests.executablePath(), for: sound)
+        defer { FFmpegDecoder.setExecutableForTesting(nil, for: sound) }
+        deck.playerService.makeOfflineAudioEngineForTesting = { samples in
+            let engine = PCMAudioEngine()
+            engine.prepareOffline(samples: samples)
+            return engine
+        }
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        defer { open.finish() }
+        deck.playerService.audioReadyGateForTesting = { _ in for await _ in gate {} }
+        let file = try await follow([sound])[0]
+        let play = cue(.deck(1), .play) { $0.file = file }
+        XCTAssertTrue(stage.loadAhead(play, after: []))
+        try await waitUntil("the video") { deck.isVideoLoaded }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(stage.readiness(of: play), .loading)
+        XCTAssertNil(stage.problem(for: play, after: [], isNear: true))
+
+        stage.run([play], at: CACurrentMediaTime())
+        try await waitUntil("plays") { deck.playbackState == .playing }
+        XCTAssertNil(deck.playerService.audioCurrentTime)
+        open.finish()
+        try await waitUntil("the sound joined") { deck.playerService.audioCurrentTime != nil }
+        XCTAssertEqual(deck.playbackState, .playing)
     }
 
     /// Master does not show it, but its sound goes on until its file changes.

@@ -385,6 +385,12 @@ enum WaveformCache {
         return (entry, emptyPendingMetadata())
     }
 
+    /// The playback range kept for `url`; nil plays the whole file.
+    static func loadPlaybackRange(for url: URL) -> PlaybackRange? {
+        let (entry, pending) = loadIncludingPendingMetadata(for: url)
+        return entry.map(\.playbackRange) ?? (pending.hasPlaybackRange ? pending.playbackRange : nil)
+    }
+
     static func saveWaveform(_ waveform: WaveformData, for url: URL) {
         cacheLock.lock()
         defer { cacheLock.unlock() }

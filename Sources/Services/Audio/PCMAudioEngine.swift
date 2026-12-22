@@ -130,6 +130,13 @@ final class PCMAudioEngine {
     private var _playStartWallTime: CFTimeInterval = 0
     private var _playStartPos: Double = 0
     private var _needsPlayStartAnchor: Bool = false
+    /// The video clock playback joined (`join`), shown until the first audio
+    /// is heard; nil once anything else moves the position.
+    private var _join: JoinedClock?
+    /// When the first audio since `join` is heard; infinite until it is rendered.
+    private var _joinHeardAt: CFTimeInterval = .infinity
+    /// The output has started at least once. Under stateLock.
+    private var _outputStarted = false
     /// The newest device request whose switch has not finished; 0 when none.
     /// The render callback plays silence while it is set.
     private var _pendingDeviceRequest: UInt64 = 0
@@ -280,10 +287,20 @@ final class PCMAudioEngine {
     /// so later switches and restarts queue behind it and the output latency
     /// is known on return: call it off the main thread.
     func load(samples: DeckPCM, originalPeak: Float, normalizeAudio: Bool, outputDevice: AudioDeviceSelection) {
-        replaceSamples(samples, originalPeak: originalPeak, normalizeAudio: normalizeAudio, keepsMonoMixLevel: true)
+        setSamples(samples, originalPeak: originalPeak, normalizeAudio: normalizeAudio)
+        start(on: outputDevice)
+    }
+
+    /// The part of `load` that waits for Core Audio. The samples may come
+    /// later (`setSamples`); until then it renders silence.
+    func start(on outputDevice: AudioDeviceSelection) {
         lifecycleQueue.sync {
             if output == nil { setUpOutput(outputDevice: outputDevice) }
         }
+    }
+
+    func setSamples(_ samples: DeckPCM, originalPeak: Float, normalizeAudio: Bool) {
+        replaceSamples(samples, originalPeak: originalPeak, normalizeAudio: normalizeAudio, keepsMonoMixLevel: true)
     }
 
     private func replaceSamples(_ samples: DeckPCM, originalPeak: Float, normalizeAudio: Bool,
@@ -305,6 +322,7 @@ final class PCMAudioEngine {
         _latencyDisplay = false
         _samplesGeneration &+= 1
         resetLoopWrapsLocked()
+        leaveJoinedClockLocked()
         os_unfair_lock_unlock(stateLock)
 
         _ = oldSamples  // deallocate outside lock
@@ -435,6 +453,11 @@ final class PCMAudioEngine {
         lifecycleQueue.async { [weak self] in
             self?.switchOutputDevice(to: deviceID, onlyIfNeeded: onlyIfNeeded, request: request, generation: generation)
         }
+    }
+
+    /// Calls `work`, on another thread, once the output changes asked for so far are done.
+    func afterOutputRequests(_ work: @escaping @Sendable () -> Void) {
+        lifecycleQueue.async(execute: work)
     }
 
     /// Lifecycle queue only. Ends by starting the output unless
@@ -583,6 +606,7 @@ final class PCMAudioEngine {
         let audioHW = output.deviceLatency()
         os_unfair_lock_lock(stateLock)
         outputLatency = audioHW
+        _outputStarted = true
         os_unfair_lock_unlock(stateLock)
         Self.logger.notice("\(reason, privacy: .public). Audio HW latency: \(audioHW * 1000, format: .fixed(precision: 1), privacy: .public)ms (master tempo reads \(Double(self.stretchInputLatencySamples + self.stretchOutputLatencySamples) / self.sampleRate * 1000, format: .fixed(precision: 1), privacy: .public)ms ahead), running: \(output.isRunning, privacy: .public)")
     }
@@ -662,6 +686,19 @@ final class PCMAudioEngine {
         }
     }
 
+    /// A video clock running without the audio: `position` (samples) at
+    /// `time`, moving at `rate`, and never earlier than at `notBefore`.
+    private struct JoinedClock {
+        var position: Double
+        var time: CFTimeInterval
+        var rate: Double
+        var notBefore: CFTimeInterval
+
+        func position(at now: CFTimeInterval, sampleRate: Double) -> Double {
+            position + (max(now, notBefore) - time) * rate * sampleRate
+        }
+    }
+
     /// The loop the render wraps at, in samples.
     private struct LoopRegion {
         var start: Double
@@ -675,6 +712,42 @@ final class PCMAudioEngine {
         let start = max(0, _loopStartSample)
         let end = _loopEndSample ?? Double(playableCount)
         return end - start >= 1 ? LoopRegion(start: start, end: end) : nil
+    }
+
+    /// The first render since `join`: it begins where the video clock will be
+    /// when it is heard, in the loop, so the picture neither jumps nor waits.
+    /// The wraps the clock makes until then are reported at their times, as
+    /// the player's decoder follows them (`takeLoopWrap`). stateLock held.
+    private func startJoinedPlaybackLocked(heardAt: CFTimeInterval) {
+        guard let join = _join else { return }
+        let position = join.position(at: heardAt, sampleRate: sampleRate)
+        _joinHeardAt = heardAt
+        _position = position
+        if let loop = loopRegionLocked(playableCount: min(sampleCount, _playableEndSample)), position >= loop.end, join.rate > 0 {
+            _position = Self.wrapped(position, into: loop)
+            let secondsPerSample = 1 / (join.rate * sampleRate)
+            let firstWrap = join.time + (loop.end - join.position) * secondsPerSample
+            let laterWraps = ((position - loop.end) / loop.length).rounded(.down)
+            for wrap in stride(from: max(0, laterWraps - Double(Self.wrapTimesCapacity - 1)), through: laterWraps, by: 1) {
+                addWrapLocked(audibleAt: firstWrap + wrap * loop.length * secondsPerSample)
+            }
+            _loopWrapAudibleAt = firstWrap + laterWraps * loop.length * secondsPerSample
+            _wrapLoopStart = loop.start
+            _wrapLoopLength = loop.length
+        }
+        // 1x plays whole samples.
+        _position = _position.rounded()
+        _playStartPos = _position
+    }
+
+    /// stateLock held.
+    private func addWrapLocked(audibleAt time: CFTimeInterval) {
+        if _wrapTimesCount == Self.wrapTimesCapacity {
+            _wrapTimesHead = (_wrapTimesHead + 1) % Self.wrapTimesCapacity
+            _wrapTimesCount -= 1
+        }
+        _wrapAudibleTimes[(_wrapTimesHead + _wrapTimesCount) % Self.wrapTimesCapacity] = time
+        _wrapTimesCount += 1
     }
 
     private func render(isSilence: UnsafeMutablePointer<ObjCBool>, frameCount: AVAudioFrameCount, outputData: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
@@ -710,9 +783,11 @@ final class PCMAudioEngine {
         // display briefly shows `pos/SR - latency` while `_position` hasn't
         // advanced yet, producing a visible micro-dip.
         let startsPlayback = _needsPlayStartAnchor && _isPlaying
+        let joins = startsPlayback && _join != nil
         if startsPlayback {
             _playStartWallTime = renderTime
             _needsPlayStartAnchor = false
+            startJoinedPlaybackLocked(heardAt: renderTime + outputLatency)
         }
         let localSamples = samples   // O(1) ref bump
         let fullCount = sampleCount
@@ -817,6 +892,9 @@ final class PCMAudioEngine {
                 }
             }
         } else if path != nil {
+            // The volume set along with a join applies at once: ramping to it
+            // would let a muted deck be heard.
+            if joins { lastGain = gain }
             outputFader.fadeIn()
         }
 
@@ -985,13 +1063,7 @@ final class PCMAudioEngine {
             }
             if wraps > 0, let wrapLoop = renderLoop {
                 // Wraps within one callback are heard together.
-                if _wrapTimesCount == Self.wrapTimesCapacity {
-                    _wrapTimesHead = (_wrapTimesHead + 1) % Self.wrapTimesCapacity
-                    _wrapTimesCount -= 1
-                }
-                _wrapAudibleTimes[(_wrapTimesHead + _wrapTimesCount) % Self.wrapTimesCapacity]
-                    = renderTime + firstWrapSeconds + audibleDelay
-                _wrapTimesCount += 1
+                addWrapLocked(audibleAt: renderTime + firstWrapSeconds + audibleDelay)
                 _loopWrapAudibleAt = renderTime + lastWrapSeconds + audibleDelay
                 _wrapLoopStart = wrapLoop.start
                 _wrapLoopLength = wrapLoop.length
@@ -1224,6 +1296,43 @@ final class PCMAudioEngine {
 
     func play() {
         os_unfair_lock_lock(stateLock)
+        playLocked()
+        os_unfair_lock_unlock(stateLock)
+    }
+
+    /// Plays along with a video that already runs without this engine, on a
+    /// clock at `seconds` at `time` (`CACurrentMediaTime` seconds) that moves
+    /// at the rate set, and jumped last at `notBefore`. The audio comes in
+    /// where that clock is once it is heard, faded in; until then the
+    /// playback position is that clock's, so the picture goes on unchanged.
+    func join(at seconds: Double, time: CFTimeInterval, notBefore: CFTimeInterval) {
+        os_unfair_lock_lock(stateLock)
+        let clock = JoinedClock(position: seconds * sampleRate, time: time, rate: _playbackRate, notBefore: notBefore)
+        _position = max(0, clock.position(at: CACurrentMediaTime(), sampleRate: sampleRate))
+        _positionGeneration &+= 1
+        resetLoopWrapsLocked()
+        playLocked()
+        _join = clock
+        os_unfair_lock_unlock(stateLock)
+    }
+
+    /// Whether `join` would be heard: the output has started, and is not
+    /// being switched to another device.
+    var canJoin: Bool {
+        os_unfair_lock_lock(stateLock)
+        defer { os_unfair_lock_unlock(stateLock) }
+        return _outputStarted && _pendingDeviceRequest == 0
+    }
+
+    /// stateLock held.
+    private func leaveJoinedClockLocked() {
+        _join = nil
+        _joinHeardAt = .infinity
+    }
+
+    /// stateLock held.
+    private func playLocked() {
+        leaveJoinedClockLocked()
         _pausedInALaterLoopPass = false
         // Flag render to prime Signalsmith; all ctx access stays on the render
         // thread (cross-thread access caused EXC_BAD_ACCESS during scrub).
@@ -1235,7 +1344,6 @@ final class PCMAudioEngine {
         _latencyDisplay = true
         _needsPlayStartAnchor = true
         resetHeardTempoLocked()
-        os_unfair_lock_unlock(stateLock)
     }
 
     func pause() {
@@ -1270,6 +1378,7 @@ final class PCMAudioEngine {
         // plays one not heard yet again. The player restarts decoding at
         // this position, so no wrap is left to follow.
         resetLoopWrapsLocked()
+        leaveJoinedClockLocked()
         os_unfair_lock_unlock(stateLock)
     }
 
@@ -1283,6 +1392,7 @@ final class PCMAudioEngine {
         _pendingStretchReset = true
         _latencyDisplay = false
         resetLoopWrapsLocked()
+        leaveJoinedClockLocked()
         os_unfair_lock_unlock(stateLock)
     }
 
@@ -1297,6 +1407,7 @@ final class PCMAudioEngine {
             _positionGeneration &+= 1
             _stretchInputRemainder = 0
             resetLoopWrapsLocked()
+            leaveJoinedClockLocked()
         }
         _pendingStretchReset = true
         if _isPlaying {
@@ -1397,6 +1508,8 @@ final class PCMAudioEngine {
         let loop = _isLooping ? _loopEndSample.map { (start: max(0, _loopStartSample), end: $0) } : nil
         let speed = max(1, abs(_playbackRate))
         let untakenWrap = _wrapTimesCount > 0 && now >= _wrapAudibleTimes[_wrapTimesHead]
+            || _join != nil && _joinHeardAt == .infinity
+                && displayedPositionAndWrapLocked(at: now, extrapolationMargin: nil).pastTheRendersLoopEnd
         let lastWrapHeard = _loopWrapAudibleAt > 0 && _loopWrapAudibleAt <= now ? _loopWrapAudibleAt : nil
         os_unfair_lock_unlock(stateLock)
         var pass = 0
@@ -1550,6 +1663,14 @@ final class PCMAudioEngine {
     private func displayedPositionAndWrapLocked(at now: CFTimeInterval, extrapolationMargin: Double?,
                                                 backwardMargin: Double = 0) -> (position: Double, pastTheRendersLoopEnd: Bool) {
         if _isScrubbing { return (_scratchPrevPos, false) }
+        // Playback joined a video clock and is not heard yet: that clock's.
+        if let join = _join, now < _joinHeardAt {
+            let position = join.position(at: now, sampleRate: sampleRate)
+            guard let loop = loopRegionLocked(playableCount: min(sampleCount, _playableEndSample)),
+                  position >= loop.end else { return (position, false) }
+            // Once rendered, its wraps are reported at their times.
+            return (Self.wrapped(position, into: loop), _joinHeardAt == .infinity)
+        }
         var position = _position
         // Where `position` is on the output clock: the end of the last render.
         var clock = _outputClock
@@ -1741,6 +1862,12 @@ final class PCMAudioEngine {
     func setRate(_ rate: Float) {
         os_unfair_lock_lock(stateLock)
         let wasReverse = _playbackRate < 0
+        // A joined clock not rendered yet goes on from here at the new rate.
+        if let join = _join, _joinHeardAt == .infinity {
+            let now = max(CACurrentMediaTime(), join.notBefore)
+            _join = JoinedClock(position: join.position(at: now, sampleRate: sampleRate), time: now,
+                                rate: Double(rate), notBefore: join.notBefore)
+        }
         _playbackRate = Double(rate)
         if _masterTempo && rate > 0 {
             _rate = 1.0
@@ -1804,6 +1931,7 @@ final class PCMAudioEngine {
         _positionGeneration &+= 1
         _stretchInputRemainder = 0
         resetLoopWrapsLocked()
+        leaveJoinedClockLocked()
         let initialVelocity = initialDisplacementSeconds / Self.scratchVelocityLifetime
         _scratchVelocity = max(-4, min(4, initialVelocity))
         _scratchPrevPos = heard
@@ -1900,6 +2028,9 @@ final class PCMAudioEngine {
         // Unity gain, so tests read the samples' own level.
         replaceSamples(samples, originalPeak: 1, normalizeAudio: false, keepsMonoMixLevel: false)
         isLooping = looping
+        os_unfair_lock_lock(stateLock)
+        _outputStarted = true
+        os_unfair_lock_unlock(stateLock)
         if stretchCtx == nil {
             stretchCtx = SignalsmithStretchCreate(2, sampleRate, true)
         }
