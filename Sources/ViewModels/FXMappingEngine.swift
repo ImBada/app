@@ -90,16 +90,16 @@ final class FXMappingEngine {
     #endif
 
     init(master: MasterOutputViewModel, liveInputsEnabled: Bool = true,
-         presets: FXPresetLibrary? = nil, autosave: FXChainAutosave? = nil) {
+         presets: FXPresetLibrary? = nil, autosave: FXChainAutosave? = nil, microphone: FXMicrophone? = nil) {
         self.master = master
         self.presets = presets
         self.autosave = autosave
-        audio = FXAudioModel(master: master, storage: autosave)
+        audio = FXAudioModel(master: master, storage: autosave, microphone: microphone)
         midi = MIDIViewModel(deck: MIDIMappingStore.effectsDeck, liveInputsEnabled: liveInputsEnabled)
         midi.onEffect = { [weak self] target, event, input in self?.apply(event, to: target, from: input) }
         midi.onPreset = { [weak self] target in self?.pressPreset(target.id, into: target.scope) }
         midi.onUnmappedOSC = { [weak self] message in self?.receiveFixedOSC(message) }
-        audio.hears = { [weak self] scope in self?.chain(for: scope)?.hearsSound == true }
+        audio.listens = { [weak self] scope in self?.chain(for: scope)?.listensForSound == true }
         if let autosave {
             autosave.liveChain = { [weak self] scope in self?.chain(for: scope) }
             // The engine starts before Master's window, so before its first frame.

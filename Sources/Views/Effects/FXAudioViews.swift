@@ -13,6 +13,7 @@ final class FXAudioSourceButton: ToolbarControlButton {
     private let model: EffectsViewModel
     private let meter = FXLevelMeter(bars: 3, isVertical: true)
     private var name = ""
+    private var warns = false
 
     init(model: EffectsViewModel) {
         self.model = model
@@ -34,9 +35,11 @@ final class FXAudioSourceButton: ToolbarControlButton {
         fillColor = .white.withAlphaComponent(isHovering ? 0.12 : 0.07)
     }
 
-    /// "♪ Auto", or "♪ Deck 2" for a deck chosen by hand.
+    /// "♪ Auto", or "♪ Deck 2" or "♪ Mic" when chosen by hand.
     private var label: NSAttributedString {
-        NSAttributedString(string: "♪ \(name)", attributes: [.font: Self.font, .foregroundColor: contentTintColor ?? .white])
+        NSAttributedString(string: "♪ \(name)", attributes: [
+            .font: Self.font, .foregroundColor: warns ? .systemOrange : contentTintColor ?? .white,
+        ])
     }
 
     /// Its width for the name it shows.
@@ -44,12 +47,16 @@ final class FXAudioSourceButton: ToolbarControlButton {
         Self.inset * 2 + ceil(label.size().width) + Self.gap + FXLevelMeter.verticalSize.width + Self.gap + Self.chevronWidth
     }
 
-    /// Shows the selected tab's source.
+    /// Shows the selected tab's source, in orange while the microphone cannot be heard or costs a
+    /// deck's sound.
     func refreshSource() {
         let source = model.audioSource
         name = source.title
+        let microphone = source == .microphone ? model.engine.audio.microphone : nil
+        warns = source == .microphone && (microphone.map { $0.problem != nil || $0.notice?.isWarning == true } ?? true)
         let help: String
         switch (source, model.heardDeck) {
+        case (.microphone, _): help = microphone?.help ?? "The microphone is off"
         case (.auto, let deck?): help = "Hears \(FXScope.deck(deck).title)"
         case (.auto, nil): help = "Hears nothing now"
         case (.deck, _?): help = "Hears \(source.title)"
@@ -93,7 +100,35 @@ final class FXAudioSourceButton: ToolbarControlButton {
         // One chosen earlier stays in the list while its deck is closed.
         if case .deck(let number) = selected, !decks.contains(number) { decks = (decks + [number]).sorted() }
         for number in decks { add(.deck(number), FXAudioSource.deck(number).title) }
+        if let microphone = model.engine.audio.microphone {
+            menu.addItem(.separator())
+            add(.microphone, FXAudioSource.microphone.title)
+            if let problem = microphone.problem {
+                let item = NSMenuItem(title: problem, action: nil, keyEquivalent: "")
+                item.isEnabled = false
+                item.indentationLevel = 1
+                menu.addItem(item)
+            }
+        }
         return menu
+    }
+}
+
+private extension FXMicrophone {
+    /// Why it cannot be heard.
+    var problem: String? {
+        if case .failed(let problem) = state { return problem }
+        return nil
+    }
+
+    /// The source button's tooltip.
+    var help: String {
+        switch state {
+        case .off: return "The microphone is off"
+        case .starting: return "Opening the microphone…"
+        case .on: return ["Hears the microphone chosen in Settings > Audio", notice?.message].compactMap { $0 }.joined(separator: "\n")
+        case .failed(let problem): return "\(problem)\nIt tries again by itself"
+        }
     }
 }
 

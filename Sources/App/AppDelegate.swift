@@ -551,7 +551,9 @@ extension FXMappingEngine {
         let engine = FXMappingEngine(
             master: MasterOutputWindowController.shared.viewModel,
             presets: .shared,
-            autosave: .shared
+            autosave: .shared,
+            // Without the ver2 buttons nothing says it is on, nor turns it off.
+            microphone: Ver2Features.isEnabled ? FXMicrophone() : nil
         )
         engine.deckSubscription = MiniDeckRegistry.decksAndMiniDecks().sink { [weak engine] decks in
             engine?.updateDecks(decks)

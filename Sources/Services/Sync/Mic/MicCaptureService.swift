@@ -3,7 +3,9 @@ import CoreAudio
 import QuartzCore
 import os
 
-/// Owns the microphone capture lifecycle. Every Core Audio call goes through
+/// Owns the microphone capture lifecycle for one listener: a deck's Auto Sync,
+/// or the effects (`FXMicrophone`); the open capture itself is shared between
+/// them (SharedMicCaptureBackend). Every Core Audio call goes through
 /// `backend` on `lifecycleQueue`; `captureLock` guards only state and is never
 /// held across Core Audio or a wait, so callers on the main thread (stop,
 /// device selection) return immediately even while Core Audio is stalled.
@@ -200,7 +202,7 @@ final class MicCaptureService: @unchecked Sendable {
     /// the microphone of a headset a deck plays to (see MicInputChooser);
     /// its changes make capture check its input again.
     init(
-        backend: MicCaptureBackend = AVCaptureSessionMicBackend(),
+        backend: MicCaptureBackend = SharedMicCaptureBackend.shared,
         deviceDirectory: AudioDeviceDirectory = .system,
         deckOutputs: DeckOutputSelections = .shared,
         builtInMicrophoneIsOff: @escaping @Sendable () -> Bool = { MicInputChooser.isLidClosed() },

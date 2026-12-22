@@ -92,18 +92,11 @@ final class BeatClockModel {
         var grid: BeatGrid?
         var map: BeatMap?
         var playStartedAt: CFTimeInterval?
-        var loadIdentity: LoadIdentity?
+        var media: DeckMediaIdentity?
 
         init(player: PlayerViewModel) {
             self.player = player
         }
-    }
-
-    /// What a deck plays: a new file or another routed tab starts its play count again.
-    private struct LoadIdentity: Equatable {
-        let url: URL?
-        let browserTab: UUID?
-        let syphon: Bool
     }
 
     init(clock: BeatClock = .shared, master: MasterOutputViewModel,
@@ -392,11 +385,9 @@ final class BeatClockModel {
                 deck.grid = player.shownBeatGrid
                 deck.map = player.shownBeatGrid.flatMap(BeatMap.init)
             }
-            let identity = LoadIdentity(url: player.loadedVideoURL,
-                                        browserTab: player.browserInputActive ? player.browserInputTabID : nil,
-                                        syphon: player.syphonInputActive)
-            if identity != deck.loadIdentity {
-                deck.loadIdentity = identity
+            let media = DeckMediaIdentity(player)
+            if media != deck.media {
+                deck.media = media
                 deck.playStartedAt = nil
             }
             if player.playbackState == .playing {
@@ -420,6 +411,20 @@ final class BeatClockModel {
         let work = DispatchWorkItem { [weak self] in self?.update() }
         playRunCheck = work
         DispatchQueue.main.asyncAfter(deadline: .now() + (due - time) + 0.01, execute: work)
+    }
+}
+
+/// What a deck plays: a new file or another routed tab starts its play count again.
+struct DeckMediaIdentity: Equatable {
+    private let url: URL?
+    private let browserTab: UUID?
+    private let syphon: Bool
+
+    @MainActor
+    init(_ player: PlayerViewModel) {
+        url = player.loadedVideoURL
+        browserTab = player.browserInputActive ? player.browserInputTabID : nil
+        syphon = player.syphonInputActive
     }
 }
 
