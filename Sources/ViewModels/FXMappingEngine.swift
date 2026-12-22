@@ -64,6 +64,8 @@ final class FXMappingEngine {
     /// Parsed fixed OSC addresses. Senders repeat a few addresses many times a second.
     private var fixedAddresses: [String: FXFixedAddress] = [:]
     private var loggedAddresses = Set<String>()
+    /// Where a dropdown's pattern (#241) goes on from when the option is set. Tests set their own.
+    var beatClock = BeatClock.shared
     /// Fixed preset addresses and names that matched no preset, logged once each.
     private var loggedPresetNames = Set<String>()
     private var publishScheduled = false
@@ -223,11 +225,11 @@ final class FXMappingEngine {
             endHold(Press(target: target, input: input))
         case (.choice(let options), .value(let value)):
             // Each option gets an equal share of the fader's travel.
-            update(target) { _ in Float(min(options.count - 1, Int(value * Float(options.count)))) }
+            choose(target) { _ in Float(min(options.count - 1, Int(value * Float(options.count)))) }
         case (.choice(let options), .nearest(let value)):
-            update(target) { _ in (value * Float(options.count - 1)).rounded() }
+            choose(target) { _ in (value * Float(options.count - 1)).rounded() }
         case (.choice(let options), .press), (.choice(let options), .tap):
-            update(target) { current in Float((Int(current) + 1) % options.count) }
+            choose(target) { shown in Float((Int(shown) + 1) % options.count) }
         default:
             return
         }
@@ -308,8 +310,13 @@ final class FXMappingEngine {
 
     /// A fixed automation address's value (`FXAutomationSetting`), nil for a message without one.
     func applyAutomation(_ setting: FXAutomationSetting, value: Float?, to target: FXMappingTarget) {
-        guard target.definition?.canAutomate(target.control) == true, target.number >= 1 else { return }
+        guard let definition = target.definition, target.number >= 1 else { return }
         let control = target.control
+        if let pattern = definition.defaultPattern(control) {
+            applyPattern(setting, value: value, to: target, startingWith: pattern)
+            return
+        }
+        guard definition.canAutomate(control) else { return }
         modify(target) { effect in
             let current = effect.automations[control]
             // Off for a control without one changes nothing (and keeps a later build's record).
@@ -331,6 +338,55 @@ final class FXMappingEngine {
             if current == nil, setting != .on { next.isOn = false }
             guard next != current else { return false }
             effect.automations[control] = next
+            return true
+        }
+    }
+
+    /// The same for On/Off, a checkbox or a dropdown, whose pattern (#241) has no depth.
+    private func applyPattern(_ setting: FXAutomationSetting, value: Float?, to target: FXMappingTarget,
+                              startingWith initial: FXPattern) {
+        let control = target.control
+        modify(target) { effect in
+            let current = effect.patterns[control]
+            if current == nil, setting == .on, let value, value < 0.5 { return false }
+            var next = current ?? initial
+            switch setting {
+            case .on:
+                next.isOn = value.map { $0 >= 0.5 } ?? !(current?.isOn ?? false)
+            case .every:
+                let choices = FXPattern.stepChoices
+                let index = value.map { Int(($0 * Float(choices.count - 1)).rounded()) }
+                    ?? (next.stepIndex + 1) % choices.count
+                next.step = choices[min(max(index, 0), choices.count - 1)]
+            case .depth:
+                return false
+            }
+            if current == nil, setting != .on { next.isOn = false }
+            guard next != current else { return false }
+            effect.patterns[control] = next
+            if next.isOn, current?.isOn != true { effect.startPattern(control, atBeats: beatClock.currentBeats) }
+            return true
+        }
+    }
+
+    /// Sets a dropdown's option. One that a pattern moves shows the new option at once and goes
+    /// on from it, and a button steps on from the option it shows.
+    private func choose(_ target: FXMappingTarget, _ next: (Float) -> Float) {
+        modify(target) { effect in
+            guard let current = effect.value(of: target.control) else { return false }
+            guard let curve = effect.patternCurve(for: target.control) else {
+                let value = next(current)
+                guard value != current else { return false }
+                effect.set(target.control, to: value)
+                return true
+            }
+            let beats = beatClock.currentBeats
+            let shown = curve.value(atBeats: beats)
+            let value = next(shown)
+            // The option already showing still becomes the set one.
+            guard value != shown || value != current else { return false }
+            effect.set(target.control, to: value)
+            effect.startPattern(target.control, atBeats: beats)
             return true
         }
     }

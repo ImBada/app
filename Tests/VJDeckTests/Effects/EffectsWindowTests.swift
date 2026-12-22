@@ -449,17 +449,19 @@ final class EffectsWindowTests: XCTestCase {
         model.add(.blur)
         model.add(.transform)
         model.add(.echo)
-        XCTAssertNil(view.rows[0].automationMarker, "nothing until the mode is on")
+        XCTAssertTrue(view.rows[0].automationMarkers.isEmpty, "nothing until the mode is on")
 
         view.automate.onPress()
         XCTAssertTrue(model.isAutomating)
         XCTAssertTrue(view.automate.isActive)
         for row in view.rows {
             let effect = try XCTUnwrap(model.chain.effects.first { $0.id == row.id })
-            XCTAssertEqual(row.automationMarker?.isHidden, false)
+            XCTAssertEqual(row.automationMarkers.map(\.control), [.on, .mix])
+            XCTAssertEqual(row.automationMarkers.map(\.isHidden), [false, false])
             for parameter in row.parameters {
                 for marker in parameter.automationMarkers {
-                    XCTAssertTrue(effect.definition.canAutomate(marker.control), "\(marker.control)")
+                    XCTAssertTrue(effect.definition.canAutomate(marker.control)
+                                  || effect.definition.patternCount(marker.control) != nil, "\(marker.control)")
                     XCTAssertFalse(marker.isHidden)
                 }
             }
@@ -480,7 +482,7 @@ final class EffectsWindowTests: XCTestCase {
         engine.midi.toggleMappingMode()
         XCTAssertFalse(model.isAutomating)
         XCTAssertFalse(view.automate.isActive)
-        XCTAssertEqual(view.rows[0].automationMarker?.isHidden, true)
+        XCTAssertEqual(view.rows[0].automationMarkers.map(\.isHidden), [true, true])
         model.setAutomating(true)
         XCTAssertFalse(engine.midi.isMappingMode)
         XCTAssertTrue(model.isAutomating)
@@ -515,6 +517,213 @@ final class EffectsWindowTests: XCTestCase {
         // Controls that cannot move are refused.
         model.setAutomation(id, .on) { $0 = FXAutomation(shape: .pulse) }
         XCTAssertNil(model.automation(id, .on))
+    }
+
+    // MARK: - Patterns (#241)
+
+    /// Every switch and dropdown gets a marker, named by its pattern.
+    func testSwitchesAndDropdownsHaveAutomationMarkers() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        model.add(.lumaKey)
+        model.add(.halftone)
+        model.setAutomating(true)
+        let key = model.chain.effects[0].id
+        func marker(_ row: Int, _ control: FXControl) throws -> FXAutomationMarker {
+            let row = view.rows[row]
+            return try XCTUnwrap((row.automationMarkers + row.parameters.flatMap(\.automationMarkers)).first { $0.control == control })
+        }
+        XCTAssertNil(try marker(0, .parameter("invert")).movingTitle)
+        XCTAssertNil(try marker(1, .parameter("shape")).movingTitle)
+        model.setPattern(key, .parameter("invert")) { $0 = FXPattern(.cells(1), step: 0.5) }
+        XCTAssertEqual(try marker(0, .parameter("invert")).movingTitle, "Steps · ½")
+        model.setPattern(model.chain.effects[1].id, .parameter("shape")) { $0 = FXPattern(.options(.random), step: 4) }
+        XCTAssertEqual(try marker(1, .parameter("shape")).movingTitle, "Random · Bar")
+        // A pattern of the wrong kind is refused.
+        model.setPattern(key, .on) { $0 = FXPattern(.options(.next)) }
+        XCTAssertNil(model.pattern(key, .on))
+    }
+
+    /// The row shows where the patterns are, and a click changes the set value under them.
+    func testRowsShowPatternsAndClicksChangeTheSetValue() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let clock = BeatClock()
+        model.engine.beatClock = clock
+        let view = EffectsWindowView(model: model)
+        model.add(.lumaKey)
+        model.add(.halftone)
+        let key = model.chain.effects[0].id, dots = model.chain.effects[1].id
+        let invert = FXControl.parameter("invert"), shape = FXControl.parameter("shape")
+        let box = try XCTUnwrap(view.rows[0].parameters.first { $0.parameter.id == "invert" }?.control as? NSButton)
+        let popup = try XCTUnwrap(view.rows[1].parameters.first { $0.parameter.id == "shape" }?.control as? NSPopUpButton)
+        func show(_ beats: Double) { view.rows.forEach { $0.showMoving(atBeats: beats) } }
+
+        model.setPattern(key, invert) { $0 = FXPattern(.cells(FXPattern.alternating)) }
+        XCTAssertTrue(view.rows[0].isAutomated)
+        show(0.5)
+        XCTAssertEqual(box.state, .on)
+        show(1.5)
+        XCTAssertEqual(box.state, .off)
+        // A click turns on the set value: this dark cell shows it, and lit ones the opposite.
+        box.performClick(nil)
+        XCTAssertEqual(model.chain.effects[0].value(of: invert), 1)
+        XCTAssertEqual(box.state, .on)
+        show(2.5)
+        XCTAssertEqual(box.state, .off)
+        model.setPattern(key, invert) { $0 = nil }
+        XCTAssertEqual(box.state, .on, "without the pattern it shows the set value")
+        XCTAssertFalse(view.rows[0].isAutomated)
+
+        clock.setSource(.free(BeatTimeline(bpm: 0.001, anchorTime: CACurrentMediaTime(), beatAtAnchor: 6.5)))
+        model.setPattern(dots, shape) { $0 = FXPattern(.options(.next)) }
+        show(7.5)
+        XCTAssertEqual(popup.effectsCell?.shownTitle, "Line")
+        XCTAssertEqual(popup.titleOfSelectedItem, "Circle", "the menu checks the set option")
+        popup.selectItem(withTitle: "Square")
+        popup.sendAction(popup.action, to: popup.target)
+        show(6.5)
+        XCTAssertEqual(popup.effectsCell?.shownTitle, "Square", "a pick shows at once")
+        show(7.5)
+        XCTAssertEqual(popup.effectsCell?.shownTitle, "Circle", "and the pattern goes on from it")
+        model.setPattern(dots, shape) { $0?.isOn = false }
+        XCTAssertEqual(popup.effectsCell?.shownTitle, "Square")
+
+        // Reset picks the default option, so that shows at once too.
+        model.setPattern(dots, shape) { $0?.isOn = true }
+        clock.setSource(.free(BeatTimeline(bpm: 0.001, anchorTime: CACurrentMediaTime(), beatAtAnchor: 7.5)))
+        model.reset(dots, parameter: "shape")
+        let reset = try XCTUnwrap(view.rows[1].parameters.first { $0.parameter.id == "shape" }?.control as? NSPopUpButton)
+        show(7.5)
+        XCTAssertEqual(reset.effectsCell?.shownTitle, "Circle")
+    }
+
+    /// The display link runs only for rows that move.
+    func testPatternsThatMoveNothingDoNotKeepTheRowMoving() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let clock = BeatClock()
+        model.engine.beatClock = clock
+        clock.setSource(.free(BeatTimeline(bpm: 0.001, anchorTime: CACurrentMediaTime(), beatAtAnchor: 1.5)))
+        let view = EffectsWindowView(model: model)
+        model.add(.lumaKey)
+        let id = model.chain.effects[0].id, row = view.rows[0]
+        let invert = FXControl.parameter("invert")
+        let box = try XCTUnwrap(row.parameters.first { $0.parameter.id == "invert" }?.control as? NSButton)
+        model.setPattern(id, .on) { $0 = FXPattern(.cells(FXPattern.alternating)) }
+        XCTAssertTrue(row.isAutomated)
+        row.enabled.onPress()
+        XCTAssertFalse(row.isAutomated, "off by hand")
+        let off = row.enabled.borderColor
+        row.enabled.onPress()
+        XCTAssertTrue(row.isAutomated)
+        XCTAssertEqual(row.enabled.title, "OFF", "on again in a dark cell")
+        XCTAssertNotEqual(row.enabled.borderColor, off)
+        model.setPattern(id, .on) { $0?.cells = 0 }
+        XCTAssertFalse(row.isAutomated)
+        XCTAssertEqual(row.enabled.title, "OFF", "every cell is dark")
+        model.setPattern(id, .on) { $0 = nil }
+        XCTAssertEqual(row.enabled.title, "ON")
+
+        model.setPattern(id, invert) { $0 = FXPattern(.cells(.max)) }
+        XCTAssertFalse(row.isAutomated)
+        XCTAssertEqual(box.state, .on, "every cell is lit")
+        box.performClick(nil)
+        XCTAssertEqual(model.chain.effects[0].value(of: invert), 1)
+        XCTAssertEqual(box.state, .off)
+        model.setPattern(id, invert) { $0?.cells = 0 }
+        XCTAssertEqual(box.state, .on, "the set value")
+    }
+
+    /// In a dark cell the button says OFF, but a click still turns the effect off, not on.
+    func testOnOffShowsItsPatternAndStaysTheMasterSwitch() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        model.add(.blur)
+        let id = model.chain.effects[0].id
+        let row = view.rows[0]
+        let border = row.enabled.borderColor
+        model.setPattern(id, .on) { $0 = FXPattern(.cells(1)) }
+        row.showMoving(atBeats: 0.5)
+        XCTAssertEqual(row.enabled.title, "ON")
+        row.showMoving(atBeats: 1.5)
+        XCTAssertEqual(row.enabled.title, "OFF")
+        XCTAssertEqual(row.enabled.borderColor, border, "the effect is still on")
+        row.enabled.onPress()
+        XCTAssertFalse(model.chain.effects[0].enabled)
+        XCTAssertNotEqual(row.enabled.borderColor, border)
+        row.showMoving(atBeats: 16.5)
+        XCTAssertEqual(row.enabled.title, "OFF", "the pattern cannot turn it on")
+        row.enabled.onPress()
+        row.showMoving(atBeats: 16.5)
+        XCTAssertEqual(row.enabled.title, "ON")
+        row.showMoving(atBeats: 17.5)
+        model.setPattern(id, .on) { $0 = nil }
+        XCTAssertEqual(row.enabled.title, "ON")
+    }
+
+    func testPatternSettingsEditTheCells() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        model.add(.lumaKey)
+        let id = model.chain.effects[0].id
+        let invert = FXControl.parameter("invert")
+        model.setPattern(id, invert) { $0 = FXPattern(.cells(FXPattern.alternating)) }
+        let popover = FXPatternPopover(model: model, effect: id, control: invert,
+                                       target: FXMappingTarget(scope: .master, kindID: "luma-key", number: 1, control: invert))
+        _ = popover.view
+        XCTAssertNil(popover.orders)
+        let grid = try XCTUnwrap(popover.grid)
+        XCTAssertEqual(grid.pattern?.cells, FXPattern.alternating)
+        func drag(_ cells: Int...) throws {
+            for (index, cell) in cells.enumerated() {
+                let point = grid.convert(NSPoint(x: grid.rect(of: cell).midX, y: 10), to: nil)
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: index == 0 ? .leftMouseDown : .leftMouseDragged, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ))
+                if index == 0 { grid.mouseDown(with: event) } else { grid.mouseDragged(with: event) }
+            }
+        }
+        try drag(1)
+        XCTAssertEqual(model.pattern(id, invert)?.cells, 0x5557)
+        // A drag paints what its first cell became, over cells a fast one skips.
+        try drag(0, 3, 4)
+        XCTAssertEqual(model.pattern(id, invert)?.cells, 0x5540)
+        try drag(15, 12)
+        XCTAssertEqual(model.pattern(id, invert)?.cells, 0xF540)
+        popover.invert.onPress()
+        XCTAssertEqual(model.pattern(id, invert)?.cells, 0x0ABF)
+        popover.clear.onPress()
+        XCTAssertEqual(model.pattern(id, invert)?.cells, 0)
+        popover.steps.changed(0)
+        XCTAssertEqual(model.pattern(id, invert), FXPattern(.cells(0), step: 0.25))
+        popover.showBeat(1.3)
+        XCTAssertEqual(grid.playing, 5)
+        // An edit turns on a pattern OSC turned off.
+        model.setPattern(id, invert) { $0?.isOn = false }
+        popover.refresh()
+        try drag(2)
+        XCTAssertEqual(model.pattern(id, invert), FXPattern(.cells(0b100), step: 0.25))
+        var closed = false
+        popover.removed = { closed = true }
+        popover.remove.onPress()
+        XCTAssertTrue(closed)
+        XCTAssertNil(model.pattern(id, invert))
+    }
+
+    func testDropdownSettingsPickTheOrder() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        model.add(.halftone)
+        let id = model.chain.effects[0].id
+        let shape = FXControl.parameter("shape")
+        model.setPattern(id, shape) { $0 = FXPattern(.options(.next), step: 4) }
+        let popover = FXPatternPopover(model: model, effect: id, control: shape,
+                                       target: FXMappingTarget(scope: .master, kindID: "halftone", number: 1, control: shape))
+        _ = popover.view
+        XCTAssertNil(popover.grid)
+        XCTAssertEqual(popover.steps.selected, 3)
+        XCTAssertEqual(popover.orders?.selected, 0)
+        popover.orders?.changed(1)
+        XCTAssertEqual(model.pattern(id, shape), FXPattern(.options(.random), step: 4))
+        XCTAssertEqual(popover.orders?.selected, 1)
     }
 
     /// A mapped change of another deck published by the edit's flush doesn't keep this tab's

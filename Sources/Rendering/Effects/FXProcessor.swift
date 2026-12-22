@@ -56,6 +56,10 @@ final class FXProcessor {
         /// The latest timestamp written. A display link that samples slightly
         /// earlier cannot age the history twice.
         let time: TimeInterval
+        /// The first cell of the lit run it was written in, for a step with a
+        /// pattern. Another run starts fresh, also when no frame was drawn in
+        /// the dark cells between them.
+        let run: Int64?
     }
     private var histories: [UUID: History] = [:]
     private var spareHistories: [MTLTexture] = []
@@ -66,11 +70,31 @@ final class FXProcessor {
     /// or a deck that drew nothing while unloaded or faded out. Feedback
     /// starts fresh instead of bringing the old picture back.
     static let staleHistoryAge: TimeInterval = 1
+    /// A pattern's shortest dark cell, ¼ beat, at 300 BPM. A few frames, so one shorter still
+    /// was drawn, and ended the trail.
+    static let shortestDark: TimeInterval = 0.05
     /// When each `timeFromAppearance` step was first drawn, by step.
     /// Processors that draw one chain for different consumers share it, so
     /// a Strobe flashes in step on all of them whichever drew it first.
     private final class Clocks {
-        var starts: [UUID: TimeInterval] = [:]
+        struct Start {
+            let time: TimeInterval
+            /// The first cell of the lit run it started with, for a step with a pattern.
+            let run: Int64?
+            /// The earliest dark frame after that run. Later ones start again, also when a loop
+            /// goes back to the same run; another view may still draw one before it.
+            var end = TimeInterval.infinity
+            /// The latest dark frame since then, or `time`. A run that would have begun before it
+            /// was entered in its middle, by a loop.
+            var dark: TimeInterval
+
+            init(time: TimeInterval, run: Int64?) {
+                self.time = time
+                self.run = run
+                dark = time
+            }
+        }
+        var starts: [UUID: Start] = [:]
     }
     /// Shared with `init(loader:sharingClocksWith:)`, under the owners' lock.
     private let clocks: Clocks
@@ -142,6 +166,10 @@ final class FXProcessor {
     static let idleRelease: TimeInterval = 30
     /// The latest `targetTimestamp` a step ran at, or its result was reused.
     private var lastActive = -TimeInterval.infinity
+    /// Whether a step that ran in the last `process` can leave transparent parts. A keyer in a
+    /// dark cell of its pattern does not, though its chain does, unless a later step still shows
+    /// earlier frames, which it may have keyed.
+    private(set) var producedAlpha = false
     /// Set when the textures were released. The GPU maps a new texture's
     /// memory on its first use, which takes several milliseconds for a 4K
     /// chain, so the next ones come from `prepared`, made and written once
@@ -210,6 +238,9 @@ final class FXProcessor {
     var ringGate: DispatchSemaphore?
     /// Bytes of every ring held now.
     var ringBytes: Int { frameRings.values.reduce(0) { $0 + $1.texture.allocatedSize } }
+
+    /// Whether a Feedback step has a trail to go on from.
+    var hasTrailForTesting: Bool { !histories.isEmpty }
 
     /// Waits for the rings being allocated. The next frame uses them.
     func waitForFrameRings() {
@@ -300,6 +331,7 @@ final class FXProcessor {
     func process(input: MTLTexture, chain: FXChain, targetTimestamp: TimeInterval,
                  commandBuffer: MTLCommandBuffer, sources: [Int: MTLTexture] = [:],
                  ownDeck: Int? = nil) -> MTLTexture {
+        producedAlpha = false
         prepareHistory(for: chain)
         guard !chain.steps.isEmpty else {
             releaseIdleTextures(at: targetTimestamp)
@@ -333,15 +365,29 @@ final class FXProcessor {
         let time = Self.shaderTime(targetTimestamp)
         var source = input
         // Steps written so far. A step whose frames are still being allocated,
-        // or whose deck has no picture, is skipped, so the pair alternates by
-        // this count, not the step index.
+        // whose deck has no picture, or in a dark cell of its pattern, is
+        // skipped, so the pair alternates by this count, not the step index.
         var index = 0
-        // Read once a frame, for the first step that moves with the beat.
-        var beats: Double?
+        var alpha = false
+        var restingAlpha = false
+        // Read once a frame, for all that moves with the beat.
+        let beat = chain.followsBeat ? automationBeat(at: targetTimestamp) : nil
         for step in chain.steps {
             guard let program = pipelines.programs[step.kindID] else { return input }
+            var run: FXPatternCurve.LitRun?
+            if let gate = step.gate, let beat {
+                guard gate.isLit(atBeats: beat.beats) else {
+                    guard rest(step, on: source, width: width, height: height, at: targetTimestamp,
+                               pipelines: pipelines, commandBuffer: commandBuffer) else { return input }
+                    restingAlpha = restingAlpha || step.producesAlpha
+                    continue
+                }
+                run = gate.litRun(atBeats: beat.beats)
+            }
+            var uniforms = step.uniforms
+            if let beat, !step.automations.isEmpty { uniforms = step.uniforms(atBeats: beat.beats) }
             var picture: MTLTexture?
-            if let deck = step.sourceDeck {
+            if let deck = step.sourceDeck(with: uniforms) {
                 guard let texture = deck == ownDeck ? source : sources[deck] else { continue }
                 picture = texture
             }
@@ -352,14 +398,6 @@ final class FXProcessor {
                 guard store(source, in: ring, for: history, at: targetTimestamp,
                             pipelines: pipelines, commandBuffer: commandBuffer) else { return input }
                 frames = ring.texture
-            }
-            var uniforms: FXUniforms
-            if step.automations.isEmpty {
-                uniforms = step.uniforms
-            } else {
-                let count = beats ?? automationBeats(at: targetTimestamp)
-                beats = count
-                uniforms = step.uniforms(atBeats: count)
             }
             uniforms.time = time
             uniforms.resolution = resolution
@@ -373,13 +411,26 @@ final class FXProcessor {
             }
             uniforms.level = UInt32(level)
             if let id = step.clockID {
-                // Another display link may sample slightly before the first frame.
-                if let start = clocks.starts[id] {
-                    uniforms.time = Self.shaderTime(targetTimestamp, since: start)
+                let start: TimeInterval
+                let known = clocks.starts[id]
+                if let known, targetTimestamp < known.end, run == nil || known.run == run?.first {
+                    // Another display link may sample slightly before the first frame.
+                    start = known.time
                 } else {
-                    clocks.starts[id] = targetTimestamp
-                    uniforms.time = FXTime()
+                    // A pattern starts it again each time its cells light, on the beat. Worked
+                    // out from the beat, so views that draw at different times agree, and kept
+                    // for the run, so a new BPM does not move its phase. One that appears while
+                    // its cells are lit starts then, and so does one a loop takes into the
+                    // middle of a run (`Clocks.Start.dark`).
+                    var lit = targetTimestamp
+                    if let known, let run, let beat, beat.bpm > 0 {
+                        let begun = targetTimestamp - run.beats * 60 / beat.bpm
+                        if begun > known.dark { lit = begun }
+                    }
+                    start = lit
+                    clocks.starts[id] = Clocks.Start(time: start, run: run?.first)
                 }
+                uniforms.time = Self.shaderTime(targetTimestamp, since: start)
             }
 
             if step.mipmappedInput {
@@ -410,7 +461,15 @@ final class FXProcessor {
             let history = step.historyID.flatMap { histories[$0] }
             // Its texture is still storage below.
             let previous = history?.texture
-            let recent = history.flatMap { targetTimestamp - $0.time <= Self.staleHistoryAge ? $0 : nil }
+            let recent = history.flatMap { history -> History? in
+                guard targetTimestamp - history.time <= Self.staleHistoryAge else { return nil }
+                // From before the pattern was set, it goes on too. So does one from the last
+                // frame, whatever run its cell was in: no dark cell was in between, so an edit
+                // of the cells or a jump of the clock moved the run under a step that kept on.
+                if let run, let written = history.run, !run.goesOn(from: written),
+                   targetTimestamp - history.time > Self.shortestDark { return nil }
+                return history
+            }
             // Without a recent history, the step reads its own input at age 0.
             let feedback = step.historyID == nil ? nil : (recent?.texture ?? source)
             if let recent {
@@ -463,19 +522,48 @@ final class FXProcessor {
                 else { return input }
                 targets[index] = spare
                 full = targets
-                histories[id] = History(texture: target, time: max(history?.time ?? targetTimestamp, targetTimestamp))
+                histories[id] = History(texture: target, time: max(history?.time ?? targetTimestamp, targetTimestamp),
+                                        run: run?.first)
             }
             source = target
             index += 1
+            alpha = alpha || step.producesAlpha
+                || (restingAlpha && (step.historyID != nil || step.frames != nil))
         }
+        producedAlpha = alpha
         return source
     }
 
-    /// The BPM Clock's count heard when the frame shows. A followed deck can only be read close
-    /// to now, so the clock is read now and carried on to the target.
-    private func automationBeats(at targetTimestamp: TimeInterval) -> Double {
+    /// A step in a dark cell of its pattern (#241): the picture passes through. An effect that
+    /// reads past inputs goes on storing them, so its echoes are there when the cell lights.
+    /// Feedback forgets its trail, as when it is turned off, but keeps the storage: each lit run
+    /// starts from the live picture. A clock that starts with the step starts again with the next
+    /// run. False if a frame could not be stored.
+    private func rest(_ step: FXChain.Step, on source: MTLTexture, width: Int, height: Int, at time: TimeInterval,
+                      pipelines: FXPipelines, commandBuffer: MTLCommandBuffer) -> Bool {
+        if let id = step.historyID, let history = histories.removeValue(forKey: id) {
+            spareHistories.append(history.texture)
+        }
+        if let id = step.clockID {
+            var start = clocks.starts[id] ?? Clocks.Start(time: time, run: nil)
+            // Another view may draw a dark frame from before the run began.
+            if time > start.time {
+                start.end = min(start.end, time)
+                start.dark = max(start.dark, time)
+            }
+            clocks.starts[id] = start
+        }
+        guard let frames = step.frames,
+              let ring = frameRing(frames, width: width, height: height, at: time, pipelines: pipelines,
+                                   commandBuffer: commandBuffer) else { return true }
+        return store(source, in: ring, for: frames, at: time, pipelines: pipelines, commandBuffer: commandBuffer)
+    }
+
+    /// The BPM Clock's count and BPM heard when the frame shows. A followed deck can only be read
+    /// close to now, so the clock is read now and carried on to the target.
+    private func automationBeat(at targetTimestamp: TimeInterval) -> BeatClock.Reading {
         let now = CACurrentMediaTime()
-        return beatClock.reading(at: now, ahead: targetTimestamp - now).beats
+        return beatClock.reading(at: now, ahead: targetTimestamp - now)
     }
 
     /// An owner that reuses a result of this chain without running it again.

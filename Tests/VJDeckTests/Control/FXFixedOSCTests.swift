@@ -272,8 +272,11 @@ final class FXFixedOSCTests: XCTestCase {
                        .automation(target("blur", .mix, scope: .master, number: 2), .every))
         XCTAssertEqual(FXFixedAddress("/deck3/fx/transform/position/y/auto/depth"),
                        .automation(target("transform", .axis("position", .y), scope: .deck(3)), .depth))
+        XCTAssertEqual(FXFixedAddress("/deck1/fx/blur/on/auto/on"), .automation(target("blur", .on), .on))
+        XCTAssertEqual(FXFixedAddress("/deck1/fx/halftone/shape/auto/every"),
+                       .automation(target("halftone", .parameter("shape")), .every))
         for address in [
-            "/deck1/fx/blur/on/auto/on", "/deck1/fx/blur/radius/auto/shape", "/deck1/fx/blur/size/auto/on",
+            "/deck1/fx/blur/on/auto/depth", "/deck1/fx/halftone/shape/auto/depth", "/deck1/fx/blur/radius/auto/shape", "/deck1/fx/blur/size/auto/on",
             "/deck1/fx/transform/position/auto/on", "/deck1/fx/echo/interval/auto/on", "/deck1/fx/strobe/color/auto/on",
             "/deck9/fx/blur/radius/auto/on", "/deck1/fx/blur/auto/on", "/deck1/fx/blur/radius/auto",
         ] {
@@ -331,6 +334,70 @@ final class FXFixedOSCTests: XCTestCase {
         // A chain without the effect is left alone.
         send("/deck2/fx/blur/radius/auto/on", .int32(1))
         XCTAssertNil(engine.chain(for: .deck(2))?.effects.first)
+    }
+
+    /// On/Off, checkboxes and dropdowns take a pattern (#241) at the same addresses.
+    func testAutomationAddressesTurnOnAndStepPatterns() throws {
+        let id = setChain([FXInstance(.halftone)])[0]
+        func pattern(_ control: FXControl) -> FXPattern? {
+            engine.flush()
+            return engine.chain(for: .deck(1))?.effects.first { $0.id == id }?.patterns[control]
+        }
+        let shape = FXControl.parameter("shape")
+        send("/deck1/fx/halftone/on/auto/on", .int32(0))
+        XCTAssertNil(pattern(.on))
+        send("/deck1/fx/halftone/on/auto/on", .int32(1))
+        XCTAssertEqual(pattern(.on), FXPattern(.cells(FXPattern.alternating)))
+        send("/deck1/fx/halftone/on/auto/on")
+        XCTAssertEqual(pattern(.on)?.isOn, false, "an impulse toggles")
+        send("/deck1/fx/halftone/shape/auto/every", .float32(0))
+        XCTAssertEqual(pattern(shape), FXPattern(.options(.next), step: 0.25, isOn: false), "a step alone leaves it off")
+        send("/deck1/fx/halftone/shape/auto/every")
+        XCTAssertEqual(pattern(shape)?.step, 0.5)
+        send("/deck1/fx/halftone/shape/auto/every", .float32(1))
+        send("/deck1/fx/halftone/shape/auto/every")
+        XCTAssertEqual(pattern(shape)?.step, 0.25, "and wraps around")
+    }
+
+    /// Setting a dropdown that a pattern moves shows that option now, and a button steps on
+    /// from the one it shows.
+    func testADropdownsPatternGoesOnFromTheOptionSet() throws {
+        let clock = BeatClock()
+        func jump(to beats: Double) {
+            // Too slow to move while the test runs.
+            clock.setSource(.free(BeatTimeline(bpm: 0.001, anchorTime: CACurrentMediaTime(), beatAtAnchor: beats)))
+        }
+        engine.beatClock = clock
+        let shape = FXControl.parameter("shape")
+        let id = setChain([FXInstance(.halftone, patterns: [shape: FXPattern(.options(.next))])])[0]
+        func shown(_ beats: Double) -> Float? {
+            engine.flush()
+            return engine.chain(for: .deck(1))?.effects.first { $0.id == id }?.patternCurve(for: shape)?.value(atBeats: beats)
+        }
+        XCTAssertEqual(shown(4.5), 1)
+        jump(to: 4.5)
+        send("/deck1/fx/halftone/shape", .float32(0))
+        XCTAssertEqual([4.5, 5.5, 6.5, 7.5].map(shown), [0, 1, 2, 0], "the set option again, from now")
+        XCTAssertEqual(value(id, shape), 0)
+        jump(to: 5.5)
+        send("/deck1/fx/halftone/shape")
+        XCTAssertEqual([5.5, 6.5].map(shown), [2, 0], "the next after Line, which shows")
+        XCTAssertEqual(value(id, shape), 2)
+        // The option that shows still becomes the set one.
+        jump(to: 6.5)
+        XCTAssertEqual(shown(6.5), 0)
+        send("/deck1/fx/halftone/shape", .float32(0))
+        XCTAssertEqual(value(id, shape), 0)
+        XCTAssertEqual([6.5, 7.5].map(shown), [0, 1])
+        send("/deck1/fx/halftone/shape", .float32(1))
+        // Off, a button steps on from the set option again.
+        send("/deck1/fx/halftone/shape/auto/on", .int32(0))
+        send("/deck1/fx/halftone/shape")
+        XCTAssertEqual(value(id, shape), 0)
+        // Turned on again, it starts from the set option.
+        jump(to: 9.5)
+        send("/deck1/fx/halftone/shape/auto/on", .int32(1))
+        XCTAssertEqual([9.5, 10.5].map(shown), [0, 1])
     }
 
     /// The window's edit starts from a mapped change not yet published.

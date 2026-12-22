@@ -45,10 +45,14 @@ struct FXAutomation: Equatable, Sendable {
             case .gate:
                 return phase < 0.5 ? 1 : -1
             case .random:
-                // The same numbers on every chain and in the Effects window.
-                let bits = Self.mix(UInt64(bitPattern: period) &+ seed &* 0x9E37_79B9_7F4A_7C15)
+                let bits = Self.randomBits(UInt64(bitPattern: period), seed: seed)
                 return Float(Double(bits >> 11) / Double(1 << 53)) * 2 - 1
             }
+        }
+
+        /// The same numbers on every chain and in the Effects window.
+        static func randomBits(_ index: UInt64, seed: UInt64) -> UInt64 {
+            mix(index &+ seed &* 0x9E37_79B9_7F4A_7C15)
         }
 
         /// SplitMix64's finalizer.
@@ -212,7 +216,8 @@ extension FXParameter {
 }
 
 extension FXDefinition {
-    /// Mix, sliders and each axis of a point. Not On/Off, checkboxes, dropdowns or colors.
+    /// Mix, sliders and each axis of a point. Not colors; On/Off, checkboxes and dropdowns take
+    /// a pattern instead (`patternCount(_:)`).
     func canAutomate(_ control: FXControl) -> Bool {
         switch control {
         case .on: return false
@@ -259,28 +264,34 @@ extension FXInstance {
 }
 
 extension FXInstance {
-    /// Its automations that are on, as a step runs them: parameters in definition order, each
-    /// axis of a point, then Mix.
+    /// Its automations and patterns that are on, as a step runs them: parameters in definition
+    /// order, each axis of a point, then Mix. On/Off's pattern is the step's gate instead.
     var stepAutomations: [FXChain.Step.Automation] {
-        guard !automations.isEmpty else { return [] }
+        guard !automations.isEmpty || !patterns.isEmpty else { return [] }
         var steps: [FXChain.Step.Automation] = []
         for (index, parameter) in definition.parameters.enumerated() {
             switch parameter.kind {
             case .slider:
                 if let curve = automationCurve(for: .parameter(parameter.id)) {
-                    steps.append(.init(slot: index, component: 0, curve: curve))
+                    steps.append(.init(slot: index, component: 0, motion: .curve(curve)))
                 }
             case .point:
                 for (component, axis) in FXAxis.allCases.enumerated() {
                     if let curve = automationCurve(for: .axis(parameter.id, axis)) {
-                        steps.append(.init(slot: index, component: component, curve: curve))
+                        steps.append(.init(slot: index, component: component, motion: .curve(curve)))
                     }
                 }
-            case .toggle, .dropdown, .color:
+            case .toggle, .dropdown:
+                if let curve = patternCurve(for: .parameter(parameter.id)) {
+                    steps.append(.init(slot: index, component: 0, motion: .pattern(curve)))
+                }
+            case .color:
                 continue
             }
         }
-        if let curve = automationCurve(for: .mix) { steps.append(.init(slot: nil, component: 0, curve: curve)) }
+        if let curve = automationCurve(for: .mix) {
+            steps.append(.init(slot: nil, component: 0, motion: .curve(curve)))
+        }
         return steps
     }
 }

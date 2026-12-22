@@ -55,6 +55,9 @@ final class BeatClock: @unchecked Sendable {
         }
     }
 
+    /// The beats heard now.
+    var currentBeats: Double { reading(at: CACurrentMediaTime()).beats }
+
     var source: Source {
         state.withLock { $0 }
     }

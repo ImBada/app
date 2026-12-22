@@ -83,12 +83,15 @@ final class FXRowView: NSView {
     var titleText: String { title.title.stringValue }
     /// In input mapping mode: On/Off and Mix.
     private(set) var markers: [FXMappingMarker] = []
-    /// In automation mode: Mix.
-    private(set) var automationMarker: FXAutomationMarker?
+    /// In automation mode: On/Off and Mix.
+    private(set) var automationMarkers: [FXAutomationMarker] = []
     private let target: (FXControl) -> FXMappingTarget
     let disclosure: ToolbarControlButton
     let enabled = RoundedControlButton(frame: .zero)
     private(set) var isOn = false
+    /// On/Off's pattern (#241), and whether it is in a dark cell now.
+    private var gate: FXPatternCurve?
+    private var isResting = false
     let mix: FXSlider
     let blend = NSPopUpButton.effects(pullsDown: false)
     private let remove = ToolbarControlButton(symbol: "xmark", pointSize: 9, weight: .semibold,
@@ -139,14 +142,18 @@ final class FXRowView: NSView {
             var on = !self.isOn
             model.update(id) { $0.enabled.toggle(); on = $0.enabled }
             self.setEnabled(on)
+            // Its pattern goes on, or rests with it.
+            if model.pattern(id, .on) != nil { model.automationDidChange() }
         }
         mix.toolTip = "Mix"
-        let mixMenu = NSMenu()
-        mixMenu.addItem(DeckClosureMenuItem(title: "Automate Mix…") { [weak self] in
-            guard let self else { return }
-            model.openAutomation(id, .mix, self.automationMarker.flatMap { $0.isHidden ? nil : $0 } ?? self.mix)
-        })
-        mix.menu = mixMenu
+        for (control, view, name) in [(FXControl.on, enabled as NSView, "On/Off"), (.mix, mix, "Mix")] {
+            let menu = NSMenu()
+            menu.addItem(DeckClosureMenuItem(title: "Automate \(name)…") { [weak self, weak view] in
+                guard let self, let view else { return }
+                model.openAutomation(id, control, self.automationMarkers.first { $0.control == control && !$0.isHidden } ?? view)
+            })
+            view.menu = menu
+        }
         blend.addItems(withTitles: FXBlendMode.allCases.map(\.title))
         blend.target = self
         blend.action = #selector(selectBlend)
@@ -166,12 +173,19 @@ final class FXRowView: NSView {
 
     private func setEnabled(_ on: Bool) {
         isOn = on
-        enabled.setText(on ? "ON" : "OFF", font: .systemFont(ofSize: 9, weight: .bold),
-                        color: on ? .systemCyan : .white.withAlphaComponent(0.45))
-        enabled.fillColor = on ? .systemCyan.withAlphaComponent(0.13) : .white.withAlphaComponent(0.03)
-        enabled.borderColor = on ? .systemCyan.withAlphaComponent(0.45) : .white.withAlphaComponent(0.12)
+        showSwitch()
         title.title.textColor = .white.withAlphaComponent(on ? 0.92 : 0.4)
         mix.isDimmed = !on
+    }
+
+    /// ON or OFF. In a dark cell of its pattern the button says OFF but keeps the blue border:
+    /// the effect is on, and the pattern lights it again.
+    private func showSwitch() {
+        let runs = isOn && !isResting
+        enabled.setText(runs ? "ON" : "OFF", font: .systemFont(ofSize: 9, weight: .bold),
+                        color: runs ? .systemCyan : .white.withAlphaComponent(0.45))
+        enabled.fillColor = runs ? .systemCyan.withAlphaComponent(0.13) : .white.withAlphaComponent(0.03)
+        enabled.borderColor = isOn ? .systemCyan.withAlphaComponent(0.45) : .white.withAlphaComponent(0.12)
     }
 
     /// Normal, the usual mode, stays quiet; the others stand out.
@@ -195,35 +209,56 @@ final class FXRowView: NSView {
 
     private func showAutomation(of effect: FXInstance) {
         mix.setAutomation(effect.automations[.mix].flatMap { $0.isOn ? $0 : nil }, seed: FXAutomationCurve.seed(for: .mix))
-        automationMarker?.automation = effect.automations[.mix]
+        // Turned off by hand it stays off, and with every cell dark too: neither moves.
+        let curve = effect.enabled ? effect.gateCurve : nil
+        let wasMoving = gate != nil
+        gate = curve?.fixedValue == nil ? curve : nil
+        if let gate {
+            // The link starts with the next frame; until then the cell playing now.
+            if !wasMoving { setResting(!gate.isLit(atBeats: model.engine.beatClock.currentBeats)) }
+        } else {
+            setResting(curve != nil)
+        }
+        for marker in automationMarkers { marker.show(effect) }
     }
 
-    /// Mix or a parameter moves with the beat.
-    var isAutomated: Bool { mix.isAutomated || parameters.contains(where: \.isAutomated) }
+    private func setResting(_ isResting: Bool) {
+        guard isResting != self.isResting else { return }
+        self.isResting = isResting
+        showSwitch()
+    }
+
+    /// On/Off, Mix or a parameter moves with the beat.
+    var isAutomated: Bool { gate != nil || mix.isAutomated || parameters.contains(where: \.isAutomated) }
 
     func showMoving(atBeats beats: Double) {
+        if let gate { setResting(!gate.isLit(atBeats: beats)) }
         mix.showMoving(atBeats: beats)
         for parameter in parameters where parameter.isAutomated { parameter.showMoving(atBeats: beats) }
     }
 
-    /// Covers Mix and the parameters a beat automation can move in automation mode.
+    /// Covers On/Off, Mix and the parameters that can move with the beat in automation mode.
     func showAutomationMode() {
         let isOn = model.isAutomating
         let effect = model.chain.effects.first { $0.id == id }
-        if isOn, automationMarker == nil {
-            let marker = FXAutomationMarker(control: .mix, title: target(.mix).title)
+        if isOn, automationMarkers.isEmpty {
             let id = self.id
             let model = self.model
-            marker.onPress = { [weak marker] in
-                guard let marker else { return }
-                model.openAutomation(id, .mix, marker)
+            automationMarkers = [FXControl.on, .mix].map { control in
+                let marker = FXAutomationMarker(control: control, title: target(control).title)
+                marker.onPress = { [weak marker] in
+                    guard let marker else { return }
+                    model.openAutomation(id, control, marker)
+                }
+                return marker
             }
-            addSubview(marker)
-            automationMarker = marker
+            automationMarkers.forEach(addSubview)
             needsLayout = true
         }
-        automationMarker?.isHidden = !isOn
-        if isOn, let effect { automationMarker?.automation = effect.automations[.mix] }
+        for marker in automationMarkers {
+            marker.isHidden = !isOn
+            if isOn, let effect { marker.show(effect) }
+        }
         for parameter in parameters { parameter.showAutomationMode(isOn, effect: effect) }
     }
 
@@ -271,7 +306,10 @@ final class FXRowView: NSView {
             markers[0].frame = enabled.frame
             markers[1].frame = mix.frame
         }
-        automationMarker?.frame = mix.frame
+        if automationMarkers.count == 2 {
+            automationMarkers[0].frame = enabled.frame
+            automationMarkers[1].frame = mix.frame
+        }
         var top = FXLook.rowHeight + 3
         for parameter in parameters {
             parameter.frame = NSRect(x: FXLook.indent, y: top, width: width - FXLook.indent - FXLook.padding,

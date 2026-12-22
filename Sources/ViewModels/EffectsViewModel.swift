@@ -17,7 +17,7 @@ final class EffectsViewModel {
     /// After another tab is selected, by the user or because its deck went away.
     var selectionDidChange: () -> Void = {}
 
-    /// Automation mode (#130): the window covers each control a beat automation can move with a
+    /// Automation mode (#130): the window covers each control that can move with the beat with a
     /// marker that opens its settings. It belongs to the window, like input mapping mode, and
     /// the two never show at once.
     private(set) var isAutomating = false
@@ -82,8 +82,41 @@ final class EffectsViewModel {
         var automation = effect.automations[control]
         change(&automation)
         guard automation != effect.automations[control] else { return }
-        update(id) { $0.automations[control] = automation }
+        update(id) {
+            if let automation { $0.automations[control] = automation } else { $0.removeAutomation(control) }
+        }
         automationDidChange()
+    }
+
+    /// The control's beat pattern in the selected chain (#241).
+    func pattern(_ id: UUID, _ control: FXControl) -> FXPattern? {
+        chain.effects.first { $0.id == id }?.patterns[control]
+    }
+
+    /// Edits the control's pattern; nil removes it. Turning on a dropdown's starts it from the
+    /// set option.
+    func setPattern(_ id: UUID, _ control: FXControl, _ change: (inout FXPattern?) -> Void) {
+        engine.flush()
+        guard let effect = chain.effects.first(where: { $0.id == id }) else { return }
+        let current = effect.patterns[control]
+        var pattern = current
+        change(&pattern)
+        guard pattern != current, pattern.map({ effect.definition.canRun($0, on: control) }) ?? true else { return }
+        update(id) { effect in
+            if let pattern { effect.patterns[control] = pattern } else { effect.removeAutomation(control) }
+            if pattern?.isOn == true, current?.isOn != true {
+                effect.startPattern(control, atBeats: engine.beatClock.currentBeats)
+            }
+        }
+        automationDidChange()
+    }
+
+    /// Picks a dropdown's option. One that a pattern moves shows it at once and goes on from it.
+    func choose(_ option: String, _ id: UUID, parameter: String) {
+        update(id) { effect in
+            effect.parameters[parameter] = .dropdown(option)
+            effect.startPattern(.parameter(parameter), atBeats: engine.beatClock.currentBeats)
+        }
     }
 
     func chain(for target: Target) -> FXChain {
@@ -190,8 +223,13 @@ final class EffectsViewModel {
     func reset(_ id: UUID, parameter: String? = nil) {
         guard let index = chain.effects.firstIndex(where: { $0.id == id }) else { return }
         edit(rebuild: true) { list in
-            if let parameter { list[index].resetParameter(parameter) }
-            else { list[index] = FXInstance(list[index].definition, id: id) }
+            if let parameter {
+                list[index].resetParameter(parameter)
+                // As when it is picked: it shows at once, and a pattern goes on from it.
+                list[index].startPattern(.parameter(parameter), atBeats: engine.beatClock.currentBeats)
+            } else {
+                list[index] = FXInstance(list[index].definition, id: id)
+            }
         }
     }
 }
