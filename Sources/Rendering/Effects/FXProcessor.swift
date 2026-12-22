@@ -195,15 +195,15 @@ final class FXProcessor {
     private var released = false
     private var prepared: (layout: Layout, textures: FXTexturePreparation)?
 
-    /// The full-size textures, the pyramid and the Feedback storage a chain
-    /// needs. Only adding or removing effects changes it, like the flags it
-    /// is made from. The library has no effect that uses `scratch`, which
-    /// `process` still makes when needed.
+    /// The full-size textures, the pyramid, the scratch pairs and the Feedback
+    /// storage a chain needs. Only adding or removing effects changes it, like
+    /// the flags it is made from.
     private struct Layout: Equatable {
         let width: Int
         let height: Int
         let mipmapped: Bool
         let pyramid: Bool
+        let scratchDivisors: [Int]
         let histories: Int
 
         init(width: Int, height: Int, chain: FXChain) {
@@ -211,12 +211,14 @@ final class FXProcessor {
             self.height = height
             mipmapped = chain.mipmappedTextures
             pyramid = chain.usesPyramid
+            scratchDivisors = chain.scratchDivisors
             // Only running steps: `process` makes storage for a bypassed
             // Feedback when it first runs.
             histories = Set(chain.steps.compactMap(\.historyID)).count
         }
 
-        /// The textures in order: the pair, the pyramid pair, then the histories.
+        /// The textures in order: the pair, the pyramid pair, a pair for each
+        /// divisor, then the histories.
         var descriptors: [MTLTextureDescriptor] {
             let full = FXProcessor.descriptor(width: width, height: height, mipmapped: mipmapped)
             var list = [full, full]
@@ -225,6 +227,11 @@ final class FXProcessor {
                 let level = FXProcessor.descriptor(width: size.width, height: size.height, mipmapped: true,
                                                    levels: FXProcessor.pyramidLevels)
                 list += [level, level]
+            }
+            for divisor in scratchDivisors {
+                let size = FXProcessor.scratchSize(width: width, height: height, divisor: divisor)
+                let pass = FXProcessor.descriptor(width: size.width, height: size.height, mipmapped: false)
+                list += [pass, pass]
             }
             return list + Array(repeating: full, count: histories)
         }
@@ -375,6 +382,10 @@ final class FXProcessor {
         } else if pyramid == nil || resized {
             pyramid = makePyramid(width: width, height: height)
         }
+        // Effects removed from the chain free theirs, as for the pyramid.
+        if scratch.count > chain.scratchDivisors.count {
+            scratch = scratch.filter { chain.scratchDivisors.contains($0.key) }
+        }
         guard var targets = full else { return input }
 
         let resolution = SIMD2(Float(width), Float(height))
@@ -506,8 +517,8 @@ final class FXProcessor {
                     let target = pair[slot]
                     let targetLevel = pyramidStep && passIndex > 0 ? level : 0
                     guard encode(state, from: current, to: target, level: targetLevel, original: source,
-                                 previous: feedback, frames: frames, uniforms: &uniforms,
-                                 commandBuffer: commandBuffer)
+                                 previous: feedback, lookup: program.lookup, frames: frames,
+                                 uniforms: &uniforms, commandBuffer: commandBuffer)
                     else { return input }
                     current = target
                     if pyramidStep && passIndex == 0 {
@@ -642,6 +653,10 @@ final class FXProcessor {
                 full = Pair(first: textures[0], second: textures[1])
                 mipmapped = layout.mipmapped
                 pyramid = layout.pyramid ? Pair(first: textures[2], second: textures[3]) : nil
+                for (index, divisor) in layout.scratchDivisors.enumerated() {
+                    let first = (layout.pyramid ? 4 : 2) + 2 * index
+                    scratch[divisor] = Pair(first: textures[first], second: textures[first + 1])
+                }
                 spareHistories = Array(textures.suffix(layout.histories))
             }
             self.prepared = nil
@@ -892,9 +907,14 @@ final class FXProcessor {
         return true
     }
 
+    private static func scratchSize(width: Int, height: Int, divisor: Int) -> (width: Int, height: Int) {
+        (max(1, width / divisor), max(1, height / divisor))
+    }
+
     private func scratchPair(width: Int, height: Int, divisor: Int) -> Pair? {
         if let pair = scratch[divisor] { return pair }
-        let pair = makePair(width: max(1, width / divisor), height: max(1, height / divisor), mipmapped: false)
+        let size = Self.scratchSize(width: width, height: height, divisor: divisor)
+        let pair = makePair(width: size.width, height: size.height, mipmapped: false)
         scratch[divisor] = pair
         return pair
     }

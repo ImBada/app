@@ -176,7 +176,8 @@ private final class FXPreviewRenderer {
     static let width = 192
     static let height = 108
     /// Effects that move with time draw this moment of the shader clock, and
-    /// ones that count from their appearance draw their first frame.
+    /// ones that count from their appearance draw their first frame, or the
+    /// one `lead` after it.
     private static let time: CFTimeInterval = 1
     /// The deck the sample plays on. Displace reading it bends the sample by itself.
     private static let deck = 2
@@ -237,6 +238,8 @@ private final class FXPreviewRenderer {
         if moving {
             for frame in -30..<0 { offsets.append(Double(frame) / 60) }
         }
+        let lead = Self.lead(definition)
+        if lead > 0 { offsets.append(-lead) }
         offsets.append(contentsOf: shown)
         var kept: [MTLTexture] = []
         for index in offsets.indices {
@@ -300,9 +303,19 @@ private final class FXPreviewRenderer {
             // 2 Hz, within the three flashes a second that photosensitivity
             // guidelines allow, so its previewLoop holds a flash and a gap.
             return (FXInstance(definition, mix: 0.6, parameters: ["speed": .slider(2)]), 1)
+        case FXDefinition.countdown.id:
+            // Its last three numbers, then the text.
+            return (FXInstance(definition, parameters: ["length": .slider(3)]), 1)
         default:
             return (FXInstance(definition), 1)
         }
+    }
+
+    /// How long an effect that counts from its appearance has run at its
+    /// first frame shown. Countdown's first number is still arriving when it
+    /// appears.
+    private static func lead(_ definition: FXDefinition) -> TimeInterval {
+        definition.id == FXDefinition.countdown.id ? 0.5 : 0
     }
 
     /// The sample circling the frame once a second, a sixteenth of its width

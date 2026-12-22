@@ -32,6 +32,8 @@ extension FXDefinition {
         .blur, .glow, .edgeDetect,
         // Glitch · Motion
         .rgbShift, .glitch, .timeGlitch, .vhs, .feedback, .echo, .strobe,
+        // Scene
+        .countdown,
     ]
 
     static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })

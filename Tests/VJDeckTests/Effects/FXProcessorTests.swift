@@ -486,6 +486,29 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(prepared, new)
     }
 
+    /// The scratch pair of a step without a pyramid is prepared too, and goes with its effect.
+    func testScratchPairsArePreparedAndFreedWithTheirEffect() throws {
+        let input = try customTexture(width: 16, height: 8) { x, y in [UInt8(x * 16), UInt8(y * 32), 128, 255] }
+        let effects = [FXInstance(.blur, parameters: ["radius": .slider(0.1)]), FXInstance(.countdown), FXInstance(.feedback)]
+        _ = try run(input, effects, time: 12)
+        let made = processor.textureCount
+        XCTAssertEqual(made, 7, "the pair, the pyramid, the scratch pair and one history")
+        let held = processor.heldBytes
+        _ = try run(input, [], time: 12 + FXProcessor.idleRelease)
+        XCTAssertTrue(processor.isReleased)
+        XCTAssertTrue(try run(input, effects, time: 100) === input)
+        processor.waitForPreparedTextures()
+        _ = try run(input, effects, time: 100 + 1.0 / 60)
+        XCTAssertEqual(processor.textureCount, made, "none made on the render thread")
+        XCTAssertEqual(processor.heldBytes, held)
+
+        _ = try run(input, [effects[0], effects[2]], time: 100 + 2.0 / 60)
+        XCTAssertLessThan(processor.heldBytes, held)
+        _ = try run(input, effects, time: 100 + 3.0 / 60)
+        XCTAssertEqual(processor.textureCount, made + 2)
+        XCTAssertEqual(processor.heldBytes, held)
+    }
+
     /// A bypassed Feedback gets its storage when it first runs, after a
     /// release as before it.
     func testPreparingLeavesOutBypassedFeedback() throws {

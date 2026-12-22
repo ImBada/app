@@ -1,7 +1,7 @@
 import Foundation
 import Metal
 
-/// Makes the texture an effect's final fragment reads at index 3
+/// Makes the texture an effect's fragments read at index 3
 /// (`FXDefinition.lookup`), once per device on the compile queue.
 struct FXLookup: Sendable {
     let make: @Sendable (MTLDevice) throws -> MTLTexture

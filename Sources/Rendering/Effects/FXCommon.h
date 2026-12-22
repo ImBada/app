@@ -100,7 +100,7 @@ inline float fxLuma(float3 rgb) {
 
 // Texture 0 is the preceding pass (the effect input for single-pass effects).
 // Multi-pass effects also get the original at 1. Feedback reads history at 2.
-// A final fragment reads its definition's lookup texture at 3, and an effect
+// Every fragment can read its definition's lookup texture at 3, and an effect
 // with FXDefinition.frames reads its stored frames at 4 (FXFrames). Displace
 // reads another deck's picture at 5 (FXDefinition.sourceDeckWhen).
 // Only the final fragment calls this helper. Fold wet alpha into the blend

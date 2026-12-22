@@ -160,7 +160,7 @@ struct FXMappingTarget: Hashable, Comparable, Sendable {
         case .parameter(let id):
             guard let parameter = definition.parameters.first(where: { $0.id == id }) else { return nil }
             switch parameter.kind {
-            case .slider(let range, _): return .range(range, whole: parameter.format == .integer)
+            case .slider(let range, _): return .range(range, whole: parameter.format.isWhole)
             case .toggle: return .onOff
             case .dropdown(let options, _): return .choice(options)
             case .color, .point: return nil
