@@ -24,7 +24,8 @@ typedef simd_float4 FXFloat4;
 
 // Shader time, split so a frame interval stays exact at any uptime. A single
 // float would step in 1/16 s after six days. Shaders read it through fxPhase
-// and fxTick (FXCommon.h).
+// and fxTick (FXCommon.h). For an effect whose speed is set in beats
+// (FXBeatSnap) it counts cycles, which wrap below 0, and that speed is 1 or -1.
 typedef struct {
     unsigned int seconds;
     // 0 up to, not including, 1.

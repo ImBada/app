@@ -222,8 +222,23 @@ final class FXSlider: NSView {
     }
 
     private func updateText() {
-        readout.stringValue = format.text(slider.floatValue)
+        readout.stringValue = beats?.title ?? format.text(slider.floatValue)
     }
+
+    /// The period of a speed or an interval set in beats (#242), nil while its own value counts.
+    /// Its readout shows the beats and the slider, which then sets nothing, is dimmed.
+    var beats: FXBeatSnap? {
+        didSet {
+            guard beats != oldValue else { return }
+            slider.isEnabled = beats == nil
+            slider.alphaValue = beats == nil ? 1 : 0.35
+            readout.textColor = beats == nil ? FXLook.readoutColor : .systemCyan
+            updateText()
+        }
+    }
+
+    /// What the readout says.
+    var readoutText: String { readout.stringValue }
 
     /// Shows a value set elsewhere, such as by a mapping, without sending it back.
     func show(_ value: Float) {
@@ -458,7 +473,8 @@ final class FXParameterView: NSView {
         if !automatableControls.isEmpty {
             reset.addItem(.separator())
             for control in automatableControls {
-                let name = control.axisName.map { "Automate \($0)…" } ?? "Automate…"
+                let name = control.axisName.map { "Automate \($0)…" }
+                    ?? (parameter.beats == nil ? "Automate…" : "Snap to Beat…")
                 reset.addItem(DeckClosureMenuItem(title: name) { [weak self] in
                     guard let self else { return }
                     model.openAutomation(id, control, self.anchor(for: control))
@@ -469,10 +485,10 @@ final class FXParameterView: NSView {
         showAutomation(of: effect)
     }
 
-    /// The controls of this parameter that can move with the beat: the slider, checkbox or
-    /// dropdown, or each axis.
+    /// The controls of this parameter that can move with the beat, or be set in beats: the
+    /// slider, checkbox or dropdown, or each axis.
     var automatableControls: [FXControl] {
-        guard parameter.automatable else { return [] }
+        guard parameter.automatable || parameter.beats != nil else { return [] }
         switch parameter.kind {
         case .slider, .toggle, .dropdown: return [.parameter(parameter.id)]
         case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
@@ -573,6 +589,7 @@ final class FXParameterView: NSView {
         case let slider as FXSlider:
             let control = FXControl.parameter(parameter.id)
             slider.setAutomation(parameter.isAutomatable ? on(control) : nil, seed: FXAutomationCurve.seed(for: control))
+            slider.beats = effect.activeSnap(for: control)
         case let pad as FXPointPad:
             let controls = FXAxis.allCases.map { FXControl.axis(parameter.id, $0) }
             pad.setAutomations(controls.map { parameter.isAutomatable ? on($0) : nil },

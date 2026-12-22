@@ -5,7 +5,8 @@ extension FXDefinition {
     static let echo = FXDefinition(
         id: "echo", displayName: "Echo", category: .glitchMotion, parameters: [
             FXParameter(id: "interval", kind: .slider(range: 0.02...0.5, default: 0.1), label: "Interval",
-                        format: .milliseconds, automatable: false),
+                        format: .milliseconds, automatable: false,
+                        beats: FXBeatChoices(use: .frameInterval, periods: [0.125, 0.25, 0.5, 1], initial: 0.25)),
             FXParameter(id: "count", kind: .slider(range: 1...8, default: 4), label: "Echoes", format: .integer),
             FXParameter(id: "decay", kind: .slider(range: 0...1, default: 0.3), label: "Decay"),
             FXParameter(id: "mode", kind: .dropdown(options: ["Average", "Lighten"], default: "Average"), label: "Mode")

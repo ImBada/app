@@ -461,7 +461,8 @@ final class EffectsWindowTests: XCTestCase {
             for parameter in row.parameters {
                 for marker in parameter.automationMarkers {
                     XCTAssertTrue(effect.definition.canAutomate(marker.control)
-                                  || effect.definition.patternCount(marker.control) != nil, "\(marker.control)")
+                                  || effect.definition.patternCount(marker.control) != nil
+                                  || effect.definition.beatChoices(marker.control) != nil, "\(marker.control)")
                     XCTAssertFalse(marker.isHidden)
                 }
             }
@@ -469,7 +470,7 @@ final class EffectsWindowTests: XCTestCase {
         let transform = view.rows[1].parameters.flatMap(\.automationMarkers).map(\.control)
         XCTAssertTrue(transform.contains(.axis("position", .x)))
         XCTAssertTrue(transform.contains(.axis("position", .y)))
-        XCTAssertFalse(view.rows[2].parameters.flatMap(\.automationMarkers).contains { $0.control == .parameter("interval") })
+        XCTAssertTrue(view.rows[2].parameters.flatMap(\.automationMarkers).contains { $0.control == .parameter("interval") })
 
         // A marker opens its control's settings.
         var opened: (UUID, FXControl)?

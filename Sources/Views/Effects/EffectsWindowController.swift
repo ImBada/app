@@ -735,6 +735,9 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
             let content = FXPatternPopover(model: model, effect: id, control: control, target: target)
             content.removed = { [weak popover] in popover?.close() }
             popover.contentViewController = content
+        } else if let choices = effect.definition.beatChoices(control) {
+            popover.contentViewController = FXBeatSnapPopover(model: model, effect: id, control: control, target: target,
+                                                              choices: choices)
         } else {
             popover.contentViewController = FXAutomationPopover(model: model, effect: id, control: control, target: target)
         }

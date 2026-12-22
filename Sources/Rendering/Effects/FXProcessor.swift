@@ -25,6 +25,18 @@ final class FXProcessor {
         return FXTime(seconds: UInt32(seconds), fraction: fraction)
     }
 
+    /// Cycles counted from the BPM Clock's first beat, for a speed set in beats (#242). Whole
+    /// cycles wrap around 32 bits, also below 0, before a followed track's first beat.
+    static func shaderTime(cycles: Double) -> FXTime {
+        guard cycles.isFinite else { return FXTime() }
+        let cycles = min(max(cycles, -9e18), 9e18)
+        let whole = cycles.rounded(.down)
+        let fraction = Float(cycles - whole)
+        let count = UInt32(truncatingIfNeeded: Int64(whole))
+        if fraction >= 1 { return FXTime(seconds: count &+ 1, fraction: 0) }
+        return FXTime(seconds: count, fraction: fraction)
+    }
+
     private struct Pair {
         var first: MTLTexture
         var second: MTLTexture
@@ -114,8 +126,10 @@ final class FXProcessor {
         var due: TimeInterval = 0
         /// The last time the step ran, to tell how far off the next frame is.
         var seen: TimeInterval = 0
-        /// The interval `due` was set by.
+        /// The interval `due` was set by, 0 while frames are stored by the beat.
         var interval: TimeInterval = 0
+        /// Where the BPM Clock was the last time the step ran, for an interval set in beats.
+        var beats: Double?
 
         init(texture: MTLTexture) {
             self.texture = texture
@@ -377,7 +391,7 @@ final class FXProcessor {
             var run: FXPatternCurve.LitRun?
             if let gate = step.gate, let beat {
                 guard gate.isLit(atBeats: beat.beats) else {
-                    guard rest(step, on: source, width: width, height: height, at: targetTimestamp,
+                    guard rest(step, on: source, width: width, height: height, at: targetTimestamp, beat: beat,
                                pipelines: pipelines, commandBuffer: commandBuffer) else { return input }
                     restingAlpha = restingAlpha || step.producesAlpha
                     continue
@@ -395,11 +409,11 @@ final class FXProcessor {
             if let history = step.frames {
                 guard let ring = frameRing(history, width: width, height: height, at: targetTimestamp,
                                            pipelines: pipelines, commandBuffer: commandBuffer) else { continue }
-                guard store(source, in: ring, for: history, at: targetTimestamp,
+                guard store(source, in: ring, for: history, at: targetTimestamp, beat: beat,
                             pipelines: pipelines, commandBuffer: commandBuffer) else { return input }
                 frames = ring.texture
             }
-            uniforms.time = time
+            uniforms.time = if let cycle = step.cycleBeats, let beat { Self.shaderTime(cycles: beat.beats / cycle) } else { time }
             uniforms.resolution = resolution
             uniforms.aspect = aspect
             var level = 0
@@ -540,7 +554,7 @@ final class FXProcessor {
     /// starts from the live picture. A clock that starts with the step starts again with the next
     /// run. False if a frame could not be stored.
     private func rest(_ step: FXChain.Step, on source: MTLTexture, width: Int, height: Int, at time: TimeInterval,
-                      pipelines: FXPipelines, commandBuffer: MTLCommandBuffer) -> Bool {
+                      beat: BeatClock.Reading, pipelines: FXPipelines, commandBuffer: MTLCommandBuffer) -> Bool {
         if let id = step.historyID, let history = histories.removeValue(forKey: id) {
             spareHistories.append(history.texture)
         }
@@ -556,7 +570,8 @@ final class FXProcessor {
         guard let frames = step.frames,
               let ring = frameRing(frames, width: width, height: height, at: time, pipelines: pipelines,
                                    commandBuffer: commandBuffer) else { return true }
-        return store(source, in: ring, for: frames, at: time, pipelines: pipelines, commandBuffer: commandBuffer)
+        return store(source, in: ring, for: frames, at: time, beat: beat, pipelines: pipelines,
+                     commandBuffer: commandBuffer)
     }
 
     /// The BPM Clock's count and BPM heard when the frame shows. A followed deck can only be read
@@ -729,17 +744,20 @@ final class FXProcessor {
         new.due = old.due
         new.seen = old.seen
         new.interval = old.interval
+        new.beats = old.beats
     }
 
     /// Stores the step input when its interval has passed since the last
     /// frame stored, then lists the stored frames for the shader, newest
-    /// first, and the one closest to each tap.
+    /// first, and the one closest to each tap. With an interval set in beats, it stores the
+    /// first input of each period instead, and taps count periods back.
     private func store(_ input: MTLTexture, in ring: FrameRing, for history: FXChain.Step.Frames,
-                       at time: TimeInterval, pipelines: FXPipelines, commandBuffer: MTLCommandBuffer) -> Bool {
+                       at time: TimeInterval, beat: BeatClock.Reading?, pipelines: FXPipelines,
+                       commandBuffer: MTLCommandBuffer) -> Bool {
         let interval = history.interval
         let capacity = ring.times.count
         // Like Feedback, a gap of over a second starts again from this frame.
-        if ring.count > 0 && time - ring.times[ring.newest] > Self.staleHistoryAge { ring.count = 0 }
+        if ring.count > 0 && time - ring.seen > Self.staleHistoryAge { ring.count = 0 }
         // A frame is stored if it is closer to the due time than the next one
         // will be, judging by the last gap. An interval that is not a whole
         // number of frames then still averages out to the interval, instead
@@ -748,13 +766,31 @@ final class FXProcessor {
         // measured from the latest, and only a later frame is stored, so the
         // stored times keep ascending.
         let ahead = min(max(time - ring.seen, 0), interval) / 2
+        let isLater = time > ring.seen
         ring.seen = max(ring.seen, time)
-        // A new interval counts from the last frame stored, at once.
-        if ring.interval != interval {
-            ring.interval = interval
-            if ring.count > 0 { ring.due = ring.times[ring.newest] + interval }
+        let isDue: Bool
+        if let every = history.beats, let beat {
+            ring.interval = 0
+            let starts = ring.beats.map {
+                // A loop can take the clock back to the start of the same period.
+                FXPattern.cell(atBeats: beat.beats, step: every) != FXPattern.cell(atBeats: $0, step: every)
+                    || beat.beats < $0 - 1.0 / 16
+            } ?? true
+            if isLater { ring.beats = beat.beats }
+            // A clock that wavers at a beat stores one frame, not three. One that a short loop
+            // keeps inside a period goes on storing.
+            let length = every * 60 / max(beat.bpm, 1)
+            isDue = ring.count > 0 && isLater && time - ring.times[ring.newest] > (starts ? length / 4 : length * 1.5)
+        } else {
+            ring.beats = nil
+            // A new interval counts from the last frame stored, at once.
+            if ring.interval != interval {
+                ring.interval = interval
+                if ring.count > 0 { ring.due = ring.times[ring.newest] + interval }
+            }
+            isDue = ring.count > 0 && time > ring.times[ring.newest] && time + ahead >= ring.due - Self.frameTolerance
         }
-        if ring.count == 0 || (time > ring.times[ring.newest] && time + ahead >= ring.due - Self.frameTolerance) {
+        if ring.count == 0 || isDue {
             let slice = ring.count == 0 ? 0 : (ring.newest + 1) % capacity
             #if VJDECK_TESTING
             captureCount += 1
@@ -786,6 +822,11 @@ final class FXProcessor {
         withUnsafeMutableBytes(of: &frameUniforms.taps) { raw in
             let taps = raw.bindMemory(to: UInt32.self)
             for (index, age) in history.taps.prefix(taps.count).enumerated() {
+                if history.beats != nil, beat != nil {
+                    let back = min(Int((age / interval).rounded()), count - 1)
+                    taps[index] = UInt32((newest - back + capacity) % capacity)
+                    continue
+                }
                 // Ages ascend: the first closer than the next one is the closest.
                 // Ties go to the newer frame, as in fxFrameSlice.
                 var back = 0

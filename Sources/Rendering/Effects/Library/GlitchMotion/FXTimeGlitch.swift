@@ -9,7 +9,7 @@ extension FXDefinition {
             FXParameter(id: "block", kind: .slider(range: 0.02...0.5, default: 0.1), label: "Block size",
                         format: .percent),
             FXParameter(id: "speed", kind: .slider(range: 0...30, default: 2), label: "Speed", format: .hertz,
-                        automatable: false)
+                        automatable: false, beats: .rate)
         ], fragment: "fxTimeGlitch",
         frames: FXFrameHistory(capacity: 16, interval: { values in Double(values.float("delay")) / 15 },
                                // RGB mode's half and full delay.

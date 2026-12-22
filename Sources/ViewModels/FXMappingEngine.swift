@@ -316,6 +316,10 @@ final class FXMappingEngine {
             applyPattern(setting, value: value, to: target, startingWith: pattern)
             return
         }
+        if let choices = definition.beatChoices(control) {
+            applySnap(setting, value: value, to: target, choices: choices)
+            return
+        }
         guard definition.canAutomate(control) else { return }
         modify(target) { effect in
             let current = effect.automations[control]
@@ -365,6 +369,31 @@ final class FXMappingEngine {
             guard next != current else { return false }
             effect.patterns[control] = next
             if next.isOn, current?.isOn != true { effect.startPattern(control, atBeats: beatClock.currentBeats) }
+            return true
+        }
+    }
+
+    /// The same for a speed or an interval set in beats (#242), which has no depth either.
+    private func applySnap(_ setting: FXAutomationSetting, value: Float?, to target: FXMappingTarget,
+                           choices: FXBeatChoices) {
+        let control = target.control
+        modify(target) { effect in
+            let current = effect.snaps[control]
+            if current == nil, setting == .on, let value, value < 0.5 { return false }
+            var next = current ?? FXBeatSnap(every: choices.initial, isOn: false)
+            switch setting {
+            case .on:
+                next.isOn = value.map { $0 >= 0.5 } ?? !next.isOn
+            case .every:
+                let periods = choices.periods
+                let index = value.map { Int(($0 * Float(periods.count - 1)).rounded()) }
+                    ?? (choices.index(nearest: next.every) + 1) % periods.count
+                next.every = periods[min(max(index, 0), periods.count - 1)]
+            case .depth:
+                return false
+            }
+            guard next != current else { return false }
+            effect.snaps[control] = next
             return true
         }
     }
