@@ -193,6 +193,8 @@ final class FXProcessor {
     /// meanwhile. The first textures and those for a new size are made in
     /// `process` as before.
     private var released = false
+    /// The texts of running steps, by instance ID.
+    private var texts: [UUID: FXTextTexture] = [:]
     private var prepared: (layout: Layout, textures: FXTexturePreparation)?
 
     /// The full-size textures, the pyramid, the scratch pairs and the Feedback
@@ -282,8 +284,14 @@ final class FXProcessor {
         if let pyramid { textures += [pyramid.first, pyramid.second] }
         textures += scratch.values.flatMap { [$0.first, $0.second] }
         textures += histories.values.map(\.texture) + spareHistories + frameRings.values.map(\.texture)
+        textures += texts.values.compactMap(\.owned)
         if case .ready(let ready) = prepared?.textures.state { textures += ready }
         return textures.reduce(0) { $0 + $1.allocatedSize }
+    }
+
+    /// Waits for the texts being made. The next frame uses them.
+    func waitForTexts() {
+        texts.values.forEach { $0.wait() }
     }
 
     /// Waits for the textures being prepared. The next frame uses them.
@@ -341,6 +349,7 @@ final class FXProcessor {
         for id in frameRings.keys where !chain.frameIDs.contains(id) { frameRings.removeValue(forKey: id) }
         for id in pendingRings.keys where !chain.frameIDs.contains(id) { pendingRings.removeValue(forKey: id) }
         for (id, ring) in frameRings where !chain.steps.contains(where: { $0.frames?.id == id }) { ring.count = 0 }
+        for id in texts.keys where !chain.steps.contains(where: { $0.text?.id == id }) { texts.removeValue(forKey: id) }
         historyVersion = chain.version
     }
 
@@ -428,6 +437,7 @@ final class FXProcessor {
                             pipelines: pipelines, commandBuffer: commandBuffer) else { return input }
                 frames = ring.texture
             }
+            let text = program.text.map { texture(of: step.text, for: $0) }
             uniforms.time = if let cycle = step.cycleBeats, let beat { Self.shaderTime(cycles: beat.beats / cycle) } else { time }
             uniforms.resolution = resolution
             uniforms.aspect = aspect
@@ -518,7 +528,7 @@ final class FXProcessor {
                     let targetLevel = pyramidStep && passIndex > 0 ? level : 0
                     guard encode(state, from: current, to: target, level: targetLevel, original: source,
                                  previous: feedback, lookup: program.lookup, frames: frames,
-                                 uniforms: &uniforms, commandBuffer: commandBuffer)
+                                 text: text, uniforms: &uniforms, commandBuffer: commandBuffer)
                     else { return input }
                     current = target
                     if pyramidStep && passIndex == 0 {
@@ -540,7 +550,7 @@ final class FXProcessor {
             let target = targets[index]
             guard encode(program.final, from: current, to: target,
                          original: program.scratch.isEmpty ? nil : source, previous: feedback,
-                         lookup: program.lookup, frames: frames, picture: picture,
+                         lookup: program.lookup, frames: frames, picture: picture, text: text,
                          uniforms: &uniforms, commandBuffer: commandBuffer)
             else { return input }
             if let id = step.historyID {
@@ -589,6 +599,14 @@ final class FXProcessor {
                      commandBuffer: commandBuffer)
     }
 
+    /// The step's text, or for now what `FXTextTexture` shows in its place.
+    private func texture(of text: FXChain.Step.Text?, for program: FXPipelines.Program.Text) -> MTLTexture {
+        guard let text else { return program.texture }
+        let made = texts[text.id] ?? FXTextTexture(device: loader.device, program: program)
+        texts[text.id] = made
+        return made.texture(of: text.string)
+    }
+
     /// The BPM Clock's count and BPM heard when the frame shows. A followed deck can only be read
     /// close to now, so the clock is read now and carried on to the target.
     private func automationBeat(at targetTimestamp: TimeInterval) -> BeatClock.Reading {
@@ -616,7 +634,7 @@ final class FXProcessor {
     @discardableResult
     func releaseIdleTextures(at time: TimeInterval) -> TimeInterval? {
         guard full != nil || pyramid != nil || !scratch.isEmpty || !histories.isEmpty || !spareHistories.isEmpty
-                || !frameRings.isEmpty || !pendingRings.isEmpty || prepared != nil else { return nil }
+                || !frameRings.isEmpty || !pendingRings.isEmpty || !texts.isEmpty || prepared != nil else { return nil }
         let wait = lastActive + Self.idleRelease - time
         guard wait <= 0 else { return wait }
         // Metal frees them once the GPU work that uses them completes. The
@@ -629,6 +647,7 @@ final class FXProcessor {
         spareHistories.removeAll()
         frameRings.removeAll()
         pendingRings.removeAll()
+        texts.removeAll()
         prepared = nil
         released = true
         return nil
@@ -879,7 +898,7 @@ final class FXProcessor {
     private func encode(_ state: MTLRenderPipelineState, from input: MTLTexture, to output: MTLTexture,
                         level: Int = 0, slice: Int = 0, original: MTLTexture?, previous: MTLTexture?,
                         lookup: MTLTexture? = nil, frames: MTLTexture? = nil, picture: MTLTexture? = nil,
-                        uniforms: inout FXUniforms, commandBuffer: MTLCommandBuffer) -> Bool {
+                        text: MTLTexture? = nil, uniforms: inout FXUniforms, commandBuffer: MTLCommandBuffer) -> Bool {
         pass.colorAttachments[0].texture = output
         pass.colorAttachments[0].level = level
         pass.colorAttachments[0].slice = slice
@@ -897,6 +916,7 @@ final class FXProcessor {
             encoder.setFragmentBytes(&frameUniforms, length: MemoryLayout<FXFrames>.stride, index: 2)
         }
         if let picture { encoder.setFragmentTexture(picture, index: 5) }
+        if let text { encoder.setFragmentTexture(text, index: 6) }
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FXUniforms>.stride, index: 0)
         // Each effect reads its parameter slots by name from its own struct (FXCommon.h).
         withUnsafeBytes(of: &uniforms.parameters) { slots in

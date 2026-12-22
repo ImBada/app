@@ -1,0 +1,170 @@
+import AppKit
+
+/// An effect's text, on one line. A click edits all of it, and each change goes out as it is
+/// typed. Return, Tab or a click elsewhere in the window ends that, and Esc brings back the text
+/// from before. Outside of editing it never holds the keyboard, which the mapped keys need.
+@MainActor
+final class FXTextField: NSView, NSTextFieldDelegate {
+    let textField = NSTextField()
+    private(set) var isEditing = false
+    /// The effect's text, as last sent or shown.
+    private(set) var text: String
+    /// The text when editing began.
+    private var initialText = ""
+    private let willEdit: () -> Void
+    private let changed: (String) -> Void
+    /// Sees clicks on the window's other controls, which leave the focus where it is.
+    private var clicks: Any?
+    /// Sees every change of the typed text, also letters an input method is still composing,
+    /// which the text field does not report.
+    private var edits: NSObjectProtocol?
+    private var willSend = false
+
+    /// `willEdit` runs before the field takes the keyboard.
+    init(text: String, willEdit: @escaping () -> Void = {}, changed: @escaping (String) -> Void) {
+        self.text = text
+        self.willEdit = willEdit
+        self.changed = changed
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 4
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
+        layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.5).cgColor
+        toolTip = "Click to type a text"
+        textField.stringValue = text
+        textField.font = .systemFont(ofSize: 11, weight: .medium)
+        textField.textColor = .white.withAlphaComponent(0.88)
+        textField.placeholderString = "No text"
+        textField.isBezeled = false
+        textField.isBordered = false
+        textField.drawsBackground = false
+        textField.usesSingleLineMode = true
+        textField.lineBreakMode = .byTruncatingTail
+        textField.cell?.isScrollable = true
+        textField.focusRingType = .none
+        // Or the window would select it on opening.
+        textField.refusesFirstResponder = true
+        textField.delegate = self
+        addSubview(textField)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        let height = ceil(textField.intrinsicContentSize.height)
+        textField.frame = NSRect(x: 4, y: ((bounds.height - height) / 2).rounded(), width: bounds.width - 8, height: height)
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return isEditing ? hit : self
+    }
+
+    /// Shows a text set elsewhere, such as by a preset, without sending it back.
+    func show(_ text: String) {
+        guard text != self.text else { return }
+        self.text = text
+        initialText = text
+        // Also what is being typed.
+        textField.stringValue = text
+    }
+
+    // MARK: Editing
+
+    override func mouseDown(with event: NSEvent) {
+        if !isEditing { beginEditing() }
+    }
+
+    func beginEditing() {
+        guard !isEditing, let window else { return }
+        willEdit()
+        isEditing = true
+        initialText = text
+        layer?.borderWidth = 1
+        textField.refusesFirstResponder = false
+        window.makeFirstResponder(textField)
+        if let editor = textField.currentEditor() as? NSTextView {
+            editor.selectAll(nil)
+            // Words the system suggests would show on the output.
+            editor.inlinePredictionType = .no
+            edits = NotificationCenter.default.addObserver(
+                forName: NSTextStorage.didProcessEditingNotification, object: editor.textStorage, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.sendAfterThisEvent() }
+            }
+        }
+        clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
+            [weak self] event in
+            if let self, event.window === self.window,
+               !self.bounds.contains(self.convert(event.locationInWindow, from: nil)) { self.endEditing() }
+            return event
+        }
+    }
+
+    func endEditing() {
+        guard isEditing else { return }
+        // First, as the text field ends its own editing when it loses focus.
+        isEditing = false
+        if let clicks { NSEvent.removeMonitor(clicks) }
+        clicks = nil
+        if let edits { NotificationCenter.default.removeObserver(edits) }
+        edits = nil
+        layer?.borderWidth = 0
+        if let editor = textField.currentEditor() {
+            // Read first: losing focus empties the window's shared editor.
+            send(editor.string)
+            window?.makeFirstResponder(nil)
+        }
+        textField.refusesFirstResponder = true
+        textField.stringValue = text
+    }
+
+    /// Not at once: composed letters are settled by deleting them and typing them again. Sending
+    /// both would show no text in between, and undo a reset that ends the editing.
+    private func sendAfterThisEvent() {
+        guard !willSend else { return }
+        willSend = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            willSend = false
+            if isEditing, let editor = textField.currentEditor() { send(editor.string) }
+        }
+    }
+
+    private func send(_ typed: String) {
+        let text = String(typed.prefix(FXParameter.maxTextLength))
+        guard text != self.text else { return }
+        self.text = text
+        changed(text)
+    }
+
+    /// A row can go while its text is edited, as when a mapped button loads a preset.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { endEditing() }
+    }
+
+    /// Focus went elsewhere.
+    func controlTextDidEndEditing(_ obj: Notification) {
+        endEditing()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)),
+             #selector(NSResponder.insertBacktab(_:)):
+            endEditing()
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            textView.string = initialText
+            endEditing()
+            return true
+        default:
+            return false
+        }
+    }
+}

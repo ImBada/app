@@ -52,6 +52,14 @@ final class FXLibraryTests: XCTestCase {
         }
     }
 
+    /// Each text parameter has a texture, and one effect draws one text.
+    func testTextLookupsReadATextParameter() {
+        for definition in FXDefinition.all {
+            let texts = definition.parameters.filter { $0.text(nil) != nil }.map(\.id)
+            XCTAssertEqual(texts, definition.textLookup.map { [$0.parameter] } ?? [], definition.id)
+        }
+    }
+
     func testIDsAreUniqueAndEveryEffectIsListed() {
         XCTAssertEqual(Set(FXDefinition.all.map(\.id)).count, FXDefinition.all.count)
         XCTAssertEqual(FXDefinition.byID.count, FXDefinition.all.count)
@@ -74,7 +82,8 @@ final class FXLibraryTests: XCTestCase {
 
     private static func dataType(_ kind: FXParameter.Kind) -> MTLDataType {
         switch kind {
-        case .slider, .toggle, .dropdown: return .float
+        // A text leaves its slot unused.
+        case .slider, .toggle, .dropdown, .text: return .float
         case .point: return .float2
         case .color: return .float4
         }

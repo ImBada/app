@@ -206,7 +206,8 @@ struct FXInstance: Identifiable, Codable, Sendable {
     /// the default matches its absence.
     func hasSameContent(as other: FXInstance) -> Bool {
         kindID == other.kindID && enabled == other.enabled && mix == other.mix && blendMode == other.blendMode
-            && definition.parameters.allSatisfy { $0.uniform(parameters[$0.id]) == $0.uniform(other.parameters[$0.id]) }
+            && definition.parameters.allSatisfy { $0.uniform(parameters[$0.id]) == $0.uniform(other.parameters[$0.id])
+                && $0.text(parameters[$0.id]) == $0.text(other.parameters[$0.id]) }
             && automations == other.automations && patterns == other.patterns && snaps == other.snaps
             && keptUnread == other.keptUnread
     }
@@ -274,6 +275,8 @@ struct FXChain: Codable, Sendable {
         let sourceDeck: Int?
         /// Set for effects that read past inputs (`FXDefinition.frames`).
         let frames: Frames?
+        /// Set for effects that draw a text (`FXDefinition.textLookup`).
+        let text: Text?
         /// It can leave transparent parts, at some value its controls move through.
         let producesAlpha: Bool
         /// The set values. Automated controls move from these each frame (`uniforms(atBeats:sound:)`).
@@ -344,6 +347,12 @@ struct FXChain: Codable, Sendable {
                 }
             }
             return uniforms
+        }
+
+        struct Text: Sendable {
+            /// The effect's instance ID, which owns the text's texture.
+            let id: UUID
+            let string: String
         }
 
         struct Frames: Sendable {
@@ -533,6 +542,11 @@ struct FXChain: Codable, Sendable {
                               frames: definition.frames.map {
                                   Step.Frames(id: effect.id, capacity: $0.capacity, interval: $0.interval(values),
                                               taps: $0.taps?(values) ?? [], beats: frameBeats)
+                              },
+                              text: definition.textLookup.flatMap { lookup in
+                                  definition.parameters.first { $0.id == lookup.parameter }
+                                      .flatMap { $0.text(effect.parameters[$0.id]) }
+                                      .map { Step.Text(id: effect.id, string: $0) }
                               },
                               producesAlpha: stepAlpha,
                               uniforms: uniforms,

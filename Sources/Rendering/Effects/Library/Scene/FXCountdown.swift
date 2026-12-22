@@ -13,51 +13,44 @@ extension FXDefinition {
                         automatable: false),
             FXParameter(id: "bigFrom", kind: .slider(range: 1...20, default: 10), label: "Big from", format: .integer,
                         automatable: false),
+            FXParameter(id: "text", kind: .text(default: "HAPPY NEW YEAR"), label: "Text"),
             FXParameter(id: "color", kind: .color(default: SIMD4(1, 74 / 255, 28 / 255, 1)), label: "Color"),
             FXParameter(id: "celebration", kind: .toggle(default: true), label: "Celebration"),
             FXParameter(id: "dim", kind: .slider(range: 0...1, default: 0), label: "Background dim", format: .percent)
         ], scratchFragments: ["fxCountdownSoft"], fragment: "fxCountdown", animated: true, timeFromAppearance: true,
         // The preview shows the last three numbers (FXPreviewsTests), then the text.
         previewLoop: FXPreviewLoop(frames: 48, duration: 4),
-        lookup: FXLookup { try FXCountdownShapes.make(device: $0) }
+        lookup: FXLookup { try FXCountdownShapes.texture(of: FXCountdownShapes.digits(), device: $0) },
+        textLookup: FXTextLookup(parameter: "text") { try FXCountdownShapes.texture(of: FXCountdownShapes.text($0), device: $1) }
     )
 }
 
 /// The shapes Countdown draws, as distance fields: how far each texel is from
 /// the nearest edge, negative inside, so the shader draws them sharp at any
-/// size and lights the frame by the distance. Slice 0 holds the digits, five to
-/// a row in square cells, in cap heights, and below them one row of texels
-/// whose first ten are the digits' advances. Slice 1 holds the text, laid out
-/// in a 16:9 frame, in frame heights.
+/// size and lights the frame by the distance. One texture holds the digits, five
+/// to a row in square cells, in cap heights, and below them one row of texels
+/// whose first ten are the digits' advances. Another holds the text, laid out in
+/// a 16:9 frame, in frame heights.
 enum FXCountdownShapes {
-    static let text = "HAPPY NEW YEAR"
     /// The side of a digit's cell in texels, and in cap heights (the shader's `cell`).
     static let cell = 480
     static let cellHeights: CGFloat = 1.7
     static let width = 5 * cell
-    /// 16:9, which leaves room below the digits for their advances.
+    /// The text's, 16:9.
     static let height = width * 9 / 16
 
     enum ShapeError: Error {
         case noTexture
     }
 
-    static func make(device: MTLDevice) throws -> MTLTexture {
-        let descriptor = MTLTextureDescriptor()
-        descriptor.textureType = .type2DArray
-        descriptor.pixelFormat = .r16Float
-        descriptor.width = width
-        descriptor.height = height
-        descriptor.arrayLength = 2
+    static func texture(of field: FXDistanceField, device: MTLDevice) throws -> MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: field.width,
+                                                                  height: field.height, mipmapped: false)
         descriptor.usage = .shaderRead
         guard let texture = device.makeTexture(descriptor: descriptor) else { throw ShapeError.noTexture }
-        for (slice, field) in [digits(), text(text)].enumerated() {
-            let halves = field.halfFloats()
-            halves.withUnsafeBytes { bytes in
-                texture.replace(region: MTLRegionMake2D(0, 0, field.width, field.height), mipmapLevel: 0, slice: slice,
-                                withBytes: bytes.baseAddress!, bytesPerRow: field.width * 2,
-                                bytesPerImage: bytes.count)
-            }
+        field.halfFloats().withUnsafeBytes { bytes in
+            texture.replace(region: MTLRegionMake2D(0, 0, field.width, field.height), mipmapLevel: 0,
+                            withBytes: bytes.baseAddress!, bytesPerRow: field.width * 2)
         }
         return texture
     }
@@ -84,7 +77,7 @@ enum FXCountdownShapes {
         CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
     }
 
-    /// The digits' slice, `width` texels wide.
+    /// The digits, `width` texels wide.
     static func digits() -> FXDistanceField {
         let cap = CGFloat(cell) / cellHeights
         let size = 100 * cap / ink(line("0", size: 100)).height
@@ -103,9 +96,10 @@ enum FXCountdownShapes {
         return sheet
     }
 
-    /// The text's slice.
     static func text(_ string: String) -> FXDistanceField {
         let words = layout(string)
+        // Without ink every distance is the same, so one texel does.
+        let width = words.isEmpty ? 1 : width, height = words.isEmpty ? 1 : height
         var field = FXDistanceField(width: width, height: height) { context in
             for word in words {
                 let glyphs = line(word.string, size: word.size * CGFloat(height))
@@ -147,10 +141,17 @@ enum FXCountdownShapes {
                           height: box.height / capHeight)
         }
 
+        /// From the lowest to the highest ink of a line's words.
+        func inkBox(_ line: ArraySlice<CGRect>) -> CGRect {
+            line.reduce(CGRect.null) { $0.union(CGRect(x: 0, y: $1.minY, width: 1, height: $1.height)) }
+        }
+
         struct Candidate {
             var lines: [Range<Int>]
             var widths: [CGFloat]
             var heights: [CGFloat]
+            /// Each line's own height, more than its cap height with Hangul or descenders.
+            var extents: [CGFloat]
             var fit: CGFloat
             var total: CGFloat
             var smallest: CGFloat { heights.min()! }
@@ -167,9 +168,14 @@ enum FXCountdownShapes {
             }
             let widest = widths.max()!
             let heights = widths.map { min(widest / $0, tallest) }
-            let total = heights.reduce(0, +) + leading * CGFloat(lines.count - 1) * heights.min()!
+            let extents = zip(lines, heights).map { range, height in
+                // Round capitals reach a little past the cap height.
+                height * max(1, inkBox(boxes[range]).height - 0.05)
+            }
+            let total = extents.reduce(0, +) + leading * CGFloat(lines.count - 1) * heights.min()!
             let fit = min(16 / 9 * 0.80 / widest, 0.74 / total)
-            let candidate = Candidate(lines: lines, widths: widths, heights: heights, fit: fit, total: total)
+            let candidate = Candidate(lines: lines, widths: widths, heights: heights, extents: extents,
+                                      fit: fit, total: total)
             if best.map({ candidate.score > $0.score }) ?? true { best = candidate }
         }
         guard let best else { return [] }
@@ -179,15 +185,14 @@ enum FXCountdownShapes {
         for (index, range) in best.lines.enumerated() {
             let scale = best.heights[index]
             // The line's ink is centered in its height, on one baseline.
-            let ink = boxes[range].reduce(CGRect.null) { $0.union(CGRect(x: 0, y: $1.minY, width: 1, height: $1.height)) }
-            let baseline = top - scale / 2 - ink.midY * scale
+            let baseline = top - best.extents[index] / 2 - inkBox(boxes[range]).midY * scale
             var x = -best.widths[index] / 2
             for word in range {
                 placed.append(Word(string: words[word], size: 100 / capHeight * scale * best.fit,
                                    origin: CGPoint(x: (x - boxes[word].minX) * scale * best.fit, y: baseline * best.fit)))
                 x += boxes[word].width + gap
             }
-            top -= scale + leading * best.smallest
+            top -= best.extents[index] + leading * best.smallest
         }
         return placed
     }

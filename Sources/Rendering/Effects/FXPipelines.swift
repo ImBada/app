@@ -7,6 +7,15 @@ struct FXLookup: Sendable {
     let make: @Sendable (MTLDevice) throws -> MTLTexture
 }
 
+/// Makes the texture of an effect's text (`FXDefinition.textLookup`): the
+/// default's with the pipelines, and any other off the render thread
+/// (`FXTextTexture`).
+struct FXTextLookup: Sendable {
+    /// The `.text` parameter's ID.
+    let parameter: String
+    let make: @Sendable (String, MTLDevice) throws -> MTLTexture
+}
+
 /// Compiles every effect pipeline once per device on a background queue. The
 /// first compile after an app update takes about 0.2 s, which would otherwise
 /// stall the main thread while it creates the first deck.
@@ -17,6 +26,16 @@ final class FXPipelines {
         let final: MTLRenderPipelineState
         /// FXDefinition.lookup's texture, made with the pipelines.
         let lookup: MTLTexture?
+        let text: Text?
+
+        struct Text {
+            let make: @Sendable (String, MTLDevice) throws -> MTLTexture
+            /// The parameter's default and its texture.
+            let string: String
+            let texture: MTLTexture
+            /// No text.
+            let empty: MTLTexture
+        }
     }
 
     /// Hands the pipelines from the compiling thread to the render threads.
@@ -127,11 +146,20 @@ final class FXPipelines {
             precondition(definition.pyramidTexelWhen == nil || !definition.scratchFragments.isEmpty)
             precondition(definition.frames.map { (1...Int(FX_FRAME_CAPACITY)).contains($0.capacity) } ?? true)
             precondition(programs[definition.id] == nil, "Duplicate FX kind: \(definition.id)")
+            let text = try definition.textLookup.map { lookup in
+                let parameter = definition.parameters.first { $0.id == lookup.parameter }
+                guard let string = parameter?.text(nil) else {
+                    preconditionFailure("\(definition.id) has no text \(lookup.parameter)")
+                }
+                return Program.Text(make: lookup.make, string: string, texture: try lookup.make(string, device),
+                                    empty: try lookup.make("", device))
+            }
             programs[definition.id] = try Program(
                 scratch: definition.scratchFragments.map(pipeline),
                 divisor: definition.divisor,
                 final: pipeline(definition.fragment),
-                lookup: definition.lookup?.make(device)
+                lookup: definition.lookup?.make(device),
+                text: text
             )
         }
         self.programs = programs

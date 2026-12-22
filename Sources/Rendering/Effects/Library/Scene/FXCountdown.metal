@@ -3,6 +3,7 @@
 struct FXCountdownParameters {
     FX_SLOT float length;
     FX_SLOT float bigFrom;
+    FX_SLOT float text;
     FX_SLOT float4 color;
     FX_SLOT float celebration;
     FX_SLOT float dim;
@@ -19,7 +20,7 @@ struct FXCountdownParameters {
 // drawn in the final pass.
 
 // Digits and text as distance fields (FXCountdownShapes in FXCountdown.swift).
-using FXCountdownShapes = texture2d_array<float>;
+using FXCountdownShapes = texture2d<float>;
 
 struct FXCountdownFrame {
     // From the center, up, in heights of the largest 16:9 frame that fits this one,
@@ -68,23 +69,23 @@ static float countdownDigit(FXCountdownShapes shapes, int n, float2 p) {
     float2 cell = float2(q.x, -q.y) / countdownCell + 0.5f;
     float side = float(shapes.get_width()) / 5.0f;
     float2 uv = (float2(n % 5, n / 5) + cell) * side / float2(shapes.get_width(), shapes.get_height());
-    return shapes.sample(fxSampler, uv, 0, level(0)).r + length(p - q);
+    return shapes.sample(fxSampler, uv, level(0)).r + length(p - q);
 }
 
 static float countdownNumber(FXCountdownShapes shapes, int n, float2 p) {
     if (n < 10) return countdownDigit(shapes, max(n, 0), p);
     uint row = shapes.get_width() / 5 * 2;
     int tens = min(n / 10, 9), ones = n % 10;
-    float a = shapes.read(uint2(tens, row), 0).r, b = shapes.read(uint2(ones, row), 0).r;
+    float a = shapes.read(uint2(tens, row)).r, b = shapes.read(uint2(ones, row)).r;
     return min(countdownDigit(shapes, tens, p + float2(b * 0.5f, 0)),
                countdownDigit(shapes, ones, p - float2(a * 0.5f, 0)));
 }
 
 // The distance to the text, in the frame's unit.
-static float countdownText(FXCountdownShapes shapes, float2 p) {
+static float countdownText(FXCountdownShapes text, float2 p) {
     constexpr float2 edge = float2(16.0f / 9.0f, 1.0f) * 0.499f;
     float2 q = clamp(p, -edge, edge);
-    return shapes.sample(fxSampler, float2(q.x * 9.0f / 16.0f, -q.y) + 0.5f, 1, level(0)).r + length(p - q);
+    return text.sample(fxSampler, float2(q.x * 9.0f / 16.0f, -q.y) + 0.5f, level(0)).r + length(p - q);
 }
 
 static float countdownCoverage(float distance, float pixel) {
@@ -523,6 +524,7 @@ static float countdownFog(float2 p) {
 // the exposure start at another depth in each pixel, and in each frame.
 fragment float4 fxCountdownSoft(FXVertex in [[stage_in]],
                                 FXCountdownShapes shapes [[texture(3)]],
+                                FXCountdownShapes text [[texture(6)]],
                                 constant FXUniforms &u [[buffer(0)]],
                                 constant FXCountdownParameters &params [[buffer(1)]]) {
     FXCountdownFrame f = countdownFrame(in.uv, 2, u, params);
@@ -571,13 +573,13 @@ fragment float4 fxCountdownSoft(FXVertex in [[stage_in]],
             passing = countdownPaperBehind<true>(e, 0, 0, marked).a + countdownPaperInFront<true>(e, 0, 0, marked).a;
         }
         float zoom = countdownZoom(e);
-        if (e < 0.9f && countdownText(shapes, hit.shape / zoom) * zoom > -2 * f.pixel) {
+        if (e < 0.9f && countdownText(text, hit.shape / zoom) * zoom > -2 * f.pixel) {
             constexpr int taps = 14;
             for (int i = 0; i < taps; i++) {
                 float back = (float(i) + jitter) / float(taps), z = e - back * 0.15f;
                 if (z < 0) break;
                 float zoom = countdownZoom(z);
-                trail += 2.2f / float(taps) * exp(-back * 3) * countdownCoverage(countdownText(shapes, hit.shape / zoom) * zoom, f.pixel);
+                trail += 2.2f / float(taps) * exp(-back * 3) * countdownCoverage(countdownText(text, hit.shape / zoom) * zoom, f.pixel);
             }
         }
     }
@@ -644,15 +646,15 @@ static float3 countdownCount(texture2d<float> input, FXCountdownShapes shapes, F
 }
 
 // The text, and everything that goes off with it.
-static float3 countdownEnd(texture2d<float> input, FXCountdownShapes shapes, FXCountdownFrame f, float4 soft,
+static float3 countdownEnd(texture2d<float> input, FXCountdownShapes text, FXCountdownFrame f, float4 soft,
                            float shown, float grain, float3 accent, bool celebrates, FXTime time) {
     float T = -f.left;
     FXCountdownHit hit = countdownTextHit(f.p, T);
     float zoom = countdownZoom(T), off = 0.010f * hit.strength + 0.0010f;
-    float d = countdownText(shapes, hit.shape / zoom) * zoom;
-    float3 cover = float3(countdownCoverage(countdownText(shapes, hit.shape * (1 - off) / zoom) * zoom, f.pixel),
+    float d = countdownText(text, hit.shape / zoom) * zoom;
+    float3 cover = float3(countdownCoverage(countdownText(text, hit.shape * (1 - off) / zoom) * zoom, f.pixel),
                           countdownCoverage(d, f.pixel),
-                          countdownCoverage(countdownText(shapes, hit.shape * (1 + off) / zoom) * zoom, f.pixel));
+                          countdownCoverage(countdownText(text, hit.shape * (1 + off) / zoom) * zoom, f.pixel));
     float flicker = fxRandom(fxHash(fxTick(time, 24), 8, 0)) >= 0.75f ? 1 - 0.14f * exp(-T * 1.6f) : 1;
     float power = (0.30f + 0.04f * sin(T * 1.9f) + 1.9f * exp(-T * 3.2f)) * flicker;
     float dark = mix(0.10f, 0.34f, smoothstep(0.6f, 3.5f, T));
@@ -693,6 +695,7 @@ fragment float4 fxCountdown(FXVertex in [[stage_in]],
                             texture2d<float> softPass [[texture(0)]],
                             texture2d<float> input [[texture(1)]],
                             FXCountdownShapes shapes [[texture(3)]],
+                            FXCountdownShapes text [[texture(6)]],
                             constant FXUniforms &u [[buffer(0)]],
                             constant FXCountdownParameters &params [[buffer(1)]]) {
     FXCountdownFrame f = countdownFrame(in.uv, 1, u, params);
@@ -707,7 +710,7 @@ fragment float4 fxCountdown(FXVertex in [[stage_in]],
     } else {
         float4 soft = softPass.sample(fxSampler, in.uv);
         c = f.left > 0 ? countdownCount(input, shapes, f, soft, shown, grain, accent, u.time)
-                       : countdownEnd(input, shapes, f, soft, shown, grain, accent, params.celebration > 0, u.time);
+                       : countdownEnd(input, text, f, soft, shown, grain, accent, params.celebration > 0, u.time);
     }
     c = saturate(c);
     // Its own light covers what is behind it where the picture has gaps.

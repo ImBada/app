@@ -257,7 +257,7 @@ extension FXDefinition {
             switch parameter.kind {
             case .toggle: return 2
             case .dropdown(let options, _): return options.count
-            case .slider, .color, .point: return nil
+            case .slider, .color, .point, .text: return nil
             }
         case .mix, .axis:
             return nil
