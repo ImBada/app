@@ -23,11 +23,12 @@ struct WindowLayout: Codable, Equatable {
     var effectsTab: String?
     var webBrowser: NSRect?
     var bpmClock: NSRect?
+    var timecode: NSRect?
 
     /// No window at all: nothing a layout could bring back.
     var isEmpty: Bool {
         decks.isEmpty && miniDecks.isEmpty
-            && [playlist, masterOutput, layers, effects, webBrowser, bpmClock].allSatisfy { $0 == nil }
+            && [playlist, masterOutput, layers, effects, webBrowser, bpmClock, timecode].allSatisfy { $0 == nil }
     }
 }
 

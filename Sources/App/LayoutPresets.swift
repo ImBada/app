@@ -18,7 +18,8 @@ enum WindowLayouts {
             effects: effectsFrame,
             effectsTab: effectsFrame == nil ? nil : effects?.model.selection.path,
             webBrowser: WebBrowserWindowController.shared.layoutFrame,
-            bpmClock: BeatClockWindowController.loaded?.layoutFrame
+            bpmClock: BeatClockWindowController.loaded?.layoutFrame,
+            timecode: TimecodeWindowController.loaded?.layoutFrame
         )
     }
 
@@ -69,7 +70,7 @@ enum WindowLayouts {
             PlaylistViewModel.shared.midiViewModel,
             master.midiViewModel,
             browser.midiController.midi,
-        ] + [Self.beatClockMIDI].compactMap { $0 }
+        ] + Self.clockHandlers
         let feedbackInputs = stayingHandlers.map { $0.stateFeedbackInputs() }
         MIDIMappingStore.replaceAllMappings(with: preset.mappings) {
             FXPresetLibrary.shared.preset(id: $0) != nil
@@ -101,11 +102,17 @@ enum WindowLayouts {
         } else {
             BeatClockWindowController.loaded?.applyLayout(frame: nil)
         }
+        if Ver2Features.isEnabled, let frame = layout.timecode {
+            TimecodeWindowController.shared.applyLayout(frame: frame)
+        } else {
+            TimecodeWindowController.loaded?.applyLayout(frame: nil)
+        }
     }
 
-    /// The BPM Clock's mappings handler, in builds that have it.
-    private static var beatClockMIDI: MIDIViewModel? {
-        Ver2Features.isEnabled ? BeatClockModel.shared.midi : nil
+    /// The BPM Clock's and Timecode's mappings handlers, in builds that have them.
+    private static var clockHandlers: [MIDIViewModel] {
+        guard Ver2Features.isEnabled else { return [] }
+        return [BeatClockModel.shared.midi, TimecodeModel.shared.midi].compactMap { $0 }
     }
 
     /// Ends input learning wherever it waits, so the alerts' keys and the mappings about to change
@@ -119,7 +126,7 @@ enum WindowLayouts {
             WebBrowserWindowController.shared.midiController.midi,
             FXMappingEngine.shared.midi,
         ]
-        handlers += [beatClockMIDI].compactMap { $0 }
+        handlers += clockHandlers
         handlers += AppDelegate.deckWindows().compactMap { ($0.contentView as? DeckWindowRootView)?.deck.midi }
         handlers += MiniDeckWindows.all().compactMap { ($0.contentView as? MiniDeckWindowRootView)?.deck.midi }
         for handler in handlers where releasingHeldInputs || handler.isMappingMode {

@@ -358,7 +358,7 @@ targets:
     # MIDI/cache hooks. Inherit DEBUG in Debug; Release only adds VJDECK_TESTING.
     # Whole layers are pulled in by folder so new non-UI files are picked up automatically.
     # Left out: app entry points (App/), views and view-only state (Views/ except the AppKit
-    # playlist views, the AppKit deck and mini deck views, the BPM Clock window, the audio output picker, control buttons and the choice pill with the toolbar controls it uses, and the seek bar time views in
+    # playlist views, the AppKit deck and mini deck views, the BPM Clock and Timecode windows, the audio output picker, control buttons, the segmented picker and the choice pill with the toolbar controls it uses, and the seek bar time views in
     # WebBrowser/Views), and
     # anything that calls into CEF (WebBrowser/CEF/*.mm, WebBrowserBrowsingData), since the test
     # bundle does not link libcef. A new file in an included folder must build without those.
@@ -375,8 +375,10 @@ targets:
       - path: Sources/Views/Effects
       - path: Sources/Views/MasterOutput/Layers
       - path: Sources/Views/BeatClock
+      - path: Sources/Views/Timecode
       - path: Sources/Views/Components/ControlButtons.swift
       - path: Sources/Views/Components/ChoicePillButton.swift
+      - path: Sources/Views/Components/SegmentedPicker.swift
       - path: Sources/Views/Deck/AudioOutputPopover.swift
       - path: Sources/Views/Deck/DeckControlsRowView.swift
       - path: Sources/Views/Deck/DeckHotCueRowView.swift
