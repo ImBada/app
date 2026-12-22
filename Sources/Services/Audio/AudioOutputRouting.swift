@@ -45,19 +45,27 @@ enum AudioOutputTarget: Equatable {
 final class AudioOutputRouter {
     private static let logger = Logger(subsystem: "VJDeck", category: "AudioOutput")
 
-    private let applyDeviceID: (AudioDeviceID?) -> Void
+    /// Hands a device to the audio engine (nil: the system default), which
+    /// may skip it when it already plays there if `onlyIfNeeded`.
+    typealias ApplyDeviceID = (_ deviceID: AudioDeviceID?, _ onlyIfNeeded: Bool) -> Void
+
+    private let applyDeviceID: ApplyDeviceID
     /// What the engine was last given; nil before the first apply.
     private(set) var appliedTarget: AudioOutputTarget?
 
-    /// `applyDeviceID` hands a device to the audio engine (nil: the system default).
-    init(applyDeviceID: @escaping (AudioDeviceID?) -> Void) {
+    init(applyDeviceID: @escaping ApplyDeviceID) {
         self.applyDeviceID = applyDeviceID
     }
 
-    /// Applies `selection` even if its target is unchanged, as a newly
-    /// created audio engine needs.
+    /// Applies `selection` even if its target is unchanged.
     func apply(_ selection: AudioDeviceSelection, snapshot: AudioDeviceSnapshot?) {
         route(selection, snapshot: snapshot, force: true)
+    }
+
+    /// Applies `selection` to a newly created audio engine, which usually
+    /// started on it.
+    func applyToNewEngine(_ selection: AudioDeviceSelection, snapshot: AudioDeviceSnapshot?) {
+        route(selection, snapshot: snapshot, force: true, onlyIfNeeded: true)
     }
 
     /// Applies `selection` only if its target changed: another device was
@@ -66,7 +74,8 @@ final class AudioOutputRouter {
         route(selection, snapshot: snapshot, force: false)
     }
 
-    private func route(_ selection: AudioDeviceSelection, snapshot: AudioDeviceSnapshot?, force: Bool) {
+    private func route(_ selection: AudioDeviceSelection, snapshot: AudioDeviceSnapshot?, force: Bool,
+                       onlyIfNeeded: Bool = false) {
         guard let target = AudioOutputTarget.resolve(selection, in: snapshot) else {
             // The engine keeps its device until the device list arrives,
             // which then applies the selection.
@@ -85,7 +94,7 @@ final class AudioOutputRouter {
         case .fallback:
             Self.logger.notice("Output: \(device, privacy: .public) is not connected; playing to the system default")
         }
-        applyDeviceID(target.deviceID)
+        applyDeviceID(target.deviceID, onlyIfNeeded)
     }
 }
 
@@ -200,7 +209,7 @@ final class DeckAudioOutputController {
         deviceSnapshots: AnyPublisher<AudioDeviceSnapshot?, Never>,
         appDefault: AnyPublisher<AudioDeviceSelection, Never>,
         outputs: DeckOutputSelections = .shared,
-        applyDeviceID: @escaping (AudioDeviceID?) -> Void
+        applyDeviceID: @escaping AudioOutputRouter.ApplyDeviceID
     ) {
         router = AudioOutputRouter(applyDeviceID: applyDeviceID)
         self.outputs = outputs
@@ -231,9 +240,10 @@ final class DeckAudioOutputController {
         router.apply(selection, snapshot: snapshot)
     }
 
-    /// A newly created audio engine needs the device even if unchanged.
+    /// A newly created audio engine needs the device even if unchanged:
+    /// the choice can have changed while the engine started on another.
     func engineCreated() {
-        router.apply(selection, snapshot: snapshot)
+        router.applyToNewEngine(selection, snapshot: snapshot)
     }
 
     func stop() {

@@ -941,11 +941,12 @@ final class PlayerViewModel: ObservableObject {
         markerSourceURL = url
         let service = playerService
         let settingsSnapshot = AppSettings.shared.snapshot
+        let outputDevice = outputController.selection
         #if VJDECK_TESTING
         let completionForTesting = LoadCompletionForTesting()
         loadCompletionForTesting = completionForTesting
         #endif
-        loadTask = Task.detached(priority: .userInitiated) { [weak self, previousTask, service, url, mediaKind, loadID, settingsSnapshot, displayTitle, loadCacheLease] in
+        loadTask = Task.detached(priority: .userInitiated) { [weak self, previousTask, service, url, mediaKind, loadID, settingsSnapshot, outputDevice, displayTitle, loadCacheLease] in
             #if VJDECK_TESTING
             defer { completionForTesting.markComplete() }
             #endif
@@ -960,6 +961,7 @@ final class PlayerViewModel: ObservableObject {
                     kind: mediaKind,
                     loadID: loadID,
                     settingsSnapshot: settingsSnapshot,
+                    outputDevice: outputDevice,
                     displayTitle: displayTitle
                 )
                 try Task.checkCancellation()
@@ -1427,8 +1429,8 @@ final class PlayerViewModel: ObservableObject {
     private lazy var outputController = DeckAudioOutputController(
         deviceSnapshots: AudioDeviceMonitor.shared.$snapshot.eraseToAnyPublisher(),
         appDefault: AppSettings.shared.$selectedOutputDevice.eraseToAnyPublisher()
-    ) { [weak self] deviceID in
-        self?.playerService.setOutputDevice(deviceID)
+    ) { [weak self] deviceID, onlyIfNeeded in
+        self?.playerService.setOutputDevice(deviceID, onlyIfNeeded: onlyIfNeeded)
     }
 
     private var wasPlayingBeforeNudge = false
@@ -2816,8 +2818,9 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
 
     // MARK: - Per-Deck Audio Output
 
-    /// Gives a newly loaded audio engine this deck's output, resolved against
-    /// the monitor's device list so the main thread makes no UID lookup.
+    /// Gives a newly loaded audio engine this deck's output, if it changed
+    /// during the load, resolved against the monitor's device list so the
+    /// main thread makes no UID lookup.
     private func applyOutputDevice() {
         outputController.engineCreated()
     }
