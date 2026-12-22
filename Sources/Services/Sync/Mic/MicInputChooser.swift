@@ -29,7 +29,7 @@ enum MicInputNotice: Equatable, Sendable {
                 "another microphone. To use the headset microphone anyway, choose it in Settings > Audio."
         case .headsetMicrophoneInUse:
             return "Listening with a Bluetooth headset's microphone switches the headset to its call " +
-                "profile. Deck audio on that headset plays at call quality until Auto Sync stops."
+                "profile. Deck audio on that headset plays at call quality until VJDeck stops listening."
         }
     }
 

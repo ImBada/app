@@ -2074,6 +2074,11 @@ final class MicCaptureServiceLifecycleTests: XCTestCase {
             locked { handles[index] }
         }
 
+        /// What open number `index` was asked for, also while it stalls.
+        func requestOfOpen(_ index: Int) -> MicCaptureOpenRequest? {
+            locked { requests.indices.contains(index) ? requests[index] : nil }
+        }
+
         func waitForHandle(_ index: Int, timeout: TimeInterval = 3) async throws -> FakeHandle {
             let deadline = Date().addingTimeInterval(timeout)
             while Date() < deadline {

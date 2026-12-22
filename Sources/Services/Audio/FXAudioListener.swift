@@ -4,12 +4,28 @@ import os
 /// The sound one Effects tab's controls react to (#131). The main thread sets whose sound it is
 /// (`FXAudioModel`); any thread reads it, a chain that reacts once a frame. A deck's sound is not
 /// measured as it plays but looked up in its waveform, at the place heard when the frame shows,
-/// so what moves with it is on time.
+/// so what moves with it is on time. The microphone's is what it heard last.
 final class FXAudioListener: Sendable {
-    /// A deck's place in its track, and the track's band levels.
-    struct Source: Sendable {
-        let reader: BeatClockDeckReader
-        let track: WaveformDetail
+    enum Source: Sendable {
+        /// A deck's place in its track, and the track's band levels.
+        case deck(BeatClockDeckReader, WaveformDetail)
+        case microphone(LiveSoundLevels)
+
+        var track: WaveformDetail? {
+            if case .deck(_, let track) = self { return track }
+            return nil
+        }
+
+        func reading(at time: CFTimeInterval, ahead: Double) -> AudioReading? {
+            switch self {
+            case .deck(let reader, let track):
+                guard let seconds = reader.playbackSeconds(at: time, ahead: ahead), seconds.isFinite else { return nil }
+                return AudioReading(track: track, seconds: seconds, speed: reader.speed())
+            case .microphone(let levels):
+                // There is nothing to look ahead to: by then it would seem to have gone silent.
+                return levels.reading(at: time)
+            }
+        }
     }
 
     private struct Heard {
@@ -41,9 +57,7 @@ final class FXAudioListener: Sendable {
     func reading(at time: CFTimeInterval, ahead: Double = 0) -> AudioReading? {
         let heardAt = time + ahead
         let state = self.state.withLock { $0 }
-        if let source = state.source, let seconds = source.reader.playbackSeconds(at: time, ahead: ahead),
-           seconds.isFinite {
-            let reading = AudioReading(track: source.track, seconds: seconds, speed: source.reader.speed())
+        if let source = state.source, let reading = source.reading(at: time, ahead: ahead) {
             // Views read for different times; the latest one's is where a stop falls from.
             self.state.withLock { state in
                 if heardAt >= state.last?.time ?? -.infinity { state.last = Heard(reading: reading, time: heardAt) }
@@ -58,7 +72,7 @@ final class FXAudioListener: Sendable {
             return nil
         }
         var reading = last.reading
-        reading.silence = silence
+        reading.silence += silence
         return reading
     }
 }
@@ -94,11 +108,14 @@ enum FXAudioSource: Hashable, Sendable {
     /// A deck's tab hears its own deck; Master hears the deck it shows most of that sounds.
     case auto
     case deck(Int)
+    /// The input chosen in Settings, which Auto Sync listens with too.
+    case microphone
 
-    /// "auto", or a deck's `FXScope.path`, in storage.
+    /// "auto", "mic", or a deck's `FXScope.path`, in storage.
     var path: String {
         switch self {
         case .auto: return "auto"
+        case .microphone: return "mic"
         case .deck(let number): return FXScope.deck(number).path
         }
     }
@@ -106,6 +123,8 @@ enum FXAudioSource: Hashable, Sendable {
     init?(path: String) {
         if path == "auto" {
             self = .auto
+        } else if path == "mic" {
+            self = .microphone
         } else if case .deck(let number)? = FXScope(path: path) {
             self = .deck(number)
         } else {
@@ -113,10 +132,11 @@ enum FXAudioSource: Hashable, Sendable {
         }
     }
 
-    /// "Auto", "Deck 1" or "Mini 1".
+    /// "Auto", "Mic", "Deck 1" or "Mini 1".
     var title: String {
         switch self {
         case .auto: return "Auto"
+        case .microphone: return "Mic"
         case .deck(let number): return FXScope.deck(number).title
         }
     }

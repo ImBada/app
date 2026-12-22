@@ -288,6 +288,11 @@ extension FXDefinition {
 }
 
 extension FXInstance {
+    /// One of its controls is set to move with the sound (#131).
+    var listensForSound: Bool {
+        automations.contains { $0.value.isOn && $0.value.shape.band != nil && definition.canAutomate($0.key) }
+    }
+
     /// The control's automation resolved against its current value and range; nil when it has
     /// none, it is off or the control cannot move.
     func automationCurve(for control: FXControl) -> FXAutomationCurve? {

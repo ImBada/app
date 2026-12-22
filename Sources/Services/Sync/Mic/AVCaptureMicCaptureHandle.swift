@@ -1,12 +1,12 @@
 import AVFoundation
 import os
 
-/// Confined to the lifecycle queue. The notification observers it installs
+/// Used by one lifecycle queue at a time. The notification observers it installs
 /// run on the posting thread and only touch `events` and
 /// `configurationChanged`.
 final class AVCaptureSessionMicCaptureHandle: MicCaptureHandle, @unchecked Sendable {
     /// Released in `close()` so the session always stops and deallocates on
-    /// the lifecycle queue, wherever the handle itself is last released.
+    /// a lifecycle queue, wherever the handle itself is last released.
     private var session: AVCaptureSession?
     private var output: AVCaptureAudioDataOutput?
     private var delegate: AVCaptureMicSampleBufferDelegate?

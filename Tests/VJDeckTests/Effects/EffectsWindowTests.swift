@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 
 @MainActor
@@ -587,6 +588,45 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertNil(engine.audio.meteredScope)
         XCTAssertTrue(view.audioSource.isHidden)
         XCTAssertEqual(view.presets.frame, presets)
+    }
+
+    /// The microphone is the last source, and says why it cannot be heard.
+    func testTheAudioSourceMenuOffersTheMicrophone() async throws {
+        let capture = FakeCapture()
+        let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false,
+                                     microphone: FXMicrophone(capture: capture, input: Just(.systemDefault).eraseToAnyPublisher(),
+                                                              retryDelay: .seconds(60)))
+        defer { engine.midi.cancelMapping() }
+        let model = EffectsViewModel(engine: engine)
+        let view = EffectsWindowView(model: model)
+        view.frame.size = EffectsWindowController.minimumContentSize
+        model.setAutomating(true)
+        XCTAssertFalse(capture.isStarted)
+        func menu() -> [NSMenuItem] { view.audioSource.makeMenu().items.filter { !$0.isSeparatorItem } }
+        XCTAssertEqual(menu().map(\.title), ["Auto (deck on screen)", "Mic"])
+        func chooseMic() throws {
+            let item = try XCTUnwrap(menu().first { $0.title == "Mic" })
+            _ = (item.target as? NSObject)?.perform(item.action)
+        }
+        func waitForTooltip(_ text: String, line: UInt = #line) async throws {
+            let deadline = Date().addingTimeInterval(3)
+            while view.audioSource.toolTip?.contains(text) != true, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertEqual(view.audioSource.toolTip?.contains(text), true, line: line)
+        }
+        capture.startError = MicCaptureService.CaptureError.permissionDenied
+        try chooseMic()
+        XCTAssertEqual(model.audioSource, .microphone)
+        try await waitForTooltip("Microphone permission denied")
+        XCTAssertEqual(menu().map(\.title), ["Auto (deck on screen)", "Mic", "Microphone permission denied"])
+        XCTAssertEqual(menu().last?.isEnabled, false)
+        capture.startError = nil
+        try chooseMic()
+        try await waitForTooltip("Hears the microphone")
+        XCTAssertEqual(menu().map(\.state), [.off, .on])
+        model.setAutomating(false)
+        XCTAssertFalse(capture.isStarted, "nothing reacts to it")
     }
 
     // MARK: - Patterns (#241)

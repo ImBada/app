@@ -48,7 +48,8 @@ struct MicCaptureOpenRequest {
 }
 
 /// One open microphone capture. Passed between threads, but only used on
-/// MicCaptureService's lifecycle queue.
+/// MicCaptureService's lifecycle queue, or by one service's queue at a time
+/// when several share it (SharedMicCaptureBackend).
 protocol MicCaptureHandle: AnyObject, Sendable {
     /// Stops capture and releases the device. Called exactly once.
     func close()
@@ -61,8 +62,9 @@ protocol MicCaptureHandle: AnyObject, Sendable {
     var inputNotice: MicInputNotice? { get }
 }
 
-/// Opens microphone captures. `open` is only called on MicCaptureService's
-/// lifecycle queue and may block for as long as Core Audio does.
+/// Opens microphone captures. `open` is only called on a MicCaptureService's
+/// lifecycle queue and may block for as long as Core Audio does. Each service
+/// has a queue of its own, so opens may overlap.
 protocol MicCaptureBackend: AnyObject, Sendable {
     func open(_ request: MicCaptureOpenRequest) throws -> MicCaptureHandle
     /// Logs device details for diagnostics. Called on a separate serial

@@ -381,6 +381,9 @@ struct FXChain: Codable, Sendable {
     private(set) var followsBeat = false
     /// Some running step has a control that moves with the sound (#131).
     private(set) var hearsSound = false
+    /// Some effect, on or off, has a control set to move with the sound. What it hears, such as
+    /// the microphone, takes a moment to open, so it is there before the effect turns on.
+    private(set) var listensForSound = false
     private(set) var producesAlpha = false
     /// Effects that keep a previous frame, enabled or not. Bypass keeps their
     /// storage for the next frame they run. Removal frees it.
@@ -438,6 +441,7 @@ struct FXChain: Codable, Sendable {
         isAnimated = false
         followsBeat = false
         hearsSound = false
+        listensForSound = effects.contains(where: \.listensForSound)
         producesAlpha = false
         mipmappedTextures = effects.contains { $0.definition.mipmappedInputWhen != nil }
         usesPyramid = effects.contains { $0.definition.pyramidTexelWhen != nil }

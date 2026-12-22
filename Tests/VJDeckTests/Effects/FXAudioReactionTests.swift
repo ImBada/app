@@ -149,6 +149,10 @@ final class FXAudioReactionTests: XCTestCase {
         XCTAssertFalse(beat.hearsSound)
         XCTAssertFalse(chain([radius: FXAutomation(shape: .low, isOn: false)]).hearsSound)
         XCTAssertFalse(chain([radius: FXAutomation(shape: .low)], enabled: false).hearsSound)
+        // What it hears is ready before the effect turns on.
+        XCTAssertTrue(chain([radius: FXAutomation(shape: .low)], enabled: false).listensForSound)
+        XCTAssertFalse(chain([radius: FXAutomation(shape: .low, isOn: false)]).listensForSound)
+        XCTAssertFalse(chain([radius: FXAutomation(shape: .pulse)]).listensForSound)
 
         let track = try Self.track(seconds: 10, low: Self.hits(0.5))
         let step = try XCTUnwrap(both.steps.first)
@@ -212,9 +216,11 @@ final class FXAudioReactionTests: XCTestCase {
         let listener = FXAudioListener()
         XCTAssertNil(listener.reading(at: 100))
         let deck = FakeDeck(start: 5, at: 100)
-        listener.listen(to: .init(reader: deck, track: track))
-        XCTAssertEqual(try XCTUnwrap(listener.reading(at: 100, ahead: 0.02)).seconds, 5.02, accuracy: 0.0001,
-                       "the place heard when the frame shows")
+        listener.listen(to: .deck(deck, track))
+        guard case .track(_, let seconds, _)? = listener.reading(at: 100, ahead: 0.02)?.sound else {
+            return XCTFail("a deck's track")
+        }
+        XCTAssertEqual(seconds, 5.02, accuracy: 0.0001, "the place heard when the frame shows")
         deck.stoppedAt = 100.03
         XCTAssertEqual(try XCTUnwrap(listener.reading(at: 100.02, ahead: 0.02)).level(.low, fall: .medium), 1, accuracy: 0.02)
         let falling = [100.04, 100.1, 100.3, 100.6].map {
@@ -229,7 +235,7 @@ final class FXAudioReactionTests: XCTestCase {
         let backwards = FakeDeck(start: 4.9, at: 100)
         backwards.rate = -1
         let other = FXAudioListener()
-        other.listen(to: .init(reader: backwards, track: track))
+        other.listen(to: .deck(backwards, track))
         XCTAssertGreaterThan(try XCTUnwrap(other.reading(at: 100)).level(.low, fall: .medium), 0.4)
         backwards.rate = 1
         XCTAssertLessThan(try XCTUnwrap(other.reading(at: 100)).level(.low, fall: .medium), 0.2)
@@ -263,7 +269,7 @@ final class FXAudioReactionTests: XCTestCase {
         // The sound starts between now and the frame's time.
         for (start, expected) in [(10 - far - 5, [32, 96, 192]), (10 - far + 5, [223, 159, 63])] {
             let now = CACurrentMediaTime()
-            listener.listen(to: .init(reader: FakeDeck(start: start, at: now), track: track))
+            listener.listen(to: .deck(FakeDeck(start: start, at: now), track))
             let buffer = try XCTUnwrap(queue.makeCommandBuffer())
             let result = processor.process(input: input, chain: chain, targetTimestamp: now + far, commandBuffer: buffer)
             let readback = try XCTUnwrap(device.makeBuffer(length: 256, options: .storageModeShared))
@@ -383,6 +389,86 @@ final class FXAudioModelTests: XCTestCase {
         model.updateDecks([:])
     }
 
+    func testAnotherFileOnAPlayingDeckStartsItsPlayRunAgain() async throws {
+        var time = 100.0
+        let model = FXAudioModel(master: MasterOutputViewModel(), now: { time })
+        let first = try player(), second = try player(playing: false)
+        model.updateDecks([1: first, 2: second])
+        time += 1
+        second.playbackState = .playing
+        await turn()
+        XCTAssertEqual(model.heardDecks[.master], 2, "the deck that started last")
+        time += 1
+        first.loadedVideoURL = URL(fileURLWithPath: "/tmp/b.mp4")
+        await turn()
+        XCTAssertEqual(model.heardDecks[.master], 1)
+        time += 1
+        XCTAssertTrue(second.connectBrowserInput(tabID: UUID()))
+        second.playbackState = .playing
+        second.shownSound = .levels(try track())
+        await turn()
+        XCTAssertEqual(model.heardDecks[.master], 2, "or a web tab")
+        model.updateDecks([:])
+    }
+
+    /// The microphone is on only while a tab that chose it reacts or shows its levels.
+    func testTheMicrophoneIsOnOnlyWhileSomethingListensToIt() async throws {
+        let master = MasterOutputViewModel()
+        let capture = FakeCapture()
+        let microphone = FXMicrophone(capture: capture, input: Just(.systemDefault).eraseToAnyPublisher())
+        let engine = FXMappingEngine(master: master, liveInputsEnabled: false, microphone: microphone)
+        defer { engine.midi.cancelMapping() }
+        let first = try player(), second = try player()
+        engine.updateDecks([1: first, 2: second])
+        let reacts = FXInstance(.blur, automations: [.mix: FXAutomation(shape: .low)])
+        engine.set(FXChain([reacts]), for: .deck(1))
+        await turn()
+        XCTAssertFalse(microphone.isListening, "it hears its deck")
+        engine.audio.setSource(.microphone, for: .deck(1))
+        XCTAssertTrue(microphone.isListening)
+        XCTAssertNil(engine.audio.heardDecks[.deck(1)])
+        guard case .microphone(let levels)? = first.fxAudio.source, levels === microphone.levels else {
+            return XCTFail("the deck's effects hear the microphone")
+        }
+        // Off, the effect keeps it ready.
+        var off = reacts
+        off.enabled = false
+        engine.set(FXChain([off]), for: .deck(1))
+        await turn()
+        XCTAssertTrue(microphone.isListening)
+        engine.set(FXChain([FXInstance(.blur)]), for: .deck(1))
+        await turn()
+        XCTAssertFalse(microphone.isListening)
+        XCTAssertFalse(capture.isStarted)
+
+        // Automation mode shows its levels before anything reacts.
+        engine.audio.meteredScope = .deck(1)
+        XCTAssertTrue(microphone.isListening)
+        engine.audio.meteredScope = .deck(2)
+        XCTAssertFalse(microphone.isListening)
+        engine.audio.meteredScope = nil
+
+        // Master's effects run while Master Output is open.
+        engine.audio.setSource(.microphone, for: .master)
+        engine.set(FXChain([reacts]), for: .master)
+        await turn()
+        XCTAssertFalse(microphone.isListening)
+        master.isActive = true
+        await turn()
+        XCTAssertTrue(microphone.isListening)
+        engine.audio.setSource(.auto, for: .master)
+        XCTAssertFalse(microphone.isListening)
+
+        // A closed deck listens no more.
+        engine.audio.setSource(.microphone, for: .deck(1))
+        engine.set(FXChain([reacts]), for: .deck(1))
+        await turn()
+        XCTAssertTrue(microphone.isListening)
+        engine.updateDecks([:])
+        XCTAssertFalse(microphone.isListening)
+        XCTAssertNil(first.fxAudio.source)
+    }
+
     func testAMiniDecksLevelsAreReadOnlyOnceSomethingReacts() async throws {
         let master = MasterOutputViewModel()
         let engine = FXMappingEngine(master: master, liveInputsEnabled: false)
@@ -424,8 +510,11 @@ final class FXAudioModelTests: XCTestCase {
         XCTAssertNil(try saved()["audio"], "Auto everywhere writes nothing new")
         model.setSource(.deck(2), for: .master)
         model.setSource(.deck(103), for: .deck(1))
+        model.setSource(.microphone, for: .deck(3))
         autosave.flush()
-        XCTAssertEqual(try saved()["audio"] as? [String: String], ["master": "deck2", "deck1": "mini3"])
+        XCTAssertEqual(try saved()["audio"] as? [String: String], ["master": "deck2", "deck1": "mini3", "deck3": "mic"])
+        XCTAssertEqual(FXAudioModel(master: master, storage: FXChainAutosave(url: url, delay: 0)).source(for: .deck(3)),
+                       .microphone)
 
         try JSONSerialization.data(withJSONObject: ["formatVersion": 1, "chains": [:], "presets": [:],
                                                     "audio": ["master": "deck2", "deck1": "radio"]] as [String: Any]).write(to: url)

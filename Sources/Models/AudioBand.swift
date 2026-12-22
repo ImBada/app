@@ -52,34 +52,59 @@ struct AudioBandScale: Sendable {
 
     /// Nil for a track without sound.
     init?(_ bins: ArraySlice<WaveformDetail.Bin>) {
-        guard !bins.isEmpty else { return nil }
+        let loud = Self.loudLevels(bins)
+        let loudest = loud.max()
+        guard loudest >= Self.floor else { return nil }
+        self.init(bins, loud: loud, floor: max(Self.floor, loudest * Self.relativeFloor))
+    }
+
+    /// For what a microphone just heard, in any order. When even its loudest band is under
+    /// `quietest` it is a quiet room.
+    init(_ bins: ArraySlice<WaveformDetail.Bin>, quietest: Float) {
+        let loud = Self.loudLevels(bins)
+        self.init(bins, loud: loud, floor: max(quietest, loud.max() * Self.relativeFloor))
+    }
+
+    private init(_ bins: ArraySlice<WaveformDetail.Bin>, loud: SIMD3<Float>, floor: Float) {
+        let gains = 1 / simd_max(loud, SIMD3(repeating: floor))
+        self.gains = gains
+        // The same for the three together, in steps of a 256th of their most.
+        var together = [Int](repeating: 0, count: 257)
+        for bin in bins { together[Int(Self.together(bin, gains) * 256)] += 1 }
+        let level = Self.loudest(together, of: bins.count) ?? 256
+        // Where one band is as loud as it gets, the three are at least 1/√3 together. Less is a
+        // quiet room.
+        allGain = min(256 / Float(max(level, 1)), 1.75)
+    }
+
+    /// Each band's loud level: the share of the bins `loudShare` says is louder.
+    private static func loudLevels(_ bins: ArraySlice<WaveformDetail.Bin>) -> SIMD3<Float> {
         var counts = [[Int]](repeating: [Int](repeating: 0, count: 256), count: 3)
         for bin in bins {
             counts[0][Int(bin.low)] += 1
             counts[1][Int(bin.mid)] += 1
             counts[2][Int(bin.high)] += 1
         }
-        let louder = max(1, Int(Double(bins.count) * Self.loudShare))
-        func loud(_ counts: [Int]) -> Float {
-            var count = 0
-            for level in counts.indices.reversed() {
-                count += counts[level]
-                if count >= louder { return Self.amplitudes[level] }
-            }
-            return 0
-        }
-        let loud = counts.map(loud)
-        let loudest = loud.max() ?? 0
-        guard loudest >= Self.floor else { return nil }
-        let floor = max(Self.floor, loudest * Self.relativeFloor)
-        let gains = SIMD3(1 / max(loud[0], floor), 1 / max(loud[1], floor), 1 / max(loud[2], floor))
-        self.gains = gains
-        // The same for the three together, in steps of a 256th of their most.
-        var together = [Int](repeating: 0, count: 257)
-        for bin in bins { together[Int(Self.together(bin, gains) * 256)] += 1 }
+        let levels = counts.map { counts in loudest(counts, of: bins.count).map { amplitudes[$0] } ?? 0 }
+        return SIMD3(levels[0], levels[1], levels[2])
+    }
+
+    /// The step above which `loudShare` of the `total` counted bins lie.
+    private static func loudest(_ counts: [Int], of total: Int) -> Int? {
+        let louder = max(1, Int(Double(total) * loudShare))
         var count = 0
-        let level = together.indices.reversed().first { count += together[$0]; return count >= louder } ?? 256
-        allGain = 256 / Float(max(level, 1))
+        return counts.indices.reversed().first { count += counts[$0]; return count >= louder }
+    }
+
+    /// This scale, but at most `factor` times as sensitive as `last`, so that what is heard after
+    /// something louder comes up bit by bit.
+    func risen(from last: AudioBandScale, atMost factor: Float) -> AudioBandScale {
+        AudioBandScale(gains: simd_min(gains, last.gains * factor), allGain: min(allGain, last.allGain * factor))
+    }
+
+    private init(gains: SIMD3<Float>, allGain: Float) {
+        self.gains = gains
+        self.allGain = allGain
     }
 
     /// The band's level in the bin, 0…1.
@@ -102,19 +127,37 @@ struct AudioBandScale: Sendable {
     private static let amplitudes = (0...255).map { BandLevel.amplitude(UInt8($0)) }
 }
 
-/// A track's sound at one moment, read once a frame for every control that reacts to it.
+/// The sound at one moment, read once a frame for every control that reacts to it.
 struct AudioReading: Sendable {
-    let track: WaveformDetail
-    /// The place in the track that is heard then.
-    let seconds: Double
-    /// How fast the track plays; below 0 backwards.
-    var speed: Double = 1
+    enum Sound: Sendable {
+        /// The place in a deck's track that is heard then, and how fast the track plays; below 0
+        /// backwards.
+        case track(WaveformDetail, seconds: Double, speed: Double)
+        /// What the microphone heard last.
+        case live(LiveSoundLevels.Levels)
+    }
+
+    let sound: Sound
     /// How long ago the sound stopped, 0 while it plays.
     var silence: Double = 0
 
     /// The band's level, 0…1: at once as high as each hit, then falling back over `fall`.
     func level(_ band: AudioBand, fall: AudioFall) -> Float {
-        track.level(band, at: seconds, fall: fall.seconds, speed: speed) * Float(exp(-max(0, silence) / fall.seconds))
+        let level: Float
+        switch sound {
+        case .track(let track, let seconds, let speed):
+            level = track.level(band, at: seconds, fall: fall.seconds, speed: speed)
+        case .live(let levels):
+            level = levels.level(band, fall: fall)
+        }
+        let now = level * Float(exp(-max(0, silence) / fall.seconds))
+        return now < WaveformDetail.quietLevel ? 0 : now
+    }
+}
+
+extension AudioReading {
+    init(track: WaveformDetail, seconds: Double, speed: Double = 1, silence: Double = 0) {
+        self.init(sound: .track(track, seconds: seconds, speed: speed), silence: silence)
     }
 }
 
