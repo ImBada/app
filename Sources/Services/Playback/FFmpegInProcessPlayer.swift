@@ -21,7 +21,15 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var displayLinkGeneration: UInt64 = 0
     private var preferredDisplayID: CGDirectDisplayID?
     private let displayLinkLock = NSLock()
-    private(set) var pcmAudio: PCMAudioEngine?
+    // Written by load and cleanup off the main thread, and read each frame by
+    // the views' display links and by the playback threads. A leaf lock that
+    // covers only the reference: the engine is always called outside it.
+    private let pcmAudioLock = NSLock()
+    private var _pcmAudio: PCMAudioEngine?
+    private(set) var pcmAudio: PCMAudioEngine? {
+        get { pcmAudioLock.withLock { _pcmAudio } }
+        set { pcmAudioLock.withLock { _pcmAudio = newValue } }
+    }
     /// The frame presented when the deck paused, and the position it paused
     /// at: `play()` holds it (`FrameQueue.hold`). Under `stateLock`.
     private var shownWhilePaused: (frame: DecodedFrame, position: Double, fromAnEarlierPass: Bool)?

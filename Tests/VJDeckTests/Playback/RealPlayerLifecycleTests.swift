@@ -502,6 +502,49 @@ final class RealPlayerLifecycleTests: XCTestCase {
         }
     }
 
+    /// The waveform's and the BPM Clock's display links read the audio engine
+    /// each frame while a load installs it and a cleanup releases it. The
+    /// Thread Sanitizer reports the race if the reference loses its lock.
+    func testAudioEngineCanBeReadWhileItIsInstalledAndReleased() async throws {
+        let player = FFmpegInProcessPlayer(loadID: 80, settingsSnapshot: settings)
+        player.makeOfflineAudioEngineForTesting = { samples in
+            let engine = PCMAudioEngine()
+            engine.prepareOffline(samples: samples)
+            return engine
+        }
+        let audioFixture = fixture("core-green-audio.mp4")
+        FFmpegDecoder.setExecutableForTesting(try BundledFFmpegForTests.executablePath(), for: audioFixture)
+        defer { FFmpegDecoder.setExecutableForTesting(nil, for: audioFixture) }
+
+        let lock = NSLock()
+        var stopped = false
+        var sawEngine = false
+        let readersDone = DispatchGroup()
+        for _ in 0..<2 {
+            DispatchQueue.global(qos: .userInteractive).async(group: readersDone) {
+                while !lock.withLock({ stopped }) {
+                    guard let audio = player.pcmAudio else { continue }
+                    let now = CACurrentMediaTime()
+                    _ = audio.displayState(at: now, deckTempo: 1)
+                    _ = audio.playingVideoFrameTime(at: now)
+                    lock.withLock { sawEngine = true }
+                }
+            }
+        }
+        defer {
+            lock.withLock { stopped = true }
+            readersDone.wait()
+        }
+
+        for _ in 0..<5 {
+            try await player.loadVideo(url: audioFixture)
+            XCTAssertNotNil(player.pcmAudio)
+            player.cleanup()
+            XCTAssertNil(player.pcmAudio)
+        }
+        XCTAssertTrue(lock.withLock { sawEngine }, "The readers never reached an engine")
+    }
+
     @MainActor
     func testSilentVideoStartsAndLoopsWithinPlaybackRange() async throws {
         let player = FFmpegInProcessPlayer(loadID: 33, settingsSnapshot: settings)
