@@ -79,6 +79,7 @@ struct MasterPreviewView: NSViewRepresentable {
         /// Each view measures its own path to the screen: a window's frames
         /// show later than the fullscreen output's.
         private let latency: PresentationLatency
+        private let drawables = DrawableSource()
 
         init(
             viewModel: MasterOutputViewModel,
@@ -185,10 +186,16 @@ struct MasterPreviewView: NSViewRepresentable {
                     show(renderSessionID: renderSessionID, layer: layer, period: period, target: targetTimestamp)
                     return
                 }
-                guard let drawable = layer.nextDrawable() else { return }
-                stats?.begin(period: period)
-                stats?.present(drawable)
-                latency.track(drawable, target: targetTimestamp)
+                let feedsSyphon = publishing && syphonService.hasClients
+                let drawable = drawables.next(from: layer, publishing: feedsSyphon)
+                if let drawable {
+                    stats?.begin(period: period)
+                    stats?.present(drawable)
+                    latency.track(drawable, target: targetTimestamp)
+                } else {
+                    // Syphon goes on without the window.
+                    guard feedsSyphon, drawables.takesWindowlessFrame else { return }
+                }
 
                 let snapshot = viewModel.renderSnapshot()
                 let transformTime = CACurrentMediaTime()
@@ -237,8 +244,7 @@ struct MasterPreviewView: NSViewRepresentable {
                     if publishing {
                         syphonService.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
                     }
-                    stats?.commit(commandBuffer)
-                    commandBuffer.commit()
+                    commit(commandBuffer, inWindow: drawable != nil)
                 } else if let frame = renderer.latestSharedFrame(), frame.target > shownAt,
                           frame.serial != shownSerial {
                     // The chain keeps history and the other view already
@@ -251,8 +257,9 @@ struct MasterPreviewView: NSViewRepresentable {
         /// Another view rendered Master: draw its newest frame, once.
         private func show(renderSessionID: UInt64, layer: CAMetalLayer, period: CFTimeInterval,
                           target targetTimestamp: CFTimeInterval) {
+            // A view waiting for a drawable could not take over Syphon when the leader closes.
             guard let frame = renderer.latestSharedFrame(), frame.serial != shownSerial,
-                  let drawable = layer.nextDrawable() else { return }
+                  let drawable = drawables.next(from: layer, publishing: syphonService.hasClients) else { return }
             stats?.begin(period: period)
             stats?.present(drawable)
             // Measured while it shows the leader's frames too, ready for when it leads.
@@ -261,14 +268,22 @@ struct MasterPreviewView: NSViewRepresentable {
         }
 
         private func draw(_ frame: MasterMixerRenderer.SharedFrame, renderSessionID: UInt64,
-                          drawable: CAMetalDrawable, publishing: Bool) {
+                          drawable: CAMetalDrawable?, publishing: Bool) {
             guard let commandBuffer = renderer.show(frame, renderSessionID: renderSessionID,
                                                     toDrawable: drawable) else { return }
             shownSerial = frame.serial
             if publishing {
                 syphonService.publishFrame(texture: frame.texture, commandBuffer: commandBuffer, flipped: true)
             }
-            stats?.commit(commandBuffer)
+            commit(commandBuffer, inWindow: drawable != nil)
+        }
+
+        private func commit(_ commandBuffer: MTLCommandBuffer, inWindow: Bool) {
+            if inWindow {
+                stats?.commit(commandBuffer)
+            } else {
+                drawables.trackWindowlessFrame(commandBuffer)
+            }
             commandBuffer.commit()
         }
 

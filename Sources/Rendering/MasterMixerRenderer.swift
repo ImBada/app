@@ -237,7 +237,8 @@ final class MasterMixerRenderer {
     /// lead (`PresentationLatency`); decks' frames and effects are drawn for it.
     /// A chain that keeps history renders in that order: nil when another
     /// view already rendered a later time, whose frame `latestSharedFrame()`
-    /// then holds if that view shares.
+    /// then holds if that view shares. Without a drawable the frame is only
+    /// for Syphon and the views it is shared with.
     func renderBlended(
         renderSessionID: UInt64,
         frameA: MediaFrameSnapshot?,
@@ -249,7 +250,7 @@ final class MasterMixerRenderer {
         blendMode: Int32 = 0,
         opacity: Float = 1.0,
         fxChain: FXChain? = nil,
-        toDrawable drawable: CAMetalDrawable,
+        toDrawable drawable: CAMetalDrawable?,
         viewSize: CGSize,
         sharing: Bool = false,
         layerStack: MasterLayerStack? = nil,
@@ -386,9 +387,11 @@ final class MasterMixerRenderer {
             processed = composite
         }
         let output = opacity > 0 ? processed : composite
-        guard render(texture: output, toDrawable: drawable, commandBuffer: commandBuffer) else { return nil }
+        if let drawable {
+            guard render(texture: output, toDrawable: drawable, commandBuffer: commandBuffer) else { return nil }
+        }
         let shared = sharing ? share(output, commandBuffer: commandBuffer) : nil
-        commandBuffer.present(drawable)
+        if let drawable { commandBuffer.present(drawable) }
         // Reserve the queue position under the lock: both views render with
         // this renderer's history and caches, so their buffers must run in
         // the order they were encoded even if the later one commits first.
@@ -447,15 +450,17 @@ final class MasterMixerRenderer {
         return sharedFrame
     }
 
-    /// Draws a shared frame into a view's drawable. The caller commits the buffer.
+    /// Draws a shared frame into a view's drawable, if there is one. The caller commits the buffer.
     func show(_ frame: SharedFrame, renderSessionID: UInt64,
-              toDrawable drawable: CAMetalDrawable) -> MTLCommandBuffer? {
+              toDrawable drawable: CAMetalDrawable?) -> MTLCommandBuffer? {
         shareLock.lock()
         let active = liveSessionIDs.contains(renderSessionID)
         shareLock.unlock()
-        guard active, let commandBuffer = commandQueue.makeCommandBuffer(),
-              render(texture: frame.texture, toDrawable: drawable, commandBuffer: commandBuffer) else { return nil }
-        commandBuffer.present(drawable)
+        guard active, let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
+        if let drawable {
+            guard render(texture: frame.texture, toDrawable: drawable, commandBuffer: commandBuffer) else { return nil }
+            commandBuffer.present(drawable)
+        }
         return commandBuffer
     }
 

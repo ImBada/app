@@ -2541,8 +2541,12 @@ final class PlayerViewModel: ObservableObject {
     /// `latency`: the view's, to draw for when the frame reaches the screen
     /// (`PresentationLatency`). The deck's Syphon output, published from
     /// here, follows it too: the receiving app's screen adds its own delay.
+    /// It goes on without the window while the layer has no drawable
+    /// (`drawables`, the view's). Returns whether the window got a frame.
+    @discardableResult
     nonisolated func renderToLayer(_ layer: CAMetalLayer, targetTimestamp: CFTimeInterval,
-                                   latency: PresentationLatency? = nil, stats: FrameStats? = nil) {
+                                   drawables: DrawableSource = DrawableSource(),
+                                   latency: PresentationLatency? = nil, stats: FrameStats? = nil) -> Bool {
         // Publish only while something receives this deck's Syphon output.
         // Without a receiver, the copy and (for NV12) the full-size BGRA
         // frame it needs are wasted work.
@@ -2555,23 +2559,34 @@ final class PlayerViewModel: ObservableObject {
         let frame = copyDeckFrame(vsync: targetTimestamp, shownAt: shownAt, presentationTime: now,
                                   ownView: true, output: nil)
         stats?.source(frame.pixelBuffer)
-        guard let renderer else { return }
+        guard let renderer else { return false }
         if !frame.renderState.isStillImage && frame.syphonTexture == nil {
             renderer.releaseStillImageResources()
         }
         let size = layer.drawableSize
-        guard size.width > 0, size.height > 0, let drawable = layer.nextDrawable() else { return }
-        stats?.present(drawable)
-        latency?.track(drawable, target: targetTimestamp)
+        guard size.width > 0, size.height > 0 else { return false }
+        let drawable = drawables.next(from: layer, publishing: syphon != nil)
+        if let drawable {
+            stats?.present(drawable)
+            latency?.track(drawable, target: targetTimestamp)
+        } else {
+            guard syphon != nil, drawables.takesWindowlessFrame else { return false }
+        }
+        let inWindow = drawable != nil
+        func commit(_ commandBuffer: MTLCommandBuffer) {
+            if inWindow {
+                stats?.commit(commandBuffer)
+            } else {
+                drawables.trackWindowlessFrame(commandBuffer)
+            }
+            commandBuffer.commit()
+        }
 
         if frame.fxOutput != nil, let buffer = renderer.commandQueue.makeCommandBuffer(),
            let result = Self.encodeFX(frame, at: shownAt, into: buffer) {
             // Process the upright source before presentation. Fill stills can
             // then crop to each viewport without baking in the preview aspect.
-            defer {
-                stats?.commit(buffer)
-                buffer.commit()
-            }
+            defer { commit(buffer) }
             if frame.renderState.isStillImage, let id = frame.sourceID(for: result),
                let (_, canvas) = renderer.renderStillImageAndGetTexture(
                    texture: result.texture, toDrawable: drawable, viewSize: size,
@@ -2585,21 +2600,20 @@ final class PlayerViewModel: ObservableObject {
                 )
                 syphon?.publishFrame(texture: result.texture, commandBuffer: buffer, flipped: true)
             }
-            return
+            return inWindow
         }
 
         if let texture = frame.syphonTexture {
             if let cb = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size, flipped: true) {
                 syphon?.publishFrame(texture: texture, commandBuffer: cb)
-                stats?.commit(cb)
-                cb.commit()
+                commit(cb)
             }
-            return
+            return inWindow
         }
 
         guard let pixelBuffer = frame.pixelBuffer else {
-            renderer.clearDrawable(drawable)
-            return
+            if let drawable { renderer.clearDrawable(drawable) }
+            return inWindow
         }
 
         // NV12 path (VideoToolbox HW decoded). Syphon needs the frame as
@@ -2607,26 +2621,24 @@ final class PlayerViewModel: ObservableObject {
         if MetalRenderer.isNV12(pixelBuffer),
            let textures = renderer.texturesNV12(from: pixelBuffer) {
             guard let syphon else {
-                if let commandBuffer = renderer.renderYUV(
+                if let drawable, let commandBuffer = renderer.renderYUV(
                     yTexture: textures.y, uvTexture: textures.uv, toDrawable: drawable, viewSize: size
                 ) {
-                    stats?.commit(commandBuffer)
-                    commandBuffer.commit()
+                    commit(commandBuffer)
                 }
-                return
+                return inWindow
             }
             if let (commandBuffer, bgraTexture) = renderer.renderYUVAndGetTexture(
                 yTexture: textures.y, uvTexture: textures.uv, toDrawable: drawable, viewSize: size
             ) {
                 syphon.publishFrame(texture: bgraTexture, commandBuffer: commandBuffer, flipped: true)
-                stats?.commit(commandBuffer)
-                commandBuffer.commit()
+                commit(commandBuffer)
             }
-            return
+            return inWindow
         }
 
         // BGRA path (AVPlayer, swscale)
-        guard let texture = renderer.texture(from: pixelBuffer) else { return }
+        guard let texture = renderer.texture(from: pixelBuffer) else { return inWindow }
 
         let mediaRenderState = frame.renderState
         if mediaRenderState.isStillImage,
@@ -2644,18 +2656,17 @@ final class PlayerViewModel: ObservableObject {
                 commandBuffer: commandBuffer,
                 flipped: true
             )
-            stats?.commit(commandBuffer)
-            commandBuffer.commit()
-            return
+            commit(commandBuffer)
+            return inWindow
         }
 
         if let commandBuffer = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size) {
             syphon?.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
-            stats?.commit(commandBuffer)
-            commandBuffer.commit()
-        } else {
+            commit(commandBuffer)
+        } else if let drawable {
             renderer.render(texture: texture, toDrawable: drawable, viewSize: size)
         }
+        return inWindow
     }
 }
 
