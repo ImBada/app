@@ -856,6 +856,22 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(button.fillColor, .clear, "and comes back without a stale highlight")
     }
 
+    func testAPressLightsAButtonOnlyUnderThePointer() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let button = ToolbarControlButton(symbol: "minus")
+        window.contentView?.addSubview(button)
+        button.frame = NSRect(x: 10, y: 10, width: 28, height: 26)
+        let pointer = NSEvent.mouseLocation
+        window.setFrameOrigin(NSPoint(x: pointer.x - 24, y: pointer.y - 23))
+        button.updateHoverFromPointer()
+        XCTAssertTrue(button.isHovering)
+        // Over the window, away from the button: a view's visible part can reach past its bounds.
+        window.setFrameOrigin(NSPoint(x: pointer.x - 200, y: pointer.y - 150))
+        button.updateHoverFromPointer()
+        XCTAssertFalse(button.isHovering)
+    }
+
     func testOpenFileShortcutIgnoresCapsLockAndMatchesTheOKeyOnKoreanInput() throws {
         func key(_ characters: String, code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
             try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,

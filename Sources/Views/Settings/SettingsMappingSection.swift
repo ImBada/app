@@ -11,6 +11,7 @@ struct SettingsMappingSectionView: View {
         case MIDIMappingStore.effectsDeck: return .effects
         case MIDIMappingStore.clockDeck: return .clock
         case MIDIMappingStore.timecodeDeck: return .timecode
+        case MIDIMappingStore.cueListDeck: return .cueList
         case 0: return .playlist
         default: return .forDeck(selectedDeck)
         }
@@ -22,6 +23,7 @@ struct SettingsMappingSectionView: View {
         case MIDIMappingStore.browserDeck: return .browser
         case MIDIMappingStore.clockDeck: return .clock
         case MIDIMappingStore.timecodeDeck: return .timecode
+        case MIDIMappingStore.cueListDeck: return .cueList
         case 0: return .playlist
         case MiniDeckNumbers.all: return .miniDeck
         default: return .transport
@@ -49,6 +51,7 @@ struct SettingsMappingSectionView: View {
                         Text("FX").tag(MIDIMappingStore.effectsDeck)
                         Text("BPM Clock").tag(MIDIMappingStore.clockDeck)
                         Text("Timecode").tag(MIDIMappingStore.timecodeDeck)
+                        Text("Cue List").tag(MIDIMappingStore.cueListDeck)
                     }
                 } label: {
                     Text("Mapping Target")

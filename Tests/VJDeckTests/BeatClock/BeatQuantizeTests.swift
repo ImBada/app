@@ -196,7 +196,7 @@ final class BeatQuantizeTests: XCTestCase {
     /// Four beats are four beats of the tempo heard: at 60 BPM after half of them, the rest takes
     /// twice as long. A jump of the clock neither ends nor lengthens it.
     func testAFadeEndsOnItsBeatWhateverTheTempoDoes() {
-        let fade = MasterFade(to: 1, beats: 4, clock: clock)
+        let fade = MasterFade(to: 1, length: .beats(4), clock: clock)
         XCTAssertEqual(fade.value(at: start), 1, "not begun: where it goes")
         fade.begin(from: 0.2, at: start)
         fade.begin(from: 0.9, at: start + 1) // Once begun it stays so.

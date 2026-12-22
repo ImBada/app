@@ -19,7 +19,8 @@ enum WindowLayouts {
             effectsTab: effectsFrame == nil ? nil : effects?.model.selection.path,
             webBrowser: WebBrowserWindowController.shared.layoutFrame,
             bpmClock: BeatClockWindowController.loaded?.layoutFrame,
-            timecode: TimecodeWindowController.loaded?.layoutFrame
+            timecode: TimecodeWindowController.loaded?.layoutFrame,
+            cueList: CueListWindowController.loaded?.layoutFrame
         )
     }
 
@@ -107,12 +108,17 @@ enum WindowLayouts {
         } else {
             TimecodeWindowController.loaded?.applyLayout(frame: nil)
         }
+        if Ver2Features.isEnabled, let frame = layout.cueList {
+            CueListWindowController.shared.applyLayout(frame: frame)
+        } else {
+            CueListWindowController.loaded?.applyLayout(frame: nil)
+        }
     }
 
-    /// The BPM Clock's and Timecode's mappings handlers, in builds that have them.
+    /// The BPM Clock's, Timecode's and Cue List's mappings handlers, in builds that have them.
     private static var clockHandlers: [MIDIViewModel] {
         guard Ver2Features.isEnabled else { return [] }
-        return [BeatClockModel.shared.midi, TimecodeModel.shared.midi].compactMap { $0 }
+        return [BeatClockModel.shared.midi, TimecodeModel.shared.midi, CueListModel.shared.midi].compactMap { $0 }
     }
 
     /// Ends input learning wherever it waits, so the alerts' keys and the mappings about to change

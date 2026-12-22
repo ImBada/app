@@ -121,6 +121,27 @@ final class TimecodeClock: @unchecked Sendable {
         return timecode(at: time, in: state)
     }
 
+    /// The time as it runs, for what is timed by it.
+    struct Reading {
+        let source: TimecodeSource
+        let rate: TimecodeRate
+        /// Whether it goes on with time: Generated may be paused.
+        let isMoving: Bool
+        /// Seconds after 00:00:00:00. Generated counts on past a day.
+        let seconds: Double
+    }
+
+    /// The time at `time` (`CACurrentMediaTime` seconds). Safe from any thread.
+    func reading(at time: CFTimeInterval) -> Reading {
+        let state = state.withLock { $0 }
+        switch state.source {
+        case .generated:
+            return Reading(source: .generated, rate: state.rate, isMoving: state.isRunning, seconds: state.generatedSeconds(at: time))
+        case .timeOfDay:
+            return Reading(source: .timeOfDay, rate: state.rate, isMoving: true, seconds: timeOfDay(time))
+        }
+    }
+
     private func timecode(at time: CFTimeInterval, in state: State) -> Timecode {
         switch state.source {
         case .generated: return Timecode(seconds: state.generatedSeconds(at: time), rate: state.rate)

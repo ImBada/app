@@ -60,6 +60,15 @@ final class BeatMoment: Sendable {
         var landing: Double?
         /// When it came: known once some time past it was asked about.
         var due: CFTimeInterval?
+        /// Something was shown as of `due` or later.
+        var isShown = false
+
+        /// Whether `due` is known and `time` is past it.
+        mutating func hasCome(at time: CFTimeInterval) -> Bool? {
+            guard let due else { return nil }
+            if time >= due { isShown = true }
+            return time >= due
+        }
 
         mutating func advance(to sample: BeatSample) {
             defer { last = sample }
@@ -114,10 +123,16 @@ final class BeatMoment: Sendable {
     /// The time it came, once a time past it was asked about.
     var due: CFTimeInterval? { state.withLock { $0.due } }
 
+    /// Whether frames may show what waited already. `due` can be known ahead (`come(at:)`).
+    var hasBegun: Bool {
+        let now = CACurrentMediaTime()
+        return state.withLock { state in state.isShown || state.due.map { $0 <= now } ?? false }
+    }
+
     /// Whether something that shows at `time` shows what waited for the moment. Asked at `now`.
     func hasCome(at time: CFTimeInterval, now: CFTimeInterval = CACurrentMediaTime()) -> Bool {
         let known = state.withLock { state -> Bool? in
-            if let due = state.due { return time >= due }
+            if let come = state.hasCome(at: time) { return come }
             // Not come by a later time, so not by this one.
             return time <= state.last.time ? false : nil
         }
@@ -125,9 +140,10 @@ final class BeatMoment: Sendable {
         // Read outside the lock: a followed deck takes locks of its own.
         let sample = BeatSample(clock, at: time, now: now)
         return state.withLock { state in
-            if let due = state.due { return time >= due }
+            if let come = state.hasCome(at: time) { return come }
             guard time > state.last.time else { return false }
             state.advance(to: sample)
+            if state.due != nil { state.isShown = true }
             return state.due != nil
         }
     }

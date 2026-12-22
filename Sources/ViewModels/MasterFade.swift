@@ -4,7 +4,7 @@ import QuartzCore
 import os
 
 /// → A or → B on its way (#243): the crossfader goes to that end over a number of the BPM Clock's
-/// beats. Its place comes from the beats heard since it began, so it ends on its beat whatever the
+/// beats, or for a cue over seconds. Over beats its place comes from the beats heard since it began, so it ends on its beat whatever the
 /// tempo does meanwhile. Each view asks where it is when its frame shows. Safe from any thread.
 final class MasterFade: Sendable {
     private struct Start {
@@ -12,15 +12,26 @@ final class MasterFade: Sendable {
         let span: BeatSpan
     }
 
-    let target: Float
     /// 0 goes there at once.
-    let beats: Double
+    enum Length: Equatable {
+        case beats(Double)
+        case seconds(Double)
+
+        var isInstant: Bool {
+            switch self {
+            case .beats(let length), .seconds(let length): return length <= 0
+            }
+        }
+    }
+
+    let target: Float
+    let length: Length
     private let clock: BeatClock
     private let start = OSAllocatedUnfairLock<Start?>(initialState: nil)
 
-    init(to target: Float, beats: Double, clock: BeatClock) {
+    init(to target: Float, length: Length, clock: BeatClock) {
         self.target = target
-        self.beats = beats
+        self.length = length
         self.clock = clock
     }
 
@@ -38,7 +49,11 @@ final class MasterFade: Sendable {
     /// 0…1 of the way at `time`.
     private func progress(at time: CFTimeInterval) -> Double {
         guard let span = start.withLock({ $0?.span }), time >= span.start else { return 0 }
-        return beats > 0 ? min(1, span.elapsed(at: time) / beats) : 1
+        switch length {
+        case .beats(let beats) where beats > 0: return min(1, span.elapsed(at: time) / beats)
+        case .seconds(let seconds) where seconds > 0: return min(1, (time - span.start) / seconds)
+        default: return 1
+        }
     }
 
     func value(at time: CFTimeInterval) -> Float {

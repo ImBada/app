@@ -125,8 +125,9 @@ class RoundedControlButton: NSButton {
     /// button never hears it leave.
     func updateHoverFromPointer() {
         guard let window else { return }
-        let inside = !isHiddenOrHasHiddenAncestor
-            && visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        // The visible part alone can reach past the bounds.
+        let inside = !isHiddenOrHasHiddenAncestor && bounds.contains(point) && visibleRect.contains(point)
         guard inside != isHovering else { return }
         isHovering = inside
         hoverDidChange()

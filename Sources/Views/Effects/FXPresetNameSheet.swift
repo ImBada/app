@@ -1,16 +1,18 @@
 import AppKit
 
-/// Asks for a preset name: an effect preset's, or a layout preset's. The confirm button stays
-/// off while the name is empty or another preset has it, so the sheet never returns one.
+/// Asks for a preset name: an effect preset's, a layout preset's, or a cue list's. The confirm button
+/// stays off while the name is empty or another of its kind has it, so the sheet never returns one.
 @MainActor
 final class FXPresetNameSheet: NSObject, NSTextFieldDelegate {
     let alert = NSAlert()
     let field = NSTextField(string: "")
     let problemLabel = NSTextField(labelWithString: "")
+    private let kind: String
     private let problem: (String) -> FXPresetNameProblem?
 
-    init(title: String, confirm: String, name: String, placeholder: String = "Preset Name",
+    init(title: String, confirm: String, name: String, placeholder: String = "Preset Name", kind: String = "preset",
          problem: @escaping (String) -> FXPresetNameProblem?) {
+        self.kind = kind
         self.problem = problem
         super.init()
         alert.messageText = title
@@ -39,7 +41,7 @@ final class FXPresetNameSheet: NSObject, NSTextFieldDelegate {
         let problem = problem(field.stringValue)
         confirmButton.isEnabled = problem == nil
         // An empty field needs no words: the disabled button says enough.
-        problemLabel.stringValue = problem.map { $0 == .empty ? "" : $0.message } ?? ""
+        problemLabel.stringValue = problem.map { $0 == .empty ? "" : $0.message(for: kind) } ?? ""
     }
 
     func begin(in window: NSWindow, completion: @escaping (String) -> Void) {

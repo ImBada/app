@@ -108,7 +108,8 @@ struct VideoItem {
     let title: String
     let duration: CMTime
     let naturalSize: CGSize
-    let hasAudio: Bool
+    /// It has a sound to play: more than an empty audio track.
+    let hasSound: Bool
     let kind: MediaKind
     let pdfPageCount: Int
 
@@ -130,7 +131,7 @@ struct VideoItem {
         title: String? = nil,
         duration: CMTime = .zero,
         naturalSize: CGSize = .zero,
-        hasAudio: Bool = false,
+        hasSound: Bool = false,
         kind: MediaKind = .video,
         pdfPageCount: Int = 0
     ) {
@@ -138,7 +139,7 @@ struct VideoItem {
         self.title = title ?? url.lastPathComponent
         self.duration = duration
         self.naturalSize = naturalSize
-        self.hasAudio = hasAudio
+        self.hasSound = hasSound
         self.kind = kind
         self.pdfPageCount = pdfPageCount
     }

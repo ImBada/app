@@ -22,7 +22,8 @@ without reaching EOF.
 Their lack of an audio track keeps these tests independent of output hardware.
 `core-green-audio.mp4` adds one second of AAC for cancellation and PCM cache
 ownership tests. Those tests install an offline PCM engine and never open an
-audio output device. Tests run the built app's bundled FFmpeg 9.1 for extraction.
+audio output device. `core-green-silent-track.mp4` has an audio track with nothing
+in it. Tests run the built app's bundled FFmpeg 9.1 for extraction.
 
 ```sh
 ffmpeg -nostdin -f lavfi -i color=c=red:s=32x32:r=8:d=0.75 -c:v mpeg4 -q:v 2 -an core-red-silent.mp4
@@ -31,4 +32,7 @@ ffmpeg -nostdin -f lavfi -i color=c=yellow:s=32x32:r=8:d=6 -c:v mpeg4 -q:v 2 -an
 ffmpeg -nostdin -f lavfi -i color=c=green:s=32x32:r=8:d=1 \
   -f lavfi -i sine=frequency=440:sample_rate=44100:duration=1 \
   -c:v mpeg4 -q:v 2 -c:a aac -b:a 64k -shortest core-green-audio.mp4
+ffmpeg -nostdin -f lavfi -i color=c=green:s=32x32:r=8:d=1 \
+  -f lavfi -i anullsrc=r=44100:cl=stereo \
+  -c:v mpeg4 -q:v 2 -c:a aac -b:a 64k -shortest core-green-silent-track.mp4
 ```

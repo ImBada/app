@@ -90,8 +90,8 @@ final class MasterOutputViewModel: ObservableObject {
         var fade: MasterFade?
         var next: Next?
 
-        /// What presses waiting for Quantize change at its moment (#243), besides `fx`, which
-        /// keeps its own.
+        /// What presses waiting for Quantize change at its moment (#243), or cues at their time,
+        /// besides `fx`, which keeps its own.
         struct Next {
             let moment: BeatMoment
             var masterOpacity: Float?
@@ -514,7 +514,7 @@ final class MasterOutputViewModel: ObservableObject {
         fxChain = chain
         updateRenderState { $0.fx = FXChainTurn(chain, next: next) }
         // Past its moment, frames already run the next one.
-        let running = if let next, next.moment.due != nil { next.chain } else { chain }
+        let running = if let next, next.moment.hasBegun { next.chain } else { chain }
         for renderer in fxRenderers { renderer.value?.prepareFX(for: running) }
     }
 
@@ -782,7 +782,7 @@ final class MasterOutputViewModel: ObservableObject {
         }
         // There, or on its way there.
         guard (fade?.target ?? crossfade) != target else { return }
-        let next = MasterFade(to: target, beats: Double(fadeBeats), clock: quantizer.clock)
+        let next = MasterFade(to: target, length: .beats(Double(fadeBeats)), clock: quantizer.clock)
         guard quantizer.isOn else { return begin(next, at: CACurrentMediaTime()) }
         waitingFade = next
         let moment = quantizer.wait(for: .crossfader) { [weak self] in
@@ -795,7 +795,7 @@ final class MasterOutputViewModel: ObservableObject {
     }
 
     private func begin(_ next: MasterFade, at time: CFTimeInterval) {
-        guard next.beats > 0 else {
+        guard !next.length.isInstant else {
             crossfade = next.target
             return
         }
@@ -860,6 +860,114 @@ final class MasterOutputViewModel: ObservableObject {
         }
         if let waitingMasterOpacity, quantizer.showsNext(.master) == true { look.masterIsOn = waitingMasterOpacity > 0 }
         if look != pressLook { pressLook = look }
+    }
+
+    // MARK: - Cues
+
+    /// What cues that run together change here: how it is after them, not presses.
+    struct CueChange {
+        struct Layer {
+            /// Nil: the A/B layer.
+            let deck: Int?
+            var enabled: Bool?
+            var opacity: Float?
+        }
+        var opacity: Float?
+        var fade: (target: Float, length: MasterFade.Length)?
+        var layers: [Layer] = []
+    }
+
+    /// The cues' change that the renderer has already, and turns to at its moment.
+    private struct ArmedCues {
+        let moment: BeatMoment
+        let fade: MasterFade?
+    }
+    private var armedCues: ArmedCues?
+
+    /// Gives the renderer what `runCues` will change at `time`, so it changes in the frame that
+    /// shows then however late the main thread is. Not while something waits for Quantize, which
+    /// has the renderer's one moment; a press that starts to wait takes it back.
+    func armCues(_ change: CueChange, at time: CFTimeInterval) {
+        disarmCues()
+        guard quantizer.moment == nil else { return }
+        let moment = BeatMoment(clock: quantizer.clock, period: 1)
+        moment.come(at: time)
+        let fade = cueFade(for: change)
+        let layers = change.layers.isEmpty ? nil : layersAfterCues(change.layers)
+        armedCues = ArmedCues(moment: moment, fade: fade)
+        updateNext(at: moment) { next in
+            next.masterOpacity = change.opacity
+            next.fade = fade
+            next.layers = layers
+        }
+    }
+
+    /// The armed cues will not run, or not then.
+    func disarmCues() {
+        guard let armed = armedCues else { return }
+        armedCues = nil
+        updateRenderState { if $0.next?.moment === armed.moment { $0.next = nil } }
+    }
+
+    /// Makes the change as of `time`. It takes the place of a press on the same control that waits.
+    func runCues(_ change: CueChange, at time: CFTimeInterval) {
+        quantizer.settle()
+        // All in one frame also when it was not armed.
+        if armedCues == nil { armCues(change, at: time) }
+        // None was armed with the fader there already: it may have moved since.
+        let fade = armedCues?.fade ?? cueFade(for: change)
+        if let opacity = change.opacity { masterOpacity = opacity }
+        if change.fade != nil, waitingFade != nil {
+            waitingFade = nil
+            quantizer.cancel(.crossfader)
+            updateRenderState { if $0.next?.moment !== armedCues?.moment { $0.next?.fade = nil } }
+            refreshLook()
+        }
+        if let fade { begin(fade, at: time) }
+        if !change.layers.isEmpty {
+            let stack = layersAfterCues(change.layers).stack
+            for layer in change.layers {
+                guard let id = layerID(layer.deck, in: stack), layer.enabled != nil,
+                      waitingLayers.removeValue(forKey: id) != nil else { continue }
+                quantizer.cancel(.layer(id))
+            }
+            applyLayerStack(stack, debounceSave: false)
+        }
+        disarmCues()
+    }
+
+    /// Nil when the fader is there already.
+    private func cueFade(for change: CueChange) -> MasterFade? {
+        guard let (target, length) = change.fade, fade != nil || crossfade != target else { return nil }
+        return MasterFade(to: target, length: length, clock: quantizer.clock)
+    }
+
+    /// Where the fader is going, in the order it gets there: a fade on its way, and one that waits.
+    var fadeTargets: [Float] { [fade?.target, waitingFade?.target].compactMap { $0 } }
+
+    /// The layers as cues will have them.
+    func layerStack(after changes: [CueChange.Layer]) -> MasterLayerStack { layersAfterCues(changes).stack }
+
+    private func layersAfterCues(_ changes: [CueChange.Layer]) -> NextLayers {
+        let decks = layerDecks
+        var stack = layerStack
+        func apply(_ change: CueChange.Layer) {
+            guard let id = layerID(change.deck, in: stack) else { return }
+            _ = stack.update(id: id) { layer in
+                if let enabled = change.enabled { layer.enabled = enabled }
+                if let opacity = change.opacity { layer.opacity = opacity }
+            }
+        }
+        // The A/B layer first: hidden, it gives its decks layers of their own.
+        changes.filter { $0.deck == nil }.forEach(apply)
+        if stack.isABMixerEnabled != layerStack.isABMixerEnabled { syncDecks(in: &stack, with: decks) }
+        changes.filter { $0.deck != nil }.forEach(apply)
+        return NextLayers(stack: stack, players: Self.resolvedLayerPlayers(for: stack, from: decks))
+    }
+
+    private func layerID(_ deck: Int?, in stack: MasterLayerStack) -> UUID? {
+        guard let deck else { return stack.abLayer?.id }
+        return stack.regularLayer(forDeck: deck)?.id
     }
 
     private func updateNext(at moment: BeatMoment, _ change: (inout RenderState.Next) -> Void) {
