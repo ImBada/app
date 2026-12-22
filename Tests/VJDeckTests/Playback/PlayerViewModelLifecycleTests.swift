@@ -109,6 +109,35 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         XCTAssertNil(model.copyMediaFrameSnapshot().sourceID)
     }
 
+    /// The deck sets its rate as soon as a load ends, while the first frame is still being decoded.
+    @MainActor
+    func testReadyDeckShowsTheFirstFrameBeforePlaying() async throws {
+        let model = PlayerViewModel()
+        defer { model.cleanup() }
+        XCTAssertTrue(model.loadVideo(url: fixture("core-red-silent.mp4"), displayTitle: "Red"))
+        try await waitUntil { model.audioProcessing == .ready }
+        try await waitUntil { model.copyMediaFrameSnapshot().pixelBuffer != nil }
+        XCTAssertEqual(model.playbackState, .paused)
+    }
+
+    @MainActor
+    func testReadyDeckWithAudioShowsTheFirstFrameAtAChangedRate() async throws {
+        let model = PlayerViewModel()
+        defer { model.cleanup() }
+        let entered = expectation(description: "audio ready")
+        let gate = AudioReadyGate(entered: entered)
+        try configureOfflineAudio(model, gate: gate)
+        model.setBasePlaybackRate(1.05)
+        XCTAssertTrue(model.loadVideo(url: fixture("core-green-audio.mp4"), displayTitle: "Green"))
+        await fulfillment(of: [entered], timeout: 3)
+        await gate.release()
+        try await waitUntil { model.audioProcessing == .ready }
+        // The rate fader moves again before the frame arrives.
+        model.setBasePlaybackRate(1.02)
+        try await waitUntil { model.copyMediaFrameSnapshot().pixelBuffer != nil }
+        XCTAssertEqual(model.playbackState, .paused)
+    }
+
     @MainActor
     func testAutoSyncNeedsLoadedMedia() async throws {
         let model = PlayerViewModel()
