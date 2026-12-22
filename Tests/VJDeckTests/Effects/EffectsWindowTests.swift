@@ -437,4 +437,104 @@ final class EffectsWindowTests: XCTestCase {
         controller.show(for: 1)
         XCTAssertEqual(view.rows.last?.id, transformID)
     }
+
+    // MARK: - Automation (#130)
+
+    /// ∿ covers Mix and the sliders and point axes that can move, and never shows with input mapping.
+    func testAutomationModeMarksControlsThatCanMoveAndLeavesWithInputMapping() throws {
+        let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false)
+        defer { engine.midi.cancelMapping() }
+        let model = EffectsViewModel(engine: engine)
+        let view = EffectsWindowView(model: model)
+        model.add(.blur)
+        model.add(.transform)
+        model.add(.echo)
+        XCTAssertNil(view.rows[0].automationMarker, "nothing until the mode is on")
+
+        view.automate.onPress()
+        XCTAssertTrue(model.isAutomating)
+        XCTAssertTrue(view.automate.isActive)
+        for row in view.rows {
+            let effect = try XCTUnwrap(model.chain.effects.first { $0.id == row.id })
+            XCTAssertEqual(row.automationMarker?.isHidden, false)
+            for parameter in row.parameters {
+                for marker in parameter.automationMarkers {
+                    XCTAssertTrue(effect.definition.canAutomate(marker.control), "\(marker.control)")
+                    XCTAssertFalse(marker.isHidden)
+                }
+            }
+        }
+        let transform = view.rows[1].parameters.flatMap(\.automationMarkers).map(\.control)
+        XCTAssertTrue(transform.contains(.axis("position", .x)))
+        XCTAssertTrue(transform.contains(.axis("position", .y)))
+        XCTAssertFalse(view.rows[2].parameters.flatMap(\.automationMarkers).contains { $0.control == .parameter("interval") })
+
+        // A marker opens its control's settings.
+        var opened: (UUID, FXControl)?
+        model.openAutomation = { id, control, _ in opened = (id, control) }
+        view.rows[0].parameters[0].automationMarkers.first?.onPress()
+        XCTAssertEqual(opened?.0, model.chain.effects[0].id)
+        XCTAssertEqual(opened?.1, .parameter("radius"))
+
+        // Input mapping mode turns it off, and turning it on cancels input mapping.
+        engine.midi.toggleMappingMode()
+        XCTAssertFalse(model.isAutomating)
+        XCTAssertFalse(view.automate.isActive)
+        XCTAssertEqual(view.rows[0].automationMarker?.isHidden, true)
+        model.setAutomating(true)
+        XCTAssertFalse(engine.midi.isMappingMode)
+        XCTAssertTrue(model.isAutomating)
+    }
+
+    /// The settings: a shape turns it on, Off keeps the period and depth, and the row shows it.
+    func testAutomationSettingsEditTheChain() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        model.add(.blur)
+        let id = model.chain.effects[0].id
+        let radius = FXControl.parameter("radius")
+        let popover = FXAutomationPopover(model: model, effect: id, control: radius,
+                                          target: FXMappingTarget(scope: .master, kindID: "blur", number: 1, control: radius))
+        let tiles = popover.view.subviews.compactMap { $0 as? RoundedControlButton }
+        XCTAssertEqual(tiles.count, 6)
+        let slider = try XCTUnwrap(view.rows[0].parameters[0].control as? FXSlider)
+        XCTAssertFalse(slider.isAutomated)
+
+        tiles[1].onPress()
+        XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .wave))
+        XCTAssertTrue(slider.isAutomated)
+        XCTAssertTrue(view.rows[0].isAutomated)
+        model.setAutomation(id, radius) { $0?.every = 4; $0?.depth = 0.2 }
+        tiles[5].onPress()
+        XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .wave, every: 4, depth: 0.2, isOn: false))
+        XCTAssertFalse(slider.isAutomated, "off shows no band")
+        tiles[3].onPress()
+        XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .gate, every: 4, depth: 0.2))
+        XCTAssertEqual(model.chain.steps.first?.automations.count, 1, "the live chain moves it")
+
+        // Controls that cannot move are refused.
+        model.setAutomation(id, .on) { $0 = FXAutomation(shape: .pulse) }
+        XCTAssertNil(model.automation(id, .on))
+    }
+
+    /// A mapped change of another deck published by the edit's flush doesn't keep this tab's
+    /// controls from showing the edit.
+    func testAnAutomationEditShowsWhileAnotherDeckPublishes() throws {
+        let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false)
+        let players = [1: PlayerViewModel(), 2: PlayerViewModel()]
+        defer { players.values.forEach { $0.cleanup() } }
+        let model = EffectsViewModel(engine: engine)
+        model.updateDecks(players)
+        let view = EffectsWindowView(model: model)
+        model.select(.deck(2))
+        model.add(.blur)
+        model.select(.deck(1))
+        model.add(.blur)
+        let id = model.chain.effects[0].id
+        let slider = try XCTUnwrap(view.rows[0].parameters[0].control as? FXSlider)
+        engine.midi.processOSCForTesting(OSCInputMessage(address: "/deck2/fx/blur/radius", arguments: [.float32(0.5)],
+                                                         sender: "127.0.0.1:9000"))
+        model.setAutomation(id, .parameter("radius")) { $0 = FXAutomation(shape: .gate) }
+        XCTAssertTrue(slider.isAutomated)
+    }
 }

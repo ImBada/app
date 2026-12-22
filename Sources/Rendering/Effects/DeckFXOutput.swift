@@ -75,6 +75,11 @@ final class DeckFXOutput: @unchecked Sendable {
     private let keyed = Atomic<Bool>(false)
     var producesAlpha: Bool { keyed.load(ordering: .relaxed) }
 
+    /// `FXChain.drawsForEachView`, for the deck's own view to pick its time
+    /// without a lock.
+    private let perView = Atomic<Bool>(false)
+    var drawsForEachView: Bool { perView.load(ordering: .relaxed) }
+
     /// The Master frame the chain's input covers, as `width << 32 | height`.
     /// A larger source shrinks to it first: effects scale with the frame, so
     /// only sharpness that Master would not show is lost. 0 keeps the source
@@ -188,6 +193,15 @@ final class DeckFXOutput: @unchecked Sendable {
     /// gets a new result each time, while views on two displays whose vsyncs
     /// differ in phase get one between them.
     private static let tick: TimeInterval = 0.75 / 60
+    /// The same for a chain that each view draws for its own time: under one
+    /// refresh at 120 Hz, as a view one refresh ahead or behind needs its own.
+    private static let ownViewTick: TimeInterval = 0.5 / 120
+
+    /// A result drawn for `drawn` serves a view asking for `time`. An earlier
+    /// time takes the newer result, unless each view draws for its own.
+    private func isSameTickLocked(_ time: TimeInterval, as drawn: TimeInterval) -> Bool {
+        chain.drawsForEachView ? abs(time - drawn) < Self.ownViewTick : time - drawn < Self.tick
+    }
 
     /// The pipelines compile in the background. Until they are ready, frames
     /// pass through without effects, and no result is kept.
@@ -258,6 +272,7 @@ final class DeckFXOutput: @unchecked Sendable {
     /// have been idle for `FXProcessor.idleRelease`.
     func setChain(_ snapshot: FXChain) {
         keyed.store(snapshot.producesAlpha, ordering: .relaxed)
+        perView.store(snapshot.drawsForEachView, ordering: .relaxed)
         readDecks.store(snapshot.sourceDecks, ordering: .relaxed)
         if !snapshot.steps.isEmpty, snapshot.historySignature == appliedSignature {
             pendingChain.withLock { $0 = snapshot }
@@ -728,7 +743,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let state = frame.renderState
         let still = state.isStillImage ? frame.sourceID : nil
         let syphon = frame.syphonTexture == nil ? nil : frame.syphonFrameID
-        let sameTick = time - lastTime < Self.tick
+        let sameTick = isSameTickLocked(time, as: lastTime)
         let pictureKeys = pictures.mapValues {
             PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
         }
@@ -886,9 +901,9 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         let still = frame.renderState.isStillImage ? frame.sourceID : nil
         let syphon = frame.syphonTexture == nil ? nil : frame.syphonFrameID
-        let sameTick = time - lane.lastTime < Self.tick
+        let sameTick = isSameTickLocked(time, as: lane.lastTime)
         let syncedWithOpaqueTick = !forceStep && result != nil && resultVersion == chain.version
-            && time - lastTime < Self.tick
+            && isSameTickLocked(time, as: lastTime)
         let effectivePictures: [Int: Result]
         if syncedWithOpaqueTick {
             // Match the exact source revisions the opaque pass used this tick:

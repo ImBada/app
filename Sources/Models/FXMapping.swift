@@ -291,6 +291,8 @@ enum FXFixedAddress: Equatable, Sendable {
     /// `/deck1/fx/preset "Wash"` loads a preset by name. No effect kind is
     /// called "preset" (FXFixedOSCTests), so the address is unambiguous.
     case preset(FXScope)
+    /// `/deck1/fx/blur/radius/auto/depth`: a control's beat automation (#130).
+    case automation(FXMappingTarget, FXAutomationSetting)
     /// Starts like an effect address but names nothing mappable. Ignored and logged.
     case invalid
 
@@ -304,6 +306,19 @@ enum FXFixedAddress: Equatable, Sendable {
         guard parts.count >= 3, parts[2] == "fx" else { return nil }
         if parts.count == 4, parts[3] == "preset", let scope = FXScope(path: parts[1]) {
             self = .preset(scope)
+            return
+        }
+        // "auto" is no control's path segment: parameter IDs are single words and axes x or y.
+        if (7...8).contains(parts.count), parts[parts.count - 2] == "auto" {
+            guard let setting = FXAutomationSetting(rawValue: String(parts[parts.count - 1])),
+                  let scope = FXScope(path: parts[1]),
+                  case let (kindID, number)? = Self.effect(parts[3]),
+                  let control = FXControl(path: parts[4..<(parts.count - 2)].joined(separator: "/")),
+                  FXDefinition.byID[kindID]?.canAutomate(control) == true else {
+                self = .invalid
+                return
+            }
+            self = .automation(FXMappingTarget(scope: scope, kindID: kindID, number: number, control: control), setting)
             return
         }
         guard (5...6).contains(parts.count),
@@ -336,6 +351,17 @@ enum FXFixedAddress: Equatable, Sendable {
               String(number) == suffix else { return nil }
         return (kindID, number)
     }
+}
+
+/// What a fixed automation address sets: `…/auto/on`, `…/auto/every` or `…/auto/depth`.
+enum FXAutomationSetting: String, Sendable {
+    /// 1 turns it on, 0 off; no value toggles. Turning on a control without an automation
+    /// starts a Pulse every beat at half depth.
+    case on
+    /// 0–1 picks among the popover's periods by position; no value steps to the next.
+    case every
+    /// 0–1 of the control's range.
+    case depth
 }
 
 /// One input to an effect control, decoded from MIDI, OSC or a key.

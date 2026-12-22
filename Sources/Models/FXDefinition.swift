@@ -39,6 +39,10 @@ struct FXParameter: Sendable {
     let kind: Kind
     var label: String? = nil
     var format: ValueFormat = .decimal
+    /// False for a value a beat automation (`FXAutomation`) must not move: one that sets how an
+    /// effect stores frames (`FXFrameHistory`), which the chain sets up for one value, or a rate
+    /// shaders multiply the whole clock by (`fxPhase`, `fxTick`), whose phase would jump.
+    var automatable = true
     var displayName: String { label ?? id.capitalized }
 
     // Resolve missing or incompatible preset values on edit, off the render thread.

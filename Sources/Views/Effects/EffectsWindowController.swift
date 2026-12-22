@@ -45,7 +45,9 @@ final class EffectsWindowController: NSWindowController, RestorableWindowControl
         // Input mapping belongs to the window: closing it ends mapping mode.
         closeSubscription = NotificationCenter.default
             .publisher(for: NSWindow.willCloseNotification, object: window)
-            .sink { [weak engine] _ in
+            .sink { [weak engine, weak model] _ in
+                // So does automation mode.
+                model?.setAutomating(false)
                 guard let midi = engine?.midi, midi.isMappingMode else { return }
                 midi.cancelMapping()
             }
@@ -229,9 +231,18 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     let model: EffectsViewModel
     private let tabGroup = FXTabGroup()
     private var tabs: [FXTabButton] = []
-    /// Add and input mapping can't be mapped, so they are borderless toolbar buttons.
+    /// Add, automation and input mapping can't be mapped, so they are borderless toolbar buttons.
     let add = ToolbarControlButton(symbol: "plus")
+    /// Automation mode (#130), just before input mapping, which stays last.
+    let automate = ToolbarControlButton(symbol: "alternatingcurrent")
     let mapping: InputMappingButton
+    /// A control's automation settings, while open.
+    private(set) var automationPopover: NSPopover?
+    /// Whether it opened from a marker rather than a control's menu.
+    private var automationPopoverOnMarker = false
+    /// Moves the automated controls' dots while the window shows and any control moves.
+    private var automationLink: CADisplayLink?
+    private var occlusionObserver: NSObjectProtocol?
     /// The selected tab's preset, and the preset commands.
     let presets = NSPopUpButton.effects(pullsDown: true, font: .systemFont(ofSize: 11, weight: .medium))
     private let separator = NSView()
@@ -257,6 +268,11 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         layer?.backgroundColor = FXLook.background.cgColor
         add.toolTip = "Add an effect"
         add.onPress = { [weak self] in self?.showPicker() }
+        automate.toolTip = "Make effect controls move with the beat"
+        automate.onPress = { [weak self] in
+            guard let self else { return }
+            self.model.setAutomating(!self.model.isAutomating)
+        }
         presets.effectsCell?.radius = 6
         presets.menu?.delegate = self
         presets.menu?.autoenablesItems = false
@@ -268,6 +284,13 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         model.engine.published
             .sink { [weak self] scope in self?.setNeedsChainValues(scope) }
             .store(in: &subscriptions)
+        // Input mapping mode and automation mode never show at once.
+        midi.$store
+            .map { $0.$isMappingMode }
+            .switchToLatest()
+            .removeDuplicates()
+            .sink { [weak self] isMapping in if isMapping { self?.model.setAutomating(false) } }
+            .store(in: &subscriptions)
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -278,8 +301,16 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         empty.textColor = .white.withAlphaComponent(0.4)
         empty.font = .systemFont(ofSize: 12, weight: .medium)
         empty.alignment = .center
-        [tabGroup, presets, add, mapping, separator, scroll, empty].forEach { addSubview($0) }
+        [tabGroup, presets, add, automate, mapping, separator, scroll, empty].forEach { addSubview($0) }
         model.reload = { [weak self] in self?.reload() }
+        model.automationModeDidChange = { [weak self] in self?.showAutomationMode() }
+        model.automationDidChange = { [weak self] in
+            // Its own tab changed, whatever else a flush published first.
+            guard let self else { return }
+            self.publishedScopes.insert(self.model.selection)
+            self.showChainValues()
+        }
+        model.openAutomation = { [weak self] id, control, anchor in self?.openAutomation(id, control, from: anchor) }
         model.updateMarkers = { [weak self] in self?.refreshTabs() }
         model.chainDidChange = { [weak self] in self?.refreshPresetTitle() }
         registerForDraggedTypes([.fileURL])
@@ -311,10 +342,12 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
             row.drag = { [weak self] event, final in self?.drag(id, event: event, final: final) }
             list.addSubview(row)
             row.showMapping()
+            row.showAutomationMode()
             return row
         }
         empty.isHidden = !rows.isEmpty
         refreshPresetTitle()
+        refreshAutomation()
         needsLayout = true
     }
 
@@ -347,6 +380,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
             if effects.count == rows.count, zip(effects, rows).allSatisfy({ $0.id == $1.id }) {
                 for (effect, row) in zip(effects, rows) { row.show(effect) }
                 refreshPresetTitle()
+                refreshAutomation()
             } else {
                 reload()
             }
@@ -674,6 +708,80 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         return true
     }
 
+    // MARK: - Automation
+
+    private func showAutomationMode() {
+        automate.isActive = model.isAutomating
+        rows.forEach { $0.showAutomationMode() }
+        // A marker it points at is going.
+        if !model.isAutomating, automationPopoverOnMarker { automationPopover?.close() }
+    }
+
+    /// Opens a control's automation settings beside `anchor`, its marker or the control.
+    private func openAutomation(_ id: UUID, _ control: FXControl, from anchor: NSView) {
+        guard let index = model.chain.effects.firstIndex(where: { $0.id == id }) else { return }
+        let effect = model.chain.effects[index]
+        let number = model.chain.effects[...index].count(where: { $0.kindID == effect.kindID })
+        let target = FXMappingTarget(scope: model.selection, kindID: effect.kindID, number: number, control: control)
+        automationPopover?.close()
+        stopWaitingForInput()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = false
+        popover.appearance = NSAppearance(named: .darkAqua)
+        popover.contentViewController = FXAutomationPopover(model: model, effect: id, control: control, target: target)
+        automationPopover = popover
+        automationPopoverOnMarker = anchor is FXAutomationMarker
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    }
+
+    /// Brings the open popover and the moving dots up to date with the chain.
+    private func refreshAutomation() {
+        if let popover = automationPopover, popover.isShown,
+           let content = popover.contentViewController as? FXAutomationPopover {
+            // Its effect may be gone, or on another tab.
+            if model.chain.effects.contains(where: { $0.id == content.effectID }) {
+                content.refresh()
+            } else {
+                popover.close()
+            }
+        }
+        updateAutomationLink()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        automationLink?.invalidate()
+        automationLink = nil
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+        occlusionObserver = nil
+        guard let window else { return }
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateAutomationLink() }
+        }
+        updateAutomationLink()
+    }
+
+    /// The dots move only while the window shows a control that moves.
+    private func updateAutomationLink() {
+        let runs = window?.occlusionState.contains(.visible) == true && rows.contains(where: \.isAutomated)
+        if runs, automationLink == nil {
+            let link = displayLink(target: self, selector: #selector(automationLinkFired(_:)))
+            link.add(to: .main, forMode: .common)
+            automationLink = link
+        }
+        automationLink?.isPaused = !runs
+    }
+
+    @objc private func automationLinkFired(_ link: CADisplayLink) {
+        // A followed deck is read at now (its place then is kept for Hold), carried on to the frame.
+        let now = CACurrentMediaTime()
+        let beats = BeatClock.shared.reading(at: now, ahead: link.targetTimestamp - now).beats
+        for row in rows where row.isAutomated { row.showMoving(atBeats: beats) }
+    }
+
     private func refreshTabs() {
         for (target, button) in zip(model.targets, tabs) {
             let active = !model.chain(for: target).steps.isEmpty
@@ -749,7 +857,9 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         let toolsY = tabGroup.frame.maxY + 6
         mapping.frame = NSRect(origin: NSPoint(x: width - padding - mapping.size.width + 2,
                                                y: toolsY + (24 - mapping.size.height) / 2), size: mapping.size)
-        add.frame = NSRect(origin: NSPoint(x: mapping.frame.minX - ToolbarButtonLook.spacing - add.size.width,
+        automate.frame = NSRect(origin: NSPoint(x: mapping.frame.minX - ToolbarButtonLook.spacing - automate.size.width,
+                                                y: mapping.frame.minY), size: automate.size)
+        add.frame = NSRect(origin: NSPoint(x: automate.frame.minX - ToolbarButtonLook.spacing - add.size.width,
                                            y: mapping.frame.minY), size: add.size)
         presets.frame = NSRect(x: padding, y: toolsY, width: min(220, add.frame.minX - 12 - padding), height: 24)
         let top = toolsY + 24 + 6

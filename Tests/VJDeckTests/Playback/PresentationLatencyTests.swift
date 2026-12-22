@@ -65,6 +65,21 @@ final class PresentationLatencyTests: XCTestCase {
         XCTAssertEqual(second.lead(at: 1), 0.033, accuracy: 1e-9)
     }
 
+    /// A layer whose frames never show (Master's window behind others) keeps going by the
+    /// other layers' latest estimate, not the one there was when it started.
+    func testALayerWithoutItsOwnFramesFollowsTheLatestEstimate() {
+        let hidden = PresentationLatency(name: "Hidden")
+        _ = hidden.lead(at: 1)
+        let shown = PresentationLatency(name: "Shown")
+        for _ in 0..<60 { shown.add(delay: 0.045) }
+        XCTAssertEqual(hidden.lead(at: 100), 0.045, accuracy: 1e-9, "after a gap, at once")
+        for _ in 0..<60 { shown.add(delay: 0.017) }
+        XCTAssertEqual(hidden.lead(at: 100 + 1.0 / 60), 0.045 - 0.02 / 60, accuracy: 1e-9, "then slowly")
+        // Its own frames take over.
+        hidden.add(delay: 0.030)
+        XCTAssertEqual(hidden.lead(at: 100 + 2.0 / 60), 0.030, accuracy: 1e-9)
+    }
+
     func testTheFineOffsetIsAddedAndHeldToItsRange() {
         let latency = PresentationLatency(name: "Test")
         latency.add(delay: 0.040)
@@ -95,5 +110,9 @@ final class PresentationLatencyTests: XCTestCase {
         XCTAssertEqual(deck.ownViewLead(0.045, at: now), 0.017, accuracy: 1e-9)
         XCTAssertEqual(deck.ownViewLead(0.045, at: now + 1), 0.045, accuracy: 1e-9,
                        "Master no longer draws it")
+        // Beside the BPM Clock, a deck a refresh late shows: its own time.
+        deck.setFXChain(FXChain([FXInstance(.blur, automations: [.mix: FXAutomation(shape: .gate)])]))
+        output.noteDrawnByMaster(at: now)
+        XCTAssertEqual(deck.ownViewLead(0.045, at: now), 0.045, accuracy: 1e-9, "moves with the beat")
     }
 }

@@ -110,6 +110,13 @@ final class FXSlider: NSView {
         }
     }
 
+    /// A beat automation (#130): the slider shows the band it moves through around the set
+    /// value, and a dot where it is now (`showMoving(atBeats:)`).
+    private var automation: FXAutomation?
+    private var automationSeed: UInt64 = 0
+    private var dot: CALayer?
+    private var range: ClosedRange<Float> { Float(slider.minValue)...Float(slider.maxValue) }
+
     init(range: ClosedRange<Float>, value: Float, format: FXParameter.ValueFormat = .decimal,
          readoutWidth: CGFloat = FXLook.parameterReadoutWidth, changed: @escaping (Float) -> Void) {
         self.format = format
@@ -138,6 +145,75 @@ final class FXSlider: NSView {
         super.layout()
         slider.frame = NSRect(x: 0, y: round((bounds.height - 16) / 2), width: bounds.width - readoutWidth - 2, height: 16)
         readout.frame = NSRect(x: bounds.width - readoutWidth, y: round((bounds.height - 14) / 2), width: readoutWidth, height: 14)
+        if let dot, let shown = shownMoving { place(dot, at: shown) }
+    }
+
+    // MARK: Automation
+
+    /// The automation that moves this control, nil for none or one that is off.
+    func setAutomation(_ automation: FXAutomation?, seed: UInt64) {
+        guard automation != self.automation || seed != automationSeed else { return }
+        self.automation = automation
+        automationSeed = seed
+        updateBand()
+        if automation == nil {
+            dot?.removeFromSuperlayer()
+            dot = nil
+            shownMoving = nil
+        }
+    }
+
+    var isAutomated: Bool { automation != nil }
+
+    /// The automation against the value now set.
+    private var curve: FXAutomationCurve? {
+        automation.map { FXAutomationCurve($0, base: slider.floatValue, range: range, whole: format == .integer, seed: automationSeed) }
+    }
+
+    private func updateBand() {
+        guard let cell = slider.cell as? FXSliderCell else { return }
+        let band = curve?.band
+        guard cell.band != band else { return }
+        cell.band = band
+        slider.needsDisplay = true
+    }
+
+    private var shownMoving: Float?
+
+    /// Moves the dot to where the automation is `beats` into the BPM Clock's count.
+    func showMoving(atBeats beats: Double) {
+        guard let curve else { return }
+        let value = curve.value(atBeats: beats)
+        guard value != shownMoving else { return }
+        shownMoving = value
+        let dot = self.dot ?? makeDot()
+        place(dot, at: value)
+    }
+
+    private func makeDot() -> CALayer {
+        wantsLayer = true
+        let dot = CALayer()
+        dot.bounds = CGRect(x: 0, y: 0, width: 7, height: 7)
+        dot.cornerRadius = 3.5
+        dot.backgroundColor = NSColor.systemCyan.cgColor
+        dot.borderColor = NSColor.black.withAlphaComponent(0.5).cgColor
+        dot.borderWidth = 0.5
+        dot.contentsScale = window?.backingScaleFactor ?? 2
+        // Above the slider.
+        dot.zPosition = 1
+        layer?.addSublayer(dot)
+        self.dot = dot
+        return dot
+    }
+
+    /// The same place `FXSliderCell` draws that value's knob center.
+    private func place(_ dot: CALayer, at value: Float) {
+        guard let cell = slider.cell as? FXSliderCell else { return }
+        let x = slider.frame.minX + cell.centerX(for: value, in: slider.bounds, flipped: slider.isFlipped)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dot.position = CGPoint(x: round(x * 2) / 2, y: slider.frame.midY)
+        CATransaction.commit()
     }
 
     private func updateText() {
@@ -149,17 +225,30 @@ final class FXSlider: NSView {
         guard slider.floatValue != value else { return }
         slider.floatValue = value
         updateText()
+        updateBand()
     }
 
     @objc private func slide() {
         if format == .integer { slider.floatValue = slider.floatValue.rounded() }
         updateText()
+        updateBand()
         changed(slider.floatValue)
     }
 }
 
 private final class FXSliderCell: NSSliderCell {
     var isDimmed = false
+    /// The values a beat automation moves through.
+    var band: ClosedRange<Float>?
+
+    /// Where the knob's center is for `value`, in the slider's coordinates.
+    func centerX(for value: Float, in bounds: NSRect, flipped: Bool) -> CGFloat {
+        let bar = barRect(flipped: flipped)
+        let knob = knobRect(flipped: flipped)
+        let span = maxValue - minValue
+        let fraction = span > 0 ? CGFloat((Double(value) - minValue) / span) : 0
+        return bar.minX + knob.width / 2 + min(max(fraction, 0), 1) * (bar.width - knob.width)
+    }
 
     override func drawBar(inside rect: NSRect, flipped: Bool) {
         let knob = knobRect(flipped: flipped)
@@ -167,6 +256,17 @@ private final class FXSliderCell: NSSliderCell {
                          width: rect.width - knob.width + 6, height: 2)
         NSColor.white.withAlphaComponent(0.15).setFill()
         NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
+        if let band {
+            let span = maxValue - minValue
+            func x(_ value: Float) -> CGFloat {
+                let fraction = span > 0 ? CGFloat((Double(value) - minValue) / span) : 0
+                return rect.minX + knob.width / 2 + min(max(fraction, 0), 1) * (rect.width - knob.width)
+            }
+            let low = x(band.lowerBound), high = x(band.upperBound)
+            NSColor.systemCyan.withAlphaComponent(isDimmed ? 0.1 : 0.2).setFill()
+            NSBezierPath(roundedRect: NSRect(x: low - 3, y: floor(rect.midY) - 4, width: max(6, high - low + 6), height: 8),
+                         xRadius: 3, yRadius: 3).fill()
+        }
         (isDimmed ? NSColor.white.withAlphaComponent(0.32) : .systemCyan).setFill()
         NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: max(0, knob.midX - bar.minX), height: 2),
                      xRadius: 1, yRadius: 1).fill()
@@ -185,6 +285,10 @@ private final class FXSliderCell: NSSliderCell {
 final class FXPointPad: NSView {
     static let size = NSSize(width: 112, height: 63)
     var point: SIMD2<Float> { didSet { needsDisplay = true } }
+    /// Beat automations of each axis (#130), and where they move the point now.
+    private var automations: [FXAutomation?] = [nil, nil]
+    private var seeds: [UInt64] = [0, 0]
+    private var moving: SIMD2<Float>?
     private let changed: (SIMD2<Float>) -> Void
     override var isFlipped: Bool { true }
 
@@ -214,9 +318,53 @@ final class FXPointPad: NSView {
         NSRect(x: 0, y: y, width: bounds.width, height: 1).fill()
         NSColor.systemCyan.setFill()
         NSBezierPath(ovalIn: NSRect(x: x - 3, y: y - 3, width: 7, height: 7)).fill()
+        if isAutomated {
+            let curves = self.curves
+            let xs = curves[0]?.band ?? point.x...point.x
+            let ys = curves[1]?.band ?? point.y...point.y
+            func px(_ v: Float) -> CGFloat { round(CGFloat(v) * (bounds.width - 1)) }
+            func py(_ v: Float) -> CGFloat { round(CGFloat(v) * (bounds.height - 1)) }
+            let band = NSRect(x: px(xs.lowerBound) - 3, y: py(ys.lowerBound) - 3,
+                              width: px(xs.upperBound) - px(xs.lowerBound) + 7, height: py(ys.upperBound) - py(ys.lowerBound) + 7)
+            NSColor.systemCyan.withAlphaComponent(0.14).setFill()
+            NSBezierPath(roundedRect: band, xRadius: 3, yRadius: 3).fill()
+            if let moving {
+                let ring = NSBezierPath(ovalIn: NSRect(x: px(moving.x) - 3.5, y: py(moving.y) - 3.5, width: 8, height: 8))
+                ring.lineWidth = 1.5
+                NSColor.systemCyan.setStroke()
+                ring.stroke()
+            }
+        }
         NSGraphicsContext.restoreGraphicsState()
         NSColor.white.withAlphaComponent(0.1).setStroke()
         shape.stroke()
+    }
+
+    /// The automations of x and y, nil for none or one that is off.
+    func setAutomations(_ automations: [FXAutomation?], seeds: [UInt64]) {
+        guard automations != self.automations || seeds != self.seeds else { return }
+        self.automations = automations
+        self.seeds = seeds
+        if !isAutomated { moving = nil }
+        needsDisplay = true
+    }
+
+    var isAutomated: Bool { automations.contains { $0 != nil } }
+
+    private var curves: [FXAutomationCurve?] {
+        (0..<2).map { axis in
+            automations[axis].map { FXAutomationCurve($0, base: point[axis], range: 0...1, whole: false, seed: seeds[axis]) }
+        }
+    }
+
+    /// Shows where the automations move the point `beats` into the BPM Clock's count.
+    func showMoving(atBeats beats: Double) {
+        guard isAutomated else { return }
+        let curves = self.curves
+        let next = SIMD2((0..<2).map { curves[$0]?.value(atBeats: beats) ?? point[$0] })
+        guard next != moving else { return }
+        moving = next
+        needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) { mouseDragged(with: event) }
@@ -236,7 +384,11 @@ final class FXParameterView: NSView {
     private let change: (FXValue) -> Void
     /// In input mapping mode: the control, or each axis of a point.
     private(set) var markers: [FXMappingMarker] = []
+    /// In automation mode: the same places, for the controls a beat automation can move.
+    private(set) var automationMarkers: [FXAutomationMarker] = []
     private let target: (FXControl) -> FXMappingTarget
+    private let model: EffectsViewModel
+    private let effectID: UUID
     var height: CGFloat { control is FXPointPad ? FXPointPad.size.height + 9 : 24 }
 
     init(parameter: FXParameter, effect: FXInstance, model: EffectsViewModel,
@@ -245,6 +397,8 @@ final class FXParameterView: NSView {
         let key = parameter.id
         self.parameter = parameter
         self.target = target
+        self.model = model
+        effectID = id
         let send: (FXValue) -> Void = { value in
             model.update(id) { $0.parameters[key] = value }
         }
@@ -294,7 +448,33 @@ final class FXParameterView: NSView {
         addSubview(readout)
         let reset = NSMenu()
         reset.addItem(DeckClosureMenuItem(title: "Reset \(parameter.displayName)") { model.reset(id, parameter: key) })
+        if parameter.isAutomatable {
+            reset.addItem(.separator())
+            for control in automatableControls {
+                let name = control.axisName.map { "Automate \($0)…" } ?? "Automate…"
+                reset.addItem(DeckClosureMenuItem(title: name) { [weak self] in
+                    guard let self else { return }
+                    model.openAutomation(id, control, self.anchor(for: control))
+                })
+            }
+        }
         menu = reset
+        showAutomation(of: effect)
+    }
+
+    /// The controls of this parameter a beat automation can move: the slider, or each axis.
+    var automatableControls: [FXControl] {
+        guard parameter.isAutomatable else { return [] }
+        switch parameter.kind {
+        case .slider: return [.parameter(parameter.id)]
+        case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
+        case .toggle, .dropdown, .color: return []
+        }
+    }
+
+    /// Where the automation popover points for a control: its marker, or the control.
+    private func anchor(for control: FXControl) -> NSView {
+        automationMarkers.first { $0.control == control && !$0.isHidden } ?? self.control
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -315,6 +495,7 @@ final class FXParameterView: NSView {
 
     /// Shows values set elsewhere, such as by a mapping, without sending them back.
     func show(_ effect: FXInstance) {
+        defer { showAutomation(of: effect) }
         let value = parameter.uniform(effect.parameters[parameter.id])
         switch control {
         case let slider as FXSlider:
@@ -367,6 +548,62 @@ final class FXParameterView: NSView {
         }
     }
 
+    // MARK: Automation
+
+    /// The band and moving dot of the effect's automations that are on, and the markers' names.
+    private func showAutomation(of effect: FXInstance) {
+        func on(_ control: FXControl) -> FXAutomation? {
+            effect.automations[control].flatMap { $0.isOn ? $0 : nil }
+        }
+        switch control {
+        case let slider as FXSlider:
+            let control = FXControl.parameter(parameter.id)
+            slider.setAutomation(parameter.isAutomatable ? on(control) : nil, seed: FXAutomationCurve.seed(for: control))
+        case let pad as FXPointPad:
+            let controls = FXAxis.allCases.map { FXControl.axis(parameter.id, $0) }
+            pad.setAutomations(controls.map { parameter.isAutomatable ? on($0) : nil },
+                               seeds: controls.map(FXAutomationCurve.seed(for:)))
+        default:
+            break
+        }
+        for marker in automationMarkers { marker.automation = effect.automations[marker.control] }
+    }
+
+    var isAutomated: Bool {
+        (control as? FXSlider)?.isAutomated ?? (control as? FXPointPad)?.isAutomated ?? false
+    }
+
+    func showMoving(atBeats beats: Double) {
+        (control as? FXSlider)?.showMoving(atBeats: beats)
+        (control as? FXPointPad)?.showMoving(atBeats: beats)
+    }
+
+    /// Covers the controls a beat automation can move with markers in automation mode.
+    func showAutomationMode(_ isOn: Bool, effect: FXInstance?) {
+        guard isOn else {
+            automationMarkers.forEach { $0.isHidden = true }
+            return
+        }
+        if automationMarkers.isEmpty, !automatableControls.isEmpty {
+            let id = effectID
+            let model = self.model
+            automationMarkers = automatableControls.map { control in
+                let marker = FXAutomationMarker(control: control, title: target(control).title)
+                marker.onPress = { [weak marker] in
+                    guard let marker else { return }
+                    model.openAutomation(id, control, marker)
+                }
+                return marker
+            }
+            automationMarkers.forEach(addSubview)
+            needsLayout = true
+        }
+        for marker in automationMarkers {
+            marker.isHidden = false
+            if let effect { marker.automation = effect.automations[marker.control] }
+        }
+    }
+
     // Route a secondary click on any control, including a popup or color well,
     // to this row's reset menu without replacing the control's own menu.
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -384,6 +621,7 @@ final class FXParameterView: NSView {
         case is FXSlider:
             control.frame = NSRect(x: x, y: 3, width: bounds.width - x, height: 18)
             markers.first?.frame = control.frame
+            automationMarkers.first?.frame = control.frame
         case is NSPopUpButton:
             control.frame = NSRect(x: x, y: 3, width: 120, height: FXLook.controlHeight)
             markers.first?.frame = control.frame
@@ -399,6 +637,7 @@ final class FXParameterView: NSView {
             let halves = [NSRect(x: pad.minX, y: pad.minY, width: half - 1, height: pad.height),
                           NSRect(x: pad.minX + half + 1, y: pad.minY, width: pad.width - half - 1, height: pad.height)]
             for (marker, rect) in zip(markers, halves) { marker.frame = rect }
+            for (marker, rect) in zip(automationMarkers, halves) { marker.frame = rect }
         default:
             // A checkbox; its marker covers it all and is wide enough to name its input.
             control.frame = NSRect(x: x - 2, y: 3, width: 18, height: 18)
