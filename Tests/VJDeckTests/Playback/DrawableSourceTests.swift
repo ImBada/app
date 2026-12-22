@@ -1,7 +1,6 @@
 import Metal
 import QuartzCore
 import XCTest
-@testable import VJDeck
 
 final class DrawableSourceTests: XCTestCase {
     private func layer(width: Int = 16) throws -> CAMetalLayer {
