@@ -208,11 +208,11 @@ final class DeckFXOutput: @unchecked Sendable {
 
     /// The pipelines compile in the background. Until they are ready, frames
     /// pass through without effects, and no result is kept.
-    init(renderer: MetalRenderer, pipelines: FXPipelines.Loader? = nil) {
+    init(renderer: MetalRenderer, pipelines: FXPipelines.Loader? = nil, audio: FXAudioListener? = nil) {
         self.renderer = renderer
         textureCache = renderer.makeTextureCache()
         pipelineLoader = pipelines ?? FXPipelines.loader(device: renderer.device)
-        processor = FXProcessor(loader: pipelineLoader)
+        processor = FXProcessor(loader: pipelineLoader, audio: audio)
         conversionPass.colorAttachments[0].loadAction = .dontCare
         conversionPass.colorAttachments[0].storeAction = .store
     }

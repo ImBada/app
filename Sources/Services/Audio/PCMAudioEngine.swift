@@ -1408,6 +1408,13 @@ final class PCMAudioEngine {
         return max(0, position / sampleRate)
     }
 
+    /// The rate last set (`setRate`), below 0 backwards.
+    var signedRate: Double {
+        os_unfair_lock_lock(stateLock)
+        defer { os_unfair_lock_unlock(stateLock) }
+        return _playbackRate
+    }
+
     /// `displayTime(at:)` and the tempo the waveform is drawn at for that
     /// frame. `deckTempo` is the deck's sustained rate (its fader or Auto
     /// Sync, not a nudge); nil keeps the last one. While playing, a change to

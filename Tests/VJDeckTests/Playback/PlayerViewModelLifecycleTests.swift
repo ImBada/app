@@ -240,6 +240,36 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         XCTAssertNil(model.copyMediaFrameSnapshot().sourceID)
     }
 
+    /// A stopped deck held at Slow plays backwards: effects that react to its sound (#131) need the
+    /// direction, which the deck's tempo leaves out.
+    @MainActor
+    func testTheReadersSpeedIsBelowZeroWhileTheDeckPlaysBackwards() async throws {
+        let model = PlayerViewModel()
+        let audio = fixture("core-green-audio.mp4")
+        let gate = AudioReadyGate(entered: expectation(description: "audio engine installed"))
+        try configureOfflineAudio(model, gate: gate)
+        defer {
+            FFmpegDecoder.setExecutableForTesting(nil, for: audio)
+            model.cleanup()
+        }
+        await gate.release()
+        XCTAssertTrue(model.loadVideo(url: audio, displayTitle: "Reverse"))
+        await fulfillment(of: [gate.entered], timeout: 6)
+        guard await waitForCurrentLoadCompletion(model) else { return }
+        try await waitUntil { model.isVideoLoaded }
+
+        let reader = PlayerBeatClockReader(player: model, media: PlayerBeatClockReader.media(of: model), needsAudio: true)
+        XCTAssertNil(reader.playbackSeconds(at: CACurrentMediaTime(), ahead: 0), "stopped")
+        XCTAssertEqual(reader.speed(), 1)
+        model.setRate(0.8)
+        XCTAssertEqual(reader.speed(), -1, accuracy: 0.0001)
+        XCTAssertNotNil(reader.playbackSeconds(at: CACurrentMediaTime(), ahead: 0))
+        XCTAssertEqual(reader.tempo(), 1, "the BPM Clock's tempo has no nudge in it")
+        model.setRate(1)
+        XCTAssertEqual(reader.speed(), 1)
+        XCTAssertNil(reader.playbackSeconds(at: CACurrentMediaTime(), ahead: 0))
+    }
+
     @MainActor
     func testUnloadDuringAudioBearingLoadReleasesPCMOwner() async throws {
         let model = PlayerViewModel()

@@ -393,6 +393,9 @@ final class VideoPlayerService: @unchecked Sendable {
         return (true, audio.playingVideoFrameTime(at: time, lead: lead))
     }
 
+    /// How fast the deck's audio plays, below 0 backwards; nil without audio. Safe from any thread.
+    var audioRate: Double? { pcmAudioForCurrentPlayer?.signedRate }
+
     var videoFPS: Double {
         libPlayer?.fpsValue ?? 30.0
     }

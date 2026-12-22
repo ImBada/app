@@ -291,7 +291,7 @@ enum FXFixedAddress: Equatable, Sendable {
     /// `/deck1/fx/preset "Wash"` loads a preset by name. No effect kind is
     /// called "preset" (FXFixedOSCTests), so the address is unambiguous.
     case preset(FXScope)
-    /// `/deck1/fx/blur/radius/auto/depth`: a control's beat automation (#130), pattern (#241) or
+    /// `/deck1/fx/blur/radius/auto/depth`: a control's automation (#130, #131), pattern (#241) or
     /// period in beats (#242).
     case automation(FXMappingTarget, FXAutomationSetting)
     /// Starts like an effect address but names nothing mappable. Ignored and logged.
@@ -316,8 +316,8 @@ enum FXFixedAddress: Equatable, Sendable {
                   case let (kindID, number)? = Self.effect(parts[3]),
                   let control = FXControl(path: parts[4..<(parts.count - 2)].joined(separator: "/")),
                   let definition = FXDefinition.byID[kindID],
-                  // A pattern and a period in beats have no depth.
-                  definition.canAutomate(control) || (setting != .depth
+                  // A pattern and a period in beats have no fall or depth.
+                  definition.canAutomate(control) || ((setting == .on || setting == .every)
                       && (definition.patternCount(control) != nil || definition.beatChoices(control) != nil)) else {
                 self = .invalid
                 return
@@ -357,7 +357,7 @@ enum FXFixedAddress: Equatable, Sendable {
     }
 }
 
-/// What a fixed automation address sets: `…/auto/on`, `…/auto/every` or `…/auto/depth`.
+/// What a fixed automation address sets: `…/auto/on`, `…/auto/every`, `…/auto/fall` or `…/auto/depth`.
 enum FXAutomationSetting: String, Sendable {
     /// 1 turns it on, 0 off; no value toggles. Turning on a control without an automation
     /// starts a Pulse every beat at half depth, its first pattern (`defaultPattern`) or its first
@@ -366,6 +366,9 @@ enum FXAutomationSetting: String, Sendable {
     /// 0–1 picks among the popover's periods, or a pattern's steps, by position; no value steps
     /// to the next.
     case every
+    /// 0–1 picks Fast, Medium or Slow by position, for an automation that follows the sound
+    /// (#131); no value steps to the next.
+    case fall
     /// 0–1 of the control's range.
     case depth
 }

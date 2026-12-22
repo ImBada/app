@@ -287,7 +287,7 @@ final class BeatClockModel {
         switch status.mode {
         case .auto:
             let snapshots = decks.keys.sorted().map { number in
-                BeatClockSourceRules.Deck(number: number, canGiveBPM: canGiveBPM(decks[number]!),
+                BeatClockSourceRules.Deck(number: number, canBeFollowed: canGiveBPM(decks[number]!),
                                           playStartedAt: decks[number]!.playStartedAt)
             }
             pick = BeatClockSourceRules.autoPick(decks: snapshots, visibility: visibility,
@@ -446,15 +446,18 @@ final class PlayerBeatClockReader: BeatClockDeckReader, @unchecked Sendable {
 
     private let player: PlayerViewModel
     let media: Media
+    /// Without audio it is nil, rather than on the video's position.
+    private let needsAudio: Bool
 
     @MainActor
     static func media(of player: PlayerViewModel) -> Media {
         player.browserInputActive ? .tab(player.browserVideoClock()) : .file(loadID: player.currentLoadID())
     }
 
-    init(player: PlayerViewModel, media: Media) {
+    init(player: PlayerViewModel, media: Media, needsAudio: Bool = false) {
         self.player = player
         self.media = media
+        self.needsAudio = needsAudio
     }
 
     func playbackSeconds(at time: CFTimeInterval, ahead: Double) -> Double? {
@@ -467,7 +470,7 @@ final class PlayerBeatClockReader: BeatClockDeckReader, @unchecked Sendable {
             guard player.currentLoadID() == loadID else { return nil }
         }
         let audio = player.playerService.playingAudioTime(at: time, lead: ahead)
-        if audio.hasAudio { return audio.seconds }
+        if audio.hasAudio || needsAudio { return audio.seconds }
         // Without audio there is no play state off the main thread; this is the rare video whose
         // audio could not be prepared for playback.
         let snapshot = player.renderSnapshot()
@@ -476,5 +479,10 @@ final class PlayerBeatClockReader: BeatClockDeckReader, @unchecked Sendable {
 
     func tempo() -> Double {
         player.renderTempo()
+    }
+
+    func speed() -> Double {
+        if case .file = media, let rate = player.playerService.audioRate { return rate }
+        return player.renderTempo()
     }
 }

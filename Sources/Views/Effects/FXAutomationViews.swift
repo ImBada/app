@@ -8,10 +8,10 @@ extension FXControl {
     }
 }
 
-/// In automation mode (#130), covers a control that can move with the beat, like an input
-/// mapping marker in cyan: the automation's shape and period, the pattern and its step (#241) or
-/// the time in beats (#242), when it has one, otherwise empty. On/Off is too narrow and keeps a power sign. A
-/// click opens the settings.
+/// In automation mode (#130), covers a control that can move with the beat or the sound, like an
+/// input mapping marker in cyan: the automation's shape and period or its band (#131), the pattern
+/// and its step (#241) or the time in beats (#242), when it has one, otherwise empty. On/Off is
+/// too narrow and keeps a power sign. A click opens the settings.
 final class FXAutomationMarker: RoundedControlButton {
     let control: FXControl
     /// "Deck 1 · Blur · Radius", for the tooltip.
@@ -21,6 +21,8 @@ final class FXAutomationMarker: RoundedControlButton {
     private var snap: FXBeatSnap?
     /// A speed or an interval, which is set in beats rather than moved.
     private var isTime = false
+    /// It can move with the sound too.
+    private var hearsSound = false
 
     /// Shows the effect's automation or pattern of the control, or its time in beats.
     func show(_ effect: FXInstance) {
@@ -28,17 +30,18 @@ final class FXAutomationMarker: RoundedControlButton {
         let pattern = effect.patterns[control]
         let snap = effect.snaps[control]
         let isTime = effect.definition.beatChoices(control) != nil
-        guard automation != self.automation || pattern != self.pattern || snap != self.snap || isTime != self.isTime else {
-            return
-        }
+        let hearsSound = effect.definition.canAutomate(control)
+        guard automation != self.automation || pattern != self.pattern || snap != self.snap || isTime != self.isTime
+                || hearsSound != self.hearsSound else { return }
         self.automation = automation
         self.pattern = pattern
         self.snap = snap
         self.isTime = isTime
+        self.hearsSound = hearsSound
         refresh()
     }
 
-    /// "Pulse · 1", "Steps · 1" or "½ beat" while the control moves or is set in beats.
+    /// "Pulse · 1", "♪ Low", "Steps · 1" or "½ beat" while the control moves or is set in beats.
     var movingTitle: String? {
         if let snap, snap.isOn { return snap.title }
         if let automation, automation.isOn { return automation.shortTitle }
@@ -70,7 +73,8 @@ final class FXAutomationMarker: RoundedControlButton {
         borderWidth = 1
         let depth = automation.map { " · Depth \(Int(($0.depth * 100).rounded()))%" } ?? ""
         let help = movingTitle.map { "\(controlTitle)\n\(isTime ? "Every" : "Moves:") \($0)\(depth)\nClick to change" }
-            ?? (isTime ? "Click to set \(controlTitle) in beats" : "Click to make \(controlTitle) move with the beat")
+            ?? (isTime ? "Click to set \(controlTitle) in beats"
+                : "Click to make \(controlTitle) move with the beat\(hearsSound ? " or the sound" : "")")
         if toolTip != help { toolTip = help }
         needsDisplay = true
     }
@@ -118,8 +122,9 @@ final class FXAutomationMarker: RoundedControlButton {
         var lines: [(String, NSFont, CGFloat)] = []
         if let axis = control.axisName { lines.append((axis, .systemFont(ofSize: 9, weight: .bold), 0.9)) }
         if let automation, automation.isOn {
-            lines.append((automation.shape.title, .systemFont(ofSize: 9, weight: .semibold), 0.95))
-            lines.append((FXAutomation.everyTitle(automation.every), .systemFont(ofSize: 9), 0.6))
+            let isSound = automation.shape.band != nil
+            lines.append((isSound ? automation.shortTitle : automation.shape.title, .systemFont(ofSize: 9, weight: .semibold), 0.95))
+            if !isSound { lines.append((FXAutomation.everyTitle(automation.every), .systemFont(ofSize: 9), 0.6)) }
         }
         let texts = lines.map { text, font, alpha in
             NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white.withAlphaComponent(alpha)])
@@ -179,9 +184,10 @@ enum FXAutomationGlyph {
     }
 }
 
-/// One of the popover's shape choices: its outline over its name.
+/// One of the popover's shape choices: its outline, or a band's level now, over its name.
 private final class FXShapeTile: RoundedControlButton {
     let shape: FXAutomation.Shape?
+    private var meter: FXLevelMeter?
     var isSelected = false { didSet { if isSelected != oldValue { refresh() } } }
 
     init(shape: FXAutomation.Shape?) {
@@ -190,7 +196,20 @@ private final class FXShapeTile: RoundedControlButton {
         bordersInside = true
         cornerRadius = 5
         toolTip = shape.map(Self.help) ?? "Stop moving; the settings are kept"
+        if shape?.band != nil {
+            let meter = FXLevelMeter(bars: 1, isVertical: false)
+            addSubview(meter)
+            self.meter = meter
+        }
         refresh()
+    }
+
+    /// The band's level, for its bar.
+    func show(level: Float) { meter?.show([level]) }
+
+    override func layout() {
+        super.layout()
+        meter?.frame = NSRect(x: bounds.midX - 17, y: 10, width: 34, height: 5)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -202,6 +221,10 @@ private final class FXShapeTile: RoundedControlButton {
         case .ramp: return "Rises over each period and drops back on the next"
         case .gate: return "Up for the first half of each period, down for the second"
         case .random: return "Jumps to a new value each period"
+        case .low: return "Rises with kicks and bass, below 250 Hz"
+        case .mid: return "Rises with snares, claps and voices, 250 Hz to 4 kHz"
+        case .high: return "Rises with hi-hats and cymbals, above 4 kHz"
+        case .all: return "Rises with the whole sound"
         }
     }
 
@@ -218,13 +241,15 @@ private final class FXShapeTile: RoundedControlButton {
     override func draw(_ dirtyRect: NSRect) {
         drawShape()
         let color = isSelected ? NSColor(srgbRed: 0.85, green: 0.95, blue: 1, alpha: 1) : .white.withAlphaComponent(0.75)
-        // Buttons draw top down.
-        let glyph = NSRect(x: bounds.midX - 17, y: 6, width: 34, height: 12)
-        let path = FXAutomationGlyph.path(shape, in: glyph, flipped: isFlipped)
-        path.lineWidth = 1.3
-        path.lineJoinStyle = .round
-        color.setStroke()
-        path.stroke()
+        if meter == nil {
+            // Buttons draw top down.
+            let glyph = NSRect(x: bounds.midX - 17, y: 6, width: 34, height: 12)
+            let path = FXAutomationGlyph.path(shape, in: glyph, flipped: isFlipped)
+            path.lineWidth = 1.3
+            path.lineJoinStyle = .round
+            color.setStroke()
+            path.stroke()
+        }
         let text = NSAttributedString(string: shape?.title ?? "Off", attributes: [
             .font: NSFont.systemFont(ofSize: 9.5, weight: .medium), .foregroundColor: color,
         ])
@@ -296,32 +321,37 @@ final class FXAutomationSegments: NSView {
     }
 }
 
-/// What the Effects window keeps up to date in the popover of a control's beat settings.
+/// What the Effects window keeps up to date in the popover of a control's automation settings.
 @MainActor
 protocol FXAutomationSettings: NSViewController {
     var effectID: UUID { get }
     /// Shows the chain's settings for the control.
     func refresh()
-    /// Shows where the BPM Clock is, `beats` into its count.
-    func showBeat(_ beats: Double)
-    /// Whether it shows where the beat is, so the window must keep telling it.
-    var followsBeat: Bool { get }
+    /// Shows where the BPM Clock is, `beats` into its count, and the sound heard then.
+    func showNow(beats: Double, sound: AudioReading?)
+    /// Whether it shows the beat or the sound, so the window must keep telling it.
+    var isLive: Bool { get }
 }
 
-/// A control's automation settings (#130): shape, period and depth. Every change applies at
-/// once. It reads the chain each time it changes, so a mapping or another window's edit shows.
+/// A control's automation settings (#130): a shape with its period, or a band of the sound (#131)
+/// with its fall, and the depth. Every change applies at once. It reads the chain each time it
+/// changes, so a mapping or another window's edit shows.
 final class FXAutomationPopover: NSViewController, FXAutomationSettings {
     static let width: CGFloat = 236
-    let followsBeat = false
-    func showBeat(_ beats: Double) {}
+    /// The bands' tiles show their levels.
+    let isLive = true
 
     private let model: EffectsViewModel
     let effectID: UUID
     let control: FXControl
     private let titleLabel: NSTextField
     private let detailLabel: NSTextField
+    /// The beat shapes and Off, then the bands.
     private let tiles: [FXShapeTile]
-    private let every = FXAutomationSegments(FXAutomation.everyChoices.map(FXAutomation.everyTitle))
+    private let bandTiles: [FXShapeTile]
+    let every = FXAutomationSegments(FXAutomation.everyChoices.map(FXAutomation.everyTitle))
+    /// In the period's place for a band, which has none.
+    let fall = FXAutomationSegments(AudioFall.allCases.map(\.title))
     private let everyLabel = NSTextField(labelWithString: "Every")
     private let depthLabel = NSTextField(labelWithString: "Depth")
     private let depth: FXSlider
@@ -333,7 +363,8 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
         self.control = control
         titleLabel = NSTextField(labelWithString: target.controlTitle)
         detailLabel = NSTextField(labelWithString: "\(target.scope.title) · \(target.effectTitle)")
-        tiles = FXAutomation.Shape.allCases.map(FXShapeTile.init) + [FXShapeTile(shape: nil)]
+        tiles = FXAutomation.Shape.beatShapes.map(FXShapeTile.init) + [FXShapeTile(shape: nil)]
+        bandTiles = FXAutomation.Shape.soundShapes.map(FXShapeTile.init)
         var change: (Float) -> Void = { _ in }
         depth = FXSlider(range: 0...1, value: 0.5, format: .percent, readoutWidth: 32) { change($0) }
         super.init(nibName: nil, bundle: nil)
@@ -354,19 +385,29 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
         for (index, tile) in tiles.enumerated() {
             tile.frame = NSRect(x: inset + CGFloat(index % 3) * (tileWidth + gap),
                                 y: 32 + CGFloat(index / 3) * (tileHeight + gap), width: tileWidth, height: tileHeight)
+        }
+        let bandWidth = (width - gap * 3) / 4
+        for (index, tile) in bandTiles.enumerated() {
+            tile.frame = NSRect(x: inset + CGFloat(index) * (bandWidth + gap), y: 32 + (tileHeight + gap) * 2,
+                                width: bandWidth, height: tileHeight)
+        }
+        for tile in tiles + bandTiles {
             let shape = tile.shape
             tile.onPress = { [weak self] in self?.pick(shape) }
         }
-        let everyY = 32 + tileHeight * 2 + gap + 10
+        let everyY = 32 + tileHeight * 3 + gap * 2 + 10
         everyLabel.frame = NSRect(x: inset, y: everyY + 2, width: 38, height: 14)
         every.frame = NSRect(x: inset + 40, y: everyY, width: width - 40, height: 18)
         every.changed = { [weak self] index in self?.edit { $0?.every = FXAutomation.everyChoices[index] } }
+        fall.frame = every.frame
+        fall.toolTip = "How fast it falls back after each hit"
+        fall.changed = { [weak self] index in self?.edit { $0?.fall = AudioFall.allCases[index] } }
         let depthY = everyY + 18 + 8
         depthLabel.frame = NSRect(x: inset, y: depthY + 2, width: 38, height: 14)
         depth.frame = NSRect(x: inset + 40, y: depthY, width: width - 40, height: 18)
         depth.toolTip = "How much of the control's range it moves through"
         view.frame.size.height = depthY + 18 + 10
-        ([titleLabel, detailLabel, everyLabel, every, depthLabel, depth] + tiles).forEach(view.addSubview)
+        ([titleLabel, detailLabel, everyLabel, every, fall, depthLabel, depth] + tiles + bandTiles).forEach(view.addSubview)
         self.view = view
         preferredContentSize = view.frame.size
         refresh()
@@ -376,12 +417,25 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
     func refresh() {
         let automation = model.automation(effectID, control)
         let shape = automation.flatMap { $0.isOn ? $0.shape : nil }
-        for tile in tiles { tile.isSelected = tile.shape == shape }
+        for tile in tiles + bandTiles { tile.isSelected = tile.shape == shape }
+        let isSound = automation?.shape.band != nil
+        everyLabel.stringValue = isSound ? "Fall" : "Every"
+        every.isHidden = isSound
+        fall.isHidden = !isSound
         every.isEnabled = automation != nil
         every.selected = automation?.everyIndex
+        fall.selected = automation.flatMap { AudioFall.allCases.firstIndex(of: $0.fall) }
         depth.show(automation?.depth ?? 0.5)
         depth.alphaValue = automation == nil ? 0.4 : 1
         depth.slider.isEnabled = automation != nil
+    }
+
+    /// The levels of the tab's sound on the bands' tiles, falling as the control does.
+    func showNow(beats: Double, sound: AudioReading?) {
+        let fall = model.automation(effectID, control)?.fall ?? .medium
+        for tile in bandTiles {
+            if let band = tile.shape?.band { tile.show(level: sound?.level(band, fall: fall) ?? 0) }
+        }
     }
 
     /// A shape turns the automation on, starting it at a Pulse's defaults if there was none.
@@ -411,8 +465,8 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
 /// A speed's or an interval's settings (#242): whether it is set in beats, and how many. Picking
 /// a period turns it on.
 final class FXBeatSnapPopover: NSViewController, FXAutomationSettings {
-    let followsBeat = false
-    func showBeat(_ beats: Double) {}
+    let isLive = false
+    func showNow(beats: Double, sound: AudioReading?) {}
 
     private let model: EffectsViewModel
     let effectID: UUID

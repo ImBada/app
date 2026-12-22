@@ -14,6 +14,11 @@ final class MiniDeckController {
     private let registry: MiniDeckRegistry
     private var subscriptions: Set<AnyCancellable> = []
     private var savedMarkersTask: Task<Void, Never>?
+    /// The file whose levels are read, once effects react to its sound (#131), and what came of
+    /// it: `unread` until then. A mini deck draws no waveform, so it has no other use for them.
+    private var levels: (file: URL, sound: DeckSound)?
+    private var levelsTask: Task<Void, Never>?
+    private var needsSoundUpdate = false
     private(set) var isStarted = false
     private var isReleased = false
 
@@ -43,6 +48,16 @@ final class MiniDeckController {
             .removeDuplicates()
             .sink { [weak self] url in if url != nil { self?.restoreSavedMarkers() } }
             .store(in: &subscriptions)
+        let soundChanges: [AnyPublisher<Void, Never>] = [
+            player.$needsSound.map { _ in () }.eraseToAnyPublisher(),
+            player.$browserInputActive.map { _ in () }.eraseToAnyPublisher(),
+            player.$browserReferenceAudio.map { _ in () }.eraseToAnyPublisher(),
+            player.$earlyAudioURL.map { _ in () }.eraseToAnyPublisher(),
+            player.$fallbackAudioSourceURL.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(soundChanges)
+            .sink { [weak self] in self?.setNeedsSoundUpdate() }
+            .store(in: &subscriptions)
         player.$isMuted
             .removeDuplicates()
             .sink { [weak self] muted in self?.midi.updateFeedback(action: .muteToggle, isOn: muted) }
@@ -70,6 +85,8 @@ final class MiniDeckController {
         subscriptions.removeAll()
         savedMarkersTask?.cancel()
         savedMarkersTask = nil
+        dropLevels()
+        player.shownSound = .none
         midi.cancelMapping()
         midi.onAction = nil
         midi.onCCValue = nil
@@ -77,6 +94,62 @@ final class MiniDeckController {
         registry.unregister(number)
         player.cleanup()
         registry.releaseNumber(number)
+    }
+
+    // MARK: Sound
+
+    /// `@Published` sends before the value is stored, so the sound is worked out on the next turn.
+    private func setNeedsSoundUpdate() {
+        guard !needsSoundUpdate else { return }
+        needsSoundUpdate = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.needsSoundUpdate = false
+            if self.isStarted { self.updateSound() }
+        }
+    }
+
+    /// What effects hear of the mini deck: a routed tab's audio, or the file's, whose levels are
+    /// read, or analyzed when none are saved, only once something reacts to them.
+    private func updateSound() {
+        guard !player.browserInputActive else {
+            dropLevels()
+            show(DeckSound(player.browserReferenceAudio?.levels))
+            return
+        }
+        guard let url = player.earlyAudioURL ?? player.fallbackAudioSourceURL else {
+            dropLevels()
+            show(.none)
+            return
+        }
+        let file = player.markerSourceURL ?? url
+        if levels?.file != file { dropLevels() }
+        if levels == nil, player.needsSound {
+            levels = (file, .unread)
+            levelsTask = Task.detached(priority: .userInitiated) { [weak self] in
+                var track = WaveformCache.loadDetail(for: file)
+                if track == nil { track = await WaveformViewModel.analyze(url, cacheURL: file)?.detail }
+                guard !Task.isCancelled else { return }
+                await self?.levelsRead(DeckSound(track), of: file)
+            }
+        }
+        show(levels?.sound ?? .unread)
+    }
+
+    private func levelsRead(_ sound: DeckSound, of file: URL) {
+        guard levels?.file == file else { return }
+        levels = (file, sound)
+        setNeedsSoundUpdate()
+    }
+
+    private func dropLevels() {
+        levelsTask?.cancel()
+        levelsTask = nil
+        levels = nil
+    }
+
+    private func show(_ sound: DeckSound) {
+        if !sound.isSame(as: player.shownSound) { player.shownSound = sound }
     }
 
     /// Reads the loaded file's saved markers and playback range off the main thread and shows them.

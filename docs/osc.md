@@ -52,33 +52,35 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 
 고정 주소는 값을 그대로 정하므로 Toggle·Hold 모드가 없습니다. 누르는 동안만 켜는 Hold는 학습한 매핑에서 고를 수 있습니다. 드롭다운도 학습한 OSC 매핑은 기본(Position)으로 값의 위치에 따라 고르고, 설정의 **Mapping → FX**에서 **Step**으로 바꾸면 푸시 버튼(누름 1, 뗌 0)을 누를 때마다 다음 선택지로 넘깁니다.
 
-### 박자 자동화
+### 박자·소리 자동화
 
 ```
 /deck1/fx/blur/radius/auto/on 1          Radius가 박자에 맞춰 움직이게 (0이면 멈춤)
 /deck1/fx/blur/radius/auto/every 0.25    주기: ½·1·2·Bar·4 Bars 중 위치로 고름 (0.25면 1박)
 /deck1/fx/blur/radius/auto/depth 0.6     깊이: 범위의 60%
+/deck1/fx/blur/radius/auto/fall 0        소리에 반응할 때 내려오는 속도: Fast
 /deck2/fx/transform/position/x/auto/on   인자 없음(impulse): 켜짐과 꺼짐을 바꿈
 /deck1/fx/blur/on/auto/on 1              Blur가 16칸 패턴대로 켜지고 꺼지게
 /deck1/fx/tile/mirror/auto/every 0       Mirror 패턴의 한 칸을 ¼박으로
 /deck1/fx/strobe/speed/auto/on 1         Strobe를 Hz 대신 박에 맞춰 번쩍이게
 ```
 
-컨트롤 주소 뒤에 `/auto/on`, `/auto/every`, `/auto/depth`를 붙이면 그 컨트롤의 박자 자동화(이펙트 창의 ∿ 모드)를 바꿉니다. `mix`, 슬라이더, XY의 `/x`·`/y`는 모양대로 움직이고, 켜기·끄기(`on`)와 체크박스는 16칸 패턴대로, 드롭다운은 다음이나 무작위 옵션으로 바뀝니다. Strobe·Glitch·Time Glitch·Wave Warp의 `speed`와 Echo의 `interval`은 움직이는 대신 값을 박으로 정합니다. 색과 Time Glitch의 `delay`는 움직이지 않습니다.
+컨트롤 주소 뒤에 `/auto/on`, `/auto/every`, `/auto/fall`, `/auto/depth`를 붙이면 그 컨트롤의 자동화(이펙트 창의 ∿ 모드)를 바꿉니다. `mix`, 슬라이더, XY의 `/x`·`/y`는 박자 모양대로 움직이거나 소리(Low·Mid·High·All)의 크기만큼 올라가고, 켜기·끄기(`on`)와 체크박스는 16칸 패턴대로, 드롭다운은 다음이나 무작위 옵션으로 바뀝니다. Strobe·Glitch·Time Glitch·Wave Warp의 `speed`와 Echo의 `interval`은 움직이는 대신 값을 박으로 정합니다. 색과 Time Glitch의 `delay`는 움직이지 않습니다.
 
 | 설정 | 값 |
 |---|---|
-| `on` | 0.5 이상이면 켜고 미만이면 멈춥니다. 인자가 없으면 바꿉니다. 자동화가 없던 컨트롤을 켜면 1박마다 Pulse, 깊이 50%로 시작합니다. 멈춰도 모양·주기·깊이는 남습니다. |
-| `every` | 0–1을 ½, 1, 2, Bar, 4 Bars에 고르게 놓고 가장 가까운 것을 고릅니다. 인자가 없으면 다음 주기로 넘어가고 4 Bars 다음은 ½입니다. |
+| `on` | 0.5 이상이면 켜고 미만이면 멈춥니다. 인자가 없으면 바꿉니다. 자동화가 없던 컨트롤을 켜면 1박마다 Pulse, 깊이 50%로 시작합니다. 멈춰도 모양·주기·Fall·깊이는 남습니다. |
+| `every` | 0–1을 ½, 1, 2, Bar, 4 Bars에 고르게 놓고 가장 가까운 것을 고릅니다. 인자가 없으면 다음 주기로 넘어가고 4 Bars 다음은 ½입니다. 소리에 반응할 때는 쓰이지 않습니다. |
+| `fall` | 0–1을 Fast, Medium, Slow에 고르게 놓고 가장 가까운 것을 고릅니다. 소리에 반응하는 컨트롤이 큰 소리 뒤에 내려오는 속도입니다. 인자가 없으면 다음 속도로 넘어가고 Slow 다음은 Fast입니다. |
 | `depth` | 0–1, 컨트롤 범위 중 움직이는 비율입니다. 인자가 없으면 무시합니다. |
 
-자동화가 없던 컨트롤에 `every`나 `depth`만 보내면 멈춘 상태로 설정만 만들어 둡니다. 모양은 이펙트 창에서 고릅니다.
+자동화가 없던 컨트롤에 `every`, `fall`, `depth`만 보내면 멈춘 상태로 설정만 만들어 둡니다. 박자 모양과 소리 대역, 어느 덱의 소리를 들을지는 이펙트 창에서 고릅니다.
 
 켜기·끄기, 체크박스, 드롭다운은 다음이 다릅니다.
 
 - `on`: 패턴이 없던 컨트롤을 켜면 켜기·끄기와 체크박스는 한 칸씩 번갈아 켠 1박 패턴으로, 드롭다운은 Bar마다 다음 옵션으로 시작합니다.
 - `every`: 0–1을 ¼, ½, 1, Bar에 고르게 놓고 고릅니다. 켜기·끄기와 체크박스에서는 한 칸의 길이입니다.
-- `depth`: 없습니다. 보내면 잘못된 주소로 보고 무시합니다.
+- `fall`, `depth`: 없습니다. 보내면 잘못된 주소로 보고 무시합니다.
 - 칸, 다음·무작위는 이펙트 창에서 고릅니다.
 - 이펙트의 켜기·끄기 패턴은 이펙트가 켜져 있을 때만 돕니다. `/deck1/fx/blur/on 0`을 보내면 패턴이 걸려 있어도 꺼집니다.
 - 체크박스에 값을 보내면 기준값이 바뀌고, 켜진 칸은 그 반대가 됩니다. 드롭다운에 값을 보내면 그 옵션이 바로 나오고 거기서부터 이어 갑니다.
@@ -90,7 +92,7 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
   - Strobe·Glitch·Time Glitch: ¼, ½, 1, 2, Bar
   - Wave Warp: ½, 1, 2, Bar, 4 Bars
   - Echo: ⅛, ¼, ½, 1
-- `depth`: 없습니다. 보내면 잘못된 주소로 보고 무시합니다.
+- `fall`, `depth`: 없습니다. 보내면 잘못된 주소로 보고 무시합니다.
 - 켜져 있을 때 `speed`나 `interval`에 값을 보내면 껐을 때 돌아갈 값이 바뀝니다. Wave Warp는 0보다 작으면 박에 맞출 때도 거꾸로 움직입니다.
 
 ### 프리셋 불러오기

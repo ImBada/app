@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 /// The window edits the player's or Master's live chain. Only disclosure and
 /// tab selection belong to the window, so closing it cannot stop an effect.
@@ -23,6 +24,9 @@ final class EffectsViewModel {
     private(set) var isAutomating = false
     /// After automation mode turns on or off.
     var automationModeDidChange: () -> Void = {}
+    /// After whose sound a tab hears changes (#131).
+    var audioDidChange: () -> Void = {}
+    private var audioSubscription: AnyCancellable?
     /// After an automation changes, so the controls show its band.
     var automationDidChange: () -> Void = {}
     /// Opens a control's automation settings, pointing at `anchor`. Set by the window.
@@ -30,6 +34,7 @@ final class EffectsViewModel {
 
     init(engine: FXMappingEngine) {
         self.engine = engine
+        audioSubscription = engine.audio.changes.sink { [weak self] in self?.audioDidChange() }
     }
 
     /// A window of its own, without live MIDI, OSC or keyboard input.
@@ -44,6 +49,7 @@ final class EffectsViewModel {
             // As in `select(_:)`: the next tab could not show a pick from the closed one.
             engine.midi.store.clearPendingTargets()
             selection = targets[0]
+            showLevels()
             selectionDidChange()
         }
         reload()
@@ -56,6 +62,7 @@ final class EffectsViewModel {
         let changed = target != selection
         if changed { engine.midi.store.clearPendingTargets() }
         selection = target
+        showLevels()
         reload()
         if changed { selectionDidChange() }
     }
@@ -64,7 +71,29 @@ final class EffectsViewModel {
         guard isOn != isAutomating else { return }
         isAutomating = isOn
         if isOn, engine.midi.isMappingMode { engine.midi.cancelMapping() }
+        showLevels()
         automationModeDidChange()
+    }
+
+    /// Automation mode shows the levels of the tab's sound, also before any control reacts.
+    private func showLevels() {
+        engine.audio.meteredScope = isAutomating ? selection : nil
+    }
+
+    // MARK: - Sound (#131)
+
+    /// Whose sound the selected tab reacts to.
+    var audioSource: FXAudioSource {
+        get { engine.audio.source(for: selection) }
+        set { engine.audio.setSource(newValue, for: selection) }
+    }
+
+    /// The deck the selected tab hears now, nil for none.
+    var heardDeck: Int? { engine.audio.heardDecks[selection] }
+
+    /// What the selected tab hears `ahead` seconds after `time`.
+    func sound(at time: CFTimeInterval, ahead: Double = 0) -> AudioReading? {
+        engine.audio.listener(for: selection)?.reading(at: time, ahead: ahead)
     }
 
     /// The control's automation in the selected chain.

@@ -157,7 +157,8 @@ final class MasterMixerRenderer {
     /// Composite output texture for Syphon publishing
     private var compositeTexture: MTLTexture?
 
-    init?() {
+    /// `audio` is the sound Master's effects react to (#131).
+    init?(audio: FXAudioListener? = nil) {
         guard let commandQueue = MetalRenderer.deckCommandQueue else { return nil }
         let device = commandQueue.device
         self.device = device
@@ -192,7 +193,7 @@ final class MasterMixerRenderer {
         blendDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
 
         do {
-            self.fxProcessor = FXProcessor(device: device)
+            self.fxProcessor = FXProcessor(device: device, audio: audio)
             self.bgraPipelineState = try device.makeRenderPipelineState(descriptor: bgraDesc)
             self.yuvPipelineState = try device.makeRenderPipelineState(descriptor: yuvDesc)
             self.blendPipelineState = try device.makeRenderPipelineState(descriptor: blendDesc)

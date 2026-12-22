@@ -499,7 +499,7 @@ final class EffectsWindowTests: XCTestCase {
         let popover = FXAutomationPopover(model: model, effect: id, control: radius,
                                           target: FXMappingTarget(scope: .master, kindID: "blur", number: 1, control: radius))
         let tiles = popover.view.subviews.compactMap { $0 as? RoundedControlButton }
-        XCTAssertEqual(tiles.count, 6)
+        XCTAssertEqual(tiles.count, 10, "five beat shapes, Off and four bands")
         let slider = try XCTUnwrap(view.rows[0].parameters[0].control as? FXSlider)
         XCTAssertFalse(slider.isAutomated)
 
@@ -515,9 +515,78 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .gate, every: 4, depth: 0.2))
         XCTAssertEqual(model.chain.steps.first?.automations.count, 1, "the live chain moves it")
 
+        // A band of the sound (#131) keeps the period for later and has a fall in its place.
+        XCTAssertFalse(popover.every.isHidden)
+        XCTAssertTrue(popover.fall.isHidden)
+        tiles[6].onPress()
+        XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .low, every: 4, depth: 0.2))
+        XCTAssertTrue(popover.every.isHidden)
+        XCTAssertFalse(popover.fall.isHidden)
+        XCTAssertEqual(popover.fall.selected, 1)
+        popover.fall.changed(0)
+        XCTAssertEqual(model.automation(id, radius)?.fall, .fast)
+        XCTAssertTrue(view.rows[0].isAutomated)
+        XCTAssertTrue(model.chain.hearsSound)
+        tiles[5].onPress()
+        XCTAssertFalse(popover.fall.isHidden, "Off keeps the band's settings in view")
+        XCTAssertFalse(model.chain.hearsSound)
+        tiles[0].onPress()
+        XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .pulse, every: 4, fall: .fast, depth: 0.2))
+        XCTAssertFalse(popover.every.isHidden)
+
         // Controls that cannot move are refused.
         model.setAutomation(id, .on) { $0 = FXAutomation(shape: .pulse) }
         XCTAssertNil(model.automation(id, .on))
+    }
+
+    /// The source button shows in automation mode, beside Add, and sets its tab's source (#131).
+    func testAudioSourceButtonShowsAndSetsTheTabsSource() throws {
+        let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false)
+        defer { engine.midi.cancelMapping() }
+        let model = EffectsViewModel(engine: engine)
+        let view = EffectsWindowView(model: model)
+        let first = PlayerViewModel(), second = PlayerViewModel()
+        defer {
+            engine.updateDecks([:])
+            first.cleanup()
+            second.cleanup()
+        }
+        engine.updateDecks([1: first, 2: second])
+        model.updateDecks([1: first, 2: second])
+        model.select(.deck(1))
+        view.frame.size = EffectsWindowController.minimumContentSize
+        view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(view.audioSource.isHidden)
+        let presets = view.presets.frame
+        model.setAutomating(true)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertFalse(view.audioSource.isHidden)
+        XCTAssertEqual(engine.audio.meteredScope, .deck(1))
+        XCTAssertGreaterThan(view.audioSource.frame.minX, view.presets.frame.maxX)
+        XCTAssertLessThan(view.audioSource.frame.maxX, view.add.frame.minX + 0.5)
+        XCTAssertGreaterThan(view.presets.frame.width, 120)
+
+        XCTAssertEqual(view.audioSource.makeMenu().items.map(\.title), ["Auto (this deck)", "Deck 1", "Deck 2"])
+        let other = try XCTUnwrap(view.audioSource.makeMenu().items.last)
+        _ = (other.target as? NSObject)?.perform(other.action)
+        XCTAssertEqual(model.audioSource, .deck(2))
+        XCTAssertEqual(view.audioSource.makeMenu().items.map(\.state), [.off, .off, .on])
+        XCTAssertEqual(view.audioSource.toolTip?.hasSuffix("Hears Deck 2"), true)
+        model.select(.master)
+        XCTAssertEqual(engine.audio.meteredScope, .master)
+        XCTAssertEqual(model.audioSource, .auto, "each tab has its own")
+        XCTAssertEqual(view.audioSource.makeMenu().items.first?.title, "Auto (deck on screen)")
+        model.select(.deck(1))
+        engine.updateDecks([1: first])
+        model.updateDecks([1: first])
+        XCTAssertEqual(view.audioSource.makeMenu().items.map(\.title), ["Auto (this deck)", "Deck 1", "Deck 2"],
+                       "a closed deck that is chosen stays")
+        XCTAssertEqual(view.audioSource.toolTip?.hasSuffix("Deck 2 is closed"), true)
+        model.setAutomating(false)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertNil(engine.audio.meteredScope)
+        XCTAssertTrue(view.audioSource.isHidden)
+        XCTAssertEqual(view.presets.frame, presets)
     }
 
     // MARK: - Patterns (#241)
@@ -696,7 +765,7 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(model.pattern(id, invert)?.cells, 0)
         popover.steps.changed(0)
         XCTAssertEqual(model.pattern(id, invert), FXPattern(.cells(0), step: 0.25))
-        popover.showBeat(1.3)
+        popover.showNow(beats: 1.3, sound: nil)
         XCTAssertEqual(grid.playing, 5)
         // An edit turns on a pattern OSC turned off.
         model.setPattern(id, invert) { $0?.isOn = false }

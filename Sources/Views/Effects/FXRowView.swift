@@ -234,13 +234,13 @@ final class FXRowView: NSView {
         showSwitch()
     }
 
-    /// On/Off, Mix or a parameter moves with the beat.
+    /// On/Off, Mix or a parameter moves with the beat or the sound.
     var isAutomated: Bool { gate != nil || mix.isAutomated || parameters.contains(where: \.isAutomated) }
 
-    func showMoving(atBeats beats: Double) {
+    func showMoving(atBeats beats: Double, sound: AudioReading? = nil) {
         if let gate { setResting(!gate.isLit(atBeats: beats)) }
-        mix.showMoving(atBeats: beats)
-        for parameter in parameters where parameter.isAutomated { parameter.showMoving(atBeats: beats) }
+        mix.showMoving(atBeats: beats, sound: sound)
+        for parameter in parameters where parameter.isAutomated { parameter.showMoving(atBeats: beats, sound: sound) }
     }
 
     /// Covers On/Off, Mix and the parameters that can move with the beat in automation mode.

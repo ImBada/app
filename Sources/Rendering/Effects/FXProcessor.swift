@@ -53,6 +53,8 @@ final class FXProcessor {
     private var pipelines: FXPipelines?
     /// Where automated controls (#130) read the beat. Tests set a clock of their own.
     var beatClock = BeatClock.shared
+    /// The sound that controls react to (#131), of the deck or Master the chain belongs to.
+    private let audio: FXAudioListener?
     private let pass = MTLRenderPassDescriptor()
     private var full: Pair?
     /// Whether every full-size texture (pair, history, spare) has mip levels.
@@ -284,8 +286,8 @@ final class FXProcessor {
     #endif
 
     /// Joins the device's background compile, starting it if needed.
-    convenience init(device: MTLDevice) {
-        self.init(loader: FXPipelines.loader(device: device))
+    convenience init(device: MTLDevice, audio: FXAudioListener? = nil) {
+        self.init(loader: FXPipelines.loader(device: device), audio: audio)
     }
 
     convenience init(pipelines: FXPipelines) {
@@ -293,10 +295,11 @@ final class FXProcessor {
     }
 
     /// With `other`, both processors share when each Strobe-like step
-    /// appeared (`Clocks`). Both must then be called under one lock, with
-    /// the same chain edits.
-    init(loader: FXPipelines.Loader, sharingClocksWith other: FXProcessor? = nil) {
+    /// appeared (`Clocks`), and the sound. Both must then be called under one
+    /// lock, with the same chain edits. Without `audio` controls hear silence.
+    init(loader: FXPipelines.Loader, sharingClocksWith other: FXProcessor? = nil, audio: FXAudioListener? = nil) {
         self.loader = loader
+        self.audio = audio ?? other?.audio
         clocks = other?.clocks ?? Clocks()
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
@@ -384,8 +387,9 @@ final class FXProcessor {
         var index = 0
         var alpha = false
         var restingAlpha = false
-        // Read once a frame, for all that moves with the beat.
+        // Read once a frame, for all that moves with the beat or the sound.
         let beat = chain.followsBeat ? automationBeat(at: targetTimestamp) : nil
+        let sound = chain.hearsSound ? automationSound(at: targetTimestamp) : nil
         for step in chain.steps {
             guard let program = pipelines.programs[step.kindID] else { return input }
             var run: FXPatternCurve.LitRun?
@@ -399,7 +403,7 @@ final class FXProcessor {
                 run = gate.litRun(atBeats: beat.beats)
             }
             var uniforms = step.uniforms
-            if let beat, !step.automations.isEmpty { uniforms = step.uniforms(atBeats: beat.beats) }
+            if !step.automations.isEmpty { uniforms = step.uniforms(atBeats: beat?.beats ?? 0, sound: sound) }
             var picture: MTLTexture?
             if let deck = step.sourceDeck(with: uniforms) {
                 guard let texture = deck == ownDeck ? source : sources[deck] else { continue }
@@ -579,6 +583,12 @@ final class FXProcessor {
     private func automationBeat(at targetTimestamp: TimeInterval) -> BeatClock.Reading {
         let now = CACurrentMediaTime()
         return beatClock.reading(at: now, ahead: targetTimestamp - now)
+    }
+
+    /// The sound heard when the frame shows, read as the clock is.
+    private func automationSound(at targetTimestamp: TimeInterval) -> AudioReading? {
+        let now = CACurrentMediaTime()
+        return audio?.reading(at: now, ahead: targetTimestamp - now)
     }
 
     /// An owner that reuses a result of this chain without running it again.

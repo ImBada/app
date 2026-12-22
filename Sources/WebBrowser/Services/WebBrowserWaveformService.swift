@@ -398,7 +398,8 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         return analyzedAudio(from: decoded)
     }
 
-    /// Keeps the decoded samples next to the waveform drawn from them.
+    /// Keeps the decoded samples next to the waveform drawn from them, with the levels that
+    /// effects react to (#131): the waveform's few bins span too much of a long video for a hit.
     func analyzedAudio(from decoded: InMemoryAudioDecoder.DecodedAudio) -> WebBrowserAnalyzedAudio? {
         guard let waveform = WaveformExtractor().generateWaveform(
             from: decoded.samples,
@@ -407,9 +408,12 @@ final class WebBrowserWaveformService: @unchecked Sendable {
         ) else {
             return nil
         }
+        let levels = WaveformExtractor().generateDetail(from: decoded.samples, duration: decoded.duration)
+        // Cut short by a cancel, it has no levels, and must not be cached as a sound without any.
+        guard !Task.isCancelled else { return nil }
         return WebBrowserAnalyzedAudio(
             waveform: waveform,
-            referenceAudio: WebBrowserReferenceAudio(samples: decoded.samples)
+            referenceAudio: WebBrowserReferenceAudio(samples: decoded.samples, levels: levels)
         )
     }
 

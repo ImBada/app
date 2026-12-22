@@ -114,6 +114,14 @@ final class DeckController: ObservableObject {
             .removeDuplicates(by: ===)
             .sink { [weak player] in player?.shownBeatGrid = $0 }
             .store(in: &subscriptions)
+        // And its sound's levels, for effects that react to it (#131).
+        Publishers.CombineLatest3(player.$browserInputActive, player.$browserReferenceAudio, waveform.$waveformData)
+            .map { browserActive, browserAudio, fileData in
+                DeckSound(browserActive ? browserAudio?.levels : fileData?.detail)
+            }
+            .removeDuplicates { $0.isSame(as: $1) }
+            .sink { [weak player] in player?.shownSound = $0 }
+            .store(in: &subscriptions)
         AppSettings.shared.$normalizeAudio.dropFirst()
             .sink { [weak self] in self?.player.setNormalize($0) }
             .store(in: &subscriptions)
@@ -141,6 +149,7 @@ final class DeckController: ObservableObject {
         // The levels and beat analyses would otherwise run on, and decode again, for no deck.
         waveform.clear()
         player.shownBeatGrid = nil
+        player.shownSound = .none
         player.cleanup()
     }
 

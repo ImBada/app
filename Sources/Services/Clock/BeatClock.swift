@@ -104,6 +104,9 @@ protocol BeatClockDeckReader: AnyObject, Sendable {
     func playbackSeconds(at time: CFTimeInterval, ahead: Double) -> Double?
     /// The deck's sustained rate: its fader or Auto Sync, not a nudge.
     func tempo() -> Double
+    /// How fast the track plays now, a nudge included, for effects that react to its sound (#131);
+    /// below 0 backwards.
+    func speed() -> Double
 }
 
 /// The clock following one deck: its beat is the deck's place on the track's grid.

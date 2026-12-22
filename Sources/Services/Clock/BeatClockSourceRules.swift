@@ -13,8 +13,9 @@ enum BeatClockSourceRules {
     /// One open deck, as Auto sees it.
     struct Deck: Equatable {
         let number: Int
-        /// It has a beat grid and is playing: it can give a BPM.
-        let canGiveBPM: Bool
+        /// It is playing and has a beat grid, so it can give a BPM; for effects that react to
+        /// the sound (`FXAudioModel`), it is playing and sounds.
+        let canBeFollowed: Bool
         /// When it last started playing without a stop since; nil while it does not play.
         let playStartedAt: CFTimeInterval?
     }
@@ -39,9 +40,9 @@ enum BeatClockSourceRules {
 
     /// The deck to follow, or Hold. `visibility` is Master Output's, or nil while it is closed:
     /// then the deck that most recently played `minimumPlayRun` without a stop is followed.
-    static func autoPick(decks: [Deck], visibility: [Int: Visibility]?, current: Int?,
-                         now: CFTimeInterval) -> Pick {
-        let eligible = decks.filter(\.canGiveBPM)
+    static func autoPick(decks: [Deck], visibility: [Int: Visibility]?, current: Int?, now: CFTimeInterval,
+                         minimumPlayRun: CFTimeInterval = minimumPlayRun) -> Pick {
+        let eligible = decks.filter(\.canBeFollowed)
         guard let visibility else {
             let played = eligible.filter { deck in
                 deck.playStartedAt.map { now - $0 >= minimumPlayRun } ?? false

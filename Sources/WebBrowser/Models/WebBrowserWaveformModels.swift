@@ -204,9 +204,12 @@ struct WebBrowserWaveformAnalysisResult: Sendable {
 /// against). Compared by identity: each decode is a new reference. Never written to disk.
 final class WebBrowserReferenceAudio: Sendable {
     let samples: [Float]
+    /// The audio's levels, as a file's waveform has them.
+    let levels: WaveformDetail?
 
-    init(samples: [Float]) {
+    init(samples: [Float], levels: WaveformDetail? = nil) {
         self.samples = samples
+        self.levels = levels
     }
 
     var duration: Double {

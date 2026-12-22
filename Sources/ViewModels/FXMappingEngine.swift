@@ -18,6 +18,8 @@ final class FXMappingEngine {
     /// Nil for engines of their own, such as in tests and previews.
     let presets: FXPresetLibrary?
     let autosave: FXChainAutosave?
+    /// The sound each scope's effects react to (#131).
+    let audio: FXAudioModel
     /// Sent after mapped values reach a chain, so the Effects window can show them.
     let published = PassthroughSubject<FXScope, Never>()
 
@@ -92,10 +94,12 @@ final class FXMappingEngine {
         self.master = master
         self.presets = presets
         self.autosave = autosave
+        audio = FXAudioModel(master: master, storage: autosave)
         midi = MIDIViewModel(deck: MIDIMappingStore.effectsDeck, liveInputsEnabled: liveInputsEnabled)
         midi.onEffect = { [weak self] target, event, input in self?.apply(event, to: target, from: input) }
         midi.onPreset = { [weak self] target in self?.pressPreset(target.id, into: target.scope) }
         midi.onUnmappedOSC = { [weak self] message in self?.receiveFixedOSC(message) }
+        audio.hears = { [weak self] scope in self?.chain(for: scope)?.hearsSound == true }
         if let autosave {
             autosave.liveChain = { [weak self] scope in self?.chain(for: scope) }
             // The engine starts before Master's window, so before its first frame.
@@ -127,6 +131,7 @@ final class FXMappingEngine {
             }
         }
         decks = players
+        audio.updateDecks(players)
     }
 
     func chain(for scope: FXScope) -> FXChain? {
@@ -147,6 +152,7 @@ final class FXMappingEngine {
         case .master: master.setFXChain(chain, next: next)
         }
         autosave?.chainDidChange()
+        audio.chainDidChange(for: scope)
     }
 
     // MARK: - Waiting for a beat (#243)
@@ -502,11 +508,16 @@ final class FXMappingEngine {
                 let index = value.map { Int(($0 * Float(choices.count - 1)).rounded()) }
                     ?? (next.everyIndex + 1) % choices.count
                 next.every = choices[min(max(index, 0), choices.count - 1)]
+            case .fall:
+                let choices = AudioFall.allCases
+                let current = choices.firstIndex(of: next.fall) ?? 0
+                let index = value.map { Int(($0 * Float(choices.count - 1)).rounded()) } ?? (current + 1) % choices.count
+                next.fall = choices[min(max(index, 0), choices.count - 1)]
             case .depth:
                 guard let value else { return false }
                 next.depth = value
             }
-            // Setting a period or depth leaves an automation that is not there off.
+            // Setting a period, fall or depth leaves an automation that is not there off.
             if current == nil, setting != .on { next.isOn = false }
             guard next != current else { return false }
             effect.automations[control] = next
@@ -530,7 +541,7 @@ final class FXMappingEngine {
                 let index = value.map { Int(($0 * Float(choices.count - 1)).rounded()) }
                     ?? (next.stepIndex + 1) % choices.count
                 next.step = choices[min(max(index, 0), choices.count - 1)]
-            case .depth:
+            case .fall, .depth:
                 return false
             }
             if current == nil, setting != .on { next.isOn = false }
@@ -557,7 +568,7 @@ final class FXMappingEngine {
                 let index = value.map { Int(($0 * Float(periods.count - 1)).rounded()) }
                     ?? (choices.index(nearest: next.every) + 1) % periods.count
                 next.every = periods[min(max(index, 0), periods.count - 1)]
-            case .depth:
+            case .fall, .depth:
                 return false
             }
             guard next != current else { return false }
