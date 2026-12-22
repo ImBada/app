@@ -900,8 +900,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
     func setRate(_ rate: Float) {
         guard !isTearingDown else { return }
-        if state == .playing || isReversing || rate < 0 { cancelScrubRefinement() }
-        invalidatePendingFirstFrameDecode()
+        // A paused rate change moves nothing, so the image being decoded still fits. The deck
+        // sets its rate right after a load, while the first frame is on its way.
+        if state == .playing || isReversing || rate < 0 {
+            cancelScrubRefinement()
+            invalidatePendingFirstFrameDecode()
+        }
         let pos = currentPlaybackTime()
 
         if rate < 0 && !isReversing {
