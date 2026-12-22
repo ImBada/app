@@ -134,10 +134,13 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
         // Its header moves it, not the title bar.
         WindowHeaderDrag.takeOverMoving(window)
         WindowChrome.hideZoomButton(window)
-        window.contentView = NSHostingView(rootView: contentView.preferredColorScheme(.dark))
+        // The fade length takes its width from the crossfader, which stays as long as without it.
+        // The content asks for that width: once the window shows, the hosting view sets the
+        // window's `minSize` from it.
+        let minWidth: CGFloat? = Ver2Features.isEnabled ? 620 : nil
+        window.contentView = NSHostingView(rootView: contentView.frame(minWidth: minWidth).preferredColorScheme(.dark))
         window.isReleasedWhenClosed = false
-        // The title row's fade length and Layers need the width where they show.
-        window.minSize = NSSize(width: Ver2Features.isEnabled ? 520 : 480, height: 310)
+        window.minSize = NSSize(width: minWidth ?? 480, height: 310)
         window.delegate = self
         if let frame {
             window.setFrame(frame, display: false)

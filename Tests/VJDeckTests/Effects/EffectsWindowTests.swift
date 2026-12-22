@@ -215,10 +215,9 @@ final class EffectsWindowTests: XCTestCase {
         }
     }
 
-    /// The title sits beside the traffic lights, as in the other windows, with the preset
-    /// pull-down and the buttons after it and the tabs in the row below. Free space in both
-    /// rows moves the window.
-    func testTitleSitsBesideTheTrafficLightsAboveTheTabs() throws {
+    /// No title bar: the tabs sit beside the traffic lights, centered on them, and take
+    /// clicks there. The bar's free space right of them still moves the window.
+    func testTabsSitInTheTitleBarBesideTheTrafficLights() throws {
         let previous = PlaylistViewModel.shared.activeDecks
         let decks = (1...4).map { _ in PlayerViewModel() }
         PlaylistViewModel.shared.activeDecks = Dictionary(uniqueKeysWithValues: zip(1...4, decks))
@@ -243,43 +242,29 @@ final class EffectsWindowTests: XCTestCase {
             return view.convert(view.bounds, to: nil)
         }
         window.setContentSize(EffectsWindowController.minimumContentSize)
-        XCTAssertEqual(view.titleLabel.stringValue, "Effects")
-        XCTAssertGreaterThan(inWindow(view.titleLabel).minX, inWindow(minimize).maxX)
-        XCTAssertGreaterThan(inWindow(view.presets).minX, inWindow(view.titleLabel).maxX)
-        XCTAssertLessThan(inWindow(view.presets).maxX, inWindow(view.add).minX)
-        XCTAssertLessThanOrEqual(inWindow(view.mapping).maxX, window.frame.width)
+        XCTAssertGreaterThan(inWindow(tabs[0]).minX, inWindow(minimize).maxX + 8)
         XCTAssertLessThanOrEqual(inWindow(tabs[4]).maxX, window.frame.width - FXLook.padding)
-        XCTAssertFalse(tabs.contains(where: \.isShort), "four decks and Master keep their full titles")
-
-        for width: CGFloat in [400, 443, 900] {
-            window.setContentSize(NSSize(width: width, height: 580))
-            XCTAssertEqual(inWindow(tabs[0]).minX, FXLook.padding + 2, "the tabs fill the row")
-            XCTAssertEqual(inWindow(tabs[4]).maxX, width - FXLook.padding - 2, "the tabs fill the row")
-            let widths = tabs.map(\.frame.width)
-            XCTAssertLessThanOrEqual(try XCTUnwrap(widths.max()) - XCTUnwrap(widths.min()), 1)
-        }
 
         window.setContentSize(NSSize(width: 440, height: 580))
-        let title = inWindow(view.titleLabel)
         let first = inWindow(tabs[0])
         let last = inWindow(tabs[4])
-        XCTAssertEqual(title.midY, inWindow(minimize).midY, accuracy: 2)
-        XCTAssertLessThan(first.maxY, title.minY, "the tabs are under the title")
+        XCTAssertEqual(first.midY, inWindow(minimize).midY, accuracy: 1.5)
+        XCTAssertGreaterThan(first.minY, window.contentLayoutRect.maxY, "the tabs are in the title bar")
         let hit = try XCTUnwrap(frameView.hitTest(NSPoint(x: first.midX, y: first.midY)))
         XCTAssertTrue(hit === tabs[0] || hit.isDescendant(of: tabs[0]), "\(hit)")
+        let free = try XCTUnwrap(frameView.hitTest(NSPoint(x: (last.maxX + window.frame.width) / 2, y: last.midY)))
+        XCTAssertTrue(free.mouseDownCanMoveWindow, "\(free)")
 
-        // The title, the free space between the preset pull-down and Add, the gap between the rows
-        // and the margin after the tabs reach the view, which moves the window from the header only.
+        // The second row's free space, between the preset pull-down and Add, and the gap
+        // between the rows reach the view, which moves the window from the header only.
         let presets = inWindow(view.presets)
         let add = inWindow(view.add)
-        for point in [NSPoint(x: title.midX, y: title.midY),
-                      NSPoint(x: (presets.maxX + add.minX) / 2, y: presets.midY),
-                      NSPoint(x: presets.midX, y: (first.maxY + presets.minY) / 2),
-                      NSPoint(x: (last.maxX + window.frame.width) / 2, y: last.midY)] {
+        for point in [NSPoint(x: (presets.maxX + add.minX) / 2, y: presets.midY),
+                      NSPoint(x: presets.midX, y: (first.minY + presets.maxY) / 2)] {
             XCTAssertTrue(frameView.hitTest(point) === view, "\(String(describing: frameView.hitTest(point)))")
             XCTAssertTrue(view.isInHeader(view.convert(point, from: nil)))
         }
-        XCTAssertFalse(view.isInHeader(view.convert(NSPoint(x: presets.midX, y: first.minY - 20), from: nil)))
+        XCTAssertFalse(view.isInHeader(view.convert(NSPoint(x: presets.midX, y: presets.minY - 10), from: nil)))
 
         // Like the title bar, the header takes the first click on an inactive window, so
         // coming from another app it moves the window at once. The list does not.
@@ -288,7 +273,7 @@ final class EffectsWindowTests: XCTestCase {
                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
         let gap = NSPoint(x: (presets.maxX + add.minX) / 2, y: presets.midY)
-        let listPoint = NSPoint(x: presets.midX, y: first.minY - 20)
+        let listPoint = NSPoint(x: presets.midX, y: presets.minY - 10)
         XCTAssertTrue(view.acceptsFirstMouse(for: try mouse(.leftMouseDown, at: gap)))
         XCTAssertFalse(view.acceptsFirstMouse(for: try mouse(.leftMouseDown, at: listPoint)))
 
@@ -580,7 +565,7 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(engine.audio.meteredScope, .deck(1))
         XCTAssertGreaterThan(view.audioSource.frame.minX, view.presets.frame.maxX)
         XCTAssertLessThan(view.audioSource.frame.maxX, view.add.frame.minX + 0.5)
-        XCTAssertGreaterThan(view.presets.frame.width, 100)
+        XCTAssertGreaterThan(view.presets.frame.width, 120)
 
         XCTAssertEqual(view.audioSource.makeMenu().items.map(\.title), ["Auto (this deck)", "Deck 1", "Deck 2"])
         let other = try XCTUnwrap(view.audioSource.makeMenu().items.last)

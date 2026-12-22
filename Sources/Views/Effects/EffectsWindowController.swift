@@ -4,7 +4,6 @@ import Combine
 @MainActor
 final class EffectsWindowController: NSWindowController, RestorableWindowController {
     nonisolated static let stateKey = "effectsWindowState"
-    nonisolated static let windowTitle = "Effects"
     /// The selected tab (`FXScope.path`), saved with the window while it is open.
     nonisolated static let tabKey = "effectsWindowTab"
     let model: EffectsViewModel
@@ -24,9 +23,9 @@ final class EffectsWindowController: NSWindowController, RestorableWindowControl
             backing: .buffered, defer: false
         )
         super.init(window: window)
-        // The view draws the title beside the traffic lights, as the Layers window does. This one
-        // stays set, hidden, for the Window menu.
-        window.title = Self.windowTitle
+        // The tabs sit beside the traffic lights, as the Playlist's toolbar does. The title stays
+        // set, hidden, for the Window menu.
+        window.title = "Effects"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -230,17 +229,12 @@ final class FXTabButton: RoundedControlButton {
 
 final class EffectsWindowView: NSView, NSMenuDelegate {
     let model: EffectsViewModel
-    /// The Layers window's header button size.
-    private static let headerButtonSize = NSSize(width: 24, height: WindowChrome.headerControlHeight)
-    let titleLabel = NSTextField(labelWithString: EffectsWindowController.windowTitle)
-    private let headerSeparator = NSView()
     private let tabGroup = FXTabGroup()
     private var tabs: [FXTabButton] = []
     /// Add, automation and input mapping can't be mapped, so they are borderless toolbar buttons.
-    let add = ToolbarControlButton(symbol: "plus", pointSize: 12, weight: .medium, size: EffectsWindowView.headerButtonSize)
+    let add = ToolbarControlButton(symbol: "plus")
     /// Automation mode (#130), just before input mapping, which stays last.
-    let automate = ToolbarControlButton(symbol: "alternatingcurrent", pointSize: 12, weight: .medium,
-                                        size: EffectsWindowView.headerButtonSize)
+    let automate = ToolbarControlButton(symbol: "alternatingcurrent")
     /// Whose sound controls react to (#131), shown in automation mode.
     let audioSource: FXAudioSourceButton
     let mapping: InputMappingButton
@@ -270,8 +264,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
 
     init(model: EffectsViewModel) {
         self.model = model
-        mapping = InputMappingButton(midi: model.engine.midi, help: "Map MIDI, OSC and keys to effect controls",
-                                     pointSize: 12, weight: .medium, size: Self.headerButtonSize)
+        mapping = InputMappingButton(midi: model.engine.midi, help: "Map MIDI, OSC and keys to effect controls")
         audioSource = FXAudioSourceButton(model: model)
         super.init(frame: NSRect(x: 0, y: 0, width: 440, height: 560))
         wantsLayer = true
@@ -309,17 +302,13 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.documentView = list
-        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        titleLabel.textColor = .white.withAlphaComponent(0.88)
-        for line in [headerSeparator, separator] {
-            line.wantsLayer = true
-            line.layer?.backgroundColor = FXLook.hairline.cgColor
-        }
+        separator.wantsLayer = true
+        separator.layer?.backgroundColor = FXLook.hairline.cgColor
         empty.textColor = .white.withAlphaComponent(0.4)
         empty.font = .systemFont(ofSize: 12, weight: .medium)
         empty.alignment = .center
         audioSource.isHidden = true
-        [titleLabel, presets, audioSource, add, automate, mapping, headerSeparator, tabGroup, separator, scroll, empty].forEach { addSubview($0) }
+        [tabGroup, presets, audioSource, add, automate, mapping, separator, scroll, empty].forEach { addSubview($0) }
         model.reload = { [weak self] in self?.reload() }
         model.automationModeDidChange = { [weak self] in self?.showAutomationMode() }
         model.audioDidChange = { [weak self] in self?.showAudioSource() }
@@ -865,14 +854,19 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         }
     }
 
+    /// Leading space the traffic lights take, as in every window.
+    static let trafficLightInset = WindowChrome.trafficLightInset
+    /// The tabs' width when the window has room: the same for each, so a dot coming or going moves nothing.
+    static let tabWidth: CGFloat = 72
+
+    /// The title bar the content runs under: the tabs center on the traffic lights in it.
+    private var titlebarHeight: CGFloat {
+        guard let window, window.styleMask.contains(.fullSizeContentView) else { return 32 }
+        return max(24, window.frame.height - window.contentLayoutRect.height)
+    }
+
     /// Whether a click lands in the header, the two rows above the list.
     func isInHeader(_ point: NSPoint) -> Bool { point.y < scroll.frame.minY }
-
-    /// The title and the hairlines take no presses: the header beneath moves the window.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === titleLabel || hit === headerSeparator || hit === separator ? self : hit
-    }
 
     /// The title bar takes the first click on an inactive window, so the rest of the header
     /// does too: coming from another app, a drag there moves the window at once instead of
@@ -910,46 +904,32 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         super.layout()
         let width = bounds.width
         let padding = FXLook.padding
-        // The title with the preset pull-down, Add, automation and input mapping, laid out as the
-        // Layers window's header, then the tabs, then the list.
-        let barMidY = WindowChrome.headerHeight / 2
-        let titleSize = titleLabel.intrinsicContentSize
-        titleLabel.frame = NSRect(x: WindowChrome.trafficLightInset,
-                                  y: round(barMidY - titleSize.height / 2) - PlaylistWindowLayout.toolbarTitleRaise,
-                                  width: ceil(titleSize.width) + 2, height: ceil(titleSize.height))
-        mapping.frame = NSRect(origin: NSPoint(x: width - 6 - mapping.size.width,
-                                               y: round(barMidY - mapping.size.height / 2)), size: mapping.size)
+        // The tabs, then the preset pull-down with Add and input mapping, then the list.
+        let gap: CGFloat = 2
+        let count = CGFloat(max(1, tabs.count))
+        let room = width - Self.trafficLightInset - padding - 4 - gap * (count - 1)
+        let tabWidth = floor(min(Self.tabWidth, room / count))
+        // All tabs together, so they read alike.
+        let isShort = tabs.contains { tabWidth < FXTabButton.fullWidth($0.scope) }
+        for tab in tabs { tab.isShort = isShort }
+        tabGroup.frame = NSRect(x: Self.trafficLightInset, y: round((titlebarHeight - 24) / 2),
+                                width: 4 + tabWidth * count + gap * (count - 1), height: 24)
+        for (i, tab) in tabs.enumerated() {
+            tab.frame = NSRect(x: 2 + CGFloat(i) * (tabWidth + gap), y: 2, width: tabWidth, height: 20)
+        }
+        let toolsY = tabGroup.frame.maxY + 6
+        mapping.frame = NSRect(origin: NSPoint(x: width - padding - mapping.size.width + 2,
+                                               y: toolsY + (24 - mapping.size.height) / 2), size: mapping.size)
         automate.frame = NSRect(origin: NSPoint(x: mapping.frame.minX - ToolbarButtonLook.spacing - automate.size.width,
                                                 y: mapping.frame.minY), size: automate.size)
         add.frame = NSRect(origin: NSPoint(x: automate.frame.minX - ToolbarButtonLook.spacing - add.size.width,
                                            y: mapping.frame.minY), size: add.size)
-        let controlHeight = WindowChrome.headerControlHeight
-        let controlY = round(barMidY - controlHeight / 2)
         let sourceWidth = audioSource.fittingWidth
-        audioSource.frame = NSRect(x: add.frame.minX - ToolbarButtonLook.spacing - 2 - sourceWidth, y: controlY,
-                                   width: sourceWidth, height: controlHeight)
+        audioSource.frame = NSRect(x: add.frame.minX - ToolbarButtonLook.spacing - 2 - sourceWidth, y: toolsY,
+                                   width: sourceWidth, height: FXAudioSourceButton.height)
         let toolsStart = audioSource.isHidden ? add.frame.minX : audioSource.frame.minX
-        let presetsX = titleLabel.frame.maxX + 6
-        presets.frame = NSRect(x: presetsX, y: controlY,
-                               width: max(0, min(220, toolsStart - 8 - presetsX)), height: controlHeight)
-        headerSeparator.frame = NSRect(x: 0, y: WindowChrome.headerHeight, width: width, height: 1)
-
-        let gap: CGFloat = 2
-        let count = CGFloat(max(1, tabs.count))
-        let room = width - padding * 2 - 4 - gap * (count - 1)
-        // The tabs share the whole row: the same width for each, so a dot coming or going moves nothing.
-        let tabWidth = room / count
-        // All tabs together, so they read alike.
-        let isShort = tabs.contains { tabWidth < FXTabButton.fullWidth($0.scope) }
-        for tab in tabs { tab.isShort = isShort }
-        tabGroup.frame = NSRect(x: padding, y: headerSeparator.frame.maxY + 5,
-                                width: width - padding * 2, height: 24)
-        for (i, tab) in tabs.enumerated() {
-            // Edges on whole points, so the last tab still ends at the row's end.
-            let x = round(CGFloat(i) * (tabWidth + gap))
-            tab.frame = NSRect(x: 2 + x, y: 2, width: round(CGFloat(i + 1) * (tabWidth + gap)) - gap - x, height: 20)
-        }
-        let top = tabGroup.frame.maxY + 6
+        presets.frame = NSRect(x: padding, y: toolsY, width: min(220, toolsStart - 12 - padding), height: 24)
+        let top = toolsY + 24 + 6
         separator.frame = NSRect(x: 0, y: top - 1, width: width, height: 1)
         scroll.frame = NSRect(x: 0, y: top, width: width, height: bounds.height - top)
         empty.frame = NSRect(x: 0, y: scroll.frame.midY - 10, width: width, height: 20)
