@@ -4,6 +4,7 @@ import AppKit
 /// beside it. A click opens the choices. It shows in automation mode, and can't be mapped, so it
 /// has no border.
 final class FXAudioSourceButton: ToolbarControlButton {
+    static let height: CGFloat = 24
     private static let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
     private static let inset: CGFloat = 7
     private static let gap: CGFloat = 6

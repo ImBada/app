@@ -105,6 +105,13 @@ struct MasterOutputView: View {
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundColor(.cyan)
                 }
+
+                if Ver2Features.isEnabled {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.15))
+                        .frame(width: 1, height: 20)
+                    fadeLengthButton
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
@@ -123,7 +130,18 @@ struct MasterOutputView: View {
         }
     }
 
-    /// Title, blend mode, the fade length of → A and → B, and Layers, then fullscreen output and input mapping at the trailing
+    /// How long A and B take. Named and set apart, or it would read as deck B's.
+    private var fadeLengthButton: some View {
+        ChoicePillButton(label: "Fade", choices: MasterOutputViewModel.fadeLengths,
+                         title: MasterOutputViewModel.fadeLengthTitle, menuTitle: MasterOutputViewModel.fadeLengthMenuTitle,
+                         selection: viewModel.fadeBeats,
+                         help: "How long the crossfader takes to A or B when you press them, in the BPM Clock's beats") {
+            viewModel.fadeBeats = $0
+        }
+        .fixedSize()
+    }
+
+    /// Title, blend mode and Layers, then fullscreen output and input mapping at the trailing
     /// edge. None of them can be mapped, so they are borderless toolbar buttons. Free space
     /// moves the window, and a double-click there runs the system's title-bar action.
     private var titleRow: some View {
@@ -143,12 +161,6 @@ struct MasterOutputView: View {
             }
 
             if Ver2Features.isEnabled {
-                ChoicePillButton(choices: MasterOutputViewModel.fadeLengths, title: MasterOutputViewModel.fadeLengthTitle,
-                                 menuTitle: MasterOutputViewModel.fadeLengthMenuTitle, selection: viewModel.fadeBeats,
-                                 help: "How long → A and → B take, in the BPM Clock's beats", height: Self.controlHeight) {
-                    viewModel.fadeBeats = $0
-                }
-
                 MasterLayersButton(
                     isActive: viewModel.isLayersModeEnabled,
                     openLayers: { LayersWindowController.shared.showWindow() },
