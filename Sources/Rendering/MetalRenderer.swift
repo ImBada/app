@@ -492,17 +492,19 @@ final class MetalRenderer {
         commandBuffer.commit()
     }
 
+    /// Without a drawable, only the buffer: for a frame that goes to Syphon alone.
     func renderAndGetCommandBuffer(
         texture: MTLTexture,
-        toDrawable drawable: CAMetalDrawable,
+        toDrawable drawable: CAMetalDrawable?,
         viewSize: CGSize,
         flipped: Bool = false,
         transform: MediaRenderTransform = .identity,
         into buffer: MTLCommandBuffer? = nil
     ) -> MTLCommandBuffer? {
+        guard let commandBuffer = buffer ?? commandQueue.makeCommandBuffer() else { return nil }
+        guard let drawable else { return commandBuffer }
         let rpd = Self.renderPassDescriptor(for: drawable)
-        guard let commandBuffer = buffer ?? commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return nil }
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return nil }
         encodeRender(
             encoder: encoder,
             texture: texture,
@@ -516,11 +518,12 @@ final class MetalRenderer {
     }
 
     /// Applies a still-image transform into a stable source-resolution canvas,
-    /// then presents that exact transformed frame in the deck preview. The
-    /// returned texture is suitable for Syphon publishing.
+    /// then presents that exact transformed frame in the deck preview, when
+    /// there is a drawable. The returned texture is suitable for Syphon
+    /// publishing.
     func renderStillImageAndGetTexture(
         texture: MTLTexture,
-        toDrawable drawable: CAMetalDrawable,
+        toDrawable drawable: CAMetalDrawable?,
         viewSize: CGSize,
         transform: MediaRenderTransform,
         sourceID: MediaRenderSourceID,
@@ -588,6 +591,7 @@ final class MetalRenderer {
             stillImageCacheKey = cacheKey
         }
 
+        guard let drawable else { return (commandBuffer, stillImageTexture) }
         let drawablePass = Self.renderPassDescriptor(for: drawable)
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: drawablePass) else {
             return nil
@@ -624,7 +628,8 @@ final class MetalRenderer {
         return commandBuffer
     }
 
-    func renderYUVAndGetTexture(yTexture: MTLTexture, uvTexture: MTLTexture, toDrawable drawable: CAMetalDrawable, viewSize: CGSize) -> (MTLCommandBuffer, MTLTexture)? {
+    /// Without a drawable, only the BGRA frame.
+    func renderYUVAndGetTexture(yTexture: MTLTexture, uvTexture: MTLTexture, toDrawable drawable: CAMetalDrawable?, viewSize: CGSize) -> (MTLCommandBuffer, MTLTexture)? {
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
 
         let w = yTexture.width
@@ -653,6 +658,7 @@ final class MetalRenderer {
         }
 
         // Pass 2: BGRA to drawable
+        guard let drawable else { return (commandBuffer, offscreen) }
         let rpd = Self.renderPassDescriptor(for: drawable)
         if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) {
             encodeRender(encoder: encoder, texture: offscreen, viewSize: viewSize)

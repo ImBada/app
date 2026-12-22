@@ -101,6 +101,7 @@ struct VideoPreviewView: NSViewRepresentable {
         private var presentedEmptyFrame = false
         private let stats = FrameStats.make("Deck preview")
         private let latency = PresentationLatency(name: "Deck video")
+        private let drawables = DrawableSource()
 
         init(playerViewModel: PlayerViewModel) {
             self.playerViewModel = playerViewModel
@@ -181,8 +182,10 @@ struct VideoPreviewView: NSViewRepresentable {
                 }
 
                 stats?.begin(period: max(Self.frameInterval, refreshPeriod))
-                playerViewModel.renderToLayer(layer, targetTimestamp: targetTimestamp, latency: latency, stats: stats)
-                presentedEmptyFrame = !hasContent
+                let inWindow = playerViewModel.renderToLayer(layer, targetTimestamp: targetTimestamp,
+                                                             drawables: drawables, latency: latency, stats: stats)
+                // A covered window can miss the empty frame: draw it once there is a drawable.
+                presentedEmptyFrame = !hasContent && inWindow
             }
         }
     }
