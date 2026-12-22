@@ -263,4 +263,86 @@ final class FXFixedOSCTests: XCTestCase {
         XCTAssertEqual(value(blur, .mix), 1)
         XCTAssertEqual(value(blur, .on), 0)
     }
+
+    // MARK: - Automation (#130)
+
+    func testAutomationAddressesParseOnlyForControlsThatCanMove() {
+        XCTAssertEqual(FXFixedAddress("/deck1/fx/blur/radius/auto/on"), .automation(target("blur", .parameter("radius")), .on))
+        XCTAssertEqual(FXFixedAddress("/master/fx/blur-2/mix/auto/every"),
+                       .automation(target("blur", .mix, scope: .master, number: 2), .every))
+        XCTAssertEqual(FXFixedAddress("/deck3/fx/transform/position/y/auto/depth"),
+                       .automation(target("transform", .axis("position", .y), scope: .deck(3)), .depth))
+        for address in [
+            "/deck1/fx/blur/on/auto/on", "/deck1/fx/blur/radius/auto/shape", "/deck1/fx/blur/size/auto/on",
+            "/deck1/fx/transform/position/auto/on", "/deck1/fx/echo/interval/auto/on", "/deck1/fx/strobe/color/auto/on",
+            "/deck9/fx/blur/radius/auto/on", "/deck1/fx/blur/auto/on", "/deck1/fx/blur/radius/auto",
+        ] {
+            XCTAssertEqual(FXFixedAddress(address), .invalid, address)
+        }
+    }
+
+    func testAutomationAddressesTurnOnSetPeriodAndDepth() throws {
+        let blur = setChain([FXInstance(.blur)])[0]
+        func automation() -> FXAutomation? {
+            engine.flush()
+            return engine.chain(for: .deck(1))?.effects.first { $0.id == blur }?.automations[.parameter("radius")]
+        }
+        // A period or depth alone leaves it off.
+        send("/deck1/fx/blur/radius/auto/depth", .float32(0.8))
+        XCTAssertEqual(automation(), FXAutomation(shape: .pulse, depth: 0.8, isOn: false))
+        send("/deck1/fx/blur/radius/auto/depth")
+        XCTAssertEqual(automation()?.depth, 0.8, "depth needs a value")
+        send("/deck1/fx/blur/radius/auto/on", .int32(1))
+        XCTAssertEqual(automation()?.isOn, true)
+        send("/deck1/fx/blur/radius/auto/on")
+        XCTAssertEqual(automation()?.isOn, false, "an impulse toggles")
+        send("/deck1/fx/blur/radius/auto/on", .float32(0.9))
+        XCTAssertEqual(automation()?.isOn, true)
+
+        send("/deck1/fx/blur/radius/auto/every", .float32(1))
+        XCTAssertEqual(automation()?.every, 16)
+        send("/deck1/fx/blur/radius/auto/every", .float32(0))
+        XCTAssertEqual(automation()?.every, 0.5)
+        send("/deck1/fx/blur/radius/auto/every", .float32(0.5))
+        XCTAssertEqual(automation()?.every, 2)
+        send("/deck1/fx/blur/radius/auto/every")
+        XCTAssertEqual(automation()?.every, 4, "an impulse steps to the next period")
+        send("/deck1/fx/blur/radius/auto/every", .impulse)
+        send("/deck1/fx/blur/radius/auto/every", .impulse)
+        XCTAssertEqual(automation()?.every, 0.5, "and wraps around")
+        XCTAssertEqual(value(blur, .parameter("radius")), 0.01, "the set value stays")
+
+        // A control without an automation turned on starts a Pulse every beat.
+        send("/deck1/fx/blur/mix/auto/on", .int32(1))
+        engine.flush()
+        XCTAssertEqual(engine.chain(for: .deck(1))?.effects.first?.automations[.mix], FXAutomation(shape: .pulse))
+        let published = engine.publishCount
+        send("/deck1/fx/blur/mix/auto/on", .int32(1))
+        engine.flush()
+        XCTAssertEqual(engine.publishCount, published, "no change, no publish")
+        // Off for a control without one changes nothing.
+        setChain([FXInstance(.blur, id: blur)])
+        engine.flush()
+        let before = engine.publishCount
+        send("/deck1/fx/blur/radius/auto/on", .int32(0))
+        engine.flush()
+        XCTAssertNil(engine.chain(for: .deck(1))?.effects.first?.automations[.parameter("radius")])
+        XCTAssertEqual(engine.publishCount, before)
+        // A chain without the effect is left alone.
+        send("/deck2/fx/blur/radius/auto/on", .int32(1))
+        XCTAssertNil(engine.chain(for: .deck(2))?.effects.first)
+    }
+
+    /// The window's edit starts from a mapped change not yet published.
+    func testAWindowEditKeepsAnAutomationChangeWaitingToPublish() throws {
+        let blur = setChain([FXInstance(.blur, automations: [.parameter("radius"): FXAutomation(shape: .wave)])])[0]
+        let model = EffectsViewModel(engine: engine)
+        model.updateDecks([1: player])
+        model.select(.deck(1))
+        send("/deck1/fx/blur/radius/auto/depth", .float32(0.8))
+        model.setAutomation(blur, .parameter("radius")) { $0?.every = 4 }
+        engine.flush()
+        let automation = engine.chain(for: .deck(1))?.effects.first?.automations[.parameter("radius")]
+        XCTAssertEqual(automation, FXAutomation(shape: .wave, every: 4, depth: 0.8))
+    }
 }

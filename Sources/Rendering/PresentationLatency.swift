@@ -85,16 +85,21 @@ final class PresentationLatency: @unchecked Sendable {
     /// Seconds after `target` that the frame drawn for it shows, `fineOffset` included: draw it
     /// for `target + lead(at: target)`. Render thread only, once per frame.
     func lead(at target: CFTimeInterval) -> Double {
-        let (estimate, settled) = samples.withLock { ($0.estimate, $0.received >= Self.settleCount) }
-        if let estimate {
-            if let current = lead, settled, target - leadTime <= Self.maximumGap {
+        let (own, settled) = samples.withLock { ($0.estimate, $0.received >= Self.settleCount) }
+        // Until its own frames show (a window behind others, or opened before any layer
+        // measured), it goes by the latest estimate of any layer, not the one there was when it
+        // started: Master's views lend their lead to the decks they draw (`ownViewLead`).
+        let borrowed = own == nil ? Self.lastEstimate.withLock { $0 } : nil
+        if let estimate = own ?? borrowed {
+            let follows = own != nil ? settled : lead != nil
+            if let current = lead, follows, target - leadTime <= Self.maximumGap {
                 let step = max(0, target - leadTime) * Self.maximumSlew
                 lead = current + min(max(estimate - current, -step), step)
             } else {
                 lead = estimate
             }
         } else if lead == nil {
-            lead = Self.lastEstimate.withLock { $0 } ?? 0
+            lead = 0
         }
         leadTime = target
         return (lead ?? 0) + Self.fineOffset

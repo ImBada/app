@@ -103,6 +103,50 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertEqual(try encode(input, at: 1.013 + 1.0 / 60).revision, first.revision + 2, "one view at 60 Hz")
     }
 
+    /// The deck's window and Master can reach their screens a refresh apart. A
+    /// chain that moves with the beat draws for each view's time, the earlier
+    /// one after the later one too.
+    func testABeatAutomatedChainDrawsForEachViewsTime() throws {
+        let gate = [FXControl.mix: FXAutomation(shape: .gate)]
+        output.setChain(FXChain([FXInstance(.invert, automations: gate)]))
+        XCTAssertTrue(output.drawsForEachView)
+        let input = frame(try pixels())
+        let ahead = try encode(input, at: 1.050)
+        let behind = try encode(input, at: 1.033)
+        XCTAssertEqual(behind.revision, ahead.revision + 1, "not the picture a refresh ahead")
+        XCTAssertEqual(try encode(input, at: 1.034).revision, behind.revision, "the same refresh")
+        XCTAssertEqual(try encode(input, at: 1.032).revision, behind.revision, "the same refresh")
+        XCTAssertEqual(try encode(input, at: 1.033 + 1.0 / 120).revision, behind.revision + 1, "a refresh at 120 Hz")
+        XCTAssertEqual(try encode(input, at: 1.033).revision, behind.revision + 2, "a refresh at 120 Hz")
+
+        // Layers draws a still's alpha on a lane of its own, by the same rule.
+        let still = Frame(pixelBuffer: try bgraPixels(width: 4, height: 4, top: top, bottom: bottom),
+                          renderState: MediaRenderState(transform: .identity, isStillImage: true, contentMode: .fill),
+                          sourceID: nil, fxOutput: output)
+        func layered(at time: Double) throws -> UInt64 {
+            let cb = try command()
+            let (results, _) = DeckFXOutput.encode(frames: [still], reading: 0, at: time, into: cb, preservingAlpha: true)
+            cb.commit()
+            cb.waitUntilCompleted()
+            return try XCTUnwrap(results[ObjectIdentifier(output)]).revision
+        }
+        let layeredAhead = try layered(at: 2.050)
+        XCTAssertTrue(output.hasAlphaLane)
+        XCTAssertEqual(try layered(at: 2.049), layeredAhead, "the same refresh")
+        XCTAssertGreaterThan(try layered(at: 2.033), layeredAhead, "not the picture a refresh ahead")
+
+        // Frames in playback order matter more to an effect that keeps them.
+        output.setChain(FXChain([FXInstance(.invert, automations: gate), FXInstance(historyInvert)]))
+        XCTAssertFalse(output.drawsForEachView)
+        // One that reads another deck would step that deck out of order.
+        output.setChain(FXChain([FXInstance(.invert, automations: gate)] + displace(from: 2).effects))
+        XCTAssertFalse(output.drawsForEachView)
+        output.setChain(FXChain([FXInstance(animatedInvert)]))
+        XCTAssertFalse(output.drawsForEachView, "nothing on the beat")
+        output.setChain(FXChain([FXInstance(.invert, enabled: false, automations: gate)]))
+        XCTAssertFalse(output.drawsForEachView, "bypassed")
+    }
+
     /// The fullscreen output on another display asks for the frame due at its
     /// vsync, which can be one the deck shows only at its next vsync. With an
     /// effect that keeps earlier frames, a view drawing an earlier vsync

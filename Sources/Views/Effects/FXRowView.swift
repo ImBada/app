@@ -83,6 +83,8 @@ final class FXRowView: NSView {
     var titleText: String { title.title.stringValue }
     /// In input mapping mode: On/Off and Mix.
     private(set) var markers: [FXMappingMarker] = []
+    /// In automation mode: Mix.
+    private(set) var automationMarker: FXAutomationMarker?
     private let target: (FXControl) -> FXMappingTarget
     let disclosure: ToolbarControlButton
     let enabled = RoundedControlButton(frame: .zero)
@@ -139,6 +141,12 @@ final class FXRowView: NSView {
             self.setEnabled(on)
         }
         mix.toolTip = "Mix"
+        let mixMenu = NSMenu()
+        mixMenu.addItem(DeckClosureMenuItem(title: "Automate Mix…") { [weak self] in
+            guard let self else { return }
+            model.openAutomation(id, .mix, self.automationMarker.flatMap { $0.isHidden ? nil : $0 } ?? self.mix)
+        })
+        mix.menu = mixMenu
         blend.addItems(withTitles: FXBlendMode.allCases.map(\.title))
         blend.target = self
         blend.action = #selector(selectBlend)
@@ -149,6 +157,7 @@ final class FXRowView: NSView {
         remove.onPress = { model.remove(id) }
         remove.toolTip = "Remove effect"
         setEnabled(effect.enabled)
+        showAutomation(of: effect)
         [title, disclosure, enabled, mix, blend, remove].forEach { addSubview($0) }
         parameters.forEach { addSubview($0) }
     }
@@ -177,8 +186,45 @@ final class FXRowView: NSView {
     func show(_ effect: FXInstance) {
         if effect.enabled != isOn { setEnabled(effect.enabled) }
         mix.show(effect.mix)
+        showAutomation(of: effect)
         showBlend(effect.blendMode)
         for parameter in parameters { parameter.show(effect) }
+    }
+
+    // MARK: Automation
+
+    private func showAutomation(of effect: FXInstance) {
+        mix.setAutomation(effect.automations[.mix].flatMap { $0.isOn ? $0 : nil }, seed: FXAutomationCurve.seed(for: .mix))
+        automationMarker?.automation = effect.automations[.mix]
+    }
+
+    /// Mix or a parameter moves with the beat.
+    var isAutomated: Bool { mix.isAutomated || parameters.contains(where: \.isAutomated) }
+
+    func showMoving(atBeats beats: Double) {
+        mix.showMoving(atBeats: beats)
+        for parameter in parameters where parameter.isAutomated { parameter.showMoving(atBeats: beats) }
+    }
+
+    /// Covers Mix and the parameters a beat automation can move in automation mode.
+    func showAutomationMode() {
+        let isOn = model.isAutomating
+        let effect = model.chain.effects.first { $0.id == id }
+        if isOn, automationMarker == nil {
+            let marker = FXAutomationMarker(control: .mix, title: target(.mix).title)
+            let id = self.id
+            let model = self.model
+            marker.onPress = { [weak marker] in
+                guard let marker else { return }
+                model.openAutomation(id, .mix, marker)
+            }
+            addSubview(marker)
+            automationMarker = marker
+            needsLayout = true
+        }
+        automationMarker?.isHidden = !isOn
+        if isOn, let effect { automationMarker?.automation = effect.automations[.mix] }
+        for parameter in parameters { parameter.showAutomationMode(isOn, effect: effect) }
     }
 
     /// Covers On/Off, Mix and the mappable parameters in input mapping mode.
@@ -225,6 +271,7 @@ final class FXRowView: NSView {
             markers[0].frame = enabled.frame
             markers[1].frame = mix.frame
         }
+        automationMarker?.frame = mix.frame
         var top = FXLook.rowHeight + 3
         for parameter in parameters {
             parameter.frame = NSRect(x: FXLook.indent, y: top, width: width - FXLook.indent - FXLook.padding,

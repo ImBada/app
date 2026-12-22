@@ -2451,12 +2451,14 @@ final class PlayerViewModel: ObservableObject {
     /// those that keep earlier frames step in playback order, only for views
     /// drawing the same time: while Master draws the deck's effects, its own
     /// view takes Master's lead and shows what Master shows, as much later as
-    /// its screen is.
+    /// its screen is. A chain that moves with the beat draws for each view's own
+    /// time instead (`FXChain.drawsForEachView`): a refresh late shows beside
+    /// the BPM Clock.
     nonisolated func ownViewLead(_ measured: Double, at now: CFTimeInterval) -> Double {
         syphonInputLock.lock()
         defer { syphonInputLock.unlock() }
         // Master leaves a deck past a fader's end undrawn.
-        guard let output = activeFX, output.drawnByMaster(since: now - Self.masterLeadExpiry),
+        guard let output = activeFX, !output.drawsForEachView, output.drawnByMaster(since: now - Self.masterLeadExpiry),
               let master = masterLead, now - master.at < Self.masterLeadExpiry else { return measured }
         return master.lead
     }

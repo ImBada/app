@@ -52,6 +52,25 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 
 고정 주소는 값을 그대로 정하므로 Toggle·Hold 모드가 없습니다. 누르는 동안만 켜는 Hold는 학습한 매핑에서 고를 수 있습니다. 드롭다운도 학습한 OSC 매핑은 기본(Position)으로 값의 위치에 따라 고르고, 설정의 **Mapping → FX**에서 **Step**으로 바꾸면 푸시 버튼(누름 1, 뗌 0)을 누를 때마다 다음 선택지로 넘깁니다.
 
+### 박자 자동화
+
+```
+/deck1/fx/blur/radius/auto/on 1          Radius가 박자에 맞춰 움직이게 (0이면 멈춤)
+/deck1/fx/blur/radius/auto/every 0.25    주기: ½·1·2·Bar·4 Bars 중 위치로 고름 (0.25면 1박)
+/deck1/fx/blur/radius/auto/depth 0.6     깊이: 범위의 60%
+/deck2/fx/transform/position/x/auto/on   인자 없음(impulse): 켜짐과 꺼짐을 바꿈
+```
+
+컨트롤 주소 뒤에 `/auto/on`, `/auto/every`, `/auto/depth`를 붙이면 그 컨트롤의 박자 자동화(이펙트 창의 ∿ 모드)를 바꿉니다. `mix`, 슬라이더, XY의 `/x`·`/y`만 됩니다. 켜기·끄기, 드롭다운, 색, 저장된 프레임 간격을 정하는 Echo의 `interval`과 Time Glitch의 `delay`, 그리고 효과 시계 전체에 곱해져 바꾸면 위상이 튀는 Wave Warp·Strobe·Glitch·Time Glitch의 `speed`는 움직이지 않습니다.
+
+| 설정 | 값 |
+|---|---|
+| `on` | 0.5 이상이면 켜고 미만이면 멈춥니다. 인자가 없으면 바꿉니다. 자동화가 없던 컨트롤을 켜면 1박마다 Pulse, 깊이 50%로 시작합니다. 멈춰도 모양·주기·깊이는 남습니다. |
+| `every` | 0–1을 ½, 1, 2, Bar, 4 Bars에 고르게 놓고 가장 가까운 것을 고릅니다. 인자가 없으면 다음 주기로 넘어가고 4 Bars 다음은 ½입니다. |
+| `depth` | 0–1, 컨트롤 범위 중 움직이는 비율입니다. 인자가 없으면 무시합니다. |
+
+자동화가 없던 컨트롤에 `every`나 `depth`만 보내면 멈춘 상태로 설정만 만들어 둡니다. 모양은 이펙트 창에서 고릅니다.
+
 ### 프리셋 불러오기
 
 ```

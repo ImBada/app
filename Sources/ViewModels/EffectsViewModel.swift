@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// The window edits the player's or Master's live chain. Only disclosure and
 /// tab selection belong to the window, so closing it cannot stop an effect.
@@ -16,6 +16,17 @@ final class EffectsViewModel {
     var chainDidChange: () -> Void = {}
     /// After another tab is selected, by the user or because its deck went away.
     var selectionDidChange: () -> Void = {}
+
+    /// Automation mode (#130): the window covers each control a beat automation can move with a
+    /// marker that opens its settings. It belongs to the window, like input mapping mode, and
+    /// the two never show at once.
+    private(set) var isAutomating = false
+    /// After automation mode turns on or off.
+    var automationModeDidChange: () -> Void = {}
+    /// After an automation changes, so the controls show its band.
+    var automationDidChange: () -> Void = {}
+    /// Opens a control's automation settings, pointing at `anchor`. Set by the window.
+    var openAutomation: (UUID, FXControl, NSView) -> Void = { _, _, _ in }
 
     init(engine: FXMappingEngine) {
         self.engine = engine
@@ -47,6 +58,32 @@ final class EffectsViewModel {
         selection = target
         reload()
         if changed { selectionDidChange() }
+    }
+
+    func setAutomating(_ isOn: Bool) {
+        guard isOn != isAutomating else { return }
+        isAutomating = isOn
+        if isOn, engine.midi.isMappingMode { engine.midi.cancelMapping() }
+        automationModeDidChange()
+    }
+
+    /// The control's automation in the selected chain.
+    func automation(_ id: UUID, _ control: FXControl) -> FXAutomation? {
+        chain.effects.first { $0.id == id }?.automations[control]
+    }
+
+    /// Edits the control's automation; nil removes it.
+    func setAutomation(_ id: UUID, _ control: FXControl, _ change: (inout FXAutomation?) -> Void) {
+        // A mapped change not yet published comes first, so the edit starts from it.
+        engine.flush()
+        guard let effect = chain.effects.first(where: { $0.id == id }), effect.definition.canAutomate(control) else {
+            return
+        }
+        var automation = effect.automations[control]
+        change(&automation)
+        guard automation != effect.automations[control] else { return }
+        update(id) { $0.automations[control] = automation }
+        automationDidChange()
     }
 
     func chain(for target: Target) -> FXChain {

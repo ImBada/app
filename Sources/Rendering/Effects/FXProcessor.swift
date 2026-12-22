@@ -39,6 +39,8 @@ final class FXProcessor {
 
     private let loader: FXPipelines.Loader
     private var pipelines: FXPipelines?
+    /// Where automated controls (#130) read the beat. Tests set a clock of their own.
+    var beatClock = BeatClock.shared
     private let pass = MTLRenderPassDescriptor()
     private var full: Pair?
     /// Whether every full-size texture (pair, history, spare) has mip levels.
@@ -334,6 +336,8 @@ final class FXProcessor {
         // or whose deck has no picture, is skipped, so the pair alternates by
         // this count, not the step index.
         var index = 0
+        // Read once a frame, for the first step that moves with the beat.
+        var beats: Double?
         for step in chain.steps {
             guard let program = pipelines.programs[step.kindID] else { return input }
             var picture: MTLTexture?
@@ -349,12 +353,19 @@ final class FXProcessor {
                             pipelines: pipelines, commandBuffer: commandBuffer) else { return input }
                 frames = ring.texture
             }
-            var uniforms = step.uniforms
+            var uniforms: FXUniforms
+            if step.automations.isEmpty {
+                uniforms = step.uniforms
+            } else {
+                let count = beats ?? automationBeats(at: targetTimestamp)
+                beats = count
+                uniforms = step.uniforms(atBeats: count)
+            }
             uniforms.time = time
             uniforms.resolution = resolution
             uniforms.aspect = aspect
             var level = 0
-            if let texel = step.pyramidTexel {
+            if let texel = step.pyramidTexel(with: uniforms) {
                 // The finest level whose texels, 2 << level frame pixels tall,
                 // are at least the effect's smallest texel.
                 let pixels = texel * Float(height)
@@ -458,6 +469,13 @@ final class FXProcessor {
             index += 1
         }
         return source
+    }
+
+    /// The BPM Clock's count heard when the frame shows. A followed deck can only be read close
+    /// to now, so the clock is read now and carried on to the target.
+    private func automationBeats(at targetTimestamp: TimeInterval) -> Double {
+        let now = CACurrentMediaTime()
+        return beatClock.reading(at: now, ahead: targetTimestamp - now).beats
     }
 
     /// An owner that reuses a result of this chain without running it again.

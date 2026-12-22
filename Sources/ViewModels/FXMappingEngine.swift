@@ -275,6 +275,8 @@ final class FXMappingEngine {
             guard values.count >= 2 else { return }
             apply(.nearest(values[0]), to: x)
             apply(.nearest(values[1]), to: y)
+        case .automation(let target, let setting):
+            applyAutomation(setting, value: message.normalizedValue, to: target)
         case .preset(let scope):
             let name: String
             switch message.arguments.first {
@@ -304,12 +306,55 @@ final class FXMappingEngine {
     private(set) var presetNameLogCount = 0
     #endif
 
+    /// A fixed automation address's value (`FXAutomationSetting`), nil for a message without one.
+    func applyAutomation(_ setting: FXAutomationSetting, value: Float?, to target: FXMappingTarget) {
+        guard target.definition?.canAutomate(target.control) == true, target.number >= 1 else { return }
+        let control = target.control
+        modify(target) { effect in
+            let current = effect.automations[control]
+            // Off for a control without one changes nothing (and keeps a later build's record).
+            if current == nil, setting == .on, let value, value < 0.5 { return false }
+            var next = current ?? FXAutomation(shape: .pulse)
+            switch setting {
+            case .on:
+                next.isOn = value.map { $0 >= 0.5 } ?? !(current?.isOn ?? false)
+            case .every:
+                let choices = FXAutomation.everyChoices
+                let index = value.map { Int(($0 * Float(choices.count - 1)).rounded()) }
+                    ?? (next.everyIndex + 1) % choices.count
+                next.every = choices[min(max(index, 0), choices.count - 1)]
+            case .depth:
+                guard let value else { return false }
+                next.depth = value
+            }
+            // Setting a period or depth leaves an automation that is not there off.
+            if current == nil, setting != .on { next.isOn = false }
+            guard next != current else { return false }
+            effect.automations[control] = next
+            return true
+        }
+    }
+
     /// Reads the control in the newest values, and changes it if `next`
     /// returns a different number. The effect is the instance `effect` if
     /// given, wherever it is, or else the target's kind and number. A chain
     /// without it is left alone. Returns the instance read, changed or not.
     @discardableResult
     private func update(_ target: FXMappingTarget, effect: UUID? = nil, _ next: (Float) -> Float) -> UUID? {
+        modify(target, effect: effect) { instance in
+            guard let current = instance.value(of: target.control) else { return false }
+            let value = next(current)
+            guard value != current else { return false }
+            instance.set(target.control, to: value)
+            return true
+        }
+    }
+
+    /// Finds the effect as `update` does and lets `change` edit it in the newest values,
+    /// publishing if it returns true. `change` must leave the effect as it was when it returns
+    /// false. Returns the instance found, changed or not.
+    @discardableResult
+    private func modify(_ target: FXMappingTarget, effect: UUID? = nil, _ change: (inout FXInstance) -> Bool) -> UUID? {
         let scope = target.scope
         let pending = working[scope] != nil
         let live = pending ? nil : chain(for: scope)
@@ -321,20 +366,20 @@ final class FXMappingEngine {
         } else {
             index(of: target, structureVersion: structureVersion, chain: live)
         }
-        guard let index = found,
-              let id = pending ? working[scope]?.effects[index].id : live?.effects[index].id,
-              let current = pending
-                ? working[scope]?.effects[index].value(of: target.control)
-                : live?.effects[index].value(of: target.control) else { return nil }
-        let value = next(current)
-        guard value != current else { return id }
-        if let live {
-            working[scope] = Working(structureVersion: structureVersion, effects: live.effects)
+        guard let index = found else { return nil }
+        if pending {
+            // In place: the working copy is the only reference to its array.
+            guard let id = working[scope]?.effects[index].id else { return nil }
+            if change(&working[scope]!.effects[index]) { schedulePublish() }
+            return id
         }
-        // In place: the working copy is the only reference to its array.
-        working[scope]?.effects[index].set(target.control, to: value)
+        guard let live else { return nil }
+        var instance = live.effects[index]
+        guard change(&instance) else { return instance.id }
+        working[scope] = Working(structureVersion: structureVersion, effects: live.effects)
+        working[scope]?.effects[index] = instance
         schedulePublish()
-        return id
+        return instance.id
     }
 
     private func index(of target: FXMappingTarget, structureVersion: UInt64, chain: FXChain?) -> Int? {
