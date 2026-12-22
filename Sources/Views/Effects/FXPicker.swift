@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 /// The Add popover: every effect as a preview on the same sample image, in a
 /// section per category. Focus stays in the search field: the arrows move the
 /// selection, Return adds it, Escape clears the search and then closes, and
-/// ⌘1–⌘6 pick a category chip. An effect that moves plays a short loop.
+/// ⌘1–⌘7 pick a category chip. An effect that moves plays a short loop.
 final class FXPicker: NSViewController, NSSearchFieldDelegate {
     enum Filter: Equatable {
         case all
@@ -15,8 +15,9 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
     static let columns = 6
     private static let margin: CGFloat = 12
     private static let tileGap: CGFloat = 6
-    private static let sectionGap: CGFloat = 14
+    private static let sectionGap: CGFloat = 9
     private static let headerHeight: CGFloat = 16
+    private static let headerGap: CGFloat = 4
     static var tileWidth: CGFloat {
         floor((width - 2 * margin - CGFloat(columns - 1) * tileGap) / CGFloat(columns))
     }
@@ -205,7 +206,7 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
             if y > 0 { y += Self.sectionGap }
             header?.set(count: members.count)
             header?.frame = NSRect(x: margin, y: y, width: width - 2 * margin, height: Self.headerHeight)
-            y += Self.headerHeight + 6
+            y += Self.headerHeight + Self.headerGap
             for (index, definition) in members.enumerated() {
                 let column = index % Self.columns
                 if index > 0 && column == 0 { y += FXPickerTile.height + Self.tileGap }
@@ -218,15 +219,15 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
             let ids = Set(shown.map(\.id))
             for (id, tile) in tiles { tile.isHidden = !ids.contains(id) }
         }
-        let bodyTop: CGFloat = 70
+        let bodyTop: CGFloat = 68
         let bodyHeight = fullHeight ? y : max(y, body.frame.height)
         body.frame = NSRect(x: 0, y: bodyTop, width: width, height: bodyHeight)
         empty.isHidden = !shown.isEmpty
         empty.frame = NSRect(x: 0, y: bodyHeight / 2 - 10, width: width, height: 20)
-        let footerTop = bodyTop + bodyHeight + 10
+        let footerTop = bodyTop + bodyHeight + 8
         footerLine.frame = NSRect(x: margin, y: footerTop, width: width - 2 * margin, height: 1)
         footer.frame = NSRect(x: margin, y: footerTop + 8, width: width - 2 * margin, height: 14)
-        return footer.frame.maxY + 10
+        return footer.frame.maxY + 8
     }
 
     // MARK: - Selection

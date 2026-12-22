@@ -29,31 +29,34 @@ final class FXPickerTests: XCTestCase {
     func testEveryEffectShowsByCategoryAndChipsFilter() {
         let picker = makePicker()
         XCTAssertEqual(picker.visible.map(\.id), FXDefinition.all.map(\.id))
-        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 6, 3, 3, 7])
-        XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false, false])
+        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 6, 3, 3, 7, 1])
+        XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false, false, false])
         XCTAssertEqual(picker.selected?.id, "color-adjust")
         XCTAssertLessThanOrEqual(picker.chips.last?.chip.frame.maxX ?? .infinity, FXPicker.width - 12,
                                  "every chip fits on one line")
+        // 1440 × 900 leaves about 795 pt between the menu bar and the Dock, and the popover adds 13.
+        // It loses its top, the search field, where it does not fit.
+        XCTAssertLessThanOrEqual(picker.view.frame.height, 782)
 
         picker.chips[2].chip.performClick(nil)
         XCTAssertEqual(picker.filter, .category(.geometry))
         XCTAssertEqual(picker.visible.map(\.id), ["transform", "mirror", "kaleidoscope", "tile", "wave-warp", "displace"])
         XCTAssertEqual(picker.selected?.id, "transform")
-        XCTAssertEqual(picker.chips.map(\.chip.isOn), [false, false, true, false, false, false])
+        XCTAssertEqual(picker.chips.map(\.chip.isOn), [false, false, true, false, false, false, false])
         XCTAssertTrue(picker.tiles["invert"]?.isHidden == true)
         XCTAssertTrue(picker.tiles["tile"]?.isHidden == false)
 
-        // ⌘1–⌘6 pick the chips in order, before the menu bar sees them.
+        // ⌘1–⌘7 pick the chips in order, before the menu bar sees them.
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
                                      windowNumber: 0, context: nil, characters: "4", charactersIgnoringModifiers: "4",
                                      isARepeat: false, keyCode: 21)
         XCTAssertTrue(picker.view.performKeyEquivalent(with: event!))
         XCTAssertEqual(picker.filter, .category(.stylize))
         XCTAssertEqual(picker.visible.map(\.id), ["pixelate", "ascii-art", "halftone"])
-        let seven = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
-                                     windowNumber: 0, context: nil, characters: "7", charactersIgnoringModifiers: "7",
-                                     isARepeat: false, keyCode: 26)
-        XCTAssertFalse(picker.view.performKeyEquivalent(with: seven!), "no seventh chip")
+        let eight = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                     windowNumber: 0, context: nil, characters: "8", charactersIgnoringModifiers: "8",
+                                     isARepeat: false, keyCode: 28)
+        XCTAssertFalse(picker.view.performKeyEquivalent(with: eight!), "no eighth chip")
         let capsLock = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .capsLock],
                                         timestamp: 0, windowNumber: 0, context: nil, characters: "1",
                                         charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18)
@@ -90,7 +93,7 @@ final class FXPickerTests: XCTestCase {
         let size = picker.view.frame.size
         type("gl", in: picker)
         XCTAssertEqual(picker.visible.map(\.id), ["glow", "glitch", "time-glitch"])
-        XCTAssertEqual(counts(picker), [3, 0, 0, 0, 1, 2])
+        XCTAssertEqual(counts(picker), [3, 0, 0, 0, 1, 2, 0])
         XCTAssertEqual(picker.selected?.id, "glow")
         XCTAssertEqual(picker.view.frame.size, size, "typing never resizes the popover")
         let glow = picker.tiles["glow"]?.frame ?? .zero

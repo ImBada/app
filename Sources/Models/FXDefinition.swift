@@ -20,6 +20,11 @@ struct FXParameter: Sendable {
         case fineDegrees
         /// Seconds shown as whole milliseconds.
         case milliseconds
+        /// Whole seconds.
+        case seconds
+
+        /// Its slider sets, and mappings and automations move it by, whole numbers.
+        var isWhole: Bool { self == .integer || self == .seconds }
 
         func text(_ value: Float) -> String {
             switch self {
@@ -31,6 +36,7 @@ struct FXParameter: Sendable {
             case .fineDegrees: return String(format: "%.1f°", value)
             case .hertz: return String(format: "%.1f Hz", value)
             case .milliseconds: return "\(Int((value * 1000).rounded())) ms"
+            case .seconds: return "\(Int(value.rounded())) s"
             }
         }
     }
@@ -148,6 +154,8 @@ struct FXDefinition: Sendable {
         case stylize = "Stylize"
         case blurLight = "Blur · Light"
         case glitchMotion = "Glitch · Motion"
+        /// Draws a scene of its own over the picture.
+        case scene = "Scene"
     }
 
     let id: String
@@ -204,7 +212,7 @@ struct FXDefinition: Sendable {
     /// Required for, and only for, an `animated` effect (FXLibraryTests).
     var previewLoop: FXPreviewLoop? = nil
 
-    /// A texture the final fragment reads at index 3, such as ASCII Art's
+    /// A texture the effect's fragments read at index 3, such as ASCII Art's
     /// glyphs. Made once per device with the pipelines, never per frame.
     var lookup: FXLookup? = nil
     /// For effects that read another deck's picture (Displace): the deck
@@ -213,6 +221,9 @@ struct FXDefinition: Sendable {
     /// it samples by frame UV. On its own deck, a step reads its input there.
     /// With no picture from that deck, the step is skipped.
     var sourceDeckWhen: (@Sendable (FXParameterValues) -> Int)? = nil
+
+    /// The divisor when the scratch passes use it.
+    var scratchDivisor: Int? { scratchFragments.isEmpty || pyramidTexelWhen != nil ? nil : divisor }
 
     func producesAlpha(for values: FXParameterValues) -> Bool {
         producesAlphaWhen?(values) ?? producesAlpha

@@ -172,7 +172,7 @@ final class FXSlider: NSView {
 
     /// The automation against the value now set.
     private var curve: FXAutomationCurve? {
-        automation.map { FXAutomationCurve($0, base: slider.floatValue, range: range, whole: format == .integer, seed: automationSeed) }
+        automation.map { FXAutomationCurve($0, base: slider.floatValue, range: range, whole: format.isWhole, seed: automationSeed) }
     }
 
     private func updateBand() {
@@ -250,7 +250,7 @@ final class FXSlider: NSView {
     }
 
     @objc private func slide() {
-        if format == .integer { slider.floatValue = slider.floatValue.rounded() }
+        if format.isWhole { slider.floatValue = slider.floatValue.rounded() }
         updateText()
         updateBand()
         changed(slider.floatValue)

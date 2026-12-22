@@ -393,6 +393,9 @@ struct FXChain: Codable, Sendable {
     private(set) var mipmappedTextures = false
     /// Like `mipmappedTextures`, for effects that blur on a pyramid.
     private(set) var usesPyramid = false
+    /// Like `mipmappedTextures`, for effects with scratch passes that are not on a pyramid: each
+    /// `FXDefinition.divisor`, ascending.
+    private(set) var scratchDivisors: [Int] = []
     /// Like `mipmappedTextures`, for effects that can enlarge their input.
     private(set) var magnifies = false
     /// The decks the steps read, as bits: deck n is `1 << n`.
@@ -445,6 +448,7 @@ struct FXChain: Codable, Sendable {
         producesAlpha = false
         mipmappedTextures = effects.contains { $0.definition.mipmappedInputWhen != nil }
         usesPyramid = effects.contains { $0.definition.pyramidTexelWhen != nil }
+        scratchDivisors = Set(effects.compactMap { $0.definition.scratchDivisor }).sorted()
         magnifies = effects.contains { $0.definition.magnifies }
         historyCount = effects.count(where: { $0.definition.needsPreviousFrame })
         frameIDs = effects.compactMap { $0.definition.frames == nil ? nil : $0.id }

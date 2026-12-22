@@ -309,7 +309,7 @@ extension FXInstance {
             guard let parameter = definition.parameters.first(where: { $0.id == id }),
                   case .slider(let range, _) = parameter.kind else { return nil }
             return FXAutomationCurve(automation, base: parameter.uniform(parameters[id]).x, range: range,
-                                     whole: parameter.format == .integer, seed: seed)
+                                     whole: parameter.format.isWhole, seed: seed)
         case .axis(let id, let axis):
             guard let parameter = definition.parameters.first(where: { $0.id == id }) else { return nil }
             let point = parameter.uniform(parameters[id])

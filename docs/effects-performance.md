@@ -265,6 +265,33 @@ BGRA frame is read in place, so neither pays this. A deck that no chain reads
 pays nothing: chains without Displace take the old path, with no other
 deck's lock or frame.
 
+### Added later: Countdown
+
+Measured on 2026-12-23 at 01:10 with other apps keeping the GPU 40–45% busy
+(`Device Utilization %` from `ioreg`), by a separate harness with the app's
+`FXProcessor`, at the defaults, on a still picture. `scripts/fx-bench` only
+reaches the small numbers, which come first. Each cell is the median of 60
+frames (90 when paced) held at that moment, in two sets.
+
+| Moment (seconds after it appears) | 1080p, waiting (ms) | 4K, waiting (ms) | 1080p, paced at 60 Hz (ms) |
+| --- | ---: | ---: | ---: |
+| Invert, for comparison | 0.19, 0.09 | 0.26, 0.25 | 0.28, 0.28 |
+| 5.5, a small number | 0.46, 0.21 | 0.77, 0.80 | 0.88, 0.87 |
+| 20.1, 10 arriving | 1.71, 0.95 | 3.77, 3.91 | 3.98, 4.01 |
+| 22.1, 8 arriving | 0.95, 0.94 | 3.65, 3.96 | 3.88, 3.86 |
+| 29.8, the end of 1 | 0.88, 0.98 | 3.69, 3.69 | 3.92, 3.90 |
+| 30.3, the text arriving | 1.03, 1.12 | 4.29, 4.24 | 4.35, 4.34 |
+| 32, the most sparks and paper | 1.38, 1.48 | 5.91, 5.39 | 5.68, 5.63 |
+| 40, the text later on | 0.95, 0.99 | 3.84, 3.78 | 3.97, 3.99 |
+
+It is the most expensive effect: about 10 to 16 times Invert once the big
+numbers start. The paced column is higher because the GPU clock drops between
+frames. The half-size pass marks where sparks and paper are, and the final pass
+works them out only there, which took the frame at 32 s from 2.0–2.6 to about
+1.2 ms at full clock and changed no pixel at the nine moments compared. Making
+its shapes takes 40–60 ms of the pipelines' setup in an optimized build, on the
+compile queue.
+
 ## Preset switches
 
 Loading a preset replaces the whole chain in one snapshot. The pipelines are
