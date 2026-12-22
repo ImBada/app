@@ -81,6 +81,12 @@ final class FXMappingEngine {
     private var waitingPresets: [FXScope: WaitingPreset] = [:]
     /// Each waiting scope's chain once its wait is over.
     private var nextChains: [FXScope: FXChain] = [:]
+    /// Chains the renderer has for cues whose time is near.
+    private struct ArmedCue {
+        let chain: FXChain
+        let moment: BeatMoment
+    }
+    private var armedCues: [FXScope: ArmedCue] = [:]
     /// The app's engine follows the open decks (AppDelegate).
     var deckSubscription: AnyCancellable?
     private var lastPublishAt: UInt64 = 0
@@ -121,6 +127,7 @@ final class FXMappingEngine {
             for id in (waitingOn.removeValue(forKey: scope) ?? [:]).keys { quantizer.cancel(.effect(scope, id)) }
             if waitingPresets.removeValue(forKey: scope) != nil { quantizer.cancel(.preset(scope)) }
             nextChains[scope] = nil
+            armedCues[scope] = nil
         }
         if let autosave {
             for (number, player) in decks where players[number] !== player {
@@ -147,6 +154,7 @@ final class FXMappingEngine {
         // An edit made while something waits stays once the wait is over.
         nextChains[scope] = chainAfterWait(from: chain, in: scope)
         let next = nextChains[scope].flatMap { next in quantizer.moment.map { FXChainNext(chain: next, moment: $0) } }
+            ?? armedCues[scope].map { FXChainNext(chain: $0.chain, moment: $0.moment) }
         switch scope {
         case .deck(let number): decks[number]?.setFXChain(chain, next: next)
         case .master: master.setFXChain(chain, next: next)
@@ -302,7 +310,45 @@ final class FXMappingEngine {
         return true
     }
 
-    private func replaceChain(with chain: FXChain, preset id: UUID, in scope: FXScope) {
+    // MARK: - Cues
+
+    /// Gives the renderer the chain that `runCue` will load at `time`, so it changes in the frame
+    /// that shows then. Not while something on it waits for Quantize.
+    func armCue(preset id: UUID?, in scope: FXScope, at time: CFTimeInterval) {
+        guard nextChains[scope] == nil, let chain = cueChain(preset: id, in: scope) else { return }
+        let moment = BeatMoment(clock: quantizer.clock, period: 1)
+        moment.come(at: time)
+        armedCues[scope] = ArmedCue(chain: chain, moment: moment)
+        setNext(for: scope)
+    }
+
+    /// The armed cues will not run, or not then.
+    func disarmCues() {
+        for scope in armedCues.keys {
+            armedCues[scope] = nil
+            setNext(for: scope)
+        }
+    }
+
+    /// Loads the preset now, or with none empties the chain. What waits for Quantize there goes
+    /// with the old chain. False when the deck or the preset is gone.
+    @discardableResult
+    func runCue(preset id: UUID?, in scope: FXScope) -> Bool {
+        quantizer.settle()
+        guard let chain = armedCues.removeValue(forKey: scope)?.chain ?? cueChain(preset: id, in: scope) else { return false }
+        for id in (waitingOn.removeValue(forKey: scope) ?? [:]).keys { quantizer.cancel(.effect(scope, id)) }
+        if waitingPresets.removeValue(forKey: scope) != nil { quantizer.cancel(.preset(scope)) }
+        replaceChain(with: chain, preset: id, in: scope)
+        return true
+    }
+
+    private func cueChain(preset id: UUID?, in scope: FXScope) -> FXChain? {
+        guard chain(for: scope) != nil else { return nil }
+        guard let id else { return FXChain() }
+        return presets?.preset(id: id)?.chain.withNewInstanceIDs()
+    }
+
+    private func replaceChain(with chain: FXChain, preset id: UUID?, in scope: FXScope) {
         working[scope] = nil
         flush()
         set(chain, for: scope)

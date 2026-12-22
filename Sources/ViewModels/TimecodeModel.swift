@@ -14,6 +14,16 @@ final class TimecodeModel {
     @Published private(set) var rate: TimecodeRate
     /// Whether Generated runs, also while Time of Day shows.
     @Published private(set) var isRunning = false
+    /// Around each change to how the time goes, for what is timed by it (`CueListModel`).
+    enum Event: Equatable {
+        /// It is about to change, as of this time (`CACurrentMediaTime` seconds).
+        case willChange(at: CFTimeInterval)
+        /// It started or was paused where it was.
+        case startedOrPaused
+        /// It is somewhere else now.
+        case jumped
+    }
+    let events = PassthroughSubject<Event, Never>()
     let clock: TimecodeClock
     let midi: MIDIViewModel?
     private let defaults: UserDefaults
@@ -55,8 +65,10 @@ final class TimecodeModel {
 
     func select(_ source: TimecodeSource) {
         guard source != self.source else { return }
+        events.send(.willChange(at: now()))
         self.source = source
         clock.setSource(source)
+        events.send(.jumped)
         defaults.set(source.rawValue, forKey: Self.sourceKey)
     }
 
@@ -72,19 +84,26 @@ final class TimecodeModel {
     func togglePlayPause(at time: CFTimeInterval? = nil) {
         guard canControl else { return }
         let time = time ?? now()
+        events.send(.willChange(at: time))
         if isRunning { clock.pause(at: time) } else { clock.start(at: time) }
         isRunning.toggle()
+        events.send(.startedOrPaused)
     }
 
     /// Back to 00:00:00:00, running on from there if it was running.
     func restart(at time: CFTimeInterval? = nil) {
-        guard canControl else { return }
-        clock.locate(to: 0, at: time ?? now())
+        locate(toSeconds: 0, at: time ?? now())
     }
 
     /// Goes to a typed timecode, running on from there if it was running.
     func locate(to timecode: Timecode) {
+        locate(toSeconds: timecode.seconds, at: now())
+    }
+
+    private func locate(toSeconds seconds: Double, at time: CFTimeInterval) {
         guard canControl else { return }
-        clock.locate(to: timecode.seconds, at: now())
+        events.send(.willChange(at: time))
+        clock.locate(to: seconds, at: time)
+        events.send(.jumped)
     }
 }

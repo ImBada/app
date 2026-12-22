@@ -196,7 +196,7 @@ final class DeckController: ObservableObject {
              .masterOpacity, .masterToggle,
              .seekBackward, .seekForward, .restart, .layerOpacity, .layerVisible,
              .clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync,
-             .clockQuantize:
+             .clockQuantize, .cueArmed, .cueGo:
             break // Handled by respective controllers
         }
     }

@@ -712,6 +712,9 @@ struct MasterLayerStack: Codable, Equatable, Sendable {
         }
     }
 
+    /// The layer that shows A and B.
+    var abLayer: MasterABLayer? { Self.findABMixer(in: nodes) }
+
     /// True if the A-B Mixer layer's own visibility toggle is ON (independent of ancestor groups).
     var isABMixerEnabled: Bool {
         Self.findABMixer(in: nodes)?.enabled ?? false

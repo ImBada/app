@@ -39,11 +39,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OSCService.shared.bind(to: AppSettings.shared)
         // Effect mappings work whether or not the Effects window is open.
         _ = FXMappingEngine.shared
-        // The beat clock follows the decks, and its and the timecode's mappings work, with their
-        // windows closed too.
+        // The beat clock follows the decks, the cues run, and the mappings of these and the
+        // timecode work, with their windows closed too.
         if Ver2Features.isEnabled {
             _ = BeatClockModel.shared
             _ = TimecodeModel.shared
+            _ = CueListModel.shared
         }
 
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -82,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Ver2Features.isEnabled {
             BeatClockWindowController.shared.restoreIfNeeded()
             TimecodeWindowController.shared.restoreIfNeeded()
+            CueListWindowController.shared.restoreIfNeeded()
         }
     }
 
@@ -160,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         EffectsWindowController.loaded?.saveState()
         BeatClockWindowController.loaded?.saveState()
         TimecodeWindowController.loaded?.saveState()
+        CueListWindowController.loaded?.saveState()
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
@@ -423,6 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Ver2Features.isEnabled {
             openMenu.addItem(menuItem("BPM Clock", action: #selector(openBPMClock), key: ""))
             openMenu.addItem(menuItem("Timecode", action: #selector(openTimecode), key: ""))
+            openMenu.addItem(menuItem("Cue List", action: #selector(openCueList), key: ""))
         }
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openItem.submenu = openMenu
@@ -483,6 +487,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openTimecode() {
         TimecodeWindowController.shared.showWindow()
+    }
+
+    @objc private func openCueList() {
+        CueListWindowController.shared.showWindow()
     }
 
     @objc private func openNewDeck() {
@@ -562,6 +570,33 @@ extension TimecodeWindowController {
 
     /// Nil until first used. Its window was then never open, so there is nothing to save.
     static var loaded: TimecodeWindowController? { instance }
+}
+
+@MainActor
+extension CueListModel {
+    /// Runs the cues from launch, with the window closed too.
+    static let shared = CueListModel(
+        library: CueListLibrary(newListSource: TimecodeModel.shared.source),
+        timecode: .shared,
+        stage: CueStage(master: MasterOutputWindowController.shared.viewModel, effects: .shared),
+        midi: MIDIViewModel(deck: MIDIMappingStore.cueListDeck)
+    )
+}
+
+@MainActor
+extension CueListWindowController {
+    private static var instance: CueListWindowController?
+
+    /// Built on first use.
+    static var shared: CueListWindowController {
+        if let instance { return instance }
+        let controller = CueListWindowController(model: .shared, presets: .shared)
+        instance = controller
+        return controller
+    }
+
+    /// Nil until first used. Its window was then never open, so there is nothing to save.
+    static var loaded: CueListWindowController? { instance }
 }
 
 @MainActor

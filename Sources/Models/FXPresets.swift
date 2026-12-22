@@ -61,10 +61,11 @@ enum FXPresetNameProblem: Error, Equatable {
     case empty
     case taken(String)
 
-    var message: String {
+    /// `kind`: what the name is for.
+    func message(for kind: String) -> String {
         switch self {
         case .empty: return "Enter a name."
-        case .taken(let name): return "A preset named “\(name)” already exists."
+        case .taken(let name): return "A \(kind) named “\(name)” already exists."
         }
     }
 }

@@ -426,6 +426,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         self.audioURL = audioURL
         try Task.checkCancellation()
         var audioDurationSec: Double?
+        var hasSound = false
         if let audioURL = audioURL {
             try Task.checkCancellation()
             delegate?.playerDidExtractAudio(audioURL, loadID: loadID)
@@ -436,7 +437,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 audioDurationSec = Self.validDurationSeconds(Double(pcm.count) / 44100.0)
                 print("[Audio] PCM: \(pcm.count) samples (\(String(format: "%.1f", Double(pcm.count) / 44100))s)")
                 let absMax = pcm.peak
-                let peak = absMax > 1e-6 ? absMax : Float(1.0)
+                hasSound = absMax > 1e-6
+                let peak = hasSound ? absMax : Float(1.0)
 
                 let engine: PCMAudioEngine
                 #if VJDECK_TESTING
@@ -485,7 +487,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             title: displayTitle,
             duration: duration,
             naturalSize: naturalSize,
-            hasAudio: audioURL != nil
+            hasSound: hasSound
         )
         self.videoItem = item
 

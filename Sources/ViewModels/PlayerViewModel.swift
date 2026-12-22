@@ -86,6 +86,8 @@ final class PlayerViewModel: ObservableObject {
     @Published var fallbackAudioSourceURL: URL?
     /// Audio URL extracted early (for waveform/sync before video is ready)
     @Published var earlyAudioURL: URL?
+    /// The loaded file has a sound to play: more than an empty audio track.
+    private(set) var mediaHasSound = false
     @Published private(set) var webVideoDownloadState: WebVideoDownloadState = .idle
     #if DEBUG
     @Published var debugFrameSourceText: String = ""
@@ -1266,6 +1268,42 @@ final class PlayerViewModel: ObservableObject {
         syncPlaybackStateFromService()
     }
 
+    // MARK: - Cues of the Cue List
+
+    // Unlike the deck's buttons these say how the deck is to be, whatever it does now: none sets
+    // or moves a cue point.
+
+    /// Plays from where it is. A held CUE no longer brings it back.
+    func playForCue() {
+        if isCueHeld || linkedBrowserTab?.isCueHeld == true { cueLockPlay() } else { play() }
+    }
+
+    /// Paused at the cue point.
+    func returnToCuePoint() {
+        guard hasSeekableTimeline else { return pause() }
+        pause()
+        let seconds = linkedBrowserTab?.cuePointSeconds ?? reachableCuePoint ?? 0
+        seek(toNormalized: seconds / durationSeconds)
+    }
+
+    /// Plays from the hot cue. False when the slot is empty. `saved`: where the file has it, for a
+    /// deck that only just opened it.
+    func playHotCue(at index: Int, saved: Double? = nil) -> Bool {
+        guard hasSeekableTimeline, hotCues.indices.contains(index), let position = hotCues[index] ?? saved,
+              seek(toNormalized: playbackStartPosition(position)) else { return false }
+        playForCue()
+        return true
+    }
+
+    /// Back to where playing the file starts. Nothing moves when it is there already.
+    func returnToStart() {
+        if isStillImage { return resetStillImagePlayback() }
+        let start = playbackRange?.start ?? 0
+        guard hasSeekableTimeline,
+              playbackState == .playing || abs(normalizedPosition - start) * durationSeconds > 0.02 else { return }
+        seek(toNormalized: start)
+    }
+
     func resetStillImagePlayback() {
         guard isStillImage else { return }
         updateRenderState { state in
@@ -1748,6 +1786,7 @@ final class PlayerViewModel: ObservableObject {
         debugFrameSourceText = ""
         #endif
         isVideoLoaded = false
+        mediaHasSound = false
         isStillImage = false
         isPDF = false
         pdfPageIndex = 0
@@ -2702,6 +2741,7 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
             self.pendingPlaylistLoad = nil
             self.loadedWebSourceURL = self.webSourceURLsByLoadID.removeValue(forKey: loadID)
             self.durationSeconds = item.durationSeconds
+            self.mediaHasSound = item.hasSound
             self.isVideoLoaded = true
             self.isStillImage = item.isStillImage
             self.isPDF = item.isPDF
