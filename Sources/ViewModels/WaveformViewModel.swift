@@ -11,7 +11,7 @@ final class WaveformViewModel: ObservableObject {
     private var rawWaveformData: WaveformData?
     /// Tracks whose levels could not be saved this session (a full disk): analyzing
     /// them on every load would not save them either, so they draw their peaks.
-    private static let unsavedLevels = OSAllocatedUnfairLock(initialState: Set<URL>())
+    private nonisolated static let unsavedLevels = OSAllocatedUnfairLock(initialState: Set<URL>())
     private var settingsObserver: AnyCancellable?
     /// Finds a track's beats when its cache has none; nil where the system has no
     /// analysis, and the deck draws no grid.
@@ -129,26 +129,8 @@ final class WaveformViewModel: ObservableObject {
                 await self?.show(cachedSamples, generation: generation, cacheURL: cacheURL, finished: unsaved)
                 if unsaved { return }
             }
-            let extractor = WaveformExtractor()
-            let data = await extractor.extract(from: url, targetSampleCount: 5000)
+            let data = await WaveformViewModel.analyze(url, cacheURL: cacheURL)
             guard !Task.isCancelled else { return }
-            print("[Waveform] extract result: \(data == nil ? "nil" : "samples=\(data!.samples.count)")")
-
-            // Save to cache (using original file URL as key)
-            if let data = data {
-                WaveformCache.saveWaveform(data, for: cacheURL)
-                if let detail = data.detail, !WaveformCache.saveDetail(detail, for: cacheURL) {
-                    WaveformViewModel.unsavedLevels.withLock { _ = $0.insert(cacheURL) }
-                    print("[Waveform] could not save levels; the track draws its peaks until relaunch")
-                }
-            }
-
-            // Synthetic PCM URLs are shared in-memory handles for waveform, sync,
-            // and player audio. The player owns their lifetime and evicts them
-            // during cleanup; waveform must not remove them after its own read.
-            if !AudioUtils.isSyntheticPCMURL(url) {
-                AudioUtils.clearPCMCache(for: url)
-            }
 
             guard let shown = data ?? cachedSamples else {
                 await self?.show(nil, generation: generation, cacheURL: cacheURL, finished: true)
@@ -157,6 +139,31 @@ final class WaveformViewModel: ObservableObject {
             await self?.show(shown, generation: generation, cacheURL: cacheURL, finished: true)
         }
         loadBeatGrid(from: url, cacheURL: cacheURL, generation: generation, after: loadTask)
+    }
+
+    /// Analyzes the audio and saves its waveform and levels under the original file. Nil when it
+    /// was cancelled or found no audio.
+    nonisolated static func analyze(_ url: URL, cacheURL: URL) async -> WaveformData? {
+        let data = await WaveformExtractor().extract(from: url, targetSampleCount: 5000)
+        guard !Task.isCancelled else { return nil }
+        print("[Waveform] extract result: \(data == nil ? "nil" : "samples=\(data!.samples.count)")")
+
+        // Save to cache (using original file URL as key)
+        if let data {
+            WaveformCache.saveWaveform(data, for: cacheURL)
+            if let detail = data.detail, !WaveformCache.saveDetail(detail, for: cacheURL) {
+                unsavedLevels.withLock { _ = $0.insert(cacheURL) }
+                print("[Waveform] could not save levels; the track draws its peaks until relaunch")
+            }
+        }
+
+        // Synthetic PCM URLs are shared in-memory handles for waveform, sync,
+        // and player audio. The player owns their lifetime and evicts them
+        // during cleanup; waveform must not remove them after its own read.
+        if !AudioUtils.isSyntheticPCMURL(url) {
+            AudioUtils.clearPCMCache(for: url)
+        }
+        return data
     }
 
     /// Reads the track's beats from the cache, or finds them once its levels are

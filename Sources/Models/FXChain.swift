@@ -27,8 +27,8 @@ struct FXInstance: Identifiable, Codable, Sendable {
     var parameters: [String: FXValue] {
         didSet { dropUnread(.parameters) }
     }
-    /// Beat automations by control (#130). Only controls the effect can automate
-    /// (`FXDefinition.canAutomate`) are read; saving writes the rest back as read.
+    /// Automations by control, with the beat (#130) or the sound (#131). Only controls the effect
+    /// can automate (`FXDefinition.canAutomate`) are read; saving writes the rest back as read.
     var automations: [FXControl: FXAutomation] {
         didSet { if automations != oldValue { dropUnread(.automation) } }
     }
@@ -276,9 +276,9 @@ struct FXChain: Codable, Sendable {
         let frames: Frames?
         /// It can leave transparent parts, at some value its controls move through.
         let producesAlpha: Bool
-        /// The set values. Automated controls move from these each frame (`uniforms(atBeats:)`).
+        /// The set values. Automated controls move from these each frame (`uniforms(atBeats:sound:)`).
         var uniforms: FXUniforms
-        /// Controls that move with the beat (#130, #241), empty for most steps.
+        /// Controls that move with the beat (#130, #241) or the sound (#131), empty for most steps.
         var automations: [Automation] = []
         /// On/Off's pattern (#241): in its dark cells the step passes the picture through. It
         /// stays in the chain, so no cell sets the chain up again.
@@ -291,13 +291,13 @@ struct FXChain: Codable, Sendable {
         /// The definition's parameters, for `movingPyramidTexel` and `movingSourceDeck`.
         var parameters: [FXParameter] = []
 
-        /// The pyramid texel for the frame's `uniforms` (`uniforms(atBeats:)`).
+        /// The pyramid texel for the frame's `uniforms` (`uniforms(atBeats:sound:)`).
         func pyramidTexel(with uniforms: FXUniforms) -> Float? {
             guard let movingPyramidTexel else { return pyramidTexel }
             return movingPyramidTexel(FXParameterValues(parameters: parameters, uniforms: uniforms))
         }
 
-        /// The deck to read for the frame's `uniforms` (`uniforms(atBeats:)`).
+        /// The deck to read for the frame's `uniforms` (`uniforms(atBeats:sound:)`).
         func sourceDeck(with uniforms: FXUniforms) -> Int? {
             guard let movingSourceDeck else { return sourceDeck }
             return movingSourceDeck(FXParameterValues(parameters: parameters, uniforms: uniforms))
@@ -315,20 +315,26 @@ struct FXChain: Codable, Sendable {
             case curve(FXAutomationCurve)
             case pattern(FXPatternCurve)
 
-            func value(atBeats beats: Double) -> Float {
+            /// It moves with the sound rather than the beat.
+            var hearsSound: Bool {
+                if case .curve(let curve) = self { return curve.shape.band != nil }
+                return false
+            }
+
+            func value(atBeats beats: Double, sound: AudioReading?) -> Float {
                 switch self {
-                case .curve(let curve): return curve.value(atBeats: beats)
+                case .curve(let curve): return curve.value(atBeats: beats, sound: sound)
                 case .pattern(let curve): return curve.value(atBeats: beats)
                 }
             }
         }
 
         /// The uniforms with each automated control where it is `beats` into the BPM Clock's
-        /// count. Render thread, once a frame.
-        func uniforms(atBeats beats: Double) -> FXUniforms {
+        /// count and at the sound heard then. Render thread, once a frame.
+        func uniforms(atBeats beats: Double, sound: AudioReading? = nil) -> FXUniforms {
             var uniforms = self.uniforms
             for automation in automations {
-                let value = automation.motion.value(atBeats: beats)
+                let value = automation.motion.value(atBeats: beats, sound: sound)
                 guard let slot = automation.slot else {
                     uniforms.mix = value
                     continue
@@ -373,6 +379,8 @@ struct FXChain: Codable, Sendable {
     private(set) var isAnimated = false
     /// Some running step has a control that moves with the beat.
     private(set) var followsBeat = false
+    /// Some running step has a control that moves with the sound (#131).
+    private(set) var hearsSound = false
     private(set) var producesAlpha = false
     /// Effects that keep a previous frame, enabled or not. Bypass keeps their
     /// storage for the next frame they run. Removal frees it.
@@ -408,10 +416,10 @@ struct FXChain: Codable, Sendable {
     var keepsHistory: Bool { needsPreviousFrame || !historySignature.frameStepIDs.isEmpty }
 
     /// Each view draws the chain for when its own screen shows it, so what moves with the beat
-    /// changes on the beat in all of them. Other chains draw once for every view. So do those
-    /// that must run in playback order, which views at different times would break: ones that
-    /// keep earlier frames, or read a deck whose chain may.
-    var drawsForEachView: Bool { followsBeat && !runsInOrder }
+    /// or the sound changes on it in all of them. Other chains draw once for every view. So do
+    /// those that must run in playback order, which views at different times would break: ones
+    /// that keep earlier frames, or read a deck whose chain may.
+    var drawsForEachView: Bool { (followsBeat || hearsSound) && !runsInOrder }
 
     /// Its frames must run in playback order: it keeps earlier frames, or reads a deck whose
     /// chain may.
@@ -429,6 +437,7 @@ struct FXChain: Codable, Sendable {
         needsPreviousFrame = false
         isAnimated = false
         followsBeat = false
+        hearsSound = false
         producesAlpha = false
         mipmappedTextures = effects.contains { $0.definition.mipmappedInputWhen != nil }
         usesPyramid = effects.contains { $0.definition.pyramidTexelWhen != nil }
@@ -490,7 +499,10 @@ struct FXChain: Codable, Sendable {
             needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
             isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame
                 || definition.frames != nil || !automations.isEmpty || gate != nil
-            followsBeat = followsBeat || !automations.isEmpty || gate != nil || cycleBeats != nil || frameBeats != nil
+            let hears = automations.contains(where: \.motion.hearsSound)
+            hearsSound = hearsSound || hears
+            followsBeat = followsBeat || gate != nil || cycleBeats != nil || frameBeats != nil
+                || (hears ? automations.contains { !$0.motion.hearsSound } : !automations.isEmpty)
             let stepAlpha = samples.contains { definition.producesAlpha(for: $0) }
             producesAlpha = producesAlpha || stepAlpha
             if definition.needsPreviousFrame { historySignature.historyIDs.append(effect.id) }

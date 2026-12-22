@@ -495,6 +495,8 @@ final class MasterOutputViewModel: ObservableObject {
     }
 
     private(set) var fxChain = FXChain()
+    /// The sound its effects react to (#131), set by `FXAudioModel`.
+    nonisolated let fxAudio = FXAudioListener()
 
     #if VJDECK_TESTING
     /// Chains received, so tests can tell one replacement from several.

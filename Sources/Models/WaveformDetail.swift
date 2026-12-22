@@ -72,6 +72,9 @@ final class WaveformDetail: Sendable {
     /// The loudest sample, which normalizing scales to full height.
     let peak: Float
     let hasRMS: Bool
+    /// What makes the bands' levels read 0…1, for effects that react to the sound (#131). Nil
+    /// without sound, and for a waveform of peaks alone.
+    let bandScale: AudioBandScale?
 
     init(duration: Double, levels: [Level], bins: [Bin], peak: Float, hasRMS: Bool) {
         self.duration = duration
@@ -79,6 +82,7 @@ final class WaveformDetail: Sendable {
         self.bins = bins
         self.peak = peak
         self.hasRMS = hasRMS
+        bandScale = hasRMS ? levels.first.flatMap { AudioBandScale(bins[$0.offset..<$0.offset + $0.count]) } : nil
     }
 
     /// Builds the levels from per-bin values of level 0, each `binDuration` long.

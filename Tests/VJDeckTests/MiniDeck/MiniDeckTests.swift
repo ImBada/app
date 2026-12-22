@@ -80,6 +80,63 @@ final class MiniDeckTests: XCTestCase {
         XCTAssertEqual(player.playbackRange, range)
     }
 
+    /// A mini deck draws no waveform, so its file's levels are read only once an effect reacts to
+    /// its sound, and come from the cache the next time.
+    func testAFilesLevelsAreReadOnceSomethingReactsToItsSound() throws {
+        let source = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mini-deck-sound-\(UUID().uuidString).mp4")
+        let audio = URL(string: "vjdeck-audio:///\(UUID().uuidString)")!
+        AudioUtils.putCachedPCM((0..<44_100 * 4).map { Float(sin(Double($0) * 0.01)) * 0.5 }, for: audio)
+        defer {
+            AudioUtils.clearPCMCache(for: audio)
+            WaveformCache.clearHotCueSessionForTesting(for: source)
+            let key = SHA256.hash(data: Data("\(source.lastPathComponent)|0".utf8))
+                .map { String(format: "%02x", $0) }.joined()
+            let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("VJDeck/waveforms", isDirectory: true)
+            for suffix in [".json", ".metadata.json", ".detail"] {
+                try? FileManager.default.removeItem(at: cacheDirectory.appendingPathComponent(key + suffix))
+            }
+        }
+        let registry = MiniDeckRegistry()
+        let number = registry.reserveNumber()!
+        let controller = MiniDeckController(number: number, registry: registry,
+                                            player: PlayerViewModel(miniDeckNumber: number),
+                                            midi: MIDIViewModel(deck: number, liveInputsEnabled: false))
+        controller.start()
+        defer { controller.stop() }
+        let player = controller.player
+        func wait(_ message: String, until condition: () -> Bool) {
+            let deadline = Date().addingTimeInterval(10)
+            while !condition(), Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            XCTAssertTrue(condition(), message)
+        }
+        func isUnread() -> Bool { if case .unread = player.shownSound { return true } else { return false } }
+
+        player.markerSourceURL = source
+        player.earlyAudioURL = audio
+        wait("the file sounds") { isUnread() }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(isUnread(), "nothing reacts to it")
+        XCTAssertNil(WaveformCache.loadDetail(for: source))
+
+        player.needsSound = true
+        wait("analyzed") { player.shownSound.track != nil }
+        XCTAssertNotNil(WaveformCache.loadDetail(for: source))
+        let read = player.shownSound.track
+        player.needsSound = false
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(player.shownSound.track === read, "kept while the file stays")
+
+        // Ejected, then loaded again without its audio at hand: from the cache.
+        player.earlyAudioURL = nil
+        wait("nothing sounds") { if case .none = player.shownSound { return true } else { return false } }
+        AudioUtils.clearPCMCache(for: audio)
+        player.needsSound = true
+        player.earlyAudioURL = audio
+        wait("read again") { player.shownSound.track != nil }
+    }
+
     func testMiniDeckOpensVideoOnlyWhileDecksKeepImagesAndPDFs() {
         XCTAssertFalse(MediaFileSupport.videoContentTypes.contains(.pdf))
         XCTAssertFalse(MediaFileSupport.videoContentTypes.contains(.image))

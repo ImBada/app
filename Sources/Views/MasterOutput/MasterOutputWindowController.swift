@@ -101,7 +101,7 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
         }
 
         if renderer == nil {
-            renderer = MasterMixerRenderer()
+            renderer = MasterMixerRenderer(audio: viewModel.fxAudio)
             renderer.map(viewModel.attachFXRenderer)
         }
         guard let renderer else { return }

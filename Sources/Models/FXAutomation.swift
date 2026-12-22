@@ -1,10 +1,13 @@
 import Foundation
 
 /// A control that moves on its own with the beat (#130): a shape repeated every few beats of
-/// the BPM Clock, around or up from the value set by hand or a mapping. The render thread works
-/// out the value for each frame from the clock (`FXAutomationCurve`); nothing is sent per frame.
+/// the BPM Clock, around or up from the value set by hand or a mapping. Or with the sound (#131):
+/// up from that value as far as a band of the music is loud, falling back after each hit. The
+/// render thread works out the value for each frame from the clock or the track
+/// (`FXAutomationCurve`); nothing is sent per frame.
 ///
-/// Off keeps the shape, period and depth, so turning it on again brings them back.
+/// Off keeps the shape, period, fall and depth, so turning it on again brings them back, and so
+/// does a change between a beat shape and a band.
 struct FXAutomation: Equatable, Sendable {
     enum Shape: String, CaseIterable, Sendable {
         /// Jumps up on the beat and falls back over the period.
@@ -17,6 +20,24 @@ struct FXAutomation: Equatable, Sendable {
         case gate
         /// A new value each period.
         case random
+        /// As high as a band of the sound is loud (`AudioBand`).
+        case low, mid, high, all
+
+        /// The shapes that repeat with the beat, in the popover's order.
+        static let beatShapes: [Shape] = [.pulse, .wave, .ramp, .gate, .random]
+        /// The ones that follow the sound.
+        static let soundShapes: [Shape] = [.low, .mid, .high, .all]
+
+        /// The band of the sound it follows; nil for a shape that repeats with the beat.
+        var band: AudioBand? {
+            switch self {
+            case .pulse, .wave, .ramp, .gate, .random: return nil
+            case .low: return .low
+            case .mid: return .mid
+            case .high: return .high
+            case .all: return .all
+            }
+        }
 
         var title: String {
             switch self {
@@ -25,14 +46,19 @@ struct FXAutomation: Equatable, Sendable {
             case .ramp: return "Ramp"
             case .gate: return "Gate"
             case .random: return "Random"
+            case .low: return "Low"
+            case .mid: return "Mid"
+            case .high: return "High"
+            case .all: return "All"
             }
         }
 
-        /// Pulse and Ramp rise from the set value; the others swing around it.
-        var isUpward: Bool { self == .pulse || self == .ramp }
+        /// Pulse, Ramp and the sound rise from the set value; the others swing around it.
+        var isUpward: Bool { self == .pulse || self == .ramp || band != nil }
 
         /// How far into its swing the shape is, `phase` (0..<1) into period number `period`:
-        /// 0...1 for upward shapes, −1...1 for the others.
+        /// 0...1 for upward shapes, −1...1 for the others. A band of the sound has no periods and
+        /// rests here at 0.
         func level(phase: Double, period: Int64, seed: UInt64) -> Float {
             switch self {
             case .pulse:
@@ -47,6 +73,8 @@ struct FXAutomation: Equatable, Sendable {
             case .random:
                 let bits = Self.randomBits(UInt64(bitPattern: period), seed: seed)
                 return Float(Double(bits >> 11) / Double(1 << 53)) * 2 - 1
+            case .low, .mid, .high, .all:
+                return 0
             }
         }
 
@@ -75,15 +103,18 @@ struct FXAutomation: Equatable, Sendable {
     var every: Double {
         didSet { every = Self.clampedEvery(every) }
     }
+    /// How fast a band of the sound falls back after a hit.
+    var fall: AudioFall
     /// How much of the control's range it moves through, 0...1.
     var depth: Float {
         didSet { depth = Self.clampedDepth(depth) }
     }
 
-    init(shape: Shape, every: Double = 1, depth: Float = 0.5, isOn: Bool = true) {
+    init(shape: Shape, every: Double = 1, fall: AudioFall = .medium, depth: Float = 0.5, isOn: Bool = true) {
         self.isOn = isOn
         self.shape = shape
         self.every = Self.clampedEvery(every)
+        self.fall = fall
         self.depth = Self.clampedDepth(depth)
     }
 
@@ -109,8 +140,10 @@ struct FXAutomation: Equatable, Sendable {
         }
     }
 
-    /// "Pulse · 1", what a marker shows for a control that moves.
-    var shortTitle: String { "\(shape.title) · \(Self.everyTitle(every))" }
+    /// "Pulse · 1" or "♪ Low", what a marker shows for a control that moves.
+    var shortTitle: String {
+        shape.band == nil ? "\(shape.title) · \(Self.everyTitle(every))" : "♪ \(shape.title)"
+    }
 
     /// The index of the popover's period, or of the nearest one for a period it does not offer.
     var everyIndex: Int {
@@ -119,10 +152,10 @@ struct FXAutomation: Equatable, Sendable {
 }
 
 extension FXAutomation: Codable {
-    private enum CodingKeys: String, CodingKey { case on, shape, every, depth }
+    private enum CodingKeys: String, CodingKey { case on, shape, every, fall, depth }
 
     /// The shape is required, and one this build does not know fails, so the record is kept as
-    /// read. Missing On, period and depth take their defaults.
+    /// read; so does an unknown fall. Missing On, period, fall and depth take their defaults.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let name = try container.decode(String.self, forKey: .shape)
@@ -134,7 +167,14 @@ extension FXAutomation: Codable {
         guard every.isFinite, every > 0, depth.isFinite else {
             throw DecodingError.dataCorruptedError(forKey: .every, in: container, debugDescription: "Bad period or depth")
         }
-        self.init(shape: shape, every: every, depth: depth,
+        var fall = AudioFall.medium
+        if let name = try container.decodeIfPresent(String.self, forKey: .fall) {
+            guard let known = AudioFall(rawValue: name) else {
+                throw DecodingError.dataCorruptedError(forKey: .fall, in: container, debugDescription: "Unknown fall")
+            }
+            fall = known
+        }
+        self.init(shape: shape, every: every, fall: fall, depth: depth,
                   isOn: try container.decodeIfPresent(Bool.self, forKey: .on) ?? true)
     }
 
@@ -143,6 +183,8 @@ extension FXAutomation: Codable {
         try container.encode(isOn, forKey: .on)
         try container.encode(shape.rawValue, forKey: .shape)
         try container.encode(every, forKey: .every)
+        // Only when it says something, so a beat automation is written as before.
+        if shape.band != nil || fall != .medium { try container.encode(fall.rawValue, forKey: .fall) }
         try container.encode(depth, forKey: .depth)
     }
 }
@@ -152,6 +194,7 @@ extension FXAutomation: Codable {
 struct FXAutomationCurve: Equatable, Sendable {
     let shape: FXAutomation.Shape
     let every: Double
+    let fall: AudioFall
     /// The value set by hand or a mapping.
     let base: Float
     /// Depth × the range's width.
@@ -165,6 +208,7 @@ struct FXAutomationCurve: Equatable, Sendable {
     init(_ automation: FXAutomation, base: Float, range: ClosedRange<Float>, whole: Bool, seed: UInt64) {
         shape = automation.shape
         every = automation.every
+        fall = automation.fall
         self.base = base
         span = automation.depth * (range.upperBound - range.lowerBound)
         self.range = range
@@ -172,19 +216,25 @@ struct FXAutomationCurve: Equatable, Sendable {
         self.seed = seed
     }
 
-    /// The value `beats` into the BPM Clock's count.
-    func value(atBeats beats: Double) -> Float {
-        let position = beats / every
-        guard position.isFinite else { return base }
-        let period = position.rounded(.down)
-        let level = shape.level(phase: position - period, period: Int64(max(min(period, 9e18), -9e18)), seed: seed)
+    /// The value `beats` into the BPM Clock's count, or for a band of the sound at `sound`; nil
+    /// when nothing is heard.
+    func value(atBeats beats: Double, sound: AudioReading? = nil) -> Float {
+        let level: Float
+        if let band = shape.band {
+            level = sound?.level(band, fall: fall) ?? 0
+        } else {
+            let position = beats / every
+            guard position.isFinite else { return base }
+            let period = position.rounded(.down)
+            level = shape.level(phase: position - period, period: Int64(max(min(period, 9e18), -9e18)), seed: seed)
+        }
         let value = base + (shape.isUpward ? level * span : level * span / 2)
         let clamped = min(max(value, range.lowerBound), range.upperBound)
         return whole ? clamped.rounded() : clamped
     }
 
-    /// The values it moves through: up from the set value for Pulse and Ramp, around it for the
-    /// others, within the range.
+    /// The values it moves through: up from the set value for Pulse, Ramp and the sound, around
+    /// it for the others, within the range.
     var band: ClosedRange<Float> {
         let low = shape.isUpward ? base : base - span / 2
         let high = shape.isUpward ? base + span : base + span / 2

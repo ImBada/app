@@ -235,6 +235,8 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     let add = ToolbarControlButton(symbol: "plus")
     /// Automation mode (#130), just before input mapping, which stays last.
     let automate = ToolbarControlButton(symbol: "alternatingcurrent")
+    /// Whose sound controls react to (#131), shown in automation mode.
+    let audioSource: FXAudioSourceButton
     let mapping: InputMappingButton
     /// A control's automation settings, while open.
     private(set) var automationPopover: NSPopover?
@@ -263,12 +265,13 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     init(model: EffectsViewModel) {
         self.model = model
         mapping = InputMappingButton(midi: model.engine.midi, help: "Map MIDI, OSC and keys to effect controls")
+        audioSource = FXAudioSourceButton(model: model)
         super.init(frame: NSRect(x: 0, y: 0, width: 440, height: 560))
         wantsLayer = true
         layer?.backgroundColor = FXLook.background.cgColor
         add.toolTip = "Add an effect"
         add.onPress = { [weak self] in self?.showPicker() }
-        automate.toolTip = "Make effect controls move with the beat"
+        automate.toolTip = "Make effect controls move with the beat or the sound"
         automate.onPress = { [weak self] in
             guard let self else { return }
             self.model.setAutomating(!self.model.isAutomating)
@@ -304,9 +307,11 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         empty.textColor = .white.withAlphaComponent(0.4)
         empty.font = .systemFont(ofSize: 12, weight: .medium)
         empty.alignment = .center
-        [tabGroup, presets, add, automate, mapping, separator, scroll, empty].forEach { addSubview($0) }
+        audioSource.isHidden = true
+        [tabGroup, presets, audioSource, add, automate, mapping, separator, scroll, empty].forEach { addSubview($0) }
         model.reload = { [weak self] in self?.reload() }
         model.automationModeDidChange = { [weak self] in self?.showAutomationMode() }
+        model.audioDidChange = { [weak self] in self?.showAudioSource() }
         model.automationDidChange = { [weak self] in
             // Its own tab changed, whatever else a flush published first.
             guard let self else { return }
@@ -349,6 +354,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
             return row
         }
         empty.isHidden = !rows.isEmpty
+        audioSource.refreshSource()
         refreshPresetTitle()
         refreshAutomation()
         needsLayout = true
@@ -733,6 +739,15 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         rows.forEach { $0.showAutomationMode() }
         // A marker it points at is going.
         if !model.isAutomating, automationPopoverOnMarker { automationPopover?.close() }
+        audioSource.isHidden = !model.isAutomating
+        showAudioSource()
+        needsLayout = true
+        updateAutomationLink()
+    }
+
+    private func showAudioSource() {
+        audioSource.refreshSource()
+        if !audioSource.isHidden { needsLayout = true }
     }
 
     /// Opens a control's automation settings beside `anchor`, its marker or the control.
@@ -799,10 +814,11 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         updateAutomationLink()
     }
 
-    /// Runs only while the window shows a control that moves, or a pattern's settings.
+    /// Runs only while the window shows a control that moves, settings that do, or the levels of
+    /// automation mode.
     private func updateAutomationLink() {
         let runs = window?.occlusionState.contains(.visible) == true
-            && (rows.contains(where: \.isAutomated) || automationSettings?.followsBeat == true)
+            && (model.isAutomating || rows.contains(where: \.isAutomated) || automationSettings?.isLive == true)
         if runs, automationLink == nil {
             let link = displayLink(target: self, selector: #selector(automationLinkFired(_:)))
             link.add(to: .main, forMode: .common)
@@ -814,11 +830,16 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     @objc private func automationLinkFired(_ link: CADisplayLink) {
         // A followed deck is read at now (its place then is kept for Hold), carried on to the frame.
         let now = CACurrentMediaTime()
-        let beats = BeatClock.shared.reading(at: now, ahead: link.targetTimestamp - now).beats
-        for row in rows where row.isAutomated { row.showMoving(atBeats: beats) }
-        if let settings = automationSettings, settings.followsBeat {
-            settings.showBeat(beats)
-        } else if !rows.contains(where: \.isAutomated) {
+        let ahead = link.targetTimestamp - now
+        let beats = BeatClock.shared.reading(at: now, ahead: ahead).beats
+        let sound = model.sound(at: now, ahead: ahead)
+        for row in rows where row.isAutomated { row.showMoving(atBeats: beats, sound: sound) }
+        if model.isAutomating {
+            audioSource.show(levels: [AudioBand.low, .mid, .high].map { sound?.level($0, fall: .medium) ?? 0 })
+        }
+        if let settings = automationSettings, settings.isLive {
+            settings.showNow(beats: beats, sound: sound)
+        } else if !model.isAutomating, !rows.contains(where: \.isAutomated) {
             // The settings of a control that does not move closed.
             updateAutomationLink()
         }
@@ -903,7 +924,11 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
                                                 y: mapping.frame.minY), size: automate.size)
         add.frame = NSRect(origin: NSPoint(x: automate.frame.minX - ToolbarButtonLook.spacing - add.size.width,
                                            y: mapping.frame.minY), size: add.size)
-        presets.frame = NSRect(x: padding, y: toolsY, width: min(220, add.frame.minX - 12 - padding), height: 24)
+        let sourceWidth = audioSource.fittingWidth
+        audioSource.frame = NSRect(x: add.frame.minX - ToolbarButtonLook.spacing - 2 - sourceWidth, y: toolsY,
+                                   width: sourceWidth, height: FXAudioSourceButton.height)
+        let toolsStart = audioSource.isHidden ? add.frame.minX : audioSource.frame.minX
+        presets.frame = NSRect(x: padding, y: toolsY, width: min(220, toolsStart - 12 - padding), height: 24)
         let top = toolsY + 24 + 6
         separator.frame = NSRect(x: 0, y: top - 1, width: width, height: 1)
         scroll.frame = NSRect(x: 0, y: top, width: width, height: bounds.height - top)

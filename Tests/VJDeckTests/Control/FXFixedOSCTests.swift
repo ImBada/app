@@ -273,12 +273,13 @@ final class FXFixedOSCTests: XCTestCase {
         XCTAssertEqual(FXFixedAddress("/deck3/fx/transform/position/y/auto/depth"),
                        .automation(target("transform", .axis("position", .y), scope: .deck(3)), .depth))
         XCTAssertEqual(FXFixedAddress("/deck1/fx/blur/on/auto/on"), .automation(target("blur", .on), .on))
+        XCTAssertEqual(FXFixedAddress("/deck1/fx/blur/mix/auto/fall"), .automation(target("blur", .mix), .fall))
         XCTAssertEqual(FXFixedAddress("/deck1/fx/halftone/shape/auto/every"),
                        .automation(target("halftone", .parameter("shape")), .every))
         XCTAssertEqual(FXFixedAddress("/deck1/fx/echo/interval/auto/on"),
                        .automation(target("echo", .parameter("interval")), .on))
         for address in [
-            "/deck1/fx/blur/on/auto/depth", "/deck1/fx/halftone/shape/auto/depth", "/deck1/fx/blur/radius/auto/shape", "/deck1/fx/blur/size/auto/on",
+            "/deck1/fx/blur/on/auto/depth", "/deck1/fx/blur/on/auto/fall", "/deck1/fx/strobe/speed/auto/fall", "/deck1/fx/halftone/shape/auto/depth", "/deck1/fx/blur/radius/auto/shape", "/deck1/fx/blur/size/auto/on",
             "/deck1/fx/transform/position/auto/on", "/deck1/fx/echo/interval/auto/depth", "/deck1/fx/time-glitch/delay/auto/on", "/deck1/fx/strobe/color/auto/on",
             "/deck9/fx/blur/radius/auto/on", "/deck1/fx/blur/auto/on", "/deck1/fx/blur/radius/auto",
         ] {
@@ -316,6 +317,18 @@ final class FXFixedOSCTests: XCTestCase {
         send("/deck1/fx/blur/radius/auto/every", .impulse)
         XCTAssertEqual(automation()?.every, 0.5, "and wraps around")
         XCTAssertEqual(value(blur, .parameter("radius")), 0.01, "the set value stays")
+
+        // The fall of one that follows the sound (#131).
+        send("/deck1/fx/blur/radius/auto/fall", .float32(1))
+        XCTAssertEqual(automation()?.fall, .slow)
+        send("/deck1/fx/blur/radius/auto/fall", .float32(0.4))
+        XCTAssertEqual(automation()?.fall, .medium)
+        send("/deck1/fx/blur/radius/auto/fall", .float32(0))
+        XCTAssertEqual(automation()?.fall, .fast)
+        for fall in [AudioFall.medium, .slow, .fast] {
+            send("/deck1/fx/blur/radius/auto/fall")
+            XCTAssertEqual(automation()?.fall, fall)
+        }
 
         // A control without an automation turned on starts a Pulse every beat.
         send("/deck1/fx/blur/mix/auto/on", .int32(1))

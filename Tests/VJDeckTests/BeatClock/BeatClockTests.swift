@@ -30,6 +30,7 @@ private final class FakeDeckReader: BeatClockDeckReader, @unchecked Sendable {
     }
 
     func tempo() -> Double { rate }
+    func speed() -> Double { rate }
 }
 
 /// Beats every half second from 0 (120 BPM), a bar every four beats.
@@ -267,7 +268,7 @@ final class BeatClockTests: XCTestCase {
 
     private func decks(_ numbers: [Int], grid: Set<Int>? = nil, startedAt: [Int: Double] = [:]) -> [Rules.Deck] {
         numbers.map { number in
-            Rules.Deck(number: number, canGiveBPM: grid?.contains(number) ?? true, playStartedAt: startedAt[number] ?? 0)
+            Rules.Deck(number: number, canBeFollowed: grid?.contains(number) ?? true, playStartedAt: startedAt[number] ?? 0)
         }
     }
 
@@ -377,8 +378,8 @@ final class BeatClockTests: XCTestCase {
         XCTAssertEqual(Rules.autoPick(decks: open, visibility: nil, current: 1, now: 8.1),
                        .init(deck: 2, reason: "Deck 2 · latest play"))
         // Deck 2 stops: back to deck 1, still playing.
-        let stopped = [Rules.Deck(number: 1, canGiveBPM: true, playStartedAt: 0),
-                       Rules.Deck(number: 2, canGiveBPM: false, playStartedAt: nil)]
+        let stopped = [Rules.Deck(number: 1, canBeFollowed: true, playStartedAt: 0),
+                       Rules.Deck(number: 2, canBeFollowed: false, playStartedAt: nil)]
         XCTAssertEqual(Rules.autoPick(decks: stopped, visibility: nil, current: 2, now: 9).deck, 1)
     }
 

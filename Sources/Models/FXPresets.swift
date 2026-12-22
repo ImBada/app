@@ -267,7 +267,7 @@ final class FXPresetLibrary: ObservableObject {
 }
 
 /// Decks 1–4 and Master keep their chains between launches, in
-/// `effect-chains.json`, with each scope's current preset. A chain belongs to its
+/// `effect-chains.json`, with each scope's current preset and audio source. A chain belongs to its
 /// deck number: closing a deck keeps it, and reopening that number brings it back.
 /// Effects of kinds this build lacks stay in their chains (`FXChain.unknownEffects`),
 /// and so do the fields and parameters of known effects that it cannot read.
@@ -283,6 +283,9 @@ final class FXChainAutosave {
     private(set) var chains: [FXScope: FXChain] = [:]
     /// The preset last loaded or saved on each scope, for the Effects window's title.
     private(set) var currentPresets: [FXScope: UUID] = [:]
+    /// Whose sound each scope reacts to (#131), as `FXAudioSource.path`, where it is not Auto.
+    /// One that a later build wrote stays as read until the scope's source is chosen here.
+    private(set) var audioSources: [FXScope: String] = [:]
     /// The open chains, from the effect engine.
     var liveChain: (FXScope) -> FXChain? = { _ in nil }
     /// Set while the file is from a later build or unreadable: it is neither
@@ -300,6 +303,8 @@ final class FXChainAutosave {
         let formatVersion = FXChainAutosave.formatVersion
         let chains: [String: FXChain]
         let presets: [String: UUID]
+        /// Left out when every scope is on Auto.
+        let audio: [String: String]?
     }
 
     init(url: URL, delay: TimeInterval = 1) {
@@ -332,6 +337,10 @@ final class FXChainAutosave {
             guard let scope = FXScope(path: path), let id = (value as? String).flatMap(UUID.init) else { continue }
             currentPresets[scope] = id
         }
+        for (path, value) in file["audio"] as? [String: Any] ?? [:] {
+            guard let scope = FXScope(path: path), let source = value as? String else { continue }
+            audioSources[scope] = source
+        }
     }
 
     /// The saved chain for a deck's new player, once per player.
@@ -349,6 +358,12 @@ final class FXChainAutosave {
     func setCurrentPreset(_ id: UUID?, for scope: FXScope) {
         guard currentPresets[scope] != id else { return }
         currentPresets[scope] = id
+        scheduleSave()
+    }
+
+    func setAudioSource(_ path: String?, for scope: FXScope) {
+        guard audioSources[scope] != path else { return }
+        audioSources[scope] = path
         scheduleSave()
     }
 
@@ -389,7 +404,8 @@ final class FXChainAutosave {
         }
         let file = File(
             chains: Dictionary(uniqueKeysWithValues: chains.map { ($0.key.path, $0.value) }),
-            presets: Dictionary(uniqueKeysWithValues: currentPresets.map { ($0.key.path, $0.value) })
+            presets: Dictionary(uniqueKeysWithValues: currentPresets.map { ($0.key.path, $0.value) }),
+            audio: audioSources.isEmpty ? nil : Dictionary(uniqueKeysWithValues: audioSources.map { ($0.key.path, $0.value) })
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

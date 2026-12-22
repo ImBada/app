@@ -115,8 +115,8 @@ final class FXSlider: NSView {
         }
     }
 
-    /// A beat automation (#130): the slider shows the band it moves through around the set
-    /// value, and a dot where it is now (`showMoving(atBeats:)`).
+    /// An automation (#130, #131): the slider shows the band it moves through around the set
+    /// value, and a dot where it is now (`showMoving(atBeats:sound:)`).
     private var automation: FXAutomation?
     private var automationSeed: UInt64 = 0
     private var dot: CALayer?
@@ -185,10 +185,11 @@ final class FXSlider: NSView {
 
     private var shownMoving: Float?
 
-    /// Moves the dot to where the automation is `beats` into the BPM Clock's count.
-    func showMoving(atBeats beats: Double) {
+    /// Moves the dot to where the automation is `beats` into the BPM Clock's count, or at the
+    /// sound heard then.
+    func showMoving(atBeats beats: Double, sound: AudioReading?) {
         guard let curve else { return }
-        let value = curve.value(atBeats: beats)
+        let value = curve.value(atBeats: beats, sound: sound)
         guard value != shownMoving else { return }
         shownMoving = value
         let dot = self.dot ?? makeDot()
@@ -258,7 +259,7 @@ final class FXSlider: NSView {
 
 private final class FXSliderCell: NSSliderCell {
     var isDimmed = false
-    /// The values a beat automation moves through.
+    /// The values an automation moves through.
     var band: ClosedRange<Float>?
 
     /// Where the knob's center is for `value`, in the slider's coordinates.
@@ -305,7 +306,7 @@ private final class FXSliderCell: NSSliderCell {
 final class FXPointPad: NSView {
     static let size = NSSize(width: 112, height: 63)
     var point: SIMD2<Float> { didSet { needsDisplay = true } }
-    /// Beat automations of each axis (#130), and where they move the point now.
+    /// Automations of each axis (#130, #131), and where they move the point now.
     private var automations: [FXAutomation?] = [nil, nil]
     private var seeds: [UInt64] = [0, 0]
     private var moving: SIMD2<Float>?
@@ -377,11 +378,12 @@ final class FXPointPad: NSView {
         }
     }
 
-    /// Shows where the automations move the point `beats` into the BPM Clock's count.
-    func showMoving(atBeats beats: Double) {
+    /// Shows where the automations move the point `beats` into the BPM Clock's count, or at the
+    /// sound heard then.
+    func showMoving(atBeats beats: Double, sound: AudioReading?) {
         guard isAutomated else { return }
         let curves = self.curves
-        let next = SIMD2((0..<2).map { curves[$0]?.value(atBeats: beats) ?? point[$0] })
+        let next = SIMD2((0..<2).map { curves[$0]?.value(atBeats: beats, sound: sound) ?? point[$0] })
         guard next != moving else { return }
         moving = next
         needsDisplay = true
@@ -404,7 +406,7 @@ final class FXParameterView: NSView {
     private let change: (FXValue) -> Void
     /// In input mapping mode: the control, or each axis of a point.
     private(set) var markers: [FXMappingMarker] = []
-    /// In automation mode: the same places, for the controls a beat automation can move.
+    /// In automation mode: the same places, for the controls an automation can move.
     private(set) var automationMarkers: [FXAutomationMarker] = []
     private let target: (FXControl) -> FXMappingTarget
     private let model: EffectsViewModel
@@ -610,12 +612,12 @@ final class FXParameterView: NSView {
             ?? (pattern != nil && pattern?.fixedValue == nil)
     }
 
-    func showMoving(atBeats beats: Double) {
+    func showMoving(atBeats beats: Double, sound: AudioReading?) {
         switch control {
         case let slider as FXSlider:
-            slider.showMoving(atBeats: beats)
+            slider.showMoving(atBeats: beats, sound: sound)
         case let pad as FXPointPad:
-            pad.showMoving(atBeats: beats)
+            pad.showMoving(atBeats: beats, sound: sound)
         case let popup as NSPopUpButton:
             guard let pattern else { return }
             popup.effectsCell?.movingTitle = popup.itemTitle(at: Int(pattern.value(atBeats: beats)))

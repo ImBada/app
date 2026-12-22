@@ -48,6 +48,11 @@ final class PlayerViewModel: ObservableObject {
     /// The beat grid the deck shows: the routed tab's while one plays here, else the file's.
     /// The deck controller keeps it; the BPM Clock follows it.
     @Published var shownBeatGrid: BeatGrid?
+    /// What effects that react to the deck's sound (#131) hear of what it plays: the routed
+    /// tab's while one plays here, else the file's. The deck's or mini deck's controller keeps it.
+    @Published var shownSound = DeckSound.none
+    /// Something reacts to a sound that is still `unread`: the mini deck's controller reads it then.
+    @Published var needsSound = false
     /// Observed only by the views that move with playback time.
     let playbackClock = PlaybackClock()
     var currentTimeSeconds: Double { playbackClock.seconds }
@@ -156,6 +161,8 @@ final class PlayerViewModel: ObservableObject {
     private let syphonInputLock = NSLock()
     private let deckFX: DeckFXOutput?
     private(set) var fxChain = FXChain()
+    /// The sound its effects react to (#131), set by `FXAudioModel`.
+    nonisolated let fxAudio = FXAudioListener()
     @Published private(set) var hasActiveFX = false
     // Published alongside the input under the existing lock. Bypassed decks
     // never acquire the producer lock or even create an FX command buffer.
@@ -196,7 +203,7 @@ final class PlayerViewModel: ObservableObject {
     /// The routed video's decoded audio, registered with `AudioUtils` under this synthetic URL so
     /// Auto Sync prepares it like a file's. Nil until the tab has decoded it.
     @Published private(set) var browserSyncAudioURL: URL?
-    private var browserReferenceAudio: WebBrowserReferenceAudio?
+    @Published private(set) var browserReferenceAudio: WebBrowserReferenceAudio?
     #if DEBUG
     @Published private(set) var browserWaveformDebugSource: String?
     #endif
@@ -262,7 +269,7 @@ final class PlayerViewModel: ObservableObject {
         self.webVideoDownloadService = webVideoDownloadService
         let renderer = MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue)
         self.renderer = renderer
-        let deckFX = renderer.map { DeckFXOutput(renderer: $0) }
+        let deckFX = renderer.map { [fxAudio] in DeckFXOutput(renderer: $0, audio: fxAudio) }
         self.deckFX = deckFX
         isMiniDeck = miniDeckNumber != nil
         if let device = renderer?.device {

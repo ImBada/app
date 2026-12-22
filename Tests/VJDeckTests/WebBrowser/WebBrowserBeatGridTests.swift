@@ -55,7 +55,7 @@ final class WebBrowserBeatGridTests: XCTestCase {
             mediaSrc: "blob:https://www.youtube.com/first",
             duration: seconds,
             sourceCount: sourceCount,
-            audio: audio.map(WebBrowserReferenceAudio.init(samples:)),
+            audio: audio.map({ WebBrowserReferenceAudio(samples: $0) }),
             analyzer: analyzer
         )
     }

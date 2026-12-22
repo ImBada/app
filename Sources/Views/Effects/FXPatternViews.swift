@@ -105,7 +105,7 @@ final class FXPatternPopover: NSViewController, FXAutomationSettings {
                                          color: NSColor(srgbRed: 1, green: 0.47, blue: 0.47, alpha: 0.9))
     /// After Remove, for the window to close it.
     var removed: () -> Void = {}
-    var followsBeat: Bool { grid != nil }
+    var isLive: Bool { grid != nil }
 
     init(model: EffectsViewModel, effect: UUID, control: FXControl, target: FXMappingTarget) {
         self.model = model
@@ -193,7 +193,7 @@ final class FXPatternPopover: NSViewController, FXAutomationSettings {
         view.alphaValue = pattern?.isOn == true ? 1 : 0.6
     }
 
-    func showBeat(_ beats: Double) {
+    func showNow(beats: Double, sound: AudioReading?) {
         guard let grid, let step = grid.pattern?.step else { return }
         grid.showPlaying(FXPattern.cellIndex(atBeats: beats, step: step))
     }
