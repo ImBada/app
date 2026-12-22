@@ -41,10 +41,15 @@ final class FXPopUpCell: NSPopUpButtonCell {
         didSet { if titleColor != oldValue { controlView?.needsDisplay = true } }
     }
     var radius: CGFloat = 4
+    /// Shown in place of the selected item, which the menu keeps checked: the option a pattern
+    /// (#241) is at.
+    var movingTitle: String? {
+        didSet { if movingTitle != oldValue { controlView?.needsDisplay = true } }
+    }
 
     /// The text shown in the button.
     var shownTitle: String {
-        pullsDown ? (numberOfItems > 0 ? itemTitle(at: 0) : "") : (titleOfSelectedItem ?? "")
+        movingTitle ?? (pullsDown ? (numberOfItems > 0 ? itemTitle(at: 0) : "") : (titleOfSelectedItem ?? ""))
     }
 
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
@@ -389,6 +394,8 @@ final class FXParameterView: NSView {
     private let target: (FXControl) -> FXMappingTarget
     private let model: EffectsViewModel
     private let effectID: UUID
+    /// The pattern (#241) of a checkbox or dropdown, against its set value.
+    private var pattern: FXPatternCurve?
     var height: CGFloat { control is FXPointPad ? FXPointPad.size.height + 9 : 24 }
 
     init(parameter: FXParameter, effect: FXInstance, model: EffectsViewModel,
@@ -448,7 +455,7 @@ final class FXParameterView: NSView {
         addSubview(readout)
         let reset = NSMenu()
         reset.addItem(DeckClosureMenuItem(title: "Reset \(parameter.displayName)") { model.reset(id, parameter: key) })
-        if parameter.isAutomatable {
+        if !automatableControls.isEmpty {
             reset.addItem(.separator())
             for control in automatableControls {
                 let name = control.axisName.map { "Automate \($0)…" } ?? "Automate…"
@@ -462,13 +469,14 @@ final class FXParameterView: NSView {
         showAutomation(of: effect)
     }
 
-    /// The controls of this parameter a beat automation can move: the slider, or each axis.
+    /// The controls of this parameter that can move with the beat: the slider, checkbox or
+    /// dropdown, or each axis.
     var automatableControls: [FXControl] {
-        guard parameter.isAutomatable else { return [] }
+        guard parameter.automatable else { return [] }
         switch parameter.kind {
-        case .slider: return [.parameter(parameter.id)]
+        case .slider, .toggle, .dropdown: return [.parameter(parameter.id)]
         case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
-        case .toggle, .dropdown, .color: return []
+        case .color: return []
         }
     }
 
@@ -514,11 +522,16 @@ final class FXParameterView: NSView {
                 readout.stringValue = Self.hex(value)
             }
         case let button as NSButton:
-            let state: NSControl.StateValue = value.x == 0 ? .off : .on
-            if button.state != state { button.state = state }
+            // A pattern shows it until it stops, not the set value in between.
+            if effect.patternCurve(for: .parameter(parameter.id)) == nil { Self.check(button, value.x) }
         default:
             return
         }
+    }
+
+    private static func check(_ button: NSButton, _ value: Float) {
+        let state: NSControl.StateValue = value == 0 ? .off : .on
+        if button.state != state { button.state = state }
     }
 
     /// Covers the control with mapping markers in input mapping mode. Colors are not mappable.
@@ -550,7 +563,8 @@ final class FXParameterView: NSView {
 
     // MARK: Automation
 
-    /// The band and moving dot of the effect's automations that are on, and the markers' names.
+    /// The band and moving dot of the effect's automations that are on, its pattern, and the
+    /// markers' names.
     private func showAutomation(of effect: FXInstance) {
         func on(_ control: FXControl) -> FXAutomation? {
             effect.automations[control].flatMap { $0.isOn ? $0 : nil }
@@ -564,21 +578,39 @@ final class FXParameterView: NSView {
             pad.setAutomations(controls.map { parameter.isAutomatable ? on($0) : nil },
                                seeds: controls.map(FXAutomationCurve.seed(for:)))
         default:
-            break
+            pattern = effect.patternCurve(for: .parameter(parameter.id))
+            // With its cells all alike it moves nothing, and shows what they set.
+            if let button = control as? NSButton, !(button is NSPopUpButton), let value = pattern?.fixedValue {
+                Self.check(button, value)
+            }
+            if pattern == nil { (control as? NSPopUpButton)?.effectsCell?.movingTitle = nil }
         }
-        for marker in automationMarkers { marker.automation = effect.automations[marker.control] }
+        for marker in automationMarkers { marker.show(effect) }
     }
 
     var isAutomated: Bool {
-        (control as? FXSlider)?.isAutomated ?? (control as? FXPointPad)?.isAutomated ?? false
+        (control as? FXSlider)?.isAutomated ?? (control as? FXPointPad)?.isAutomated
+            ?? (pattern != nil && pattern?.fixedValue == nil)
     }
 
     func showMoving(atBeats beats: Double) {
-        (control as? FXSlider)?.showMoving(atBeats: beats)
-        (control as? FXPointPad)?.showMoving(atBeats: beats)
+        switch control {
+        case let slider as FXSlider:
+            slider.showMoving(atBeats: beats)
+        case let pad as FXPointPad:
+            pad.showMoving(atBeats: beats)
+        case let popup as NSPopUpButton:
+            guard let pattern else { return }
+            popup.effectsCell?.movingTitle = popup.itemTitle(at: Int(pattern.value(atBeats: beats)))
+        case let button as NSButton:
+            guard let pattern else { return }
+            Self.check(button, pattern.value(atBeats: beats))
+        default:
+            break
+        }
     }
 
-    /// Covers the controls a beat automation can move with markers in automation mode.
+    /// Covers the controls that can move with the beat with markers in automation mode.
     func showAutomationMode(_ isOn: Bool, effect: FXInstance?) {
         guard isOn else {
             automationMarkers.forEach { $0.isHidden = true }
@@ -600,7 +632,7 @@ final class FXParameterView: NSView {
         }
         for marker in automationMarkers {
             marker.isHidden = false
-            if let effect { marker.automation = effect.automations[marker.control] }
+            if let effect { marker.show(effect) }
         }
     }
 
@@ -625,6 +657,7 @@ final class FXParameterView: NSView {
         case is NSPopUpButton:
             control.frame = NSRect(x: x, y: 3, width: 120, height: FXLook.controlHeight)
             markers.first?.frame = control.frame
+            automationMarkers.first?.frame = control.frame
         case is NSColorWell:
             control.frame = NSRect(x: x, y: 4, width: 36, height: 16)
             readout.frame = NSRect(x: x + 44, y: 5, width: 70, height: 14)
@@ -641,13 +674,31 @@ final class FXParameterView: NSView {
         default:
             // A checkbox; its marker covers it all and is wide enough to name its input.
             control.frame = NSRect(x: x - 2, y: 3, width: 18, height: 18)
-            markers.first?.frame = NSRect(x: control.frame.minX, y: 3, width: 122, height: FXLook.controlHeight)
+            let marker = NSRect(x: control.frame.minX, y: 3, width: 122, height: FXLook.controlHeight)
+            markers.first?.frame = marker
+            automationMarkers.first?.frame = marker
         }
     }
 
-    @objc private func toggle(_ button: NSButton) { change(.toggle(button.state == .on)) }
+    /// Flips the set value, which a pattern hides: the pattern goes on with the opposite of the
+    /// new one.
+    @objc private func toggle(_ button: NSButton) {
+        guard pattern != nil else {
+            change(.toggle(button.state == .on))
+            return
+        }
+        let parameter = self.parameter
+        model.update(effectID) {
+            $0.parameters[parameter.id] = .toggle(parameter.uniform($0.parameters[parameter.id]).x == 0)
+        }
+        // Shows it now rather than on the next frame.
+        model.automationDidChange()
+    }
+
     @objc private func pick(_ popup: NSPopUpButton) {
-        if let title = popup.titleOfSelectedItem { change(.dropdown(title)) }
+        guard let title = popup.titleOfSelectedItem else { return }
+        model.choose(title, effectID, parameter: parameter.id)
+        if pattern != nil { model.automationDidChange() }
     }
     @objc private func tint(_ well: NSColorWell) {
         guard let value = Self.values(of: well.color) else { return }

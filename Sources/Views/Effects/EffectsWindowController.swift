@@ -729,21 +729,35 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         popover.behavior = .transient
         popover.animates = false
         popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentViewController = FXAutomationPopover(model: model, effect: id, control: control, target: target)
+        if let initial = effect.definition.defaultPattern(control) {
+            // A pattern starts as it opens: the settings have no On of their own.
+            model.setPattern(id, control) { $0 = $0 ?? initial }
+            let content = FXPatternPopover(model: model, effect: id, control: control, target: target)
+            content.removed = { [weak popover] in popover?.close() }
+            popover.contentViewController = content
+        } else {
+            popover.contentViewController = FXAutomationPopover(model: model, effect: id, control: control, target: target)
+        }
         automationPopover = popover
         automationPopoverOnMarker = anchor is FXAutomationMarker
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        updateAutomationLink()
+    }
+
+    /// The settings shown now, if any.
+    private var automationSettings: FXAutomationSettings? {
+        guard let popover = automationPopover, popover.isShown else { return nil }
+        return popover.contentViewController as? FXAutomationSettings
     }
 
     /// Brings the open popover and the moving dots up to date with the chain.
     private func refreshAutomation() {
-        if let popover = automationPopover, popover.isShown,
-           let content = popover.contentViewController as? FXAutomationPopover {
+        if let settings = automationSettings {
             // Its effect may be gone, or on another tab.
-            if model.chain.effects.contains(where: { $0.id == content.effectID }) {
-                content.refresh()
+            if model.chain.effects.contains(where: { $0.id == settings.effectID }) {
+                settings.refresh()
             } else {
-                popover.close()
+                automationPopover?.close()
             }
         }
         updateAutomationLink()
@@ -764,9 +778,10 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         updateAutomationLink()
     }
 
-    /// The dots move only while the window shows a control that moves.
+    /// Runs only while the window shows a control that moves, or a pattern's settings.
     private func updateAutomationLink() {
-        let runs = window?.occlusionState.contains(.visible) == true && rows.contains(where: \.isAutomated)
+        let runs = window?.occlusionState.contains(.visible) == true
+            && (rows.contains(where: \.isAutomated) || automationSettings?.followsBeat == true)
         if runs, automationLink == nil {
             let link = displayLink(target: self, selector: #selector(automationLinkFired(_:)))
             link.add(to: .main, forMode: .common)
@@ -780,6 +795,12 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         let now = CACurrentMediaTime()
         let beats = BeatClock.shared.reading(at: now, ahead: link.targetTimestamp - now).beats
         for row in rows where row.isAutomated { row.showMoving(atBeats: beats) }
+        if let settings = automationSettings, settings.followsBeat {
+            settings.showBeat(beats)
+        } else if !rows.contains(where: \.isAutomated) {
+            // The settings of a control that does not move closed.
+            updateAutomationLink()
+        }
     }
 
     private func refreshTabs() {

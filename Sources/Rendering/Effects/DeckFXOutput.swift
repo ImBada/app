@@ -800,7 +800,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let texture = processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer,
                                         sources: pictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own)
         revision &+= 1
-        result = Result(texture: texture, revision: revision, producesAlpha: chain.producesAlpha)
+        result = Result(texture: texture, revision: revision, producesAlpha: processor.producedAlpha)
         resultVersion = chain.version
         resultLimit = limit
         pixels = frame.pixelBuffer
@@ -960,7 +960,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let texture = lane.processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer,
                                              sources: effectivePictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own)
         revision &+= 1
-        let result = Result(texture: texture, revision: revision, producesAlpha: chain.producesAlpha)
+        let result = Result(texture: texture, revision: revision, producesAlpha: lane.processor.producedAlpha)
         lane.result = result
         lane.resultVersion = chain.version
         lane.resultLimit = limit

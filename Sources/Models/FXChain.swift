@@ -32,6 +32,15 @@ struct FXInstance: Identifiable, Codable, Sendable {
     var automations: [FXControl: FXAutomation] {
         didSet { if automations != oldValue { dropUnread(.automation) } }
     }
+    /// Beat patterns of On/Off, checkboxes and dropdowns (#241), saved beside the automations.
+    /// Only ones the control takes (`FXDefinition.canRun`) are kept.
+    var patterns: [FXControl: FXPattern] {
+        didSet { if patterns != oldValue { dropUnread(.automation) } }
+    }
+    /// The beats at which each dropdown with a pattern was last set: its set option shows then,
+    /// and the pattern goes on from it. Belongs to the running clock, so it is neither saved nor
+    /// compared.
+    var patternStarts: [FXControl: Double] = [:]
     /// What this build could not read in the effect's record, such as a
     /// parameter or blend mode from a later build, kept as read until this
     /// build changes that value.
@@ -48,7 +57,7 @@ struct FXInstance: Identifiable, Codable, Sendable {
 
     init(_ definition: FXDefinition, id: UUID = UUID(), enabled: Bool = true,
          mix: Float = 1, blendMode: FXBlendMode = .normal, parameters: [String: FXValue] = [:],
-         automations: [FXControl: FXAutomation] = [:]) {
+         automations: [FXControl: FXAutomation] = [:], patterns: [FXControl: FXPattern] = [:]) {
         self.id = id
         self.definition = definition
         self.enabled = enabled
@@ -56,6 +65,7 @@ struct FXInstance: Identifiable, Codable, Sendable {
         self.blendMode = blendMode
         self.parameters = parameters
         self.automations = automations.filter { definition.canAutomate($0.key) }
+        self.patterns = patterns.filter { definition.canRun($0.value, on: $0.key) }
     }
 
     private struct RecordKey: CodingKey, Hashable {
@@ -110,12 +120,17 @@ struct FXInstance: Identifiable, Codable, Sendable {
             unread.fields[RecordKey.parameters.stringValue] = try? container.decode(JSONValue.self, forKey: .parameters)
         }
         var automations: [FXControl: FXAutomation] = [:]
+        var patterns: [FXControl: FXPattern] = [:]
         if let records = try? container.nestedContainer(keyedBy: RecordKey.self, forKey: .automation) {
             // As for parameters: a control or shape this build lacks keeps only that entry.
             for key in records.allKeys {
                 if let control = FXControl(path: key.stringValue), definition.canAutomate(control),
                    let automation = try? records.decode(FXAutomation.self, forKey: key) {
                     automations[control] = automation
+                } else if let control = FXControl(path: key.stringValue),
+                          let pattern = try? records.decode(FXPattern.self, forKey: key),
+                          definition.canRun(pattern, on: control) {
+                    patterns[control] = pattern
                 } else {
                     unread.automations[key.stringValue] = try? records.decode(JSONValue.self, forKey: key)
                 }
@@ -130,7 +145,8 @@ struct FXInstance: Identifiable, Codable, Sendable {
             mix: read(Float.self, .mix) ?? 1,
             blendMode: read(FXBlendMode.self, .blendMode) ?? .normal,
             parameters: parameters,
-            automations: automations
+            automations: automations,
+            patterns: patterns
         )
         self.unread = unread
     }
@@ -146,7 +162,7 @@ struct FXInstance: Identifiable, Codable, Sendable {
         var kept = unread
         kept.parameters = unread.parameters.filter { parameters[$0.key] == nil }
         kept.automations = unread.automations.filter { key, _ in
-            FXControl(path: key).map { automations[$0] == nil } ?? true
+            FXControl(path: key).map { automations[$0] == nil && patterns[$0] == nil } ?? true
         }
         return kept
     }
@@ -157,21 +173,28 @@ struct FXInstance: Identifiable, Codable, Sendable {
         unread.parameters[id] = nil
     }
 
+    /// Stops the control moving with the beat, dropping any automation from a later build.
+    mutating func removeAutomation(_ control: FXControl) {
+        automations[control] = nil
+        patterns[control] = nil
+        unread.automations[control.path] = nil
+    }
+
     /// The same effect with a new instance ID, as a loaded preset needs.
     func withNewID() -> FXInstance {
         var copy = FXInstance(definition, enabled: enabled, mix: mix, blendMode: blendMode, parameters: parameters,
-                              automations: automations)
+                              automations: automations, patterns: patterns)
         copy.unread = unread
         return copy
     }
 
-    /// Same kind, On/Off, Mix, blend, effective parameter values, automations
-    /// and kept unread values; the ID does not count, and an override equal to
+    /// Same kind, On/Off, Mix, blend, effective parameter values, automations,
+    /// patterns and kept unread values; the ID does not count, and an override equal to
     /// the default matches its absence.
     func hasSameContent(as other: FXInstance) -> Bool {
         kindID == other.kindID && enabled == other.enabled && mix == other.mix && blendMode == other.blendMode
             && definition.parameters.allSatisfy { $0.uniform(parameters[$0.id]) == $0.uniform(other.parameters[$0.id]) }
-            && automations == other.automations
+            && automations == other.automations && patterns == other.patterns
             && keptUnread == other.keptUnread
     }
 
@@ -191,9 +214,11 @@ struct FXInstance: Identifiable, Codable, Sendable {
             for (id, record) in kept.parameters { try overrides.encode(record, forKey: RecordKey(id)) }
         }
         // Only when there is one, so a chain without automations is written as before.
-        if kept.fields[RecordKey.automation.stringValue] == nil, !automations.isEmpty || !kept.automations.isEmpty {
+        if kept.fields[RecordKey.automation.stringValue] == nil,
+           !automations.isEmpty || !patterns.isEmpty || !kept.automations.isEmpty {
             var records = container.nestedContainer(keyedBy: RecordKey.self, forKey: .automation)
             for (control, automation) in automations { try records.encode(automation, forKey: RecordKey(control.path)) }
+            for (control, pattern) in patterns { try records.encode(pattern, forKey: RecordKey(control.path)) }
             for (path, record) in kept.automations { try records.encode(record, forKey: RecordKey(path)) }
         }
     }
@@ -227,18 +252,25 @@ struct FXChain: Codable, Sendable {
         /// Smallest pyramid texel, as a fraction of the frame height. Nil when
         /// the effect does not use a pyramid.
         let pyramidTexel: Float?
-        /// The deck whose picture the step reads (`FXDefinition.sourceDeckWhen`).
+        /// The deck whose picture the step reads (`FXDefinition.sourceDeckWhen`), at the set values.
         let sourceDeck: Int?
         /// Set for effects that read past inputs (`FXDefinition.frames`).
         let frames: Frames?
+        /// It can leave transparent parts, at some value its controls move through.
+        let producesAlpha: Bool
         /// The set values. Automated controls move from these each frame (`uniforms(atBeats:)`).
         var uniforms: FXUniforms
-        /// Controls that move with the beat (#130), empty for most steps.
+        /// Controls that move with the beat (#130, #241), empty for most steps.
         var automations: [Automation] = []
+        /// On/Off's pattern (#241): in its dark cells the step passes the picture through. It
+        /// stays in the chain, so no cell sets the chain up again.
+        var gate: FXPatternCurve?
         /// The texel for the frame's values, set when a parameter moves and the effect uses a
         /// pyramid: the level follows a moving radius rather than sitting at its finest.
         var movingPyramidTexel: (@Sendable (FXParameterValues) -> Float)?
-        /// The definition's parameters, for `movingPyramidTexel`.
+        /// The deck for the frame's values, set when a parameter moves and the effect reads one.
+        var movingSourceDeck: (@Sendable (FXParameterValues) -> Int)?
+        /// The definition's parameters, for `movingPyramidTexel` and `movingSourceDeck`.
         var parameters: [FXParameter] = []
 
         /// The pyramid texel for the frame's `uniforms` (`uniforms(atBeats:)`).
@@ -247,12 +279,30 @@ struct FXChain: Codable, Sendable {
             return movingPyramidTexel(FXParameterValues(parameters: parameters, uniforms: uniforms))
         }
 
+        /// The deck to read for the frame's `uniforms` (`uniforms(atBeats:)`).
+        func sourceDeck(with uniforms: FXUniforms) -> Int? {
+            guard let movingSourceDeck else { return sourceDeck }
+            return movingSourceDeck(FXParameterValues(parameters: parameters, uniforms: uniforms))
+        }
+
         struct Automation: Sendable {
             /// The parameter's slot (`FXUniforms.parameters`), or nil for Mix.
             let slot: Int?
             /// 0 for x, 1 for a point's y.
             let component: Int
-            let curve: FXAutomationCurve
+            let motion: Motion
+        }
+
+        enum Motion: Sendable {
+            case curve(FXAutomationCurve)
+            case pattern(FXPatternCurve)
+
+            func value(atBeats beats: Double) -> Float {
+                switch self {
+                case .curve(let curve): return curve.value(atBeats: beats)
+                case .pattern(let curve): return curve.value(atBeats: beats)
+                }
+            }
         }
 
         /// The uniforms with each automated control where it is `beats` into the BPM Clock's
@@ -260,7 +310,7 @@ struct FXChain: Codable, Sendable {
         func uniforms(atBeats beats: Double) -> FXUniforms {
             var uniforms = self.uniforms
             for automation in automations {
-                let value = automation.curve.value(atBeats: beats)
+                let value = automation.motion.value(atBeats: beats)
                 guard let slot = automation.slot else {
                     uniforms.mix = value
                     continue
@@ -367,10 +417,12 @@ struct FXChain: Codable, Sendable {
         historySignature.frameIDs = frameIDs
         for effect in effects where effect.enabled {
             let definition = effect.definition
-            let automations = effect.stepAutomations
+            var automations = effect.stepAutomations
             // An automated Mix runs the step whenever it rises above 0.
-            let mixCurve = automations.first { $0.slot == nil }?.curve
-            guard (mixCurve?.band.upperBound ?? effect.mix) > 0 else { continue }
+            guard (effect.automationCurve(for: .mix)?.band.upperBound ?? effect.mix) > 0 else { continue }
+            // With every cell dark it never runs.
+            let gate = effect.gateCurve
+            if let gate, gate.kind == .cells(0) { continue }
             var uniforms = FXUniforms()
             uniforms.mix = effect.mix
             uniforms.blendMode = effect.blendMode.rawValue
@@ -378,6 +430,13 @@ struct FXChain: Codable, Sendable {
                 let slots = bytes.bindMemory(to: SIMD4<Float>.self)
                 for (index, parameter) in definition.parameters.enumerated() {
                     slots[index] = parameter.uniform(effect.parameters[parameter.id])
+                }
+                // A pattern with its cells all alike sets its control and moves nothing.
+                automations.removeAll { automation in
+                    guard let slot = automation.slot, case .pattern(let curve) = automation.motion,
+                          let value = curve.fixedValue else { return false }
+                    slots[slot][automation.component] = value
+                    return true
                 }
             }
             let values = FXParameterValues(parameters: definition.parameters, uniforms: uniforms)
@@ -392,14 +451,17 @@ struct FXChain: Codable, Sendable {
 
             needsPreviousFrame = needsPreviousFrame || definition.needsPreviousFrame
             isAnimated = isAnimated || definition.animated || definition.needsPreviousFrame
-                || definition.frames != nil || !automations.isEmpty
-            followsBeat = followsBeat || !automations.isEmpty
-            producesAlpha = producesAlpha || samples.contains { definition.producesAlpha(for: $0) }
+                || definition.frames != nil || !automations.isEmpty || gate != nil
+            followsBeat = followsBeat || !automations.isEmpty || gate != nil
+            let stepAlpha = samples.contains { definition.producesAlpha(for: $0) }
+            producesAlpha = producesAlpha || stepAlpha
             if definition.needsPreviousFrame { historySignature.historyIDs.append(effect.id) }
             if definition.frames != nil { historySignature.frameStepIDs.append(effect.id) }
             if definition.timeFromAppearance { historySignature.clockIDs.append(effect.id) }
-            let sourceDeck = definition.sourceDeckWhen?(values)
-            if let sourceDeck, (0..<64).contains(sourceDeck) { sourceDecks |= 1 << UInt64(sourceDeck) }
+            if let sourceDeckWhen = definition.sourceDeckWhen {
+                // Every deck a moving Source comes to is drawn, so its picture is there on the beat.
+                for deck in samples.map(sourceDeckWhen) where (0..<64).contains(deck) { sourceDecks |= 1 << UInt64(deck) }
+            }
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
                               clockID: definition.timeFromAppearance ? effect.id : nil,
@@ -407,22 +469,25 @@ struct FXChain: Codable, Sendable {
                                   ?? false,
                               // The finest any value needs; a moving step works its level out each frame.
                               pyramidTexel: definition.pyramidTexelWhen.flatMap { when in samples.map(when).min() },
-                              sourceDeck: sourceDeck,
+                              sourceDeck: definition.sourceDeckWhen?(values),
                               frames: definition.frames.map {
                                   Step.Frames(id: effect.id, capacity: $0.capacity, interval: $0.interval(values),
                                               taps: $0.taps?(values) ?? [])
                               },
+                              producesAlpha: stepAlpha,
                               uniforms: uniforms,
                               automations: automations,
+                              gate: gate,
                               movingPyramidTexel: moving ? definition.pyramidTexelWhen : nil,
-                              parameters: moving && definition.pyramidTexelWhen != nil ? definition.parameters : []))
+                              movingSourceDeck: moving ? definition.sourceDeckWhen : nil,
+                              parameters: moving ? definition.parameters : []))
         }
     }
 
     /// The values an automated step's conditions are asked about. Controls move together, each
-    /// with its own shape and period, so any mix of their values can show: every combination of
-    /// each band's ends and middle (its ends alone past 243 combinations), and each control
-    /// alone at a quarter and three quarters of its band.
+    /// with its own shape or pattern and period, so any mix of their values can show: every
+    /// combination of each band's ends and middle (its ends alone past five shapes) with every
+    /// value of each pattern, and each shape alone at a quarter and three quarters of its band.
     private static func samples(of uniforms: FXUniforms, moving automations: [Step.Automation],
                                 parameters: [FXParameter]) -> [FXParameterValues] {
         let moving = automations.filter { $0.slot != nil }
@@ -434,21 +499,29 @@ struct FXChain: Codable, Sendable {
             }
             return FXParameterValues(parameters: parameters, uniforms: copy)
         }
-        func at(_ automation: Step.Automation, _ fraction: Float) -> Float {
-            let band = automation.curve.band
-            let value = band.lowerBound + (band.upperBound - band.lowerBound) * fraction
-            return automation.curve.whole ? value.rounded() : value
+        func at(_ curve: FXAutomationCurve, _ fraction: Float) -> Float {
+            let value = curve.band.lowerBound + (curve.band.upperBound - curve.band.lowerBound) * fraction
+            return curve.whole ? value.rounded() : value
         }
         var samples = [values([])]
+        var curves = 0
         for automation in moving {
-            for fraction: Float in [0.25, 0.75] { samples.append(values([(automation, at(automation, fraction))])) }
+            guard case .curve(let curve) = automation.motion else { continue }
+            curves += 1
+            for fraction: Float in [0.25, 0.75] { samples.append(values([(automation, at(curve, fraction))])) }
         }
-        // 3^5 = 243; past five moving controls (none has more than a few), ends only.
-        let fractions: [Float] = moving.count <= 5 ? [0, 0.5, 1] : [0, 1]
+        // 3^5 = 243; past five moving shapes (none has more than a few), ends only.
+        let fractions: [Float] = curves <= 5 ? [0, 0.5, 1] : [0, 1]
+        let choices = moving.map { automation -> [Float] in
+            switch automation.motion {
+            case .curve(let curve): return fractions.map { at(curve, $0) }
+            case .pattern(let curve): return curve.values
+            }
+        }
         var combination = [Int](repeating: 0, count: moving.count)
         while true {
-            samples.append(values(zip(moving, combination).map { ($0, at($0, fractions[$1])) }))
-            guard let next = combination.indices.first(where: { combination[$0] < fractions.count - 1 }) else { break }
+            samples.append(values(moving.indices.map { (moving[$0], choices[$0][combination[$0]]) }))
+            guard let next = combination.indices.first(where: { combination[$0] < choices[$0].count - 1 }) else { break }
             for index in 0..<next { combination[index] = 0 }
             combination[next] += 1
         }

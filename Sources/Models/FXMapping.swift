@@ -291,7 +291,7 @@ enum FXFixedAddress: Equatable, Sendable {
     /// `/deck1/fx/preset "Wash"` loads a preset by name. No effect kind is
     /// called "preset" (FXFixedOSCTests), so the address is unambiguous.
     case preset(FXScope)
-    /// `/deck1/fx/blur/radius/auto/depth`: a control's beat automation (#130).
+    /// `/deck1/fx/blur/radius/auto/depth`: a control's beat automation (#130) or pattern (#241).
     case automation(FXMappingTarget, FXAutomationSetting)
     /// Starts like an effect address but names nothing mappable. Ignored and logged.
     case invalid
@@ -314,7 +314,9 @@ enum FXFixedAddress: Equatable, Sendable {
                   let scope = FXScope(path: parts[1]),
                   case let (kindID, number)? = Self.effect(parts[3]),
                   let control = FXControl(path: parts[4..<(parts.count - 2)].joined(separator: "/")),
-                  FXDefinition.byID[kindID]?.canAutomate(control) == true else {
+                  let definition = FXDefinition.byID[kindID],
+                  // A pattern has no depth.
+                  definition.canAutomate(control) || (definition.patternCount(control) != nil && setting != .depth) else {
                 self = .invalid
                 return
             }
@@ -356,9 +358,10 @@ enum FXFixedAddress: Equatable, Sendable {
 /// What a fixed automation address sets: `…/auto/on`, `…/auto/every` or `…/auto/depth`.
 enum FXAutomationSetting: String, Sendable {
     /// 1 turns it on, 0 off; no value toggles. Turning on a control without an automation
-    /// starts a Pulse every beat at half depth.
+    /// starts a Pulse every beat at half depth, or its first pattern (`defaultPattern`).
     case on
-    /// 0–1 picks among the popover's periods by position; no value steps to the next.
+    /// 0–1 picks among the popover's periods, or a pattern's steps, by position; no value steps
+    /// to the next.
     case every
     /// 0–1 of the control's range.
     case depth

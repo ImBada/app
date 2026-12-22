@@ -1040,6 +1040,38 @@ final class DeckFXOutputTests: XCTestCase {
         }
     }
 
+    /// In a dark cell of its pattern a keyer keys nothing, so the bars are black as when it is
+    /// off, and the other deck is back with the next lit cell.
+    func testBarsRevealTheOtherDeckOnlyInAKeyersLitCells() throws {
+        let master = try XCTUnwrap(MasterMixerRenderer())
+        let session = master.activate()
+        defer { master.deactivate(renderSessionID: session) }
+        let layer = CAMetalLayer()
+        layer.device = renderer.device
+        layer.drawableSize = CGSize(width: 8, height: 4)
+
+        let start = CACurrentMediaTime()
+        BeatClock.shared.setSource(.free(BeatTimeline(bpm: 120, anchorTime: start, beatAtAnchor: 0)))
+        defer { BeatClock.shared.setSource(.free(BeatTimeline(bpm: BeatClock.defaultBPM, anchorTime: 0, beatAtAnchor: 0))) }
+        output.setChain(FXChain([FXInstance(.lumaKey, patterns: [.on: FXPattern(.cells(FXPattern.alternating))])]))
+        let bright: [UInt8] = [180, 200, 150, 255], colorB: [UInt8] = [40, 80, 100, 255]
+        let squareA = frame(try bgraPixels(width: 4, height: 4, top: bright, bottom: bright))
+        let wideB = Frame(pixelBuffer: try bgraPixels(width: 8, height: 4, top: colorB, bottom: colorB),
+                          renderState: .identity, sourceID: nil)
+        for (beats, bar) in [(0.5, colorB), (1.5, [0, 0, 0, 255]), (2.5, colorB)] {
+            let (cb, composite) = try XCTUnwrap(master.renderBlended(
+                renderSessionID: session, frameA: squareA, frameB: wideB, targetTimestamp: start + beats / 2,
+                crossfade: 0, blendMode: 1, opacity: 1,
+                toDrawable: try XCTUnwrap(layer.nextDrawable()), viewSize: layer.drawableSize
+            ))
+            cb.commit()
+            cb.waitUntilCompleted()
+            XCTAssertEqual(cb.status, .completed)
+            try assertPixel(composite, x: 0, y: 2, equals: bar)
+            try assertPixel(composite, x: 4, y: 2, equals: bright)
+        }
+    }
+
     func testMasterOpaqueDecksKeepOutputBarsAndEndpointCulling() throws {
         let master = try XCTUnwrap(MasterMixerRenderer())
         let session = master.activate()

@@ -59,9 +59,11 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 /deck1/fx/blur/radius/auto/every 0.25    주기: ½·1·2·Bar·4 Bars 중 위치로 고름 (0.25면 1박)
 /deck1/fx/blur/radius/auto/depth 0.6     깊이: 범위의 60%
 /deck2/fx/transform/position/x/auto/on   인자 없음(impulse): 켜짐과 꺼짐을 바꿈
+/deck1/fx/blur/on/auto/on 1              Blur가 16칸 패턴대로 켜지고 꺼지게
+/deck1/fx/tile/mirror/auto/every 0       Mirror 패턴의 한 칸을 ¼박으로
 ```
 
-컨트롤 주소 뒤에 `/auto/on`, `/auto/every`, `/auto/depth`를 붙이면 그 컨트롤의 박자 자동화(이펙트 창의 ∿ 모드)를 바꿉니다. `mix`, 슬라이더, XY의 `/x`·`/y`만 됩니다. 켜기·끄기, 드롭다운, 색, 저장된 프레임 간격을 정하는 Echo의 `interval`과 Time Glitch의 `delay`, 그리고 효과 시계 전체에 곱해져 바꾸면 위상이 튀는 Wave Warp·Strobe·Glitch·Time Glitch의 `speed`는 움직이지 않습니다.
+컨트롤 주소 뒤에 `/auto/on`, `/auto/every`, `/auto/depth`를 붙이면 그 컨트롤의 박자 자동화(이펙트 창의 ∿ 모드)를 바꿉니다. `mix`, 슬라이더, XY의 `/x`·`/y`는 모양대로 움직이고, 켜기·끄기(`on`)와 체크박스는 16칸 패턴대로, 드롭다운은 다음이나 무작위 옵션으로 바뀝니다. 색, 저장된 프레임 간격을 정하는 Echo의 `interval`과 Time Glitch의 `delay`, 그리고 효과 시계 전체에 곱해져 바꾸면 위상이 튀는 Wave Warp·Strobe·Glitch·Time Glitch의 `speed`는 움직이지 않습니다.
 
 | 설정 | 값 |
 |---|---|
@@ -70,6 +72,15 @@ OSC 수신은 설정의 **Mapping → OSC Input**에서 **Receive OSC**를 켜�
 | `depth` | 0–1, 컨트롤 범위 중 움직이는 비율입니다. 인자가 없으면 무시합니다. |
 
 자동화가 없던 컨트롤에 `every`나 `depth`만 보내면 멈춘 상태로 설정만 만들어 둡니다. 모양은 이펙트 창에서 고릅니다.
+
+켜기·끄기, 체크박스, 드롭다운은 다음이 다릅니다.
+
+- `on`: 패턴이 없던 컨트롤을 켜면 켜기·끄기와 체크박스는 한 칸씩 번갈아 켠 1박 패턴으로, 드롭다운은 Bar마다 다음 옵션으로 시작합니다.
+- `every`: 0–1을 ¼, ½, 1, Bar에 고르게 놓고 고릅니다. 켜기·끄기와 체크박스에서는 한 칸의 길이입니다.
+- `depth`: 없습니다. 보내면 잘못된 주소로 보고 무시합니다.
+- 칸, 다음·무작위는 이펙트 창에서 고릅니다.
+- 이펙트의 켜기·끄기 패턴은 이펙트가 켜져 있을 때만 돕니다. `/deck1/fx/blur/on 0`을 보내면 패턴이 걸려 있어도 꺼집니다.
+- 체크박스에 값을 보내면 기준값이 바뀌고, 켜진 칸은 그 반대가 됩니다. 드롭다운에 값을 보내면 그 옵션이 바로 나오고 거기서부터 이어 갑니다.
 
 ### 프리셋 불러오기
 

@@ -8,15 +8,32 @@ extension FXControl {
     }
 }
 
-/// In automation mode (#130), covers a control a beat automation can move, like an input
-/// mapping marker in cyan: the automation's shape and period when it has one, otherwise
-/// empty. A click opens its settings.
+/// In automation mode (#130), covers a control that can move with the beat, like an input
+/// mapping marker in cyan: the automation's shape and period, or the pattern and its step
+/// (#241), when it has one, otherwise empty. On/Off is too narrow and keeps a power sign. A
+/// click opens the settings.
 final class FXAutomationMarker: RoundedControlButton {
     let control: FXControl
     /// "Deck 1 · Blur · Radius", for the tooltip.
     private let controlTitle: String
-    var automation: FXAutomation? {
-        didSet { if automation != oldValue { refresh() } }
+    private var automation: FXAutomation?
+    private var pattern: FXPattern?
+
+    /// Shows the effect's automation or pattern of the control.
+    func show(_ effect: FXInstance) {
+        let automation = effect.automations[control]
+        let pattern = effect.patterns[control]
+        guard automation != self.automation || pattern != self.pattern else { return }
+        self.automation = automation
+        self.pattern = pattern
+        refresh()
+    }
+
+    /// "Pulse · 1" or "Steps · 1" while the control moves.
+    var movingTitle: String? {
+        if let automation, automation.isOn { return automation.shortTitle }
+        if let pattern, pattern.isOn { return pattern.shortTitle }
+        return nil
     }
 
     init(control: FXControl, title: String) {
@@ -32,19 +49,18 @@ final class FXAutomationMarker: RoundedControlButton {
 
     override func hoverDidChange() { refresh() }
 
-    private var isSet: Bool { automation?.isOn == true }
-
     private static func fill(_ fraction: CGFloat) -> NSColor {
         FXLook.background.blended(withFraction: fraction, of: .systemCyan) ?? .systemCyan
     }
 
     private func refresh() {
+        let isSet = movingTitle != nil
         fillColor = Self.fill(isSet ? (isHovering ? 0.3 : 0.22) : (isHovering ? 0.15 : 0.07))
         borderColor = .systemCyan.withAlphaComponent(isSet ? 0.75 : 0.4)
         borderWidth = 1
-        let help = isSet
-            ? "\(controlTitle)\nMoves: \(automation!.shortTitle) · Depth \(Int((automation!.depth * 100).rounded()))%\nClick to change"
-            : "Click to make \(controlTitle) move with the beat"
+        let depth = automation.map { " · Depth \(Int(($0.depth * 100).rounded()))%" } ?? ""
+        let help = movingTitle.map { "\(controlTitle)\nMoves: \($0)\(depth)\nClick to change" }
+            ?? "Click to make \(controlTitle) move with the beat"
         if toolTip != help { toolTip = help }
         needsDisplay = true
     }
@@ -52,10 +68,16 @@ final class FXAutomationMarker: RoundedControlButton {
     /// The axis on the left, the shape and period on the right; stacked in a point pad's tall halves.
     override func draw(_ dirtyRect: NSRect) {
         drawShape()
+        if control == .on {
+            SymbolImageCache.draw("power", pointSize: 9, weight: .bold, color: .white.withAlphaComponent(0.9),
+                                  centeredIn: shapeRect, scale: window?.backingScaleFactor ?? 2)
+            return
+        }
         if bounds.height >= 40 {
             drawStacked()
             return
         }
+        let title = movingTitle
         let shape = shapeRect.insetBy(dx: 6, dy: 0)
         var left = shape.minX
         if let axis = control.axisName {
@@ -64,17 +86,17 @@ final class FXAutomationMarker: RoundedControlButton {
                 .foregroundColor: NSColor.white.withAlphaComponent(0.9),
             ])
             let size = text.size()
-            let x = isSet && bounds.width >= 40 ? shape.minX : shapeRect.midX - size.width / 2
+            let x = title != nil && bounds.width >= 40 ? shape.minX : shapeRect.midX - size.width / 2
             text.draw(at: NSPoint(x: round(x), y: round(bounds.midY - size.height / 2)))
             left = x + size.width + 6
         }
-        guard isSet, let automation, bounds.width >= 40 else { return }
+        guard let title, bounds.width >= 40 else { return }
         let style = NSMutableParagraphStyle()
         style.alignment = .right
         style.lineBreakMode = .byTruncatingTail
         let font = NSFont.systemFont(ofSize: 9, weight: .semibold)
         let height = ceil(font.ascender - font.descender)
-        (automation.shortTitle as NSString).draw(
+        (title as NSString).draw(
             with: NSRect(x: left, y: round(bounds.midY - height / 2), width: max(0, shape.maxX - left), height: height),
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
             attributes: [.font: font, .foregroundColor: NSColor(white: 0.95, alpha: 1), .paragraphStyle: style]
@@ -85,7 +107,7 @@ final class FXAutomationMarker: RoundedControlButton {
     private func drawStacked() {
         var lines: [(String, NSFont, CGFloat)] = []
         if let axis = control.axisName { lines.append((axis, .systemFont(ofSize: 9, weight: .bold), 0.9)) }
-        if isSet, let automation {
+        if let automation, automation.isOn {
             lines.append((automation.shape.title, .systemFont(ofSize: 9, weight: .semibold), 0.95))
             lines.append((FXAutomation.everyTitle(automation.every), .systemFont(ofSize: 9), 0.6))
         }
@@ -201,12 +223,19 @@ private final class FXShapeTile: RoundedControlButton {
     }
 }
 
-/// The period choices side by side, one selected.
-private final class FXEverySegments: NSView {
+/// A few choices side by side, one selected.
+final class FXAutomationSegments: NSView {
     var selected: Int? { didSet { if selected != oldValue { needsDisplay = true } } }
     var isEnabled = true { didSet { if isEnabled != oldValue { needsDisplay = true } } }
     var changed: (Int) -> Void = { _ in }
-    private let titles = FXAutomation.everyChoices.map(FXAutomation.everyTitle)
+    private let titles: [String]
+
+    init(_ titles: [String]) {
+        self.titles = titles
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 
     private var widths: [CGFloat] {
         let font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
@@ -257,10 +286,24 @@ private final class FXEverySegments: NSView {
     }
 }
 
+/// What the Effects window keeps up to date in the popover of a control's beat settings.
+@MainActor
+protocol FXAutomationSettings: NSViewController {
+    var effectID: UUID { get }
+    /// Shows the chain's settings for the control.
+    func refresh()
+    /// Shows where the BPM Clock is, `beats` into its count.
+    func showBeat(_ beats: Double)
+    /// Whether it shows where the beat is, so the window must keep telling it.
+    var followsBeat: Bool { get }
+}
+
 /// A control's automation settings (#130): shape, period and depth. Every change applies at
 /// once. It reads the chain each time it changes, so a mapping or another window's edit shows.
-final class FXAutomationPopover: NSViewController {
+final class FXAutomationPopover: NSViewController, FXAutomationSettings {
     static let width: CGFloat = 236
+    let followsBeat = false
+    func showBeat(_ beats: Double) {}
 
     private let model: EffectsViewModel
     let effectID: UUID
@@ -268,7 +311,7 @@ final class FXAutomationPopover: NSViewController {
     private let titleLabel: NSTextField
     private let detailLabel: NSTextField
     private let tiles: [FXShapeTile]
-    private let every = FXEverySegments()
+    private let every = FXAutomationSegments(FXAutomation.everyChoices.map(FXAutomation.everyTitle))
     private let everyLabel = NSTextField(labelWithString: "Every")
     private let depthLabel = NSTextField(labelWithString: "Depth")
     private let depth: FXSlider
@@ -290,22 +333,11 @@ final class FXAutomationPopover: NSViewController {
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let view = FlippedView(frame: NSRect(x: 0, y: 0, width: Self.width, height: 172))
-        titleLabel.font = .systemFont(ofSize: 11, weight: .semibold)
-        titleLabel.textColor = .white.withAlphaComponent(0.92)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        detailLabel.font = .systemFont(ofSize: 10)
-        detailLabel.textColor = .white.withAlphaComponent(0.45)
-        detailLabel.alignment = .right
-        detailLabel.lineBreakMode = .byTruncatingHead
-        for label in [everyLabel, depthLabel] {
-            label.font = .systemFont(ofSize: 10)
-            label.textColor = .white.withAlphaComponent(0.5)
-        }
+        let view = FXAutomationLook.FlippedView(frame: NSRect(x: 0, y: 0, width: Self.width, height: 172))
         let inset: CGFloat = 8
         let width = Self.width - inset * 2
-        titleLabel.frame = NSRect(x: inset, y: 9, width: width * 0.45, height: 15)
-        detailLabel.frame = NSRect(x: inset + width * 0.45, y: 10, width: width * 0.55, height: 14)
+        FXAutomationLook.placeHeader(titleLabel, detailLabel, inset: inset, width: width)
+        FXAutomationLook.styleSettingLabels([everyLabel, depthLabel])
         let gap: CGFloat = 5
         let tileWidth = (width - gap * 2) / 3
         let tileHeight: CGFloat = 36
@@ -366,7 +398,30 @@ final class FXAutomationPopover: NSViewController {
     }
 }
 
-/// A plain view that lays out top down.
-private final class FlippedView: NSView {
-    override var isFlipped: Bool { true }
+/// The parts the shape and pattern popovers share.
+enum FXAutomationLook {
+    /// The control's name on the left and where it is on the right.
+    static func placeHeader(_ title: NSTextField, _ detail: NSTextField, inset: CGFloat, width: CGFloat) {
+        title.font = .systemFont(ofSize: 11, weight: .semibold)
+        title.textColor = .white.withAlphaComponent(0.92)
+        title.lineBreakMode = .byTruncatingTail
+        detail.font = .systemFont(ofSize: 10)
+        detail.textColor = .white.withAlphaComponent(0.45)
+        detail.alignment = .right
+        detail.lineBreakMode = .byTruncatingHead
+        title.frame = NSRect(x: inset, y: 9, width: width * 0.45, height: 15)
+        detail.frame = NSRect(x: inset + width * 0.45, y: 10, width: width * 0.55, height: 14)
+    }
+
+    static func styleSettingLabels(_ labels: [NSTextField]) {
+        for label in labels {
+            label.font = .systemFont(ofSize: 10)
+            label.textColor = .white.withAlphaComponent(0.5)
+        }
+    }
+
+    /// A plain view that lays out top down.
+    final class FlippedView: NSView {
+        override var isFlipped: Bool { true }
+    }
 }
