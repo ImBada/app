@@ -21,6 +21,98 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(segments.format.text(8), "8")
     }
 
+    /// A text goes out as it is typed, and its field holds the keyboard only while it is edited.
+    func testTextFieldSendsWhatIsTypedAndGivesTheKeyboardBack() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 580), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        let id = model.add(.countdown)
+        view.layoutSubtreeIfNeeded()
+        func text() -> FXValue? { model.chain.effects.first?.parameters["text"] }
+        func field() throws -> FXTextField {
+            try XCTUnwrap(view.rows[0].parameters.compactMap { $0.control as? FXTextField }.first)
+        }
+        var edited = try field()
+        XCTAssertEqual(edited.textField.stringValue, "HAPPY NEW YEAR")
+        XCTAssertFalse(edited.textField.acceptsFirstResponder)
+        XCTAssertGreaterThan(edited.frame.width, 200)
+
+        /// What is typed goes out when its event is over.
+        func finishEvent() {
+            let finished = expectation(description: "event")
+            DispatchQueue.main.async { finished.fulfill() }
+            wait(for: [finished], timeout: 5)
+        }
+        func type(_ string: String) throws -> NSTextView {
+            edited.beginEditing()
+            let editor = try XCTUnwrap(edited.textField.currentEditor() as? NSTextView)
+            XCTAssertTrue(window.firstResponder === editor)
+            editor.insertText(string, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+            finishEvent()
+            return editor
+        }
+        for command in [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:))] {
+            let typed = "2027 \(command)"
+            let editor = try type(typed)
+            XCTAssertEqual(text(), .text(typed), "while typing")
+            XCTAssertTrue(try field() === edited, "the row stays")
+            editor.doCommand(by: command)
+            XCTAssertFalse(window.firstResponder is NSText, "\(command) gives the keyboard back")
+            XCTAssertFalse(edited.textField.acceptsFirstResponder)
+            XCTAssertEqual(text(), .text(typed))
+        }
+        let before = text()
+        try type("no").doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertEqual(text(), before, "Esc")
+        XCTAssertFalse(window.firstResponder is NSText)
+
+        _ = try type(String(repeating: "A", count: 100))
+        edited.endEditing()
+        XCTAssertEqual(text(), .text(String(repeating: "A", count: FXParameter.maxTextLength)))
+        XCTAssertEqual(edited.textField.stringValue.count, FXParameter.maxTextLength)
+
+        // Letters an input method is still composing.
+        edited.beginEditing()
+        let composing = try XCTUnwrap(edited.textField.currentEditor() as? NSTextView)
+        for letter in ["ㅎ", "하", "한"] {
+            composing.setMarkedText(letter, selectedRange: NSRange(location: 1, length: 0),
+                                    replacementRange: composing.hasMarkedText() ? composing.markedRange()
+                                        : NSRange(location: 0, length: (composing.string as NSString).length))
+            finishEvent()
+            XCTAssertEqual(text(), .text(letter))
+        }
+        XCTAssertTrue(composing.hasMarkedText(), "sending leaves the composition alone")
+        XCTAssertEqual(composing.inlinePredictionType, .no, "a suggestion would show on the output")
+        model.reset(id, parameter: "text")
+        finishEvent()
+        XCTAssertNil(text(), "the composed letters do not come back")
+        edited = try field()
+
+        // A control waiting for its input would learn the first key.
+        let midi = model.engine.midi
+        midi.store.pendingEffect = FXMappingTarget(scope: .master, kindID: "countdown", number: 1, control: .on)
+        edited.beginEditing()
+        XCTAssertNil(midi.store.pendingEffect)
+        edited.endEditing()
+
+        // A reset rebuilds the row under the field being edited.
+        _ = try type("GONE")
+        model.reset(id, parameter: "text")
+        XCTAssertNil(text())
+        XCTAssertFalse(window.firstResponder is NSText)
+        edited = try field()
+        XCTAssertEqual(edited.textField.stringValue, "HAPPY NEW YEAR")
+
+        // Set elsewhere.
+        model.update(id) { $0.parameters["text"] = .text("BYE") }
+        view.showChainValues()
+        XCTAssertEqual(edited.textField.stringValue, "BYE")
+    }
+
     /// The window saves whether it is open and where. At launch it comes back there on the Master
     /// tab, and a user close forgets it.
     func testWindowStateSavesAndRestores() throws {

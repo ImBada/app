@@ -102,7 +102,8 @@ inline float fxLuma(float3 rgb) {
 // Multi-pass effects also get the original at 1. Feedback reads history at 2.
 // Every fragment can read its definition's lookup texture at 3, and an effect
 // with FXDefinition.frames reads its stored frames at 4 (FXFrames). Displace
-// reads another deck's picture at 5 (FXDefinition.sourceDeckWhen).
+// reads another deck's picture at 5 (FXDefinition.sourceDeckWhen). An effect with
+// a text reads its texture at 6 (FXDefinition.textLookup).
 // Only the final fragment calls this helper. Fold wet alpha into the blend
 // equations so only dry RGB needs unpremultiplication, even for a keyer.
 inline float4 fxBlend(float4 dry, float4 wet, constant FXUniforms &u) {

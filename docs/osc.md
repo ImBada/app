@@ -204,6 +204,7 @@ BPM Clock 창의 **Q**가 Beat나 Bar이면 이펙트의 `on`과 `preset`은 받
 |  |  | `color` | Color | 매핑하지 않음 (색) |
 | Countdown | `countdown` | `length` | Length | 0 → 3 s, 1 → 60 s (정수) |
 |  |  | `bigFrom` | Big from | 0 → 1, 1 → 20 (정수) |
+|  |  | `text` | Text | 매핑하지 않음 (글자) |
 |  |  | `color` | Color | 매핑하지 않음 (색) |
 |  |  | `celebration` | Celebration | 켜기·끄기 |
 |  |  | `dim` | Background dim | 0 → 0%, 1 → 100% |

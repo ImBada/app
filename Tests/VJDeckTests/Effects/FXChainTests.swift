@@ -266,7 +266,8 @@ final class FXChainTests: XCTestCase {
             FXParameter(id: "reverse", kind: .toggle(default: false)),
             FXParameter(id: "axis", kind: .dropdown(options: ["x", "y"], default: "x")),
             FXParameter(id: "color", kind: .color(default: .zero)),
-            FXParameter(id: "center", kind: .point(default: SIMD2(0.5, 0.5)))
+            FXParameter(id: "center", kind: .point(default: SIMD2(0.5, 0.5))),
+            FXParameter(id: "words", kind: .text(default: "GO"))
         ], fragment: "unused")
         var chain = FXChain([FXInstance(definition)])
         let defaults = chain.steps[0].uniforms.parameters
@@ -274,7 +275,8 @@ final class FXChainTests: XCTestCase {
         XCTAssertEqual(defaults.4, SIMD4(0.5, 0.5, 0, 0))
         let values: [String: FXValue] = [
             "radius": .slider(0.75), "reverse": .toggle(true), "axis": .dropdown("y"),
-            "color": .color(SIMD4(1, 0.25, 0.5, 1)), "center": .point(SIMD2(0.25, 0.75))
+            "color": .color(SIMD4(1, 0.25, 0.5, 1)), "center": .point(SIMD2(0.25, 0.75)),
+            "words": .text("새해 🎉")
         ]
         let initial = chain.version
         chain.effects[0].parameters = try JSONDecoder().decode(
@@ -289,9 +291,30 @@ final class FXChainTests: XCTestCase {
         XCTAssertEqual(slots.2.x, 1)
         XCTAssertEqual(slots.3, SIMD4(1, 0.25, 0.5, 1))
         XCTAssertEqual(slots.4, SIMD4(0.25, 0.75, 0, 0))
+        XCTAssertEqual(slots.5, .zero)
         chain.effects[0].parameters["radius"] = .slider(0.2)
         XCTAssertGreaterThan(chain.version, updated)
         XCTAssertEqual(chain.steps[0].uniforms.parameters.0.x, 0.2)
+    }
+
+    func testTextResolvesDefaultsAndLengthAndCountsAsContent() {
+        let words = FXParameter(id: "words", kind: .text(default: "GO"))
+        XCTAssertEqual(words.text(nil), "GO")
+        XCTAssertEqual(words.text(.slider(1)), "GO", "another type takes the default")
+        XCTAssertEqual(words.text(.text("")), "", "an empty text stays empty")
+        XCTAssertEqual(words.text(.text(String(repeating: "가", count: 200)))?.count, FXParameter.maxTextLength)
+        XCTAssertNil(FXParameter(id: "on", kind: .toggle(default: true)).text(.text("GO")))
+
+        let plain = FXInstance(.countdown)
+        var other = plain
+        XCTAssertEqual(FXChain([plain]).steps[0].text?.string, "HAPPY NEW YEAR")
+        other.parameters["text"] = .text("HAPPY NEW YEAR")
+        XCTAssertTrue(plain.hasSameContent(as: other), "an override equal to the default")
+        other.parameters["text"] = .text("2027")
+        XCTAssertFalse(plain.hasSameContent(as: other))
+        XCTAssertEqual(FXChain([other]).steps[0].text?.string, "2027")
+        XCTAssertEqual(FXChain([other]).steps[0].text?.id, other.id)
+        XCTAssertNil(FXChain([FXInstance(.invert)]).steps[0].text)
     }
 
     func testProducesAlphaTracksEnabledNonZeroMixKeyers() {

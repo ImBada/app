@@ -77,6 +77,13 @@ final class FXCountdownTests: XCTestCase {
             XCTAssertGreaterThan(box.minY, field.height / 20, text)
             XCTAssertLessThan(box.maxY, field.height * 19 / 20, text)
             XCTAssertEqual(box.minX + box.maxX, field.width, accuracy: 40, "\(text) is centered")
+            // A row of texels without ink between each two lines.
+            let lines = Set(FXCountdownShapes.layout(text).map(\.origin.y)).count
+            let inked = (box.minY...box.maxY).map { y in
+                field.values[y * field.width..<(y + 1) * field.width].contains { $0 < 0 }
+            }
+            let gaps = zip(inked, inked.dropFirst()).count { $0 && !$1 }
+            XCTAssertGreaterThanOrEqual(gaps, lines - 1, "\(text): its lines stay apart")
         }
     }
 
@@ -185,6 +192,66 @@ final class FXCountdownTests: XCTestCase {
                 XCTAssertEqual(value, edge, accuracy: 6, "\(width) × \(height)")
             }
         }
+    }
+
+    /// A new text shows once its texture is made, and the one before it until then.
+    func testTextIsMadeOffTheRenderThread() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        var processor = FXProcessor(pipelines: try FXPipelines.shared(device: device))
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: Self.width,
+                                                                  height: Self.height, mipmapped: false)
+        descriptor.storageMode = .shared
+        let input = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let copy = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let region = MTLRegionMake2D(0, 0, Self.width, Self.height)
+        input.replace(region: region, mipmapLevel: 0, withBytes: [UInt8](repeating: 0, count: Self.width * Self.height * 4),
+                      bytesPerRow: Self.width * 4)
+        let id = UUID()
+        func frame(_ text: String?, at time: Double) throws -> [UInt8] {
+            var parameters: [String: FXValue] = ["length": .slider(3), "celebration": .toggle(false)]
+            if let text { parameters["text"] = .text(text) }
+            let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+            let result = processor.process(input: input, chain: FXChain([FXInstance(.countdown, id: id, parameters: parameters)]),
+                                           targetTimestamp: FXProcessor.timeEpoch + 100 + time, commandBuffer: buffer)
+            let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
+            blit.copy(from: result, to: copy)
+            blit.endEncoding()
+            buffer.commit()
+            buffer.waitUntilCompleted()
+            var pixels = [UInt8](repeating: 0, count: Self.width * Self.height * 4)
+            copy.getBytes(&pixels, bytesPerRow: Self.width * 4, from: region, mipmapLevel: 0)
+            return pixels
+        }
+        _ = try frame(nil, at: 0)
+        let usual = try frame(nil, at: 6)
+        let held = processor.heldBytes
+        XCTAssertEqual(try frame("GO", at: 6), usual, "the text before until the first is ready")
+        processor.waitForTexts()
+        let go = try frame("GO", at: 6)
+        XCTAssertNotEqual(go, usual)
+        XCTAssertGreaterThan(processor.heldBytes, held)
+        // Typed on: only the last text asked for has to come.
+        XCTAssertEqual(try frame("GO!", at: 6), go, "the text before until the next is ready")
+        _ = try frame("GO!!", at: 6)
+        processor.waitForTexts()
+        let last = try frame("GO!!", at: 6)
+        XCTAssertNotEqual(last, go)
+        // No text at all: nothing is lit.
+        _ = try frame("", at: 6)
+        processor.waitForTexts()
+        XCTAssertLessThan(share(try frame("", at: 6), over: 100), 0.001)
+        // Back to the default, which the pipelines hold.
+        XCTAssertEqual(try frame(nil, at: 6), usual)
+        processor.prepareHistory(for: FXChain())
+        XCTAssertEqual(processor.heldBytes, held, "a removed effect frees its text")
+
+        // A view that starts to draw late shows no text, not the default, until its own is ready.
+        processor = FXProcessor(pipelines: try FXPipelines.shared(device: device))
+        _ = try frame("GO!!", at: 0)
+        XCTAssertLessThan(share(try frame("GO!!", at: 6), over: 100), 0.001)
+        processor.waitForTexts()
+        XCTAssertEqual(try frame("GO!!", at: 6), last)
     }
 
     /// Background dim takes the picture out behind the count, down to black.

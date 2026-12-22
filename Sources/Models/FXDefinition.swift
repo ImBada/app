@@ -10,6 +10,9 @@ struct FXParameter: Sendable {
         case dropdown(options: [String], default: String)
         case color(default: SIMD4<Float>)
         case point(default: SIMD2<Float>)
+        /// One line. Its slot stays zero: the effect draws it from a texture
+        /// (`FXDefinition.textLookup`). Not mappable, and no automation moves it.
+        case text(default: String)
     }
 
     enum ValueFormat: Sendable {
@@ -75,7 +78,19 @@ struct FXParameter: Sendable {
             var point = fallback
             if case let .point(v) = value { point = v }
             return SIMD4(point.x, point.y, 0, 0)
+        case .text:
+            return .zero
         }
+    }
+
+    /// The longest text an effect takes.
+    static let maxTextLength = 80
+
+    /// A text's value, resolved like `uniform(_:)`. Nil for other kinds.
+    func text(_ value: FXValue?) -> String? {
+        guard case let .text(fallback) = kind else { return nil }
+        guard case let .text(text) = value else { return fallback }
+        return String(text.prefix(Self.maxTextLength))
     }
 }
 
@@ -85,6 +100,7 @@ enum FXValue: Codable, Equatable, Sendable {
     case dropdown(String)
     case color(SIMD4<Float>)
     case point(SIMD2<Float>)
+    case text(String)
 }
 
 /// An effect's resolved values, read by parameter ID, for the definition's conditions
@@ -215,6 +231,8 @@ struct FXDefinition: Sendable {
     /// A texture the effect's fragments read at index 3, such as ASCII Art's
     /// glyphs. Made once per device with the pipelines, never per frame.
     var lookup: FXLookup? = nil
+    /// A texture of the effect's text, which its fragments read at index 6.
+    var textLookup: FXTextLookup? = nil
     /// For effects that read another deck's picture (Displace): the deck
     /// number, 1–4, for the resolved values. The final fragment gets that
     /// deck's latest output at texture 5, upright BGRA at its own size, which

@@ -457,6 +457,11 @@ final class FXParameterView: NSView {
                 Self.show($0, in: readout)
                 send(.point($0))
             }
+        case .text:
+            control = FXTextField(text: parameter.text(effect.parameters[key]) ?? "", willEdit: {
+                // A control waiting for its input in mapping mode would learn the first key typed.
+                model.engine.midi.store.clearPendingTargets()
+            }, changed: { send(.text($0)) })
         }
         super.init(frame: .zero)
         if let control = control as? NSControl { control.target = self }
@@ -494,7 +499,7 @@ final class FXParameterView: NSView {
         switch parameter.kind {
         case .slider, .toggle, .dropdown: return [.parameter(parameter.id)]
         case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
-        case .color: return []
+        case .color, .text: return []
         }
     }
 
@@ -533,6 +538,8 @@ final class FXParameterView: NSView {
             Self.show(point, in: readout)
         case let popup as NSPopUpButton:
             if popup.indexOfSelectedItem != Int(value.x) { popup.selectItem(at: Int(value.x)) }
+        case let field as FXTextField:
+            field.show(parameter.text(effect.parameters[parameter.id]) ?? "")
         case let well as NSColorWell:
             let color = Self.color(value)
             if well.color != color {
@@ -552,7 +559,7 @@ final class FXParameterView: NSView {
         if button.state != state { button.state = state }
     }
 
-    /// Covers the control with mapping markers in input mapping mode. Colors are not mappable.
+    /// Covers the control with mapping markers in input mapping mode. Colors and texts are not mappable.
     func showMapping(_ midi: MIDIViewModel) {
         guard midi.isMappingMode else {
             markers.forEach { $0.isHidden = true }
@@ -567,7 +574,7 @@ final class FXParameterView: NSView {
                     FXMappingMarker(target: target(.axis(parameter.id, $0)), midi: midi,
                                     label: $0.rawValue.uppercased())
                 }
-            case .color:
+            case .color, .text:
                 return
             }
             markers.forEach(addSubview)
@@ -669,6 +676,8 @@ final class FXParameterView: NSView {
         let x = FXLook.controlX
         label.frame = NSRect(x: 0, y: 5, width: FXLook.labelWidth, height: 14)
         switch control {
+        case is FXTextField:
+            control.frame = NSRect(x: x, y: 3, width: bounds.width - x, height: FXLook.controlHeight)
         case is FXSlider:
             control.frame = NSRect(x: x, y: 3, width: bounds.width - x, height: 18)
             markers.first?.frame = control.frame

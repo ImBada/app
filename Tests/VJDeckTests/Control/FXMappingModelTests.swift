@@ -220,11 +220,11 @@ final class FXMappingModelTests: XCTestCase {
         XCTAssertEqual(FXDefinition.byID.count, FXDefinition.all.count)
     }
 
-    /// Every mappable control: colors are not, and points map per axis.
+    /// Every mappable control: colors and texts are not, and points map per axis.
     static func controls(of definition: FXDefinition) -> [FXControl] {
         [.on, .mix] + definition.parameters.flatMap { parameter -> [FXControl] in
             switch parameter.kind {
-            case .color: return []
+            case .color, .text: return []
             case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
             default: return [.parameter(parameter.id)]
             }
