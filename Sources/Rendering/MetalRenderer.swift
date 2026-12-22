@@ -473,22 +473,23 @@ final class MetalRenderer {
         return rpd
     }
 
-    func clearDrawable(_ drawable: CAMetalDrawable) {
+    func clearDrawable(_ drawable: CAMetalDrawable, presentAt presentTime: CFTimeInterval? = nil) {
         let rpd = Self.renderPassDescriptor(for: drawable)
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return }
         encoder.endEncoding()
-        commandBuffer.present(drawable)
+        commandBuffer.present(drawable, at: presentTime)
         commandBuffer.commit()
     }
 
-    func render(texture: MTLTexture, toDrawable drawable: CAMetalDrawable, viewSize: CGSize) {
+    func render(texture: MTLTexture, toDrawable drawable: CAMetalDrawable, viewSize: CGSize,
+                presentAt presentTime: CFTimeInterval? = nil) {
         let rpd = Self.renderPassDescriptor(for: drawable)
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return }
         encodeRender(encoder: encoder, texture: texture, viewSize: viewSize)
         encoder.endEncoding()
-        commandBuffer.present(drawable)
+        commandBuffer.present(drawable, at: presentTime)
         commandBuffer.commit()
     }
 
@@ -498,7 +499,8 @@ final class MetalRenderer {
         viewSize: CGSize,
         flipped: Bool = false,
         transform: MediaRenderTransform = .identity,
-        into buffer: MTLCommandBuffer? = nil
+        into buffer: MTLCommandBuffer? = nil,
+        presentAt presentTime: CFTimeInterval? = nil
     ) -> MTLCommandBuffer? {
         let rpd = Self.renderPassDescriptor(for: drawable)
         guard let commandBuffer = buffer ?? commandQueue.makeCommandBuffer(),
@@ -511,7 +513,7 @@ final class MetalRenderer {
             transform: transform
         )
         encoder.endEncoding()
-        commandBuffer.present(drawable)
+        commandBuffer.present(drawable, at: presentTime)
         return commandBuffer
     }
 
@@ -525,7 +527,8 @@ final class MetalRenderer {
         transform: MediaRenderTransform,
         sourceID: MediaRenderSourceID,
         contentMode: MediaContentMode = .fit,
-        into buffer: MTLCommandBuffer? = nil
+        into buffer: MTLCommandBuffer? = nil,
+        presentAt presentTime: CFTimeInterval? = nil
     ) -> (MTLCommandBuffer, MTLTexture)? {
         stillImageLock.lock()
         defer { stillImageLock.unlock() }
@@ -600,7 +603,7 @@ final class MetalRenderer {
         )
         encoder.endEncoding()
 
-        commandBuffer.present(drawable)
+        commandBuffer.present(drawable, at: presentTime)
         return (commandBuffer, stillImageTexture)
     }
 
@@ -614,17 +617,19 @@ final class MetalRenderer {
 
     /// Draws YUV straight into the drawable, for when nothing needs the
     /// full-size BGRA frame that `renderYUVAndGetTexture` makes for Syphon.
-    func renderYUV(yTexture: MTLTexture, uvTexture: MTLTexture, toDrawable drawable: CAMetalDrawable, viewSize: CGSize) -> MTLCommandBuffer? {
+    func renderYUV(yTexture: MTLTexture, uvTexture: MTLTexture, toDrawable drawable: CAMetalDrawable, viewSize: CGSize,
+                   presentAt presentTime: CFTimeInterval? = nil) -> MTLCommandBuffer? {
         let rpd = Self.renderPassDescriptor(for: drawable)
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return nil }
         encodeYUVRender(encoder: encoder, yTexture: yTexture, uvTexture: uvTexture, viewSize: viewSize)
         encoder.endEncoding()
-        commandBuffer.present(drawable)
+        commandBuffer.present(drawable, at: presentTime)
         return commandBuffer
     }
 
-    func renderYUVAndGetTexture(yTexture: MTLTexture, uvTexture: MTLTexture, toDrawable drawable: CAMetalDrawable, viewSize: CGSize) -> (MTLCommandBuffer, MTLTexture)? {
+    func renderYUVAndGetTexture(yTexture: MTLTexture, uvTexture: MTLTexture, toDrawable drawable: CAMetalDrawable, viewSize: CGSize,
+                                presentAt presentTime: CFTimeInterval? = nil) -> (MTLCommandBuffer, MTLTexture)? {
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
 
         let w = yTexture.width
@@ -659,7 +664,7 @@ final class MetalRenderer {
             encoder.endEncoding()
         }
 
-        commandBuffer.present(drawable)
+        commandBuffer.present(drawable, at: presentTime)
         return (commandBuffer, offscreen)
     }
 

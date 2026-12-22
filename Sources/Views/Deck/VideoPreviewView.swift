@@ -96,8 +96,7 @@ struct VideoPreviewView: NSViewRepresentable {
         private weak var metalLayer: CAMetalLayer?
         private var invalidated = false
         private let invalidationLock = NSLock()
-        private var throttle = DisplayLinkFrameThrottle()
-        private static let frameInterval: Double = 1.0 / 60.0
+        private static let frameRate = 60
         private var presentedEmptyFrame = false
         private let stats = FrameStats.make("Deck preview")
         private let latency = PresentationLatency(name: "Deck video")
@@ -113,10 +112,9 @@ struct VideoPreviewView: NSViewRepresentable {
             setInvalidated(false)
 
             let driver = AppDisplayLinkDriver(
-                label: "com.bada.VJDeck.video-preview-display-link"
-            ) { [weak self] targetTimestamp, refreshPeriod in
-                self?.render(at: targetTimestamp, refreshPeriod: refreshPeriod)
-            }
+                label: "com.bada.VJDeck.video-preview-display-link",
+                refreshCallback: { [weak self] refresh in self?.render(refresh) }
+            )
             displayLink = driver
             view.displayScreenDidChange = { [weak self, weak driver] screen in
                 guard let self, let screen else { return }
@@ -160,7 +158,7 @@ struct VideoPreviewView: NSViewRepresentable {
             return value
         }
 
-        private func render(at targetTimestamp: CFTimeInterval, refreshPeriod: CFTimeInterval) {
+        private func render(_ refresh: DisplayRefresh) {
             autoreleasepool {
                 guard !isInvalidated(), let layer = metalLayer else { return }
 
@@ -172,16 +170,18 @@ struct VideoPreviewView: NSViewRepresentable {
                 // keeps its own phase, so a 30 fps frame change could wait an extra
                 // refresh and show for 1 or 3 refreshes instead of 2, here and on
                 // the deck's Syphon output. The extra renders cost little.
-                let now = CFAbsoluteTimeGetCurrent()
-                guard throttle.shouldRender(at: now, interval: Self.frameInterval) else { return }
+                guard refresh.startsFrame(fps: Self.frameRate) else { return }
 
                 let hasContent = playerViewModel.hasPreviewContent
                 if !hasContent && presentedEmptyFrame {
                     return
                 }
 
-                stats?.begin(period: max(Self.frameInterval, refreshPeriod))
-                playerViewModel.renderToLayer(layer, targetTimestamp: targetTimestamp, latency: latency, stats: stats)
+                stats?.begin(period: max(1 / Double(Self.frameRate), refresh.period))
+                playerViewModel.renderToLayer(
+                    layer, targetTimestamp: refresh.target, refreshPeriod: refresh.period,
+                    latency: latency, stats: stats
+                )
                 presentedEmptyFrame = !hasContent
             }
         }

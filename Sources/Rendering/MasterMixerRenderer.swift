@@ -253,7 +253,8 @@ final class MasterMixerRenderer {
         viewSize: CGSize,
         sharing: Bool = false,
         layerStack: MasterLayerStack? = nil,
-        layerFrames: [Int: MediaFrameSnapshot] = [:]
+        layerFrames: [Int: MediaFrameSnapshot] = [:],
+        presentAt presentTime: CFTimeInterval? = nil
     ) -> (MTLCommandBuffer, MTLTexture)? {
         renderLock.lock()
         defer { renderLock.unlock() }
@@ -388,7 +389,7 @@ final class MasterMixerRenderer {
         let output = opacity > 0 ? processed : composite
         guard render(texture: output, toDrawable: drawable, commandBuffer: commandBuffer) else { return nil }
         let shared = sharing ? share(output, commandBuffer: commandBuffer) : nil
-        commandBuffer.present(drawable)
+        commandBuffer.present(drawable, at: presentTime)
         // Reserve the queue position under the lock: both views render with
         // this renderer's history and caches, so their buffers must run in
         // the order they were encoded even if the later one commits first.
@@ -449,13 +450,13 @@ final class MasterMixerRenderer {
 
     /// Draws a shared frame into a view's drawable. The caller commits the buffer.
     func show(_ frame: SharedFrame, renderSessionID: UInt64,
-              toDrawable drawable: CAMetalDrawable) -> MTLCommandBuffer? {
+              toDrawable drawable: CAMetalDrawable, presentAt presentTime: CFTimeInterval? = nil) -> MTLCommandBuffer? {
         shareLock.lock()
         let active = liveSessionIDs.contains(renderSessionID)
         shareLock.unlock()
         guard active, let commandBuffer = commandQueue.makeCommandBuffer(),
               render(texture: frame.texture, toDrawable: drawable, commandBuffer: commandBuffer) else { return nil }
-        commandBuffer.present(drawable)
+        commandBuffer.present(drawable, at: presentTime)
         return commandBuffer
     }
 

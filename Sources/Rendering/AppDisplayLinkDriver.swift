@@ -11,18 +11,17 @@ import QuartzCore
 /// main thread is busy (starting Chromium when the Web Browser first opens,
 /// building a window, a long layout pass).
 final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
-    /// Receives the time the frame being drawn will appear on screen
-    /// (`CADisplayLink.targetTimestamp`, in `CACurrentMediaTime` seconds) and
-    /// the display's refresh period.
-    private let callback: (CFTimeInterval, CFTimeInterval) -> Void
+    private let callback: (DisplayRefresh) -> Void
     private let renderQueue: DispatchQueue
     private let renderQueueKey = DispatchSpecificKey<UInt8>()
     private let stateLock = NSLock()
     private var displayLink: CADisplayLink?
     private var boundScreen: NSScreen?
     private var renderScheduled = false
-    private var targetTimestamp: CFTimeInterval = 0
-    private var refreshPeriod: CFTimeInterval = 0
+    private var refresh = DisplayRefresh(target: 0, period: 0, index: 0, rate: 0)
+    /// Shared by the drivers bound to one screen. A view's link moves between
+    /// screens by itself, so it counts alone.
+    private var refreshCount = DisplayRefreshCount()
     private var invalidated = false
 
     convenience init(label: String, callback: @escaping () -> Void) {
@@ -35,8 +34,13 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
     }
 
     /// Also passes the display's refresh period, for `FrameStats`.
-    init(label: String, timedCallback: @escaping (CFTimeInterval, CFTimeInterval) -> Void) {
-        self.callback = timedCallback
+    convenience init(label: String, timedCallback: @escaping (CFTimeInterval, CFTimeInterval) -> Void) {
+        self.init(label: label, refreshCallback: { timedCallback($0.target, $0.period) })
+    }
+
+    /// Also passes which refresh it is, for views that skip some.
+    init(label: String, refreshCallback: @escaping (DisplayRefresh) -> Void) {
+        self.callback = refreshCallback
         self.renderQueue = DispatchQueue(label: label, qos: .userInteractive)
         self.renderQueue.setSpecific(key: renderQueueKey, value: 1)
     }
@@ -109,6 +113,7 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
         }
         displayLink = link
         self.boundScreen = boundScreen
+        refreshCount = boundScreen.map(DisplayRefreshCount.shared(for:)) ?? DisplayRefreshCount()
         // Queued under the lock, so a stop() that takes this link queues its
         // invalidation after the add.
         DisplayLinkThread.shared.perform {
@@ -125,8 +130,7 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
         }
         // A render still waiting on the queue draws for this frame, not the
         // one that scheduled it.
-        targetTimestamp = link.targetTimestamp
-        refreshPeriod = link.targetTimestamp - link.timestamp
+        refresh = refreshCount.refresh(target: link.targetTimestamp, period: link.targetTimestamp - link.timestamp)
         guard !renderScheduled else {
             stateLock.unlock()
             return
@@ -142,12 +146,11 @@ final class AppDisplayLinkDriver: NSObject, @unchecked Sendable {
     private func runScheduledRender() {
         stateLock.lock()
         let shouldRender = !invalidated
-        let target = targetTimestamp
-        let period = refreshPeriod
+        let refresh = refresh
         stateLock.unlock()
 
         if shouldRender {
-            callback(target, period)
+            callback(refresh)
         }
 
         stateLock.lock()
@@ -191,6 +194,64 @@ private final class DisplayLinkThread: @unchecked Sendable {
 
     private final class RunLoopBox: @unchecked Sendable {
         var runLoop: CFRunLoop?
+    }
+}
+
+/// One refresh of a display.
+struct DisplayRefresh: Equatable {
+    /// When a frame drawn now will appear on screen (`CADisplayLink.targetTimestamp`,
+    /// in `CACurrentMediaTime` seconds).
+    let target: CFTimeInterval
+    let period: CFTimeInterval
+    /// Counts up by one each refresh, the same for every driver bound to one screen.
+    let index: Int
+    /// Whole refreshes per second: 59.94 Hz counts as 60.
+    let rate: Int
+
+    /// Whether a view limited to `fps` draws on this refresh. Views on one display agree on it
+    /// whenever they started: at 120 Hz, 60 fps views all take the same half, and a 30 fps one
+    /// takes refreshes the others draw on too. A view busy on its refresh waits for the next
+    /// one that starts a frame, since drawing on the refresh between would keep it there.
+    func startsFrame(fps: Int) -> Bool {
+        rate <= fps || index * fps % rate < fps
+    }
+}
+
+/// Numbers a display's refreshes. Only `DisplayLinkThread` counts.
+final class DisplayRefreshCount: @unchecked Sendable {
+    @MainActor private static var byDisplay: [CGDirectDisplayID: DisplayRefreshCount] = [:]
+
+    private var last = DisplayRefresh(target: 0, period: 0, index: 0, rate: 0)
+    /// Averaged, so that a period's jitter does not change the rate.
+    private var averagePeriod: CFTimeInterval = 0
+
+    @MainActor
+    static func shared(for screen: NSScreen) -> DisplayRefreshCount {
+        guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else {
+            return DisplayRefreshCount()
+        }
+        if let count = byDisplay[id] { return count }
+        let count = DisplayRefreshCount()
+        byDisplay[id] = count
+        return count
+    }
+
+    /// The refresh `target` belongs to: the last one for another link on the same refresh.
+    func refresh(target: CFTimeInterval, period: CFTimeInterval) -> DisplayRefresh {
+        guard period > 0 else { return DisplayRefresh(target: target, period: period, index: last.index, rate: 0) }
+        let passed = last.period > 0 ? Int(((target - last.target) / period).rounded()) : 1
+        // A link still on an earlier refresh does not move the count back.
+        guard passed > 0 else {
+            return DisplayRefresh(target: target, period: period, index: last.index + passed, rate: last.rate)
+        }
+        if abs(period - averagePeriod) > averagePeriod * 0.1 {
+            averagePeriod = period
+        } else {
+            averagePeriod += (period - averagePeriod) * 0.05
+        }
+        last = DisplayRefresh(target: target, period: period, index: last.index + passed,
+                              rate: Int((1 / averagePeriod).rounded()))
+        return last
     }
 }
 

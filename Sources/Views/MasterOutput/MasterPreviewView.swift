@@ -72,8 +72,7 @@ struct MasterPreviewView: NSViewRepresentable {
         private var rendererSessionID: UInt64?
         private let invalidationLock = NSLock()
 
-        private var frameInterval: Double = 1.0 / 60.0
-        private var throttle = DisplayLinkFrameThrottle()
+        private var frameRate = 60
         private let timingLock = NSLock()
         private let stats: FrameStats?
         /// Each view measures its own path to the screen: a window's frames
@@ -102,10 +101,9 @@ struct MasterPreviewView: NSViewRepresentable {
             setActiveRendererSession(sessionID)
 
             let driver = AppDisplayLinkDriver(
-                label: "com.bada.VJDeck.master-preview-display-link"
-            ) { [weak self] targetTimestamp, refreshPeriod in
-                self?.render(at: targetTimestamp, refreshPeriod: refreshPeriod)
-            }
+                label: "com.bada.VJDeck.master-preview-display-link",
+                refreshCallback: { [weak self] refresh in self?.render(refresh) }
+            )
             displayLink = driver
             if kind == .preview,
                let screen = view.window?.screen ?? NSScreen.main ?? NSScreen.screens.first {
@@ -123,13 +121,8 @@ struct MasterPreviewView: NSViewRepresentable {
 
         func updateFrameRate(_ frameRate: Int) {
             guard frameRate > 0 else { return }
-            let nextInterval = 1.0 / Double(frameRate)
-
             timingLock.lock()
-            if frameInterval != nextInterval {
-                frameInterval = nextInterval
-                throttle.reset()
-            }
+            self.frameRate = frameRate
             timingLock.unlock()
         }
 
@@ -169,20 +162,29 @@ struct MasterPreviewView: NSViewRepresentable {
             return sessionID
         }
 
-        private func render(at targetTimestamp: CFTimeInterval, refreshPeriod: CFTimeInterval) {
+        private func render(_ refresh: DisplayRefresh) {
             autoreleasepool {
                 guard let renderSessionID = activeRendererSession(),
                       let layer = metalLayer else { return }
 
-                let now = CFAbsoluteTimeGetCurrent()
-                guard shouldRender(at: now) else { return }
+                let frameRate = currentFrameRate()
+                guard refresh.startsFrame(fps: frameRate) else { return }
+                let targetTimestamp = refresh.target
 
                 let size = layer.drawableSize
                 guard size.width > 0, size.height > 0 else { return }
-                let period = max(currentFrameInterval(), refreshPeriod)
+                let period = max(1 / Double(frameRate), refresh.period)
                 let role = renderer.role(for: renderSessionID, period: period, isOutput: kind == .output)
+                // The fullscreen output's frames skip the window server and always show one
+                // refresh on. Asked for a second one, they would run out of drawables.
+                // The window counts as publishing while the output leads too: it takes over at once
+                // when the output closes.
+                let presentTime = kind == .preview
+                    ? latency.presentTime(target: targetTimestamp, period: refresh.period,
+                                          publishing: syphonService.hasClients) : nil
                 guard case .render(let sharing, let publishing) = role else {
-                    show(renderSessionID: renderSessionID, layer: layer, period: period, target: targetTimestamp)
+                    show(renderSessionID: renderSessionID, layer: layer, period: period, target: targetTimestamp,
+                         presentAt: presentTime)
                     return
                 }
                 guard let drawable = layer.nextDrawable() else { return }
@@ -230,7 +232,8 @@ struct MasterPreviewView: NSViewRepresentable {
                     viewSize: size,
                     sharing: sharing,
                     layerStack: snapshot.layerStack,
-                    layerFrames: layerFrames
+                    layerFrames: layerFrames,
+                    presentAt: presentTime
                 ) {
                     shownSerial = nil
                     // Only the leader publishes, so Syphon gets its frames once, in order.
@@ -243,27 +246,28 @@ struct MasterPreviewView: NSViewRepresentable {
                           frame.serial != shownSerial {
                     // The chain keeps history and the other view already
                     // rendered a later time: show that frame instead.
-                    draw(frame, renderSessionID: renderSessionID, drawable: drawable, publishing: publishing)
+                    draw(frame, renderSessionID: renderSessionID, drawable: drawable, publishing: publishing,
+                         presentAt: presentTime)
                 }
             }
         }
 
         /// Another view rendered Master: draw its newest frame, once.
         private func show(renderSessionID: UInt64, layer: CAMetalLayer, period: CFTimeInterval,
-                          target targetTimestamp: CFTimeInterval) {
+                          target targetTimestamp: CFTimeInterval, presentAt presentTime: CFTimeInterval?) {
             guard let frame = renderer.latestSharedFrame(), frame.serial != shownSerial,
                   let drawable = layer.nextDrawable() else { return }
             stats?.begin(period: period)
             stats?.present(drawable)
             // Measured while it shows the leader's frames too, ready for when it leads.
             latency.track(drawable, target: targetTimestamp)
-            draw(frame, renderSessionID: renderSessionID, drawable: drawable, publishing: false)
+            draw(frame, renderSessionID: renderSessionID, drawable: drawable, publishing: false, presentAt: presentTime)
         }
 
         private func draw(_ frame: MasterMixerRenderer.SharedFrame, renderSessionID: UInt64,
-                          drawable: CAMetalDrawable, publishing: Bool) {
+                          drawable: CAMetalDrawable, publishing: Bool, presentAt presentTime: CFTimeInterval?) {
             guard let commandBuffer = renderer.show(frame, renderSessionID: renderSessionID,
-                                                    toDrawable: drawable) else { return }
+                                                    toDrawable: drawable, presentAt: presentTime) else { return }
             shownSerial = frame.serial
             if publishing {
                 syphonService.publishFrame(texture: frame.texture, commandBuffer: commandBuffer, flipped: true)
@@ -272,17 +276,10 @@ struct MasterPreviewView: NSViewRepresentable {
             commandBuffer.commit()
         }
 
-        private func currentFrameInterval() -> Double {
+        private func currentFrameRate() -> Int {
             timingLock.lock()
             defer { timingLock.unlock() }
-            return frameInterval
-        }
-
-        private func shouldRender(at now: CFAbsoluteTime) -> Bool {
-            timingLock.lock()
-            defer { timingLock.unlock() }
-
-            return throttle.shouldRender(at: now, interval: frameInterval)
+            return frameRate
         }
     }
 }

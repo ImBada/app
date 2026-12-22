@@ -202,12 +202,13 @@ final class WaveformMetalDriver {
     @MainActor
     func start(view: MetalLayerView) {
         metalLayer = view.metalLayer
+        latency.layerStarted()
         setInvalidated(false)
 
         let driver = AppDisplayLinkDriver(
             label: "com.bada.VJDeck.waveform-display-link",
-            frameCallback: { [weak self] targetTime in
-                self?.render(targetTime: targetTime)
+            timedCallback: { [weak self] targetTime, refreshPeriod in
+                self?.render(targetTime: targetTime, refreshPeriod: refreshPeriod)
             }
         )
         displayLink = driver
@@ -234,7 +235,7 @@ final class WaveformMetalDriver {
         return value
     }
 
-    private func render(targetTime: CFTimeInterval) {
+    private func render(targetTime: CFTimeInterval, refreshPeriod: CFTimeInterval) {
         // A driver stopped while its render waits for a drawable keeps rendering on its own
         // queue after the next driver starts: one render at a time owns the render state.
         guard renderLock.try() else { return }
@@ -456,7 +457,7 @@ final class WaveformMetalDriver {
             semaphore.signal()
         }
         latency.track(drawable, target: targetTime)
-        cb.present(drawable)
+        cb.present(drawable, at: latency.presentTime(target: targetTime, period: refreshPeriod))
         frameBufferIndex = (bufferIndex + 1) % frameBuffers.count
         submittedCommandBuffer = true
         cb.commit()

@@ -10,6 +10,8 @@ import os
 /// Each layer measures its own frames, as the delay depends on the path to the screen: a window's
 /// frames go through the window server and usually show two or three refreshes after the target,
 /// a full-screen layer's one, and more under load. `track` asks Metal when each frame appeared.
+/// Windows also ask for the refresh their frames show at (`presentTime`), so those on one
+/// display show together and the delay holds still.
 /// `lead` is the recent delays' trimmed mean, followed slowly so a change bends the motion instead
 /// of stepping it, plus `fineOffset` from Settings for what Metal can't see, such as the display's
 /// own processing.
@@ -45,6 +47,47 @@ final class PresentationLatency: @unchecked Sendable {
     /// Frames further apart than this take the estimate as it is: nothing moved on screen between.
     static let maximumGap: CFTimeInterval = 0.5
 
+    /// When a window's frame drawn for `target` should show, on a display refreshing every
+    /// `period`: half a refresh before the second one after `target`, so that one shows it.
+    ///
+    /// Presented as soon as they are ready, frames show one to three refreshes after their target,
+    /// a number each window holds for seconds and then changes on its own. Two is what windows
+    /// mostly take anyway and leaves the GPU a refresh to spare, so every window makes it. Three
+    /// would hold more drawables than a layer has, at 60 Hz dropping a frame in four. Displays of
+    /// about 30 Hz take one: the GPU has time enough, and a second would show late.
+    static func windowPresentTime(target: CFTimeInterval, period: CFTimeInterval) -> CFTimeInterval {
+        target + period * (period < 1.0 / 40 ? 1.5 : 0.5)
+    }
+
+    /// This many frames in a row that never showed: the layer is off screen, or stuck.
+    static let unshownLimit = 6
+
+    /// `windowPresentTime` for this view's next frame, or nil to show it as soon as it is ready.
+    ///
+    /// Nil until a frame shows. The system drops frames early from a layer that has none on
+    /// screen, so ones that ask for the second refresh would be gone before it came, every one
+    /// of them, and the window would stay empty.
+    ///
+    /// Nil too while the view's frames also go out over Syphon (`publishing`). When a window gets
+    /// covered, the system holds on to frames that ask for a time, and the next drawable takes a
+    /// second to come: nobody sees the window meanwhile, but the Syphon output would freeze.
+    func presentTime(target: CFTimeInterval, period: CFTimeInterval, publishing: Bool = false) -> CFTimeInterval? {
+        guard !publishing, samples.withLock({ $0.shows }) else { return nil }
+        return Self.windowPresentTime(target: target, period: period)
+    }
+
+    /// Call when the view starts drawing to a layer that is new or was off screen.
+    func layerStarted() {
+        samples.withLock { $0.shows = false }
+    }
+
+    func noteFrame(shown: Bool) {
+        samples.withLock {
+            $0.unshown = shown ? 0 : $0.unshown + 1
+            if shown { $0.shows = true } else if $0.unshown >= Self.unshownLimit { $0.shows = false }
+        }
+    }
+
     private static let offsetStore = OSAllocatedUnfairLock(
         initialState: clampedOffset(UserDefaults.standard.double(forKey: fineOffsetKey)))
     /// The last estimate any layer made: where a new layer starts until its own frames show.
@@ -58,6 +101,9 @@ final class PresentationLatency: @unchecked Sendable {
         var estimate: Double?
         var logged: Double?
         var loggedAt: CFTimeInterval = -.infinity
+        /// Whether the layer's frames reach the screen, and how many in a row did not.
+        var shows = false
+        var unshown = 0
     }
 
     private let name: String
@@ -77,6 +123,7 @@ final class PresentationLatency: @unchecked Sendable {
         drawable.addPresentedHandler { [weak self] drawable in
             let shown = drawable.presentedTime
             // 0: the frame never showed (a hidden window, a replaced drawable).
+            self?.noteFrame(shown: shown > 0)
             guard shown > 0 else { return }
             self?.add(delay: shown - target, at: shown)
         }
@@ -140,5 +187,13 @@ final class PresentationLatency: @unchecked Sendable {
         let trim = Int(Double(sorted.count) * trimFraction)
         let kept = sorted[trim..<(sorted.count - trim)]
         return kept.reduce(0, +) / Double(kept.count)
+    }
+}
+
+extension MTLCommandBuffer {
+    /// Shows `drawable` at `time` (`CACurrentMediaTime` seconds) or the first refresh after it that
+    /// the frame is ready for; without a time, as soon as it is ready.
+    func present(_ drawable: MTLDrawable, at time: CFTimeInterval?) {
+        if let time { present(drawable, atTime: time) } else { present(drawable) }
     }
 }

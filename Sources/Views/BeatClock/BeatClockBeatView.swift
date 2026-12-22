@@ -199,13 +199,14 @@ final class BeatClockBeatRenderer: @unchecked Sendable {
 
     @MainActor
     func start(view: NSView) {
-        let driver = AppDisplayLinkDriver(label: "com.bada.VJDeck.beat-clock-display-link", frameCallback: { [weak self] target in
-            self?.render(target: target)
+        let driver = AppDisplayLinkDriver(label: "com.bada.VJDeck.beat-clock-display-link", timedCallback: { [weak self] target, period in
+            self?.render(target: target, period: period)
         })
         lock.withLock {
             displayLink = driver
             version += 1
         }
+        latency.layerStarted()
         driver.start(for: view)
     }
 
@@ -218,7 +219,7 @@ final class BeatClockBeatRenderer: @unchecked Sendable {
         driver?.stop()
     }
 
-    private func render(target: CFTimeInterval) {
+    private func render(target: CFTimeInterval, period: CFTimeInterval) {
         // A driver stopped while its render waits for a drawable (the window covered and shown
         // again) keeps rendering on its own queue after the next one starts: one render at a
         // time owns the render state.
@@ -263,7 +264,7 @@ final class BeatClockBeatRenderer: @unchecked Sendable {
             let semaphore = inFlight
             commandBuffer.addCompletedHandler { _ in semaphore.signal() }
             latency.track(drawable, target: target)
-            commandBuffer.present(drawable)
+            commandBuffer.present(drawable, at: latency.presentTime(target: target, period: period))
             committed = true
             commandBuffer.commit()
             bufferIndex = (bufferIndex + 1) % Self.framesInFlight

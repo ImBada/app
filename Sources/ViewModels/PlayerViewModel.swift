@@ -2538,10 +2538,12 @@ final class PlayerViewModel: ObservableObject {
         return result
     }
 
-    /// `latency`: the view's, to draw for when the frame reaches the screen
+    /// `refreshPeriod`: the display's, and `latency`: the view's, to draw for
+    /// when the frame reaches the screen and to ask for that time
     /// (`PresentationLatency`). The deck's Syphon output, published from
     /// here, follows it too: the receiving app's screen adds its own delay.
     nonisolated func renderToLayer(_ layer: CAMetalLayer, targetTimestamp: CFTimeInterval,
+                                   refreshPeriod: CFTimeInterval = 0,
                                    latency: PresentationLatency? = nil, stats: FrameStats? = nil) {
         // Publish only while something receives this deck's Syphon output.
         // Without a receiver, the copy and (for NV12) the full-size BGRA
@@ -2563,6 +2565,8 @@ final class PlayerViewModel: ObservableObject {
         guard size.width > 0, size.height > 0, let drawable = layer.nextDrawable() else { return }
         stats?.present(drawable)
         latency?.track(drawable, target: targetTimestamp)
+        let presentTime = latency?.presentTime(target: targetTimestamp, period: refreshPeriod,
+                                               publishing: syphon != nil)
 
         if frame.fxOutput != nil, let buffer = renderer.commandQueue.makeCommandBuffer(),
            let result = Self.encodeFX(frame, at: shownAt, into: buffer) {
@@ -2576,12 +2580,13 @@ final class PlayerViewModel: ObservableObject {
                let (_, canvas) = renderer.renderStillImageAndGetTexture(
                    texture: result.texture, toDrawable: drawable, viewSize: size,
                    transform: frame.renderState.transform, sourceID: id,
-                   contentMode: frame.renderState.contentMode, into: buffer
+                   contentMode: frame.renderState.contentMode, into: buffer, presentAt: presentTime
                ) {
                 syphon?.publishFrame(texture: canvas, commandBuffer: buffer, flipped: true)
             } else {
                 _ = renderer.renderAndGetCommandBuffer(
-                    texture: result.texture, toDrawable: drawable, viewSize: size, into: buffer
+                    texture: result.texture, toDrawable: drawable, viewSize: size, into: buffer,
+                    presentAt: presentTime
                 )
                 syphon?.publishFrame(texture: result.texture, commandBuffer: buffer, flipped: true)
             }
@@ -2589,7 +2594,8 @@ final class PlayerViewModel: ObservableObject {
         }
 
         if let texture = frame.syphonTexture {
-            if let cb = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size, flipped: true) {
+            if let cb = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size,
+                                                           flipped: true, presentAt: presentTime) {
                 syphon?.publishFrame(texture: texture, commandBuffer: cb)
                 stats?.commit(cb)
                 cb.commit()
@@ -2598,7 +2604,7 @@ final class PlayerViewModel: ObservableObject {
         }
 
         guard let pixelBuffer = frame.pixelBuffer else {
-            renderer.clearDrawable(drawable)
+            renderer.clearDrawable(drawable, presentAt: presentTime)
             return
         }
 
@@ -2608,7 +2614,8 @@ final class PlayerViewModel: ObservableObject {
            let textures = renderer.texturesNV12(from: pixelBuffer) {
             guard let syphon else {
                 if let commandBuffer = renderer.renderYUV(
-                    yTexture: textures.y, uvTexture: textures.uv, toDrawable: drawable, viewSize: size
+                    yTexture: textures.y, uvTexture: textures.uv, toDrawable: drawable, viewSize: size,
+                    presentAt: presentTime
                 ) {
                     stats?.commit(commandBuffer)
                     commandBuffer.commit()
@@ -2616,7 +2623,8 @@ final class PlayerViewModel: ObservableObject {
                 return
             }
             if let (commandBuffer, bgraTexture) = renderer.renderYUVAndGetTexture(
-                yTexture: textures.y, uvTexture: textures.uv, toDrawable: drawable, viewSize: size
+                yTexture: textures.y, uvTexture: textures.uv, toDrawable: drawable, viewSize: size,
+                presentAt: presentTime
             ) {
                 syphon.publishFrame(texture: bgraTexture, commandBuffer: commandBuffer, flipped: true)
                 stats?.commit(commandBuffer)
@@ -2637,7 +2645,8 @@ final class PlayerViewModel: ObservableObject {
                viewSize: size,
                transform: mediaRenderState.transform,
                sourceID: sourceID,
-               contentMode: mediaRenderState.contentMode
+               contentMode: mediaRenderState.contentMode,
+               presentAt: presentTime
            ) {
             syphon?.publishFrame(
                 texture: transformedTexture,
@@ -2649,12 +2658,13 @@ final class PlayerViewModel: ObservableObject {
             return
         }
 
-        if let commandBuffer = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size) {
+        if let commandBuffer = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size,
+                                                                  presentAt: presentTime) {
             syphon?.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
             stats?.commit(commandBuffer)
             commandBuffer.commit()
         } else {
-            renderer.render(texture: texture, toDrawable: drawable, viewSize: size)
+            renderer.render(texture: texture, toDrawable: drawable, viewSize: size, presentAt: presentTime)
         }
     }
 }
