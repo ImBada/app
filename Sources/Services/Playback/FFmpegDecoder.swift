@@ -196,18 +196,23 @@ final class FFmpegDecoder {
     /// --enable-muxer=wav`, so raw muxers like `f32le` are unavailable. The WAV
     /// header/chunks add only small overhead and are parsed as stdout streams in, so
     /// the full WAV payload is never duplicated as a second in-memory Data blob.
-    static func extractAudio(from url: URL, estimatedDuration: Double? = nil) async throws -> URL {
-        let samples = try await decodeAudio(from: url, estimatedDuration: estimatedDuration)
+    /// `decoded` hears of each part: all that is there so far, and its peak.
+    static func extractAudio(from url: URL, estimatedDuration: Double? = nil,
+                             decoded: @escaping DecodedHandler = { _, _ in }) async throws -> URL {
+        let samples = try await decodeAudio(from: url, estimatedDuration: estimatedDuration, decoded: decoded)
         let handle = URL(string: "vjdeck-audio:///\(UUID().uuidString)")!
         AudioUtils.putCachedPCM(samples, for: handle)
         return handle
     }
 
-    private static func decodeAudio(from url: URL, estimatedDuration: Double?) async throws -> DeckPCM {
+    typealias DecodedHandler = @Sendable (DeckPCM, _ peak: Float) -> Void
+
+    private static func decodeAudio(from url: URL, estimatedDuration: Double?,
+                                    decoded: @escaping DecodedHandler) async throws -> DeckPCM {
         print("[FFmpeg] Extracting audio: \(url.lastPathComponent)")
 
         let result = try await runFFmpeg(url: url, stdoutReader: { handle in
-            try WAVFloat32StreamReader.readSamples(from: handle, estimatedDuration: estimatedDuration)
+            try WAVFloat32StreamReader.readSamples(from: handle, estimatedDuration: estimatedDuration, decoded: decoded)
         }) { input in
             // Keep mono at unity (forcing -ac 2 attenuates it by 3 dB); FFmpeg
             // mixes anything wider down to stereo.
@@ -242,7 +247,8 @@ final class FFmpegDecoder {
         private static let format = [UInt8]("fmt ".utf8)
         private static let data = [UInt8]("data".utf8)
 
-        static func readSamples(from handle: FileHandle, estimatedDuration: Double? = nil) throws -> DeckPCM {
+        static func readSamples(from handle: FileHandle, estimatedDuration: Double? = nil,
+                                decoded: DecodedHandler = { _, _ in }) throws -> DeckPCM {
             guard let header = try readExact(12, from: handle),
                   matches(header, at: 0, riff) || matches(header, at: 0, rf64),
                   matches(header, at: 8, wave) else {
@@ -265,18 +271,18 @@ final class FFmpegDecoder {
                 }
                 if matches(chunkHeader, at: 0, data) {
                     guard let channels else { throw DecoderError.transcodeFailed("Missing WAV format") }
-                    var accumulator = FloatPCMAccumulator(channels: channels)
+                    var accumulator: FloatPCMAccumulator
                     if size == UInt32.max {
-                        // Pipes omit the data size. Avoid geometric growth of two large
-                        // planes, allowing for codec padding. Bound untrusted metadata.
-                        if let duration = estimatedDuration, duration.isFinite, duration > 0 {
-                            accumulator.reserveFrames(Int(min(duration, 3600) * 44_100) + 8192)
-                        }
-                        try readPayloadToEOF(from: handle, into: &accumulator)
+                        // Pipes omit the data size. Avoid copying two large planes into
+                        // larger ones, allowing for codec padding. Bound untrusted metadata.
+                        let duration = estimatedDuration.map { $0.isFinite ? max(0, $0) : 0 } ?? 0
+                        accumulator = FloatPCMAccumulator(channels: channels, capacity: Int(min(duration, 4 * 3600) * 44_100) + 8192)
+                        try readPayloadToEOF(from: handle, into: &accumulator, decoded: decoded)
                     } else {
                         let byteCount = Int(size)
-                        accumulator.reserveFrames(byteCount / MemoryLayout<Float>.size / channels)
-                        try readPayload(byteCount: byteCount, from: handle, into: &accumulator)
+                        accumulator = FloatPCMAccumulator(channels: channels,
+                                                          capacity: byteCount / MemoryLayout<Float>.size / channels)
+                        try readPayload(byteCount: byteCount, from: handle, into: &accumulator, decoded: decoded)
                         if size & 1 == 1 {
                             try discardBytes(1, from: handle)
                         }
@@ -311,7 +317,8 @@ final class FFmpegDecoder {
         private static func readPayload(
             byteCount: Int,
             from handle: FileHandle,
-            into accumulator: inout FloatPCMAccumulator
+            into accumulator: inout FloatPCMAccumulator,
+            decoded: DecodedHandler
         ) throws {
             var remaining = byteCount
             while remaining > 0 {
@@ -320,19 +327,22 @@ final class FFmpegDecoder {
                     throw DecoderError.transcodeFailed("Truncated WAV data chunk from FFmpeg")
                 }
                 accumulator.appendBytes(chunk)
+                decoded(accumulator.decoded, accumulator.peak)
                 remaining -= chunk.count
             }
         }
 
         private static func readPayloadToEOF(
             from handle: FileHandle,
-            into accumulator: inout FloatPCMAccumulator
+            into accumulator: inout FloatPCMAccumulator,
+            decoded: DecodedHandler
         ) throws {
             // Drain temporary NSData objects per read, even on long tracks.
             while true {
                 let chunk = autoreleasepool { handle.readData(ofLength: ioChunkSize) }
                 if chunk.isEmpty { return }
                 accumulator.appendBytes(chunk)
+                decoded(accumulator.decoded, accumulator.peak)
             }
         }
 
@@ -365,26 +375,36 @@ final class FFmpegDecoder {
 
     #if VJDECK_TESTING
     /// Run the production streaming parser against a controlled byte stream.
-    static func readWAVSamplesForTesting(from handle: FileHandle) throws -> DeckPCM {
-        try WAVFloat32StreamReader.readSamples(from: handle)
+    static func readWAVSamplesForTesting(from handle: FileHandle, decoded: (DeckPCM, Float) -> Void = { _, _ in }) throws -> DeckPCM {
+        try withoutActuallyEscaping(decoded) { try WAVFloat32StreamReader.readSamples(from: handle, decoded: $0) }
     }
     #endif
 
     private struct FloatPCMAccumulator {
         let channels: Int
-        private var left = [Float]()
-        private var right = [Float]()
+        private var buffer: PCMBuffer
+        private var count = 0
+        /// The loudest sample so far.
+        private(set) var peak: Float = 0
         private var pending = Data()
         /// An aligned copy of each stereo chunk, reused, to split from.
         private var interleaved = [Float]()
 
-        init(channels: Int) {
+        /// `capacity`: the frames expected. Too few cost a copy.
+        init(channels: Int, capacity: Int) {
             self.channels = channels
+            buffer = PCMBuffer(capacity: capacity, isMono: channels == 1)
         }
 
-        mutating func reserveFrames(_ count: Int) {
-            left.reserveCapacity(count)
-            if channels == 2 { right.reserveCapacity(count) }
+        /// What is decoded so far.
+        var decoded: DeckPCM { DeckPCM(buffer, count: count) }
+
+        private mutating func makeRoom(for frames: Int) {
+            guard count + frames > buffer.capacity else { return }
+            let larger = PCMBuffer(capacity: max(count + frames, 2 * buffer.capacity), isMono: buffer.isMono)
+            larger.left.update(from: buffer.left, count: count)
+            if !buffer.isMono { larger.right.update(from: buffer.right, count: count) }
+            buffer = larger
         }
 
         mutating func appendBytes(_ data: Data) {
@@ -400,41 +420,34 @@ final class FFmpegDecoder {
             let remainder = chunk.count % frameBytes
             if remainder > 0 { pending = Data(chunk.suffix(remainder)) }
             guard frames > 0 else { return }
-            let start = left.count
-            left.append(contentsOf: repeatElement(0, count: frames))
+            makeRoom(for: frames)
+            let left = buffer.left + count
+            let right = buffer.right + count
             chunk.withUnsafeBytes { bytes in
                 // Data may be unaligned, including its inline representation,
                 // so it is only ever copied as bytes.
                 let src = bytes.baseAddress!
                 if channels == 1 {
-                    left.withUnsafeMutableBytes { dst in
-                        dst.baseAddress!.advanced(by: start * MemoryLayout<Float>.size)
-                            .copyMemory(from: src, byteCount: frames * frameBytes)
-                    }
+                    UnsafeMutableRawPointer(left).copyMemory(from: src, byteCount: frames * frameBytes)
+                    peak = max(peak, vDSP.maximumMagnitude(UnsafeBufferPointer(start: left, count: frames)))
                     return
                 }
-                interleaved.removeAll(keepingCapacity: true)
-                interleaved.append(contentsOf: repeatElement(0, count: frames * channels))
-                interleaved.withUnsafeMutableBytes { dst in
-                    dst.baseAddress!.copyMemory(from: src, byteCount: frames * frameBytes)
-                }
-                right.append(contentsOf: repeatElement(0, count: frames))
-                interleaved.withUnsafeBufferPointer { frame in
-                    left.withUnsafeMutableBufferPointer { l in
-                        right.withUnsafeMutableBufferPointer { r in
-                            cblas_scopy(Int32(frames), frame.baseAddress!, 2, l.baseAddress! + start, 1)
-                            cblas_scopy(Int32(frames), frame.baseAddress! + 1, 2, r.baseAddress! + start, 1)
-                        }
-                    }
+                if interleaved.count < frames * 2 { interleaved = [Float](repeating: 0, count: frames * 2) }
+                interleaved.withUnsafeMutableBufferPointer { pairs in
+                    UnsafeMutableRawPointer(pairs.baseAddress!).copyMemory(from: src, byteCount: frames * frameBytes)
+                    cblas_scopy(Int32(frames), pairs.baseAddress!, 2, left, 1)
+                    cblas_scopy(Int32(frames), pairs.baseAddress! + 1, 2, right, 1)
+                    peak = max(peak, vDSP.maximumMagnitude(UnsafeBufferPointer(rebasing: pairs[0..<(frames * 2)])))
                 }
             }
+            count += frames
         }
 
-        mutating func finish() throws -> DeckPCM {
+        func finish() throws -> DeckPCM {
             guard pending.isEmpty else {
                 throw DecoderError.transcodeFailed("WAV data chunk ended mid-frame")
             }
-            return channels == 1 ? DeckPCM(mono: left) : DeckPCM(left: left, right: right)
+            return decoded
         }
     }
 

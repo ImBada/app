@@ -167,6 +167,8 @@ struct SavedMedia: Sendable {
     var hotCues: [Double?] = HotCueSlots.empty
     /// Nil plays the whole file.
     var playbackRange: PlaybackRange?
+    /// The peak of its sound, which Normalize goes by; nil until all of it was decoded.
+    var soundPeak: Float?
 }
 
 enum WaveformCache {
@@ -400,13 +402,29 @@ enum WaveformCache {
     /// Everything kept for `url`. Reads and decodes the cache file: a few milliseconds, off the main thread.
     static func loadSaved(for url: URL) -> SavedMedia {
         let (entry, pending) = loadIncludingPendingMetadata(for: url)
+        let soundPeak = loadSoundPeak(for: url)
         if let entry {
             return SavedMedia(url: url, waveform: entry.waveform, markers: entry.markers, cuePoint: entry.cuePoint,
-                              hotCues: entry.hotCues, playbackRange: entry.playbackRange)
+                              hotCues: entry.hotCues, playbackRange: entry.playbackRange, soundPeak: soundPeak)
         }
         return SavedMedia(url: url, markers: pending.markers ?? [], cuePoint: pending.hasCuePoint ? pending.cuePoint : nil,
                           hotCues: pending.hotCues ?? HotCueSlots.empty,
-                          playbackRange: pending.hasPlaybackRange ? pending.playbackRange : nil)
+                          playbackRange: pending.hasPlaybackRange ? pending.playbackRange : nil, soundPeak: soundPeak)
+    }
+
+    /// The peak of a file's sound lives in a file of its own, as its beats do.
+    private static func soundPeakFile(for url: URL) -> URL {
+        cacheDir.appendingPathComponent("\(cacheKeys(for: url)[0]).peak")
+    }
+
+    private static func loadSoundPeak(for url: URL) -> Float? {
+        guard let text = try? String(contentsOf: soundPeakFile(for: url), encoding: .utf8),
+              let peak = Float(text), peak.isFinite, peak > 0 else { return nil }
+        return peak
+    }
+
+    static func saveSoundPeak(_ peak: Float, for url: URL) {
+        try? Data("\(peak)".utf8).write(to: soundPeakFile(for: url), options: .atomic)
     }
 
     static func saveWaveform(_ waveform: WaveformData, for url: URL) {

@@ -1013,8 +1013,7 @@ final class PlayerViewModel: ObservableObject {
                 await MainActor.run { [weak self] in
                     guard let self, self.acceptsCallback(loadID: loadID) else { return }
                     self.finishMediaCacheTransition(keeping: loadCacheLease)
-                    // Already playing, it needs no word that it can.
-                    self.audioProcessing = mediaKind.isStillVisual || self.playbackState == .playing ? .idle : .ready
+                    self.finishAudioProcessing()
                 }
             } catch is CancellationError {
                 return
@@ -2838,6 +2837,13 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
         }
     }
 
+    /// Nothing is left to wait for. Not again at the load's end, once the deck was told.
+    private func finishAudioProcessing() {
+        guard audioProcessing == .processing else { return }
+        // Already playing, it needs no word that it can.
+        audioProcessing = playbackState == .playing ? .idle : .ready
+    }
+
     /// Puts back what was kept of the file, before anything plays it: it starts at its in point.
     private func restore(_ saved: SavedMedia) {
         savedWaveform = saved.waveform
@@ -2922,6 +2928,8 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
     func playerWillStartSound(loadID: Int) {
         guard acceptsCallback(loadID: loadID) else { return }
         applyOutputDevice()
+        // The rest of a long file is still being decoded.
+        finishAudioProcessing()
     }
 
     // MARK: - Per-Deck Audio Output

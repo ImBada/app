@@ -31,6 +31,9 @@ final class PCMAudioEngine {
     /// as hidden, so its tempo is set at once when it shows again. As the
     /// waveform view's own smoothing.
     private static let waveformReappearGap: Double = 0.5
+    /// How long a normalized deck takes to its level when the track's peak is
+    /// known only while it plays.
+    private static let levelGlide: Double = 2
     /// Failed restarts are retried this many times.
     private static let restartRetryLimit = 3
 
@@ -105,7 +108,9 @@ final class PCMAudioEngine {
     private var _position: Double = 0
     private var _rate: Double = 1.0
     private var _volume: Float = 1.0
-    private var _gain: Float = 1.0      // normalizedPeakLevel / originalPeak when normalized, unnormalizedLevel when not
+    private var _isNormalized = false
+    /// The logarithm of the gain: normalizedPeakLevel / originalPeak when normalized, unnormalizedLevel when not.
+    private var _logGain = LinearRamp(at: 0)
     private var _isPlaying: Bool = false
     private var _isLooping: Bool = false
     /// Samples at or after this index render as silence (a playback range's out point).
@@ -211,11 +216,11 @@ final class PCMAudioEngine {
     // Timed on the output clock, the seconds of audio rendered so far: the
     // audio waiting in the output is measured in it, and it keeps pace with
     // the wall clock while the device plays.
-    private var _heardTempo = TempoRamp()
+    private var _heardTempo = LinearRamp(at: 1)
     // The tempo the deck's waveform is drawn at: the deck's sustained rate,
     // which nudges leave alone, moved over the same window as the heard
     // tempo, so the waveform has stretched by the time the new rate is heard.
-    private var _waveformTempo = TempoRamp()
+    private var _waveformTempo = LinearRamp(at: 1)
     private var _waveformTempoTarget: Double = 1
     /// Seconds of output rendered so far, and where the anchored render began on it.
     private var _outputClock: Double = 0
@@ -225,6 +230,8 @@ final class PCMAudioEngine {
     private var lastVoice: Voice?
     private var lastGain: Float = 1
     private var voiceSamplesGeneration: UInt64 = 0
+    /// The samples there were for the last callback.
+    private var voiceSampleCount = 0
     private var outputFader = Crossfader()
     /// Crossfades the master-tempo input across a loop seam.
     private var stretchInputFader = Crossfader()
@@ -303,6 +310,37 @@ final class PCMAudioEngine {
         replaceSamples(samples, originalPeak: originalPeak, normalizeAudio: normalizeAudio, keepsMonoMixLevel: true)
     }
 
+    /// `samples` begin with those it has, and go on: more of the same track is
+    /// decoded. Playback past the ones it had was silent, and fades in.
+    func extendSamples(_ samples: DeckPCM) {
+        os_unfair_lock_lock(stateLock)
+        let oldSamples = self.samples
+        // Cleaned up meanwhile: they are not wanted.
+        if sampleCount > 0 {
+            self.samples = samples
+            sampleCount = samples.count
+        }
+        os_unfair_lock_unlock(stateLock)
+        // A render running now may hold the old ones. It must not be the last
+        // to: it would free them.
+        if !samples.sharesBuffer(with: oldSamples) {
+            lifecycleQueue.asyncAfter(deadline: .now() + 1) { _ = oldSamples }
+        }
+    }
+
+    /// The peak of the whole track, once it is decoded. A normalized deck that
+    /// is heard moves to its level slowly.
+    func setOriginalPeak(_ peak: Float) {
+        os_unfair_lock_lock(stateLock)
+        originalPeak = peak
+        if _isPlaying && !_needsPlayStartAnchor {
+            _logGain.move(to: logGainLocked(), at: _outputClock, over: Self.levelGlide)
+        } else {
+            _logGain.reset(to: logGainLocked())
+        }
+        os_unfair_lock_unlock(stateLock)
+    }
+
     private func replaceSamples(_ samples: DeckPCM, originalPeak: Float, normalizeAudio: Bool,
                                 keepsMonoMixLevel: Bool) {
         var oldSamples: DeckPCM?
@@ -317,7 +355,8 @@ final class PCMAudioEngine {
         _stretchInputRemainder = 0
         normalizedPeakLevel = keepsMonoMixLevel ? Self.monoSpreadLevel : 1
         unnormalizedLevel = keepsMonoMixLevel && samples.isMono ? Self.monoSpreadLevel : 1
-        _gain = gainLocked(normalized: normalizeAudio)
+        _isNormalized = normalizeAudio
+        _logGain.reset(to: logGainLocked())
         _pendingStretchReset = true
         _latencyDisplay = false
         _samplesGeneration &+= 1
@@ -657,13 +696,18 @@ final class PCMAudioEngine {
         var generation: UInt64
     }
 
-    /// A tempo moving linearly from one value to another over a stretch of
-    /// the output clock.
-    private struct TempoRamp {
-        private(set) var to: Double = 1
-        private var from: Double = 1
+    /// A value moving linearly from one to another over a stretch of the
+    /// output clock.
+    private struct LinearRamp {
+        private(set) var to: Double
+        private var from: Double
         private var start: Double = 0
         private var duration: Double = 0
+
+        init(at value: Double) {
+            to = value
+            from = value
+        }
 
         func value(at clock: Double) -> Double {
             guard duration > 0, clock < start + duration else { return to }
@@ -798,7 +842,7 @@ final class PCMAudioEngine {
         let positionGeneration = _positionGeneration
         let samplesGeneration = _samplesGeneration
         let rate = _rate
-        let gain = _volume * _gain
+        let gain = _volume * Float(exp(_logGain.value(at: _outputClock)))
         let playing = _isPlaying
         let scrubbing = _isScrubbing
         let scratchVelocity = _scratchVelocity
@@ -822,6 +866,17 @@ final class PCMAudioEngine {
             outputFader.reset()
             lastGain = gain
         }
+
+        // It played silence past the samples there were, and more came: any
+        // there now fade in, and there is no sound to fade out.
+        if fullCount > voiceSampleCount, let last = lastVoice, Int(last.position) >= voiceSampleCount {
+            lastVoice = nil
+            wasStretchPath = false
+        }
+        // Signalsmith's input runs ahead of the position: it took silence there.
+        let stretchReadPastTheSamples = wasStretchPath && fullCount > voiceSampleCount
+            && Int(pos) + stretchLead > voiceSampleCount
+        voiceSampleCount = fullCount
 
         // Pick what plays in this callback.
         var path: VoicePath?
@@ -859,7 +914,7 @@ final class PCMAudioEngine {
         // just after Signalsmith's input wrapped, can leave that input apart
         // from the output it leads; prime again from the output's position.
         let stretchOutOfStep = path == .stretch && wasStretchPath && !pendingStretchReset
-            && stretchCursor != stretchCursorTarget(for: pos, loop: stretchLoop)
+            && (stretchReadPastTheSamples || stretchCursor != stretchCursorTarget(for: pos, loop: stretchLoop))
         if let last = lastVoice {
             // Priming Signalsmith again restarts its output, even at the same position.
             let reprimes = path == .stretch && last.path == .stretch && (pendingStretchReset || stretchOutOfStep)
@@ -1906,12 +1961,16 @@ final class PCMAudioEngine {
 
     func setNormalize(_ enabled: Bool) {
         os_unfair_lock_lock(stateLock)
-        _gain = gainLocked(normalized: enabled)
+        // The same again does not cut a glide short (`setOriginalPeak`).
+        if enabled != _isNormalized {
+            _isNormalized = enabled
+            _logGain.reset(to: logGainLocked())
+        }
         os_unfair_lock_unlock(stateLock)
     }
 
-    private func gainLocked(normalized: Bool) -> Float {
-        normalized && originalPeak > 0 ? normalizedPeakLevel / originalPeak : unnormalizedLevel
+    private func logGainLocked() -> Double {
+        log(Double(_isNormalized && originalPeak > 0 ? normalizedPeakLevel / originalPeak : unnormalizedLevel))
     }
 
     // MARK: - Scratch

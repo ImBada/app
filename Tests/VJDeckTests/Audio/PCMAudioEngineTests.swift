@@ -298,9 +298,146 @@ final class PCMAudioEngineTests: XCTestCase {
         XCTAssertTrue(player.renderOffline(frameCount: 128).allSatisfy { abs($0 - 0.25) < 0.001 })
     }
 
+    // MARK: - A track that is still being decoded
+
+    private func decoded(_ samples: [Float], in buffer: PCMBuffer, from start: Int = 0) -> DeckPCM {
+        for i in start..<samples.count { buffer.left[i] = samples[i] }
+        return DeckPCM(buffer, count: samples.count)
+    }
+
+    /// The parts come in while it plays: what is heard is the whole track.
+    func testATrackPlaysTheSameWhileItIsDecoded() {
+        let track = sine(seconds: 2)
+        for (rate, masterTempo): (Float, Bool) in [(1, false), (1.3, false), (1.3, true)] {
+            let whole = PCMAudioEngine()
+            whole.prepareOffline(samples: track)
+            let buffer = PCMBuffer(capacity: track.count, isMono: true)
+            let growing = PCMAudioEngine()
+            growing.prepareOffline(samples: decoded(Array(track[..<12_000]), in: buffer))
+            for player in [whole, growing] {
+                player.setMasterTempo(masterTempo)
+                player.setRate(rate)
+                player.play()
+            }
+            var count = 12_000
+            while whole.offlinePositionSamples < 80_000 {
+                XCTAssertEqual(growing.renderOffline(frameCount: 512), whole.renderOffline(frameCount: 512))
+                count = min(track.count, count + 1_500)
+                growing.extendSamples(decoded(Array(track[..<count]), in: buffer, from: count - 1_500))
+            }
+            XCTAssertEqual(growing.offlinePositionSamples, whole.offlinePositionSamples)
+        }
+    }
+
+    /// A jump past what is decoded is silent and goes on; the sound fades in there once it is.
+    func testPlaybackPastTheDecodedPartFadesInWhenItIsThere() {
+        let track = sine(seconds: 2)
+        let step = 0.5 * 2 * Float.pi * 440 / 44_100
+        for masterTempo in [false, true] {
+            let buffer = PCMBuffer(capacity: track.count, isMono: true)
+            let player = PCMAudioEngine()
+            player.prepareOffline(samples: decoded(Array(track[..<10_000]), in: buffer))
+            player.setMasterTempo(masterTempo)
+            player.play()
+            _ = player.renderOffline(frameCount: 512)
+            player.seek(to: 1)
+            _ = player.renderOffline(frameCount: 512)
+            for _ in 0..<4 { XCTAssertEqual(player.renderOffline(frameCount: 512).map(abs).max()!, 0, accuracy: 0.001) }
+            XCTAssertEqual(player.offlinePositionSamples, 44_100 + 5 * 512, accuracy: 1)
+
+            player.extendSamples(decoded(track, in: buffer, from: 10_000))
+            let output = player.renderOffline(frameCount: 2_048)
+            XCTAssertEqual(output.map(abs).max()!, 0.5, accuracy: 0.03, "tempo \(masterTempo)")
+            XCTAssertLessThan(abs(output[0]), 0.01)
+            let largest = zip(output, output.dropFirst()).map { abs($0 - $1) }.max()!
+            XCTAssertLessThan(largest, step * 1.3, "tempo \(masterTempo)")
+            if !masterTempo { XCTAssertEqual(output[1_000], track[44_100 + 5 * 512 + 1_000], accuracy: 0.0001) }
+        }
+    }
+
+    /// The timeline is dragged on ahead of the decoder: where it was is there now, but was not heard.
+    func testAJumpFromSilenceToSilenceStaysSilentWhenTheFirstIsDecodedMeanwhile() {
+        let track = sine(seconds: 2)
+        for masterTempo in [false, true] {
+            let buffer = PCMBuffer(capacity: track.count, isMono: true)
+            let player = PCMAudioEngine()
+            player.prepareOffline(samples: decoded(Array(track[..<10_000]), in: buffer))
+            player.setMasterTempo(masterTempo)
+            player.seek(to: 0.5)
+            player.play()
+            _ = player.renderOffline(frameCount: 512)
+            player.extendSamples(decoded(Array(track[..<44_100]), in: buffer, from: 10_000))
+            player.seek(to: 1.5)
+            XCTAssertEqual(player.renderOffline(frameCount: 512).map(abs).max()!, 0, accuracy: 0.001, "tempo \(masterTempo)")
+        }
+    }
+
+    /// Master tempo reads ahead of what is heard, there past what is decoded.
+    func testMasterTempoJustBeforeTheDecodedEndHasNoGapOnceMoreIsThere() {
+        let track = sine(seconds: 2)
+        let step = 0.5 * 2 * Float.pi * 440 / 44_100
+        for distance in [1_000, 3_000] {
+            let buffer = PCMBuffer(capacity: track.count, isMono: true)
+            let player = PCMAudioEngine()
+            player.prepareOffline(samples: decoded(Array(track[..<44_100]), in: buffer))
+            player.setMasterTempo(true)
+            player.seek(to: Double(44_100 - distance) / 44_100)
+            player.play()
+            var output = player.renderOffline(frameCount: 512)
+            player.extendSamples(decoded(track, in: buffer, from: 44_100))
+            for _ in 0..<20 { output += player.renderOffline(frameCount: 512) }
+            let largest = zip(output, output.dropFirst()).map { abs($0 - $1) }.max()!
+            XCTAssertLessThan(largest, step * 1.5, "\(distance) before")
+            for start in stride(from: 512, to: output.count, by: 512) {
+                XCTAssertGreaterThan(output[start..<(start + 512)].map(abs).max()!, 0.35, "\(distance) before, at \(start)")
+            }
+        }
+    }
+
+    /// Decoding goes on for a moment after the deck dropped the track.
+    func testACleanedUpEngineTakesNoMoreSamples() {
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: sine(seconds: 1))
+        player.cleanup()
+        player.extendSamples(DeckPCM(mono: sine(seconds: 2)))
+        player.play()
+        XCTAssertEqual(player.renderOffline(frameCount: 1_024).map(abs).max(), 0)
+    }
+
+    /// Heard, a normalized deck gets to its level slowly; paused, at once.
+    func testTheLevelMovesSlowlyWhenThePeakIsKnownOnlyWhilePlaying() {
+        let quarter = [Float](repeating: 0.25, count: 44_100 * 4)
+        let level = Float(0.5).squareRoot()
+        for plays in [true, false] {
+            let player = PCMAudioEngine()
+            player.prepareOffline(samples: quarter)
+            player.setSamples(DeckPCM(mono: quarter), originalPeak: 1, normalizeAudio: true)
+            player.setMasterTempo(false)
+            if plays {
+                player.play()
+                XCTAssertEqual(player.renderOffline(frameCount: 512).last!, 0.25 * level, accuracy: 0.0001)
+            }
+            player.setOriginalPeak(0.25)
+            if !plays { player.play() }
+            // The deck may set Normalize again.
+            player.setNormalize(true)
+            var last = plays ? 0.25 * level : level
+            var frames = 0
+            if !plays { _ = player.renderOffline(frameCount: 512) }
+            while frames < 44_100 * 5 / 2 {
+                let value = player.renderOffline(frameCount: 512).last!
+                XCTAssertGreaterThanOrEqual(value, last - 0.0001)
+                XCTAssertLessThan(value, last * 1.02 + 0.0001)
+                last = value
+                frames += 512
+                if frames == 44_032 { XCTAssertEqual(value, plays ? 0.5 * level : level, accuracy: 0.01) }
+            }
+            XCTAssertEqual(last, level, accuracy: 0.0001)
+        }
+    }
+
     func testStereoPlainReverseScratchAndGainRamp() {
         let pcm = DeckPCM(left: sine(seconds: 2), right: sine(seconds: 2, frequency: 870, amplitude: 0.8))
-        XCTAssertEqual(pcm.peak, 0.8, accuracy: 0.00001)
         for rate: Float in [1, 1.25, -0.75] {
             for scratch in [false, true] {
                 let player = PCMAudioEngine()
