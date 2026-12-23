@@ -83,17 +83,19 @@ vertex VertexOut atlasTileVertex(uint vertexID [[vertex_id]],
     return out;
 }
 
-// YUV to RGB conversion for FFmpeg frames (BT.709)
+// YUV to RGB conversion for FFmpeg frames (BT.709). `levels` turns the samples
+// into luma 0...1 and chroma -0.5...0.5 (`YUVPlanes.levels`).
 fragment float4 yuvToRGBFragment(VertexOut in [[stage_in]],
                                   texture2d<float> yTexture [[texture(0)]],
-                                  texture2d<float> uvTexture [[texture(1)]]) {
+                                  texture2d<float> uvTexture [[texture(1)]],
+                                  constant float4 &levels [[buffer(0)]]) {
     constexpr sampler textureSampler(mag_filter::linear, min_filter::linear);
 
-    float y = yTexture.sample(textureSampler, in.texCoord).r;
-    float2 uv = uvTexture.sample(textureSampler, in.texCoord).rg;
+    float y = (yTexture.sample(textureSampler, in.texCoord).r - levels.x) * levels.y;
+    float2 uv = (uvTexture.sample(textureSampler, in.texCoord).rg - levels.z) * levels.w;
 
-    float u = uv.x - 0.5;
-    float v = uv.y - 0.5;
+    float u = uv.x;
+    float v = uv.y;
 
     float r = y + 1.5748 * v;
     float g = y - 0.1873 * u - 0.4681 * v;

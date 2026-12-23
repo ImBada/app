@@ -150,7 +150,8 @@ final class DrawableSourceTests: XCTestCase {
         var results: [[[UInt8]]] = []
         for drawable in [try XCTUnwrap(layer.nextDrawable()), nil] {
             let (yuvBuffer, yuv) = try XCTUnwrap(renderer.renderYUVAndGetTexture(
-                yTexture: y, uvTexture: uv, toDrawable: drawable, viewSize: layer.drawableSize))
+                planes: YUVPlanes(y: y, uv: uv, format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+                toDrawable: drawable, viewSize: layer.drawableSize))
             yuvBuffer.commit()
             renderer.releaseStillImageResources()
             let next = drawable == nil ? nil : try XCTUnwrap(layer.nextDrawable())

@@ -454,13 +454,14 @@ final class DeckFXOutputTests: XCTestCase {
 
     func testNV12AndP010ConvertAtSourceSizeBeforeInvert() throws {
         output.setChain(FXChain([FXInstance(.invert)]))
-        for format in [kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-                       kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange] {
+        // The same sample is darker in video range, whose black is 16.
+        for (format, blue) in [(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, 223),
+                               (kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, 236)] {
             let result = try encode(frame(pixels(format: format)))
             XCTAssertEqual(result.texture.width, 8)
             XCTAssertEqual(result.texture.height, 4)
             XCTAssertEqual(result.texture.pixelFormat, .bgra8Unorm)
-            XCTAssertEqual(Int(try topBlue(result.texture)), 223, accuracy: 2)
+            XCTAssertEqual(Int(try topBlue(result.texture)), blue, accuracy: 2)
         }
     }
 
