@@ -47,6 +47,7 @@ final class MiniDeckTitleRowView: DeckModelView {
 
         observe(player.$videoTitle)
         observe(player.$isVideoLoaded)
+        observe(player.$isOpeningFile)
         observe(player.$isMediaLoadLocked)
         observe(player.$playbackState)
         observe(master.$layerStack)
@@ -65,7 +66,7 @@ final class MiniDeckTitleRowView: DeckModelView {
             needsLayout = true
         }
         let blocked = player.isMediaChangeBlocked
-        ejectButton.isEnabled = player.isVideoLoaded && !blocked
+        ejectButton.isEnabled = (player.isVideoLoaded || player.isOpeningFile) && !blocked
         ejectButton.toolTip = blocked ? "Pause playback or unlock to eject" : "Eject media"
         openButton.toolTip = "Open File (⌘O)"
 

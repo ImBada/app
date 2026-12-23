@@ -14,7 +14,7 @@ enum PlaybackState {
 
 protocol VideoPlayerServiceDelegate: AnyObject {
     /// The media can be played. A video's sound may still be on its way
-    /// (`playerDidPrepareSound`). `firstFrame`: its picture, for a video.
+    /// (`playerDidPrepareSound`). `firstFrame`: its first picture, nil if there is none yet.
     func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, loadID: Int)
     func playerDidUpdateTime(_ time: CMTime, loadID: Int)
     func playerDidChangeState(_ state: PlaybackState, loadID: Int)
@@ -147,17 +147,7 @@ final class VideoPlayerService: @unchecked Sendable {
                 kind: kind,
                 pdfPageCount: pdfPageCount
             )
-            delegate?.playerDidLoadVideo(item, firstFrame: nil, loadID: loadID)
-            #if DEBUG
-            delegate?.playerDidOutputPixelBuffer(
-                decodedImage.pixelBuffer,
-                at: .zero,
-                source: kind == .pdf ? .pdfPage(index: 0, count: pdfPageCount) : .stillImage,
-                loadID: loadID
-            )
-            #else
-            delegate?.playerDidOutputPixelBuffer(decodedImage.pixelBuffer, at: .zero, loadID: loadID)
-            #endif
+            delegate?.playerDidLoadVideo(item, firstFrame: decodedImage.pixelBuffer, loadID: loadID)
             return
         }
 

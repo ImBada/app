@@ -77,6 +77,7 @@ final class DeckTitleRowView: DeckModelView {
         observe(player.$browserInputActive)
         observe(player.$browserInputTitle)
         observe(player.$isVideoLoaded)
+        observe(player.$isOpeningFile)
         observe(player.$isMediaLoadLocked)
         observe(player.$playbackState)
         observe(player.$webVideoDownloadState)
@@ -105,7 +106,8 @@ final class DeckTitleRowView: DeckModelView {
         }
 
         let blocked = player.isMediaChangeBlocked
-        ejectButton.isEnabled = (player.isVideoLoaded || player.syphonInputActive || player.browserInputActive) && !blocked
+        ejectButton.isEnabled = (player.isVideoLoaded || player.isOpeningFile
+            || player.syphonInputActive || player.browserInputActive) && !blocked
         ejectButton.toolTip = blocked ? "Pause playback or unlock to eject" : "Eject media"
 
         inputButton.isURLImportPresented = isURLImportPresented

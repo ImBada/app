@@ -42,6 +42,25 @@ final class PlayerViewModel: ObservableObject {
         var stillImageIsRotating = false
         var stillImageZoomScale: Float = 1
         var stillImageIsMirrored = false
+        /// The picture and what describes it (from `loadID` on) are the previous file's: another
+        /// is being opened, and its first picture replaces both.
+        var isHoldingPicture = false
+
+        /// The picture's part, as for a deck without one.
+        mutating func clearPicture() {
+            let empty = RenderState()
+            loadID = empty.loadID
+            isStillImage = empty.isStillImage
+            contentMode = empty.contentMode
+            stillImageRevision = empty.stillImageRevision
+            stillImageRotationBaseRadians = empty.stillImageRotationBaseRadians
+            stillImageRotationStartTime = empty.stillImageRotationStartTime
+            stillImageRotationPeriod = empty.stillImageRotationPeriod
+            stillImageIsRotating = empty.stillImageIsRotating
+            stillImageZoomScale = empty.stillImageZoomScale
+            stillImageIsMirrored = empty.stillImageIsMirrored
+            isHoldingPicture = false
+        }
     }
 
     @Published var playbackState: PlaybackState = .idle
@@ -59,6 +78,8 @@ final class PlayerViewModel: ObservableObject {
     @Published var durationSeconds: Double = 0
     @Published var videoTitle: String = "No media loaded"
     @Published var isVideoLoaded: Bool = false
+    /// A file is on its way here, and may leave the picture of the one before until it is there.
+    @Published private(set) var isOpeningFile = false
     @Published private(set) var isMediaLoadLocked = false
     @Published private(set) var isMediaChangeBlockedNoticeVisible = false
     @Published private(set) var isStillImage: Bool = false
@@ -240,6 +261,10 @@ final class PlayerViewModel: ObservableObject {
 
     // Current pixel buffer for rendering - accessed from display link thread
     nonisolated(unsafe) private var latestPixelBuffer: CVPixelBuffer?
+    /// What a view took of playing video for the latest time asked (views draw different times
+    /// ahead): a queued frame, which may be ahead of `latestPixelBuffer`, or nil when it took that
+    /// one. Guarded by `renderStateLock`.
+    nonisolated(unsafe) private var furthestShown: (queued: CVPixelBuffer?, at: CFTimeInterval) = (nil, 0)
     #if DEBUG
     nonisolated(unsafe) private var latestDebugFrameSourceText = ""
     private let debugFrameSourceLock = NSLock()
@@ -474,6 +499,9 @@ final class PlayerViewModel: ObservableObject {
             // Keep the frame and the state describing it under one lock so a
             // renderer cannot combine values from different media loads.
             renderStateLock.lock()
+            defer { renderStateLock.unlock() }
+            // Its first picture comes with that state (`playerDidLoadVideo`).
+            guard renderState.loadID == loadID else { return }
             latestPixelBuffer = pixelBuffer
             if renderState.isStillImage {
                 renderState.stillImageRevision &+= 1
@@ -481,7 +509,6 @@ final class PlayerViewModel: ObservableObject {
             if renderState.duration > 0 {
                 renderState.normalizedPosition = CMTimeGetSeconds(time) / renderState.duration
             }
-            renderStateLock.unlock()
         })
     }
 
@@ -571,11 +598,15 @@ final class PlayerViewModel: ObservableObject {
         renderStateLock.lock()
         defer { renderStateLock.unlock() }
         var pixelBuffer = latestPixelBuffer
-        // Only a frame of the load already on screen: a queued frame from a
-        // player being replaced must not show between loads.
-        if let queued, pixelBuffer != nil, !renderState.isStillImage, queued.loadID == renderState.loadID {
+        // Only a frame of the load on screen, and none of a player being
+        // replaced: its last picture stays until the next file's first.
+        var shownQueued: CVPixelBuffer?
+        if let queued, pixelBuffer != nil, !renderState.isStillImage, !renderState.isHoldingPicture,
+           queued.loadID == renderState.loadID {
             pixelBuffer = queued.pixelBuffer
+            shownQueued = pixelBuffer
         }
+        if let shownAt, shownAt >= furthestShown.at { furthestShown = (shownQueued, shownAt) }
         return MediaFrameSnapshot(
             pixelBuffer: pixelBuffer,
             renderState: MediaRenderState(
@@ -707,16 +738,19 @@ final class PlayerViewModel: ObservableObject {
         return true
     }
 
+    /// `holdsPicture`: false for a deck nobody sees, whose old picture must not come up if it is
+    /// shown before the file is there.
     @discardableResult
     func loadVideo(
         url: URL,
         displayTitle: String? = nil,
-        playlistItemID: UUID? = nil
+        playlistItemID: UUID? = nil,
+        holdsPicture: Bool = true
     ) -> Bool {
         guard permitMediaChangeOrPresentNotice() else { return false }
         cancelWebVideoLoad()
         pendingLoadRequestID = nil
-        prepareVideoLoad(url: url, displayTitle: displayTitle, playlistItemID: playlistItemID)
+        prepareVideoLoad(url: url, displayTitle: displayTitle, playlistItemID: playlistItemID, holdsPicture: holdsPicture)
         return true
     }
 
@@ -874,7 +908,8 @@ final class PlayerViewModel: ObservableObject {
         displayTitle: String?,
         preacquiredCacheLease: WebVideoCacheLease? = nil,
         webSourceURL: URL? = nil,
-        playlistItemID: UUID? = nil
+        playlistItemID: UUID? = nil,
+        holdsPicture: Bool = true
     ) {
         mediaLoadPreflight.cancel()
         // Keep cached web media alive while the confirmation is pending.
@@ -894,7 +929,8 @@ final class PlayerViewModel: ObservableObject {
                 url: url,
                 displayTitle: self.pendingPlaylistLoad?.displayTitle ?? displayTitle,
                 preacquiredCacheLease: lease,
-                webSourceURL: webSourceURL
+                webSourceURL: webSourceURL,
+                holdsPicture: holdsPicture
             )
         }
         if MediaFileSupport.kind(for: url).isStillVisual {
@@ -916,7 +952,8 @@ final class PlayerViewModel: ObservableObject {
         url: URL,
         displayTitle: String?,
         preacquiredCacheLease: WebVideoCacheLease? = nil,
-        webSourceURL: URL? = nil
+        webSourceURL: URL? = nil,
+        holdsPicture: Bool
     ) {
         let loadCacheLease = preacquiredCacheLease
             ?? WebVideoCache.shared.acquireLease(for: url)
@@ -931,7 +968,9 @@ final class PlayerViewModel: ObservableObject {
         let previousTask = loadTask
         previousTask?.cancel()
         let loadID = beginExpectedLoad()
-        resetVideoState()
+        // The deck, Master and Syphon keep the picture until the file has one.
+        resetVideoState(holdsPicture: holdsPicture)
+        isOpeningFile = true
         if let webSourceURL {
             webSourceURLsByLoadID[loadID] = webSourceURL
         }
@@ -984,6 +1023,8 @@ final class PlayerViewModel: ObservableObject {
                     self.pendingPlaylistLoad = nil
                     self.audioProcessing = .idle
                     self.clearExpectedLoad()
+                    self.isOpeningFile = false
+                    self.clearHeldPicture()
                 }
             }
         }
@@ -1047,6 +1088,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func setStillImageRotationPeriod(_ seconds: Double) {
+        guard isStillImage else { return }
         let clamped = min(30, max(0.5, seconds))
         let now = CACurrentMediaTime()
         updateRenderState { state in
@@ -1058,12 +1100,14 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func toggleStillImageMirror() {
+        guard isStillImage else { return }
         stillImageIsMirrored.toggle()
         let mirrored = stillImageIsMirrored
         updateRenderState { $0.stillImageIsMirrored = mirrored }
     }
 
     func setStillImageZoomPercent(_ percent: Double) {
+        guard isStillImage else { return }
         let clamped = min(300, max(25, percent))
         stillImageZoomPercent = clamped
         updateRenderState { $0.stillImageZoomScale = Float(clamped / 100) }
@@ -1369,6 +1413,7 @@ final class PlayerViewModel: ObservableObject {
         // Clear pixel buffer first to prevent render-after-cleanup
         renderStateLock.lock()
         latestPixelBuffer = nil
+        furthestShown = (nil, 0)
         renderStateLock.unlock()
         renderer?.releaseStillImageResources()
 
@@ -1776,7 +1821,10 @@ final class PlayerViewModel: ObservableObject {
         return true
     }
 
-    private func resetVideoState() {
+    /// `holdsPicture`: another file is being opened, so the picture on screen stays as it is until
+    /// that file's first one (`playerDidLoadVideo`), or until it fails to open.
+    private func resetVideoState(holdsPicture: Bool = false) {
+        let wasPlaying = playbackState == .playing
         #if DEBUG
         debugFrameSourceLock.lock()
         latestDebugFrameSourceText = ""
@@ -1784,6 +1832,7 @@ final class PlayerViewModel: ObservableObject {
         debugFrameSourceText = ""
         #endif
         isVideoLoaded = false
+        isOpeningFile = false
         mediaHasSound = false
         isStillImage = false
         isPDF = false
@@ -1812,27 +1861,36 @@ final class PlayerViewModel: ObservableObject {
         earlyAudioURL = nil
         cuePoint = 0.0
         updateRenderState { state in
-            latestPixelBuffer = nil
             state.normalizedPosition = 0
             state.duration = 0
             state.markers = []
             state.hotCues = []
             state.cuePoint = 0.0
             state.playbackRange = nil
-            state.loadID = nil
-            state.isStillImage = false
-            state.contentMode = .fit
-            state.stillImageRevision = 0
-            state.stillImageRotationBaseRadians = 0
-            state.stillImageRotationStartTime = 0
-            state.stillImageRotationPeriod = 5
-            state.stillImageIsRotating = false
-            state.stillImageZoomScale = 1
-            state.stillImageIsMirrored = false
+            if holdsPicture, latestPixelBuffer != nil {
+                // Views draw playing video ahead: going back to the frame
+                // presented last would show as a step backwards.
+                if wasPlaying, let shown = furthestShown.queued { latestPixelBuffer = shown }
+                state.isHoldingPicture = true
+            } else {
+                latestPixelBuffer = nil
+                state.clearPicture()
+            }
+            furthestShown = (nil, 0)
         }
-        renderer?.releaseStillImageResources()
+        if !holdsPicture { renderer?.releaseStillImageResources() }
         isCueHeld = false
         cuePlayLocked = false
+    }
+
+    /// The file that was to replace the picture did not open.
+    private func clearHeldPicture() {
+        updateRenderState { state in
+            guard state.isHoldingPicture else { return }
+            latestPixelBuffer = nil
+            state.clearPicture()
+        }
+        renderer?.releaseStillImageResources()
     }
 
     // MARK: - Syphon Input
@@ -2724,15 +2782,21 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
             updateRenderState { state in
                 state.duration = item.durationSeconds
                 state.normalizedPosition = 0
+                // The previous file's picture goes together with what
+                // describes it, also when this file has none to show yet.
+                state.clearPicture()
                 state.loadID = loadID
                 state.isStillImage = item.isStillImage
                 state.contentMode = item.kind.contentMode
-                state.stillImageRevision = 0
-                if let firstFrame { latestPixelBuffer = firstFrame }
+                latestPixelBuffer = firstFrame
             }
         }) else { return }
         #if DEBUG
-        if firstFrame != nil { updateDebugFrameSource(.firstFrameDecode, loadID: loadID) }
+        if firstFrame != nil {
+            let source: VideoFrameSource = item.isPDF ? .pdfPage(index: 0, count: item.pdfPageCount)
+                : item.isStillImage ? .stillImage : .firstFrameDecode
+            updateDebugFrameSource(source, loadID: loadID)
+        }
         #endif
         Task { @MainActor [weak self] in
             // Reject stale delegate that was dispatched from a superseded load.
@@ -2745,6 +2809,7 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
             self.durationSeconds = item.durationSeconds
             self.mediaHasSound = item.hasSound
             self.isVideoLoaded = true
+            self.isOpeningFile = false
             self.isStillImage = item.isStillImage
             self.isPDF = item.isPDF
             self.pdfPageIndex = 0

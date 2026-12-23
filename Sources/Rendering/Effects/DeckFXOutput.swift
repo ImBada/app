@@ -124,6 +124,7 @@ final class DeckFXOutput: @unchecked Sendable {
 
     // Keep the pixel buffer alive so a pool cannot recycle its identity.
     private var pixels: CVPixelBuffer?
+    private var loadID: Int?
     private var syphonFrameID: UInt64?
     private var stillID: MediaRenderSourceID?
     private var lastTime: TimeInterval = 0
@@ -160,6 +161,7 @@ final class DeckFXOutput: @unchecked Sendable {
         var resultVersion: UInt64?
         var resultLimit: UInt64 = 0
         var pixels: CVPixelBuffer?
+        var loadID: Int?
         var syphonFrameID: UInt64?
         var stillID: MediaRenderSourceID?
         var pictureKeys: [Int: PictureKey] = [:]
@@ -393,6 +395,13 @@ final class DeckFXOutput: @unchecked Sendable {
         guard result != nil || pixels != nil else { return }
         result = nil
         pixels = nil
+        flushTexturesLocked()
+    }
+
+    /// Also when one file follows another, without an empty frame between them: a still or a
+    /// paused video makes no texture after its first, which would let the cache drop those of the
+    /// video before.
+    private func flushTexturesLocked() {
         if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
     }
 
@@ -817,6 +826,10 @@ final class DeckFXOutput: @unchecked Sendable {
         resultVersion = chain.version
         resultLimit = limit
         pixels = frame.pixelBuffer
+        if frame.sourceID?.loadID != loadID {
+            loadID = frame.sourceID?.loadID
+            flushTexturesLocked()
+        }
         syphonFrameID = syphon
         stillID = still
         self.pictureKeys = pictureKeys
@@ -999,6 +1012,17 @@ final class DeckFXOutput: @unchecked Sendable {
         lane.resultVersion = chain.version
         lane.resultLimit = limit
         lane.pixels = frame.pixelBuffer
+        if frame.sourceID?.loadID != lane.loadID {
+            lane.loadID = frame.sourceID?.loadID
+            // With the deck's window covered only Layers draws it: the opaque
+            // result is still the file's before.
+            if loadID != lane.loadID {
+                loadID = lane.loadID
+                self.result = nil
+                pixels = nil
+            }
+            flushTexturesLocked()
+        }
         lane.syphonFrameID = syphon
         lane.stillID = still
         lane.pictureKeys = pictureKeys
