@@ -34,9 +34,6 @@ final class FXPickerTests: XCTestCase {
         XCTAssertEqual(picker.selected?.id, "color-adjust")
         XCTAssertLessThanOrEqual(picker.chips.last?.chip.frame.maxX ?? .infinity, FXPicker.width - 12,
                                  "every chip fits on one line")
-        // 1440 × 900 leaves about 795 pt between the menu bar and the Dock, and the popover adds 13.
-        // It loses its top, the search field, where it does not fit.
-        XCTAssertLessThanOrEqual(picker.view.frame.height, 782)
 
         picker.chips[2].chip.performClick(nil)
         XCTAssertEqual(picker.filter, .category(.geometry))
@@ -86,6 +83,89 @@ final class FXPickerTests: XCTestCase {
         type("", in: picker)
         hidden.mouseEntered(with: entered)
         XCTAssertEqual(picker.selected?.id, "color-adjust", "shown again")
+    }
+
+    private func isInView(_ id: String, _ picker: FXPicker) throws -> Bool {
+        let tile = try XCTUnwrap(picker.tiles[id])
+        return try XCTUnwrap(tile.enclosingScrollView).contentView.bounds.contains(tile.frame)
+    }
+
+    /// However many effects there are, the popover keeps a height that fits
+    /// beside a window, and the list scrolls to the selection.
+    func testTheListScrollsToTheSelection() throws {
+        let picker = makePicker()
+        let scroll = try XCTUnwrap(picker.tiles["invert"]?.enclosingScrollView)
+        XCTAssertEqual(scroll.frame.height, FXPicker.maxListHeight)
+        XCTAssertEqual(picker.preferredContentSize.height, picker.view.frame.height)
+        XCTAssertLessThanOrEqual(picker.view.frame.height, 580)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.frame.height)
+        let last = try XCTUnwrap(FXDefinition.all.last?.id)
+        XCTAssertFalse(try isInView(last, picker))
+
+        for _ in picker.visible { press(#selector(NSResponder.moveRight(_:)), in: picker) }
+        XCTAssertEqual(picker.selected?.id, last)
+        XCTAssertTrue(try isInView(last, picker))
+        XCTAssertFalse(try isInView("color-adjust", picker))
+
+        // A shorter list never stays scrolled past its end.
+        type("inv", in: picker)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0)
+        XCTAssertTrue(try isInView("invert", picker))
+        type("strobe", in: picker)
+        XCTAssertEqual(picker.selected?.id, "strobe")
+        press(#selector(NSResponder.cancelOperation(_:)), in: picker)
+        XCTAssertEqual(picker.selected?.id, "strobe")
+        XCTAssertTrue(try isInView("strobe", picker), "clearing the search keeps the selection in view")
+
+        for _ in picker.visible { press(#selector(NSResponder.moveRight(_:)), in: picker) }
+        for _ in picker.visible { press(#selector(NSResponder.moveLeft(_:)), in: picker) }
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0, "back at the top, with the first header")
+    }
+
+    /// A tile cut off at the end of the list goes on under the footer, where
+    /// letting go of a press cancels it.
+    func testReleasingOnTheHiddenPartOfATileCancels() throws {
+        let picker = makePicker()
+        let window = NSWindow(contentRect: picker.view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = picker.view
+        let tile = try XCTUnwrap(picker.tiles["glitch"])
+        XCTAssertFalse(try isInView("glitch", picker))
+        func release(atY y: CGFloat) throws {
+            let point = tile.convert(NSPoint(x: tile.bounds.midX, y: y), to: nil)
+            tile.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseUp, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)))
+        }
+        try release(atY: FXPickerTile.height - 4)
+        XCTAssertEqual(chosen, [])
+        try release(atY: 4)
+        XCTAssertEqual(chosen, ["glitch"])
+    }
+
+    /// The arrows scroll tiles under a resting pointer, which must not take
+    /// the selection until it moves or scrolls the list itself.
+    func testScrollingWithTheArrowsIgnoresARestingPointer() throws {
+        let picker = makePicker()
+        let tile = try XCTUnwrap(picker.tiles["blur"])
+        let entered = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+                                                           timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                                                           trackingNumber: 0, userData: nil))
+        let moved = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: .zero, modifierFlags: [],
+                                                     timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                                                     clickCount: 0, pressure: 0))
+        press(#selector(NSResponder.moveRight(_:)), in: picker)
+        tile.mouseEntered(with: entered)
+        XCTAssertEqual(picker.selected?.id, "duotone")
+        tile.mouseMoved(with: moved)
+        XCTAssertEqual(picker.selected?.id, "blur")
+
+        press(#selector(NSResponder.moveRight(_:)), in: picker)
+        XCTAssertEqual(picker.selected?.id, "glow")
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: tile.enclosingScrollView)
+        tile.mouseEntered(with: entered)
+        XCTAssertEqual(picker.selected?.id, "blur")
     }
 
     func testSearchKeepsCategoriesAndTheSize() {

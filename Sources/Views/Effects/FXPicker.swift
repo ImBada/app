@@ -4,7 +4,8 @@ import Carbon.HIToolbox
 /// The Add popover: every effect as a preview on the same sample image, in a
 /// section per category. Focus stays in the search field: the arrows move the
 /// selection, Return adds it, Escape clears the search and then closes, and
-/// ⌘1–⌘7 pick a category chip. An effect that moves plays a short loop.
+/// ⌘1–⌘7 pick a category chip. An effect that moves plays a short loop. The
+/// sections scroll under the search field and the chips.
 final class FXPicker: NSViewController, NSSearchFieldDelegate {
     enum Filter: Equatable {
         case all
@@ -18,11 +19,16 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
     private static let sectionGap: CGFloat = 9
     private static let headerHeight: CGFloat = 16
     private static let headerGap: CGFloat = 4
+    private static let bottomGap: CGFloat = 8
+    /// The most the popover shows of the sections before they scroll. It ends
+    /// partway through a row, so that the list looks like it goes on.
+    static let maxListHeight: CGFloat = 468
     static var tileWidth: CGFloat {
         floor((width - 2 * margin - CGFloat(columns - 1) * tileGap) / CGFloat(columns))
     }
 
     private let search = NSSearchField()
+    private let scroll = NSScrollView()
     private let body = FXPickerBody()
     private let empty = NSTextField(labelWithString: "No matching effects")
     private let footer = NSTextField(labelWithString: "")
@@ -38,6 +44,10 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
     private(set) var visible: [FXDefinition] = []
     private(set) var selected: FXDefinition?
     private var motionFrames: [String: [CGImage]] = [:]
+    /// After an arrow key, until the pointer moves or scrolls the list: the
+    /// list scrolling under a resting pointer must not take the selection.
+    private var ignoresRestingPointer = false
+    private var scrollObserver: NSObjectProtocol?
 
     /// `chain` gives each effect's "×n" count.
     init(chain: FXChain, choose: @escaping (FXDefinition) -> Void, dismiss: @escaping () -> Void) {
@@ -50,6 +60,10 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+    }
 
     override func loadView() {
         let root = FXPickerRoot()
@@ -67,7 +81,18 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
         footer.font = .systemFont(ofSize: 10)
         footer.textColor = .white.withAlphaComponent(0.45)
         footer.stringValue = "←→↑↓ Move     ↩ Add     ⌘1–⌘\(FXDefinition.Category.allCases.count + 1) Filter     ×1 Already in this chain"
-        [search, body, footerLine, footer].forEach { root.addSubview($0) }
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.horizontalScrollElasticity = .none
+        scroll.documentView = body
+        scrollObserver = NotificationCenter.default.addObserver(
+            forName: NSScrollView.didLiveScrollNotification, object: scroll, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.ignoresRestingPointer = false }
+        }
+        [search, scroll, footerLine, footer].forEach { root.addSubview($0) }
         body.addSubview(empty)
 
         let filters: [Filter] = [.all] + FXDefinition.Category.allCases.map(Filter.category)
@@ -85,7 +110,7 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
         for definition in FXDefinition.all {
             let tile = FXPickerTile(name: definition.displayName, count: counts[definition.id] ?? 0,
                                     image: NSImage(named: Self.previewName(of: definition)))
-            tile.onHover = { [weak self] in self?.select(definition) }
+            tile.onHover = { [weak self] moved in self?.hover(definition, moved: moved) }
             tile.onPress = { [weak self] in self?.choose(definition) }
             tiles[definition.id] = tile
             body.addSubview(tile)
@@ -103,6 +128,7 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
         // Loops decoded for an earlier picker started before the popover
         // showed. Start them again in their window.
         playMotions()
+        scroll.flashScrollers()
     }
 
     /// The asset catalog's name for an effect's preview. FXPreviewsTests draws them.
@@ -180,6 +206,7 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
             select(visible.first)
         }
         _ = layout(fullHeight: false)
+        revealSelection()
     }
 
     // MARK: - Layout
@@ -219,12 +246,14 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
             let ids = Set(shown.map(\.id))
             for (id, tile) in tiles { tile.isHidden = !ids.contains(id) }
         }
-        let bodyTop: CGFloat = 68
-        let bodyHeight = fullHeight ? y : max(y, body.frame.height)
-        body.frame = NSRect(x: 0, y: bodyTop, width: width, height: bodyHeight)
+        y += Self.bottomGap
+        let listTop: CGFloat = 68
+        let listHeight = fullHeight ? min(y, Self.maxListHeight) : scroll.frame.height
+        scroll.frame = NSRect(x: 0, y: listTop, width: width, height: listHeight)
+        body.frame = NSRect(x: 0, y: 0, width: width, height: max(y, listHeight))
         empty.isHidden = !shown.isEmpty
-        empty.frame = NSRect(x: 0, y: bodyHeight / 2 - 10, width: width, height: 20)
-        let footerTop = bodyTop + bodyHeight + 8
+        empty.frame = NSRect(x: 0, y: listHeight / 2 - 10, width: width, height: 20)
+        let footerTop = listTop + listHeight
         footerLine.frame = NSRect(x: margin, y: footerTop, width: width - 2 * margin, height: 1)
         footer.frame = NSRect(x: margin, y: footerTop + 8, width: width - 2 * margin, height: 14)
         return footer.frame.maxY + 8
@@ -237,9 +266,28 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
         for (id, tile) in tiles { tile.isSelected = id == definition?.id }
     }
 
+    /// `moved` is false when the pointer only came to be over the tile, as
+    /// when the list scrolls.
+    private func hover(_ definition: FXDefinition, moved: Bool) {
+        if moved { ignoresRestingPointer = false }
+        guard !ignoresRestingPointer, selected?.id != definition.id else { return }
+        select(definition)
+    }
+
+    /// Scrolls just enough to show the selected tile, with room above it for
+    /// its category's header.
+    private func revealSelection() {
+        guard let selected, let frame = tiles[selected.id]?.frame else { return }
+        let above = Self.headerHeight + Self.headerGap
+        body.scrollToVisible(NSRect(x: frame.minX, y: frame.minY - above, width: frame.width,
+                                    height: above + frame.height + Self.bottomGap))
+    }
+
     private enum Direction { case left, right, up, down }
 
     private func move(_ direction: Direction) {
+        ignoresRestingPointer = true
+        defer { revealSelection() }
         guard let current = selected, let index = visible.firstIndex(where: { $0.id == current.id }),
               let frame = tiles[current.id]?.frame else { return select(visible.first) }
         switch direction {
@@ -403,7 +451,8 @@ final class FXPickerTile: NSView {
     static let height: CGFloat = 72
     private static let inset: CGFloat = 3
 
-    var onHover: () -> Void = {}
+    /// With whether the pointer itself moved.
+    var onHover: (Bool) -> Void = { _ in }
     var onPress: () -> Void = {}
     let image: NSImage?
     var isSelected = false {
@@ -479,7 +528,7 @@ final class FXPickerTile: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         hoverArea = area
@@ -487,11 +536,15 @@ final class FXPickerTile: NSView {
 
     /// A hidden tile keeps its tracking area and its old place under the shown ones.
     override func mouseEntered(with event: NSEvent) {
-        if !isHidden { onHover() }
+        if !isHidden { onHover(false) }
+    }
+    override func mouseMoved(with event: NSEvent) {
+        if !isHidden { onHover(true) }
     }
     override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onPress() }
+        // Not the part of the tile scrolled out of the list, under the footer or the chips.
+        if visibleRect.contains(convert(event.locationInWindow, from: nil)) { onPress() }
     }
 }
 
