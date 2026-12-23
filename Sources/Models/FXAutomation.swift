@@ -261,7 +261,7 @@ extension FXParameter {
         guard automatable else { return false }
         switch kind {
         case .slider, .point: return true
-        case .toggle, .dropdown, .color, .text, .time: return false
+        case .toggle, .dropdown, .color, .text, .time, .font: return false
         }
     }
 }
@@ -341,7 +341,7 @@ extension FXInstance {
                 if let curve = patternCurve(for: .parameter(parameter.id)) {
                     steps.append(.init(slot: index, component: 0, motion: .pattern(curve)))
                 }
-            case .color, .text, .time:
+            case .color, .text, .time, .font:
                 continue
             }
         }

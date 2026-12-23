@@ -13,7 +13,19 @@ struct FXLookup: Sendable {
 struct FXTextLookup: Sendable {
     /// The `.text` parameter's ID.
     let parameter: String
-    let make: @Sendable (String, MTLDevice) throws -> MTLTexture
+    /// The `.font` parameter's, if the text has one.
+    var font: String? = nil
+    let make: @Sendable (FXText, MTLDevice) throws -> MTLTexture
+}
+
+/// Makes the sheet of the characters an effect sets its numbers from, in the font of its `.font`
+/// parameter (`FXDefinition.glyphLookup`), at the same times as `FXTextLookup`'s texture.
+struct FXGlyphLookup: Sendable {
+    let characters: String
+    /// The `.font` parameter's ID.
+    let font: String
+    /// Without characters, a sheet that draws nothing.
+    let make: @Sendable (FXText, MTLDevice) throws -> MTLTexture
 }
 
 /// Compiles every effect pipeline once per device on a background queue. The
@@ -27,11 +39,13 @@ final class FXPipelines {
         /// FXDefinition.lookup's texture, made with the pipelines.
         let lookup: MTLTexture?
         let text: Text?
+        /// FXDefinition.glyphLookup's, read in place of `lookup`.
+        let glyphs: Text?
 
         struct Text {
-            let make: @Sendable (String, MTLDevice) throws -> MTLTexture
-            /// The parameter's default and its texture.
-            let string: String
+            let make: @Sendable (FXText, MTLDevice) throws -> MTLTexture
+            /// The text at the parameters' defaults, and its texture.
+            let content: FXText
             let texture: MTLTexture
             /// No text.
             let empty: MTLTexture
@@ -43,6 +57,7 @@ final class FXPipelines {
         let device: MTLDevice
         private let condition = NSCondition()
         private var result: Result<FXPipelines, Error>?
+        private var waiting: [@Sendable () -> Void] = []
 
         init(device: MTLDevice) {
             self.device = device
@@ -63,8 +78,18 @@ final class FXPipelines {
         func finish(_ result: Result<FXPipelines, Error>) {
             condition.lock()
             self.result = result
+            let waiting = waiting
+            self.waiting = []
             condition.broadcast()
             condition.unlock()
+            waiting.forEach { $0() }
+        }
+
+        /// Runs `body` on the compiling thread once the compile finishes. Not at all if it has.
+        func whenFinished(_ body: @escaping @Sendable () -> Void) {
+            condition.lock()
+            defer { condition.unlock() }
+            if result == nil { waiting.append(body) }
         }
 
         #if VJDECK_TESTING
@@ -148,20 +173,19 @@ final class FXPipelines {
             precondition(definition.pyramidTexelWhen == nil || !definition.scratchFragments.isEmpty)
             precondition(definition.frames.map { (1...Int(FX_FRAME_CAPACITY)).contains($0.capacity) } ?? true)
             precondition(programs[definition.id] == nil, "Duplicate FX kind: \(definition.id)")
-            let text = try definition.textLookup.map { lookup in
-                let parameter = definition.parameters.first { $0.id == lookup.parameter }
-                guard let string = parameter?.text(nil) else {
-                    preconditionFailure("\(definition.id) has no text \(lookup.parameter)")
-                }
-                return Program.Text(make: lookup.make, string: string, texture: try lookup.make(string, device),
-                                    empty: try lookup.make("", device))
+            precondition(definition.lookup == nil || definition.glyphLookup == nil, "Both are read at index 3")
+            func text(_ content: FXText?, _ make: @escaping @Sendable (FXText, MTLDevice) throws -> MTLTexture) throws -> Program.Text {
+                guard let content else { preconditionFailure("\(definition.id) lacks its text or font parameter") }
+                return Program.Text(make: make, content: content, texture: try make(content, device),
+                                    empty: try make(FXText(string: ""), device))
             }
             programs[definition.id] = try Program(
                 scratch: definition.scratchFragments.map(pipeline),
                 divisor: definition.divisor,
                 final: pipeline(definition.fragment),
                 lookup: definition.lookup?.make(device),
-                text: text
+                text: definition.textLookup.map { try text(definition.text([:]), $0.make) },
+                glyphs: definition.glyphLookup.map { try text(definition.glyphs([:]), $0.make) }
             )
         }
         self.programs = programs

@@ -66,7 +66,7 @@ final class FXClockTests: XCTestCase {
 
     /// The digits and letters fit their cells, and every digit takes as much room.
     func testCharactersFitTheirCells() {
-        let sheet = FXClockShapes.sheet()
+        let sheet = FXClockShapes.sheet(FXText(string: FXClockShapes.characters, font: FXFont.expandedBlack))
         let cell = sheet.width / 5
         XCTAssertEqual(sheet.height, 3 * cell + 1)
         for index in 0..<13 {

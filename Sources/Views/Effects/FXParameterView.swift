@@ -408,8 +408,11 @@ final class FXParameterView: NSView {
     let parameter: FXParameter
     private let label: NSTextField
     let control: NSView
-    /// A point's coordinates or a color's hex value.
+    /// A point's coordinates or a color's hex value. "None" for a clear one.
     private let readout = NSTextField(labelWithString: "")
+    #if VJDECK_TESTING
+    var readoutText: String { readout.stringValue }
+    #endif
     private let change: (FXValue) -> Void
     /// In input mapping mode: the control, or each axis of a point.
     private(set) var markers: [FXMappingMarker] = []
@@ -467,8 +470,8 @@ final class FXParameterView: NSView {
                 send(.point($0))
             }
         case .text:
-            control = FXTextField(text: parameter.text(effect.parameters[key]) ?? "", willEdit: willType,
-                                  changed: { send(.text($0)) })
+            control = FXTextField(text: parameter.text(effect.parameters[key]) ?? "", takesLineBreaks: parameter.takesLineBreaks,
+                                  willEdit: willType, changed: { send(.text($0)) })
         case .time:
             let field = FXTextField(text: FXParameter.timeText(Int(value.x)), willEdit: willType,
                                     changed: { send(.text($0)) })
@@ -476,6 +479,12 @@ final class FXParameterView: NSView {
             field.textField.placeholderString = "HH:MM:SS"
             field.toolTip = "Click to type a time of day, such as 18:30 or 23:59:50"
             control = field
+        case .font:
+            control = FXFontControl(name: parameter.font(effect.parameters[key]) ?? "", sample: {
+                guard let effect = model.chain.effects.first(where: { $0.id == id }) else { return "" }
+                // The others show a time.
+                return effect.definition.text(effect.parameters)?.string ?? "12:34:56"
+            }, willOpen: willType, changed: { send(.text($0)) })
         }
         super.init(frame: .zero)
         if let control = control as? NSControl { control.target = self }
@@ -485,7 +494,7 @@ final class FXParameterView: NSView {
         readout.font = .monospacedSystemFont(ofSize: 10, weight: .medium)
         readout.textColor = FXLook.labelColor
         readout.maximumNumberOfLines = 2
-        if case .color = parameter.kind { readout.stringValue = Self.hex(value) }
+        if case .color = parameter.kind { readout.stringValue = hex(value) }
         addSubview(label)
         addSubview(control)
         addSubview(readout)
@@ -513,7 +522,7 @@ final class FXParameterView: NSView {
         switch parameter.kind {
         case .slider, .toggle, .dropdown: return [.parameter(parameter.id)]
         case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
-        case .color, .text, .time: return []
+        case .color, .text, .time, .font: return []
         }
     }
 
@@ -533,9 +542,11 @@ final class FXParameterView: NSView {
         NSColor(srgbRed: CGFloat(value.x), green: CGFloat(value.y), blue: CGFloat(value.z), alpha: CGFloat(value.w))
     }
 
-    private static func hex(_ value: SIMD4<Float>) -> String {
+    private func hex(_ value: SIMD4<Float>) -> String {
         func byte(_ v: Float) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
-        return String(format: "#%02X%02X%02X", byte(value.x), byte(value.y), byte(value.z))
+        let name = String(format: "#%02X%02X%02X", byte(value.x), byte(value.y), byte(value.z))
+        guard parameter.takesAlpha, value.w < 1 else { return name }
+        return value.w <= 0 ? "None" : name + String(format: " %.0f%%", value.w * 100)
     }
 
     /// Shows values set elsewhere, such as by a mapping, without sending them back.
@@ -554,11 +565,13 @@ final class FXParameterView: NSView {
             if popup.indexOfSelectedItem != Int(value.x) { popup.selectItem(at: Int(value.x)) }
         case let field as FXTextField:
             field.show(parameter.text(effect.parameters[parameter.id]) ?? FXParameter.timeText(Int(value.x)))
+        case let font as FXFontControl:
+            font.show(parameter.font(effect.parameters[parameter.id]) ?? "")
         case let well as NSColorWell:
             let color = Self.color(value)
             if well.color != color {
                 well.color = color
-                readout.stringValue = Self.hex(value)
+                readout.stringValue = hex(value)
             }
         case let button as NSButton:
             // A pattern shows it until it stops, not the set value in between.
@@ -573,7 +586,7 @@ final class FXParameterView: NSView {
         if button.state != state { button.state = state }
     }
 
-    /// Covers the control with mapping markers in input mapping mode. Colors, texts and times are not mappable.
+    /// Covers the control with mapping markers in input mapping mode. Colors, texts, times and fonts are not mappable.
     func showMapping(_ midi: MIDIViewModel) {
         guard midi.isMappingMode else {
             markers.forEach { $0.isHidden = true }
@@ -588,7 +601,7 @@ final class FXParameterView: NSView {
                     FXMappingMarker(target: target(.axis(parameter.id, $0)), midi: midi,
                                     label: $0.rawValue.uppercased())
                 }
-            case .color, .text, .time:
+            case .color, .text, .time, .font:
                 return
             }
             markers.forEach(addSubview)
@@ -690,7 +703,7 @@ final class FXParameterView: NSView {
         let x = FXLook.controlX
         label.frame = NSRect(x: 0, y: 5, width: FXLook.labelWidth, height: 14)
         switch control {
-        case is FXTextField:
+        case is FXTextField, is FXFontControl:
             control.frame = NSRect(x: x, y: 3, width: bounds.width - x, height: FXLook.controlHeight)
         case is FXSlider:
             control.frame = NSRect(x: x, y: 3, width: bounds.width - x, height: 18)
@@ -702,7 +715,7 @@ final class FXParameterView: NSView {
             automationMarkers.first?.frame = control.frame
         case is NSColorWell:
             control.frame = NSRect(x: x, y: 4, width: 36, height: 16)
-            readout.frame = NSRect(x: x + 44, y: 5, width: 70, height: 14)
+            readout.frame = NSRect(x: x + 44, y: 5, width: 96, height: 14)
         case is FXPointPad:
             let pad = NSRect(origin: NSPoint(x: x, y: 4), size: FXPointPad.size)
             control.frame = pad
@@ -744,7 +757,7 @@ final class FXParameterView: NSView {
     }
     @objc private func tint(_ well: NSColorWell) {
         guard let value = Self.values(of: well.color) else { return }
-        readout.stringValue = Self.hex(value)
+        readout.stringValue = hex(value)
         change(.color(value))
     }
 

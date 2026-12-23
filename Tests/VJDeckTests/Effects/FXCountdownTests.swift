@@ -30,7 +30,7 @@ final class FXCountdownTests: XCTestCase {
 
     /// Every digit has ink inside its cell only, and an advance.
     func testDigitsFillTheirCells() {
-        let sheet = FXCountdownShapes.digits()
+        let sheet = FXCountdownShapes.digits(FXText(string: "0123456789", font: FXFont.expandedBlack))
         let cell = FXCountdownShapes.cell
         XCTAssertLessThanOrEqual(sheet.height, FXCountdownShapes.height)
         for digit in 0..<10 {
@@ -50,7 +50,7 @@ final class FXCountdownTests: XCTestCase {
 
     func testTextBreaksIntoLinesThatFillTheFrame() {
         func lines(_ text: String) -> [[String]] {
-            Dictionary(grouping: FXCountdownShapes.layout(text)) { ($0.origin.y * 1000).rounded() }
+            Dictionary(grouping: FXCountdownShapes.layout(FXText(string: text, font: FXFont.expandedBlack))) { ($0.origin.y * 1000).rounded() }
                 .sorted { $0.key > $1.key }.map { $0.value.map(\.string) }
         }
         XCTAssertEqual(lines("HAPPY NEW YEAR"), [["HAPPY"], ["NEW"], ["YEAR"]])
@@ -65,7 +65,7 @@ final class FXCountdownTests: XCTestCase {
     /// The ink of any text stays inside the frame.
     func testTextStaysInsideTheFrame() {
         for text in ["HAPPY NEW YEAR", "GO", "새해 복 많이 받으세요", "SUPERCALIFRAGILISTIC"] {
-            let field = FXCountdownShapes.text(text)
+            let field = FXCountdownShapes.text(FXText(string: text, font: FXFont.expandedBlack))
             var box = (minX: Int.max, maxX: 0, minY: Int.max, maxY: 0)
             for index in field.values.indices where field.values[index] < 0 {
                 let x = index % field.width, y = index / field.width
@@ -78,7 +78,7 @@ final class FXCountdownTests: XCTestCase {
             XCTAssertLessThan(box.maxY, field.height * 19 / 20, text)
             XCTAssertEqual(box.minX + box.maxX, field.width, accuracy: 40, "\(text) is centered")
             // A row of texels without ink between each two lines.
-            let lines = Set(FXCountdownShapes.layout(text).map(\.origin.y)).count
+            let lines = Set(FXCountdownShapes.layout(FXText(string: text, font: FXFont.expandedBlack)).map(\.origin.y)).count
             let inked = (box.minY...box.maxY).map { y in
                 field.values[y * field.width..<(y + 1) * field.width].contains { $0 < 0 }
             }

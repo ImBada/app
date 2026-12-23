@@ -2,6 +2,7 @@
 
 struct FXTimeLeftParameters {
     FX_SLOT float until;
+    FX_SLOT float font;
     FX_SLOT float2 center;
     FX_SLOT float size;
     FX_SLOT float minus;
@@ -45,6 +46,6 @@ fragment float4 fxTimeLeft(FXVertex in [[stage_in]],
                            texture2d<float> sheet [[texture(3)]],
                            constant FXUniforms &u [[buffer(0)]],
                            constant FXTimeLeftParameters &params [[buffer(1)]]) {
-    return clockDraw(in, input, sheet, u, timeLeftLine(u.time, params), 1, params.center, params.size, params.color.rgb,
+    return clockDraw(in, input, sheet, u, timeLeftLine(u.time, params), 1, params.center, params.size, params.color,
                      params.glow, params.dim);
 }

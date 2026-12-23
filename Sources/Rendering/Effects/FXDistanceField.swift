@@ -64,6 +64,47 @@ struct FXDistanceField {
         }
     }
 
+    /// Each texel the mean of `factor` × `factor` of this one's, fewer at the right and bottom edges.
+    func reduced(by factor: Int) -> FXDistanceField {
+        var small = FXDistanceField(width: (width + factor - 1) / factor, height: (height + factor - 1) / factor)
+        for y in 0..<small.height {
+            let rows = y * factor..<min((y + 1) * factor, height)
+            for x in 0..<small.width {
+                let columns = x * factor..<min((x + 1) * factor, width)
+                var sum: Float = 0
+                for row in rows { for column in columns { sum += values[row * width + column] } }
+                small.values[y * small.width + x] = sum / Float(rows.count * columns.count)
+            }
+        }
+        return small
+    }
+
+    /// Close to a Gaussian blur: three means over `radius` texels on each side, along rows and
+    /// columns. The edges go on outside. A straight edge stays where it is, as the distance
+    /// to it is a slope, and only creases and corners soften.
+    mutating func soften(radius: Int) {
+        for _ in 0..<3 {
+            values = Self.means(values, count: width, lines: height, radius: radius)
+            values = Self.means(values, count: height, lines: width, radius: radius)
+        }
+    }
+
+    /// Of every line, which come out as columns.
+    private static func means(_ values: [Float], count: Int, lines: Int, radius: Int) -> [Float] {
+        var result = [Float](repeating: 0, count: values.count)
+        for line in 0..<lines {
+            let start = line * count
+            func value(_ i: Int) -> Float { values[start + min(max(i, 0), count - 1)] }
+            var sum: Float = 0
+            for i in -radius...radius { sum += value(i) }
+            for i in 0..<count {
+                result[i * lines + line] = sum / Float(2 * radius + 1)
+                sum += value(i + radius + 1) - value(i - radius)
+            }
+        }
+        return result
+    }
+
     /// For an `r16Float` texture. `Float16` does not exist on Intel.
     func halfFloats() -> [UInt16] {
         var source = values

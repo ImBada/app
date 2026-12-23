@@ -105,6 +105,8 @@ final class DeckFXOutput: @unchecked Sendable {
     private let pendingChain = Mutex<FXChainTurn?>(nil)
     /// Main thread only: the history layout last applied under the lock.
     private var appliedSignature: FXChain.HistorySignature?
+    /// Main thread only: the texts last applied under the lock, the waiting chain's too.
+    private var appliedTexts: [FXChain.Text] = []
     private var conversion: MTLTexture?
     private let conversionPass = MTLRenderPassDescriptor()
     /// The latest time a frame needed `conversion`.
@@ -217,6 +219,11 @@ final class DeckFXOutput: @unchecked Sendable {
         processor = FXProcessor(loader: pipelineLoader, audio: audio)
         conversionPass.colorAttachments[0].loadAction = .dontCare
         conversionPass.colorAttachments[0].storeAction = .store
+        // A deck restored at launch may draw no frame until an effect turns on.
+        pipelineLoader.whenFinished { [weak self] in
+            guard let self else { return }
+            lock.withLock { self.prepareTextsLocked() }
+        }
     }
 
     /// Called when Master's resolution changes.
@@ -262,6 +269,10 @@ final class DeckFXOutput: @unchecked Sendable {
     }
     var hasAlphaLane: Bool { lock.withLock { alphaLane != nil } }
     var hasLoopSnapshot: Bool { lock.withLock { loopSnapshot != nil } }
+    var textCount: Int { lock.withLock { processor.textCount } }
+    /// Whether the last frame, or the last one of the alpha lane, lacked its text.
+    var isAwaitingText: Bool { lock.withLock { processor.isAwaitingText || alphaLane?.processor.isAwaitingText == true } }
+    func waitForTexts() { lock.withLock { processor.waitForTexts() } }
     /// Waits for the textures being prepared. The next frame uses them.
     func waitForPreparedTextures() {
         processor.waitForPreparedTextures()
@@ -274,18 +285,22 @@ final class DeckFXOutput: @unchecked Sendable {
     /// an edit that changes the history layout waits for a frame being
     /// encoded. So does one that leaves no steps, since no encode would follow
     /// to free the last frame, or to release the effects' textures once they
-    /// have been idle for `FXProcessor.idleRelease`.
+    /// have been idle for `FXProcessor.idleRelease`. And so does one that
+    /// changes a text: it is made at once, for a deck that nothing draws until
+    /// it goes on air.
     /// `next` takes over in the first frame that shows at its moment or later.
     func setChain(_ snapshot: FXChain, next: FXChainNext? = nil) {
         let turn = FXChainTurn(snapshot, next: next)
         keyed.store(turn.producesAlpha, ordering: .relaxed)
         perView.store(snapshot.drawsForEachView, ordering: .relaxed)
         readDecks.store(turn.sourceDecks, ordering: .relaxed)
-        if !snapshot.steps.isEmpty, snapshot.historySignature == appliedSignature {
+        let texts = snapshot.texts + (next?.chain.texts ?? [])
+        if !snapshot.steps.isEmpty, snapshot.historySignature == appliedSignature, texts == appliedTexts {
             pendingChain.withLock { $0 = turn }
             return
         }
         appliedSignature = snapshot.historySignature
+        appliedTexts = texts
         lock.lock()
         defer { lock.unlock() }
         #if VJDECK_TESTING
@@ -364,6 +379,11 @@ final class DeckFXOutput: @unchecked Sendable {
 
     private func applyTurnLocked(at time: TimeInterval) {
         applyLocked(turn.chain(at: time))
+        prepareTextsLocked()
+    }
+
+    private func prepareTextsLocked() {
+        processor.prepareTexts(forNext: turn.next?.chain)
     }
 
     private func applyLocked(_ snapshot: FXChain) {
@@ -778,7 +798,7 @@ final class DeckFXOutput: @unchecked Sendable {
         // when decks reading each other hand it newer pictures: the loop
         // steps once a tick, not once per window.
         if let result, resultVersion == chain.version, sameFrame,
-           sameTick || (pictureKeys == self.pictureKeys && !chain.isAnimated) {
+           sameTick || (pictureKeys == self.pictureKeys && !chain.isAnimated && !processor.isAwaitingText) {
             return reuseLocked(result, at: time)
         }
 
@@ -976,7 +996,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let sameFrame = syphon == lane.syphonFrameID && still == lane.stillID && limit == lane.resultLimit
             && (syphon != nil || still != nil || lane.pixels === frame.pixelBuffer)
         if !forceStep, let result = lane.result, lane.resultVersion == chain.version, sameFrame,
-           sameTick || (pictureKeys == lane.pictureKeys && !chain.isAnimated) {
+           sameTick || (pictureKeys == lane.pictureKeys && !chain.isAnimated && !lane.processor.isAwaitingText) {
             lane.processor.noteActive(at: time)
             return result
         }

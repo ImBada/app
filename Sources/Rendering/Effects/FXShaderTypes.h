@@ -10,7 +10,7 @@ typedef simd_float2 FXFloat2;
 typedef simd_float4 FXFloat4;
 #endif
 
-#define FX_PARAMETER_COUNT 8
+#define FX_PARAMETER_COUNT 9
 // ASCII Art's glyph atlas holds this many tones per character set, from the
 // least ink to the most (FXASCIIArt.swift).
 #define FX_ASCII_TONES 10

@@ -14,14 +14,19 @@ extension FXDefinition {
             FXParameter(id: "bigFrom", kind: .slider(range: 1...20, default: 10), label: "Big from", format: .integer,
                         automatable: false),
             FXParameter(id: "text", kind: .text(default: "HAPPY NEW YEAR"), label: "Text"),
+            FXParameter(id: "font", kind: .font(default: FXFont.expandedBlack), label: "Font"),
             FXParameter(id: "color", kind: .color(default: SIMD4(1, 74 / 255, 28 / 255, 1)), label: "Color"),
             FXParameter(id: "celebration", kind: .toggle(default: true), label: "Celebration"),
             FXParameter(id: "dim", kind: .slider(range: 0...1, default: 0), label: "Background dim", format: .percent)
         ], scratchFragments: ["fxCountdownSoft"], fragment: "fxCountdown", animated: true, timeFromAppearance: true,
         // The preview shows the last three numbers (FXPreviewsTests), then the text.
         previewLoop: FXPreviewLoop(frames: 48, duration: 4),
-        lookup: FXLookup { try FXCountdownShapes.texture(of: FXCountdownShapes.digits(), device: $0) },
-        textLookup: FXTextLookup(parameter: "text") { try FXCountdownShapes.texture(of: FXCountdownShapes.text($0), device: $1) }
+        textLookup: FXTextLookup(parameter: "text", font: "font") {
+            try FXCountdownShapes.texture(of: FXCountdownShapes.text($0), device: $1)
+        },
+        glyphLookup: FXGlyphLookup(characters: "0123456789", font: "font") {
+            try FXCountdownShapes.texture(of: FXCountdownShapes.digits($0), device: $1)
+        }
     )
 }
 
@@ -55,61 +60,101 @@ enum FXCountdownShapes {
         return texture
     }
 
-    /// The system font at weight 900 and width 125%, between the widths `NSFont.Width`
-    /// names. Characters it lacks, such as Hangul, come from the system's
-    /// fallback fonts at the same weight.
-    private static func font(_ size: CGFloat) -> NSFont {
-        let black = NSFont.systemFont(ofSize: size, weight: .black)
-        // 'wght' and 'wdth'.
-        let axes: [NSNumber: NSNumber] = [0x7767_6874: 900, 0x7764_7468: 125]
-        return NSFont(descriptor: black.fontDescriptor.addingAttributes([.variation: axes]), size: size) ?? black
+    private static func font(_ name: String) -> NSFont {
+        FXFont.font(name, size: points) ?? FXFont.substitute(size: points)
     }
 
-    private static func line(_ string: String, size: CGFloat) -> CTLine {
+    /// Shapes are measured at this size.
+    private static let points: CGFloat = 100
+
+    private static func line(_ string: String, _ font: NSFont) -> CTLine {
         CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): font(size),
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
+            .font: font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
         ]))
     }
 
-    /// The ink's box, from the baseline's start.
+    /// The ink's box, from the baseline's start. Null without ink.
     private static func ink(_ line: CTLine) -> CGRect {
-        CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let box = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        return box.isInfinite || box.width <= 0 || box.height <= 0 ? .null : box
     }
 
-    /// The digits, `width` texels wide.
-    static func digits() -> FXDistanceField { glyphs("0123456789", cell: cell) }
+    /// The digits, `width` texels wide. The widest is a little narrower than it is tall, so that two
+    /// fit the frame.
+    static func digits(_ text: FXText) -> FXDistanceField { glyphs(text, cell: cell, widest: 1.05) }
 
-    /// The characters in the digits' layout, in cells of `cell` texels.
-    static func glyphs(_ characters: String, cell: Int) -> FXDistanceField {
-        let cap = CGFloat(cell) / cellHeights
-        let size = 100 * cap / ink(line("0", size: 100)).height
+    /// The characters in the digits' layout, in cells of `cell` texels. The digits stand on one line,
+    /// and the tallest is a cap height, or less where the widest would be wider than `widest`. Letters
+    /// come in the digits' size. After the advances comes how thick the strokes are, 1 in the default font.
+    static func glyphs(_ text: FXText, cell: Int, widest: CGFloat) -> FXDistanceField {
+        let characters = Array(text.string)
+        // Far from everything, with room for every character there is.
+        guard !characters.isEmpty else {
+            var blank = FXDistanceField(width: 20, height: 17) { _ in }
+            for x in 0..<blank.width { blank.set(0, x: x, y: 16) }
+            return blank
+        }
+        let font = FXFont.lining(font(text.font)), cap = CGFloat(cell) / cellHeights
+        let lines = characters.map { line(String($0), font) }, boxes = lines.map(ink)
+        func box(of indices: [Int]) -> CGRect {
+            indices.reduce(CGRect.null) { box, index in
+                boxes[index].isNull ? box : box.union(CGRect(x: 0, y: boxes[index].minY, width: boxes[index].width, height: boxes[index].height))
+            }
+        }
+        let numbers = characters.indices.filter { characters[$0].isNumber }, letters = characters.indices.filter { !characters[$0].isNumber }
+        let numberBox = box(of: numbers), letterBox = box(of: letters)
+        // Cap heights in one of the font's points. Nothing leaves its cell.
+        // The first digit, 0, sets the size, unless others rise or hang.
+        let first = numbers.first.map { boxes[$0].height } ?? 0
+        let tallest = first > 0.98 * numberBox.height ? first : numberBox.height
+        let numberUnit = numberBox.isNull ? 0 : min(1 / tallest, widest / numberBox.width)
+        let room = cellHeights - 0.15
+        let letterUnit = letterBox.isNull ? 0 : min(numberUnit, room / letterBox.height, room / letterBox.width)
+
         let rows = (characters.count + 4) / 5
         var sheet = FXDistanceField(width: 5 * cell, height: rows * cell + 1)
-        for (index, character) in characters.enumerated() {
-            let glyph = line(String(character), size: size)
-            let box = ink(glyph)
+        var depths: [Float] = []
+        for index in characters.indices {
+            let isNumber = characters[index].isNumber
+            let unit = isNumber ? numberUnit : letterUnit, line = (isNumber ? numberBox : letterBox).midY, box = boxes[index]
+            // Round ones reach a little past flat ones, and each looks best centered. In fonts whose
+            // digits rise and hang, they keep their line.
+            let middle = abs(box.midY - line) * unit < 0.02 ? box.midY : line
             var field = FXDistanceField(width: cell, height: cell) { context in
-                context.textPosition = CGPoint(x: CGFloat(cell) / 2 - box.midX, y: CGFloat(cell) / 2 - box.midY)
-                CTLineDraw(glyph, context)
+                guard !box.isNull else { return }
+                context.translateBy(x: CGFloat(cell) / 2, y: CGFloat(cell) / 2)
+                context.scaleBy(x: unit * cap, y: unit * cap)
+                context.textPosition = CGPoint(x: -box.midX, y: -middle)
+                CTLineDraw(lines[index], context)
             }
             field.scale(by: 1 / Float(cap))
+            if isNumber { depths.append(-(field.values.min() ?? 0)) }
             sheet.place(field, x: index % 5 * cell, y: index / 5 * cell)
-            sheet.set(Float(box.width / cap) + 0.07, x: index, y: rows * cell)
+            sheet.set(box.isNull ? 0 : Float(box.width * unit) + 0.07, x: index, y: rows * cell)
         }
+        let depth = depths.isEmpty ? defaultDepth : depths.sorted()[depths.count / 2]
+        sheet.set(min(max(depth / defaultDepth, 0.25), 1.3), x: characters.count, y: rows * cell)
         return sheet
     }
 
-    static func text(_ string: String) -> FXDistanceField {
-        let words = layout(string)
+    /// Half the thickness of the default font's strokes, in cap heights.
+    static let defaultDepth: Float = 0.152
+
+    static func text(_ text: FXText) -> FXDistanceField {
+        let words = layout(text)
         // Without ink every distance is the same, so one texel does.
         let width = words.isEmpty ? 1 : width, height = words.isEmpty ? 1 : height
+        let font = font(text.font)
         var field = FXDistanceField(width: width, height: height) { context in
             for word in words {
-                let glyphs = line(word.string, size: word.size * CGFloat(height))
-                context.textPosition = CGPoint(x: CGFloat(width) / 2 + word.origin.x * CGFloat(height),
-                                               y: CGFloat(height) / 2 + word.origin.y * CGFloat(height))
-                CTLineDraw(glyphs, context)
+                context.saveGState()
+                context.translateBy(x: CGFloat(width) / 2 + word.origin.x * CGFloat(height),
+                                    y: CGFloat(height) / 2 + word.origin.y * CGFloat(height))
+                let scale = word.size * CGFloat(height) / points
+                context.scaleBy(x: scale, y: scale)
+                context.textPosition = .zero
+                CTLineDraw(line(word.string, font), context)
+                context.restoreGState()
             }
         }
         field.scale(by: 1 / Float(height))
@@ -126,11 +171,13 @@ enum FXCountdownShapes {
     /// Breaks the text into up to three lines, each as wide as the widest unless
     /// that makes it more than 1.75 times as tall, and takes the break whose
     /// smallest line comes out largest.
-    static func layout(_ string: String) -> [Word] {
+    static func layout(_ text: FXText) -> [Word] {
         // In cap heights.
         let gap: CGFloat = 0.42, leading: CGFloat = 0.26, tallest: CGFloat = 1.75
-        let capHeight = ink(line("H", size: 100)).height
-        var words = string.split(whereSeparator: \.isWhitespace).map(String.init)
+        let font = font(text.font), capital = ink(line("H", font))
+        let capHeight = capital.isNull ? 0.7 * points : capital.height
+        // Some fonts have characters without ink.
+        var words = text.string.split(whereSeparator: \.isWhitespace).map(String.init).filter { !ink(line($0, font)).isNull }
         guard !words.isEmpty else { return [] }
         // Every break of four words is tried, so the shortest neighbors join first.
         while words.count > 4 {
@@ -140,7 +187,7 @@ enum FXCountdownShapes {
             words.replaceSubrange(shortest...shortest + 1, with: [words[shortest] + " " + words[shortest + 1]])
         }
         let boxes = words.map { word in
-            let box = ink(line(word, size: 100))
+            let box = ink(line(word, font))
             return CGRect(x: box.minX / capHeight, y: box.minY / capHeight, width: box.width / capHeight,
                           height: box.height / capHeight)
         }
@@ -192,7 +239,7 @@ enum FXCountdownShapes {
             let baseline = top - best.extents[index] / 2 - inkBox(boxes[range]).midY * scale
             var x = -best.widths[index] / 2
             for word in range {
-                placed.append(Word(string: words[word], size: 100 / capHeight * scale * best.fit,
+                placed.append(Word(string: words[word], size: points / capHeight * scale * best.fit,
                                    origin: CGPoint(x: (x - boxes[word].minX) * scale * best.fit, y: baseline * best.fit)))
                 x += boxes[word].width + gap
             }

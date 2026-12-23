@@ -113,6 +113,43 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(edited.textField.stringValue, "BYE")
     }
 
+    /// Title starts a new line at Option-Return. The field stays on one line.
+    func testLineBreaksShowAsASignInTheField() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 580), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        let id = model.add(.title)
+        view.layoutSubtreeIfNeeded()
+        func text() -> FXValue? { model.chain.effects.first?.parameters["text"] }
+        func finishEvent() {
+            let finished = expectation(description: "event")
+            DispatchQueue.main.async { finished.fulfill() }
+            wait(for: [finished], timeout: 5)
+        }
+        let field = try XCTUnwrap(view.rows[0].parameters.compactMap { $0.control as? FXTextField }.first)
+        field.beginEditing()
+        let editor = try XCTUnwrap(field.textField.currentEditor() as? NSTextView)
+        editor.insertText("DJ", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        editor.doCommand(by: #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)))
+        editor.insertText("LIVE", replacementRange: editor.selectedRange())
+        finishEvent()
+        XCTAssertEqual(text(), .text("DJ\nLIVE"))
+        XCTAssertEqual(editor.string, "DJ⏎LIVE")
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(field.textField.stringValue, "DJ⏎LIVE")
+        XCTAssertEqual(text(), .text("DJ\nLIVE"))
+        model.update(id) { $0.parameters["text"] = .text("A\nB") }
+        view.showChainValues()
+        XCTAssertEqual(field.textField.stringValue, "A⏎B")
+        field.beginEditing()
+        (field.textField.currentEditor() as? NSTextView)?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertEqual(text(), .text("A\nB"), "Esc")
+    }
+
     /// A time of day goes out once it is typed, written out, and only when it is one.
     func testTimeFieldSendsATimeOnceItIsTyped() throws {
         let model = EffectsViewModel(master: MasterOutputViewModel())
@@ -495,6 +532,24 @@ final class EffectsWindowTests: XCTestCase {
         if let main = NSScreen.main?.colorSpace {
             let onScreen = NSColor(colorSpace: main, components: [0.2, 0.6, 0.3, 1], count: 4)
             XCTAssertEqual(try XCTUnwrap(FXParameterView.values(of: onScreen)).y, 0.6, accuracy: 1e-6)
+        }
+    }
+
+    func testColorReadoutTellsAClearColorFromBlack() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        for (color, title, duotone) in [(NSColor.clear, "None", "#000000"), (.black, "#000000", "#000000"),
+                                        (NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 0.5), "#FF0000 50%", "#FF0000")] {
+            for (definition, expected) in [(FXDefinition.title, title), (.duotone, duotone)] {
+                let id = model.add(definition)
+                view.layoutSubtreeIfNeeded()
+                let parameter = try XCTUnwrap(view.rows[0].parameters.first { $0.control is NSColorWell })
+                let well = try XCTUnwrap(parameter.control as? NSColorWell)
+                well.color = color
+                well.sendAction(well.action, to: well.target)
+                XCTAssertEqual(parameter.readoutText, expected, definition.id)
+                model.remove(id)
+            }
         }
     }
 

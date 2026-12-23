@@ -213,7 +213,8 @@ struct FXInstance: Identifiable, Codable, Sendable {
     func hasSameContent(as other: FXInstance) -> Bool {
         kindID == other.kindID && enabled == other.enabled && mix == other.mix && blendMode == other.blendMode
             && definition.parameters.allSatisfy { $0.uniform(parameters[$0.id]) == $0.uniform(other.parameters[$0.id])
-                && $0.text(parameters[$0.id]) == $0.text(other.parameters[$0.id]) }
+                && $0.text(parameters[$0.id]) == $0.text(other.parameters[$0.id])
+                && $0.font(parameters[$0.id]) == $0.font(other.parameters[$0.id]) }
             && automations == other.automations && patterns == other.patterns && snaps == other.snaps
             && keptUnread == other.keptUnread
     }
@@ -285,6 +286,8 @@ struct FXChain: Codable, Sendable {
         let frames: Frames?
         /// Set for effects that draw a text (`FXDefinition.textLookup`).
         let text: Text?
+        /// Set for effects that show numbers in a chosen font (`FXDefinition.glyphLookup`).
+        let glyphs: Text?
         /// It can leave transparent parts, at some value its controls move through.
         let producesAlpha: Bool
         /// The set values. Automated controls move from these each frame (`uniforms(atBeats:sound:)`).
@@ -357,10 +360,10 @@ struct FXChain: Codable, Sendable {
             return uniforms
         }
 
-        struct Text: Sendable {
+        struct Text: Equatable, Sendable {
             /// The effect's instance ID, which owns the text's texture.
             let id: UUID
-            let string: String
+            let content: FXText
         }
 
         struct Frames: Sendable {
@@ -420,6 +423,14 @@ struct FXChain: Codable, Sendable {
     /// Effects that keep past inputs, enabled or not, like `historyCount`.
     /// Bypass keeps their storage. Removal frees it.
     private(set) var frameIDs: [UUID] = []
+    /// What the effects write, enabled or not, so that it is there when one turns on.
+    private(set) var texts: [Text] = []
+
+    struct Text: Equatable, Sendable {
+        let kindID: String
+        let text: Step.Text?
+        let glyphs: Step.Text?
+    }
 
     /// Everything `FXProcessor.prepareHistory` acts on: the steps that keep a
     /// previous frame, keep past inputs or start their own clock, in order,
@@ -469,6 +480,12 @@ struct FXChain: Codable, Sendable {
         magnifies = effects.contains { $0.definition.magnifies }
         historyCount = effects.count(where: { $0.definition.needsPreviousFrame })
         frameIDs = effects.compactMap { $0.definition.frames == nil ? nil : $0.id }
+        texts = effects.compactMap { effect in
+            let text = effect.definition.text(effect.parameters), glyphs = effect.definition.glyphs(effect.parameters)
+            guard text != nil || glyphs != nil else { return nil }
+            return Text(kindID: effect.kindID, text: text.map { Step.Text(id: effect.id, content: $0) },
+                        glyphs: glyphs.map { Step.Text(id: effect.id, content: $0) })
+        }
         historySignature.historyIDs.removeAll(keepingCapacity: true)
         historySignature.frameStepIDs.removeAll(keepingCapacity: true)
         historySignature.clockIDs.removeAll(keepingCapacity: true)
@@ -552,11 +569,8 @@ struct FXChain: Codable, Sendable {
                                   Step.Frames(id: effect.id, capacity: $0.capacity, interval: $0.interval(values),
                                               taps: $0.taps?(values) ?? [], beats: frameBeats)
                               },
-                              text: definition.textLookup.flatMap { lookup in
-                                  definition.parameters.first { $0.id == lookup.parameter }
-                                      .flatMap { $0.text(effect.parameters[$0.id]) }
-                                      .map { Step.Text(id: effect.id, string: $0) }
-                              },
+                              text: definition.text(effect.parameters).map { Step.Text(id: effect.id, content: $0) },
+                              glyphs: definition.glyphs(effect.parameters).map { Step.Text(id: effect.id, content: $0) },
                               producesAlpha: stepAlpha,
                               uniforms: uniforms,
                               automations: automations,

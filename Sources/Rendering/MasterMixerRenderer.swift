@@ -98,6 +98,8 @@ final class MasterMixerRenderer {
         return fxReleaseScheduled
     }
     func waitForPreparedFX() { fxProcessor.waitForPreparedTextures() }
+    var isFXAwaitingText: Bool { fxProcessor.isAwaitingText }
+    func waitForFXTexts() { fxProcessor.waitForTexts() }
     var compositeForTesting: MTLTexture? { compositeTexture }
     var layerCompositorForTesting: MasterLayerCompositor { layerCompositor }
     /// Makes every deck picture conversion fail, as when Core Video or the
@@ -378,6 +380,9 @@ final class MasterMixerRenderer {
         // the picture, and clocks keep their phase.
         let processed: MTLTexture
         if let fxChain {
+            // First, as this may be the chain that waited until now.
+            fxProcessor.prepareHistory(for: fxChain)
+            fxProcessor.prepareTexts(forNext: nextFXChain)
             if fxChain.steps.isEmpty, let nextFXChain {
                 fxProcessor.prepareTextures(forNext: nextFXChain, width: composite.width, height: composite.height,
                                             at: targetTimestamp)

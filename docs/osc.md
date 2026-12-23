@@ -205,10 +205,12 @@ BPM Clock 창의 **Q**가 Beat나 Bar이면 이펙트의 `on`과 `preset`은 받
 | Countdown | `countdown` | `length` | Length | 0 → 3 s, 1 → 60 s (정수) |
 |  |  | `bigFrom` | Big from | 0 → 1, 1 → 20 (정수) |
 |  |  | `text` | Text | 매핑하지 않음 (글자) |
+|  |  | `font` | Font | 매핑하지 않음 (폰트) |
 |  |  | `color` | Color | 매핑하지 않음 (색) |
 |  |  | `celebration` | Celebration | 켜기·끄기 |
 |  |  | `dim` | Background dim | 0 → 0%, 1 → 100% |
-| Clock | `clock` | `center`, `center/x`, `center/y` | Center | 0–1 (X는 왼쪽→오른쪽, Y는 위→아래) |
+| Clock | `clock` | `font` | Font | 매핑하지 않음 (폰트) |
+|  |  | `center`, `center/x`, `center/y` | Center | 0–1 (X는 왼쪽→오른쪽, Y는 위→아래) |
 |  |  | `size` | Size | 0 → 3%, 1 → 80% |
 |  |  | `format` | Format | 선택: 0 24-hour, 1 12-hour |
 |  |  | `seconds` | Seconds | 켜기·끄기 |
@@ -217,10 +219,20 @@ BPM Clock 창의 **Q**가 Beat나 Bar이면 이펙트의 `on`과 `preset`은 받
 |  |  | `glow` | Glow | 0 → 0%, 1 → 100% |
 |  |  | `dim` | Background dim | 0 → 0%, 1 → 100% |
 | Time Left | `time-left` | `until` | Until | 매핑하지 않음 (시각) |
+|  |  | `font` | Font | 매핑하지 않음 (폰트) |
 |  |  | `center`, `center/x`, `center/y` | Center | 0–1 (X는 왼쪽→오른쪽, Y는 위→아래) |
 |  |  | `size` | Size | 0 → 3%, 1 → 80% |
 |  |  | `minus` | Minus sign | 켜기·끄기 |
 |  |  | `milliseconds` | Milliseconds | 선택: 0 Off, 0.33 1 digit, 0.67 2 digits, 1 3 digits |
 |  |  | `color` | Color | 매핑하지 않음 (색) |
+|  |  | `glow` | Glow | 0 → 0%, 1 → 100% |
+|  |  | `dim` | Background dim | 0 → 0%, 1 → 100% |
+| Title | `title` | `text` | Text | 매핑하지 않음 (글자) |
+|  |  | `font` | Font | 매핑하지 않음 (폰트) |
+|  |  | `center`, `center/x`, `center/y` | Center | 0–1 (X는 왼쪽→오른쪽, Y는 위→아래) |
+|  |  | `size` | Size | 0 → 3%, 1 → 80% |
+|  |  | `color` | Color | 매핑하지 않음 (색) |
+|  |  | `outline` | Outline | 0 → 0%, 1 → 100% |
+|  |  | `outlineColor` | Outline color | 매핑하지 않음 (색) |
 |  |  | `glow` | Glow | 0 → 0%, 1 → 100% |
 |  |  | `dim` | Background dim | 0 → 0%, 1 → 100% |
