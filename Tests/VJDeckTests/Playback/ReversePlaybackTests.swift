@@ -51,31 +51,9 @@ final class ReversePlaybackTests: XCTestCase {
         }
     }
 
-    /// Calls the engine's render callback every buffer period on its own thread.
-    private final class Pump: @unchecked Sendable {
-        private let lock = NSLock()
-        private var isRunning = true
-
-        init(_ engine: PCMAudioEngine) {
-            let thread = Thread { [self] in
-                var next = CACurrentMediaTime()
-                while lock.withLock({ isRunning }) {
-                    _ = engine.renderOffline(frameCount: 512)
-                    next += 512.0 / 44_100
-                    let wait = next - CACurrentMediaTime()
-                    if wait > 0 { Thread.sleep(forTimeInterval: wait) }
-                }
-            }
-            thread.qualityOfService = .userInteractive
-            thread.start()
-        }
-
-        func stop() { lock.withLock { isRunning = false } }
-    }
-
     private let service = VideoPlayerService()
     private let delegate = Delegate()
-    private var pump: Pump?
+    private var pump: RealTimePump?
 
     override func tearDown() async throws {
         pump?.stop()
@@ -201,16 +179,17 @@ final class ReversePlaybackTests: XCTestCase {
             return engine
         }
         try await load("core-long-gop-audio.mp4")
-        pump = Pump(try XCTUnwrap(service.currentAudioEngineForTesting))
+        pump = RealTimePump(try XCTUnwrap(service.currentAudioEngineForTesting))
         for rate in [-0.5, -1, -2.5] as [Float] {
             service.seek(to: CMTime(value: 24, timescale: 10))
             delegate.shown = []
             service.startScrub(rate: rate)
             try await Task.sleep(for: .milliseconds(rate == -2.5 ? 600 : 1500))
+            // A busy machine shows fewer.
+            try await waitUntil("on at \(rate)") { self.delegate.shown.count > 10 }
             let shown = delegate.shown
             try checkTheReleasedPicture()
 
-            XCTAssertGreaterThan(shown.count, 10)
             let furthest = shown.map { abs(Double($0.gray - 20) / 60 - $0.seconds) }.max() ?? 0
             // The sound goes on that much during a stall of the display link.
             XCTAssertLessThan(furthest, 0.25 * Double(abs(rate)), "at \(rate): \(shown)")

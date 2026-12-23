@@ -52,39 +52,8 @@ final class VideoFirstLoadTests: XCTestCase {
         }
     }
 
-    /// Calls the engine's render callback every buffer period on its own thread.
-    private final class Pump: @unchecked Sendable {
-        private let lock = NSLock()
-        private var isRunning = true
-        private var output: [Float] = []
-
-        init(_ engine: PCMAudioEngine, frames: Int = 512) {
-            let thread = Thread { [self] in
-                var next = CACurrentMediaTime()
-                while lock.withLock({ isRunning }) {
-                    let buffer = engine.renderOffline(frameCount: frames)
-                    lock.withLock { output += buffer }
-                    next += Double(frames) / 44_100
-                    let wait = next - CACurrentMediaTime()
-                    if wait > 0 { Thread.sleep(forTimeInterval: wait) }
-                }
-            }
-            thread.qualityOfService = .userInteractive
-            thread.start()
-        }
-
-        func stop() { lock.withLock { isRunning = false } }
-        /// The loudest sample since the last call.
-        func peak() -> Float {
-            lock.withLock {
-                defer { output = [] }
-                return output.map(abs).max() ?? 0
-            }
-        }
-    }
-
     private let sound = TestPaths.fixture("core-green-audio.mp4")  // 1 s, 8 fps
-    private var pumps: [Pump] = []
+    private var pumps: [RealTimePump] = []
     private var player: FFmpegInProcessPlayer!
     private var delegate: Delegate!
     private var gate: SoundGate!
@@ -146,7 +115,7 @@ final class VideoFirstLoadTests: XCTestCase {
     /// Lets the sound join, and plays its output.
     private func letTheSoundIn() async throws {
         let engine = try XCTUnwrap(player.waitingAudioForTesting)
-        pumps.append(Pump(engine))
+        pumps.append(RealTimePump(engine))
         await gate.open()
     }
 
@@ -172,8 +141,7 @@ final class VideoFirstLoadTests: XCTestCase {
 
             // Against a clock that runs on from each reading: how far it moved off it.
             var last: (time: CFTimeInterval, position: Double)?
-            var largestStep = 0.0
-            var samples = 0
+            var steps: [(from: CFTimeInterval, to: CFTimeInterval, size: Double)] = []
             let end = CACurrentMediaTime() + 0.9
             while CACurrentMediaTime() < end {
                 let before = CACurrentMediaTime()
@@ -182,15 +150,19 @@ final class VideoFirstLoadTests: XCTestCase {
                 if let last {
                     var step = (position - last.position) - (before - last.time)
                     step -= (step / length).rounded() * length
-                    // Not over a stall of this test's own thread or the pump's.
-                    if before - last.time < 0.02 { largestStep = max(largestStep, abs(step)) }
+                    // Not over a stall of this test's own thread.
+                    if before - last.time < 0.02 { steps.append((last.time, before, abs(step))) }
                 }
                 last = (before, position)
-                samples += 1
                 try await Task.sleep(for: .milliseconds(1))
             }
-            print(String(format: "[VideoFirst] latency %.0f ms, loop %.2f s: largest step %.1f ms in %d reads",
-                         latency * 1000, length, largestStep * 1000, samples))
+            // Nor the pump's.
+            let pump = try XCTUnwrap(pumps.last)
+            let steady = steps.filter { !pump.stalled(from: $0.from, to: $0.to) }
+            let largestStep = steady.map(\.size).max() ?? 0
+            print(String(format: "[VideoFirst] latency %.0f ms, loop %.2f s: largest step %.1f ms in %d of %d reads",
+                         latency * 1000, length, largestStep * 1000, steady.count, steps.count))
+            XCTAssertGreaterThan(steady.count, 30, "of \(steps.count)")
             let audio = try await waitForTheSound()
             XCTAssertTrue(audio.isPlaying)
             XCTAssertTrue(audio.hasLoop)

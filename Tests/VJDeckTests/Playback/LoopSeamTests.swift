@@ -5,45 +5,6 @@ import CoreMedia
 /// engine pulled in real time, as an output device would, and looks at the
 /// audio around each loop.
 final class LoopSeamTests: XCTestCase {
-    /// Calls the engine's render callback every buffer period on its own thread
-    /// and keeps what it returns.
-    private final class RealTimePump {
-        private let engine: PCMAudioEngine
-        private let frames: Int
-        private let lock = NSLock()
-        private var output: [Float] = []
-        private var running = true
-        private var thread: Thread?
-
-        init(engine: PCMAudioEngine, frames: Int = 512) {
-            self.engine = engine
-            self.frames = frames
-        }
-
-        func start() {
-            let period = Double(frames) / 44_100
-            let thread = Thread { [self] in
-                var next = CACurrentMediaTime()
-                while lock.withLock({ running }) {
-                    let buffer = engine.renderOffline(frameCount: frames)
-                    lock.withLock { output.append(contentsOf: buffer) }
-                    next += period
-                    let wait = next - CACurrentMediaTime()
-                    if wait > 0 { Thread.sleep(forTimeInterval: wait) }
-                }
-            }
-            thread.qualityOfService = .userInteractive
-            self.thread = thread
-            thread.start()
-        }
-
-        func stop() -> [Float] {
-            lock.withLock { running = false }
-            Thread.sleep(forTimeInterval: 0.05)
-            return lock.withLock { output }
-        }
-    }
-
     /// The longest run of silent samples once the tone has started, in seconds.
     private func longestSilence(in samples: [Float]) -> Double {
         guard let first = samples.firstIndex(where: { abs($0) > 0.01 }),
@@ -85,10 +46,9 @@ final class LoopSeamTests: XCTestCase {
         defer { FFmpegDecoder.setExecutableForTesting(nil, for: fixture) }
         try await player.loadVideo(url: fixture)
         let audio = try XCTUnwrap(engine)
-        let pump = RealTimePump(engine: audio)
         player.play()
-        pump.start()
-        defer { _ = pump.stop() }
+        let pump = RealTimePump(audio)
+        defer { pump.stop() }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(6))
         while player.completedLoopCountForTesting < 3 && clock.now < deadline {
@@ -142,16 +102,15 @@ final class LoopSeamTests: XCTestCase {
         try await player.loadVideo(url: fixture)
         let audio = try XCTUnwrap(engine)
         if let range { player.setPlaybackRange(range) }
-        let pump = RealTimePump(engine: audio)
         player.play()
-        pump.start()
+        let pump = RealTimePump(audio)
         let clock = ContinuousClock()
         let linkDeadline = clock.now.advanced(by: .seconds(1))
         while !player.hasDisplayLinkForTesting && clock.now < linkDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         if !player.hasDisplayLinkForTesting {
-            _ = pump.stop()
+            pump.stop()
             player.cleanup()
             throw XCTSkip("No screen for the display link")
         }
@@ -172,7 +131,7 @@ final class LoopSeamTests: XCTestCase {
     ) async throws -> (asks: [(shown: Double, pts: Double?, linkPTS: Double?)], loops: Int) {
         let (player, audio, pump) = try await playingClip(loadID: 93, range: range)
         defer { player.cleanup() }
-        defer { _ = pump.stop() }
+        defer { pump.stop() }
         let clock = ContinuousClock()
         var asks: [(shown: Double, pts: Double?, linkPTS: Double?)] = []
         var lastShown: Double?
@@ -303,7 +262,7 @@ final class LoopSeamTests: XCTestCase {
         defer { PresentationLatency.fineOffset = offset }
         let (player, audio, pump) = try await playingClip(loadID: 95)
         defer { player.cleanup() }
-        defer { _ = pump.stop() }
+        defer { pump.stop() }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(3))
         while player.completedLoopCountForTesting < 1, clock.now < deadline {
@@ -338,7 +297,7 @@ final class LoopSeamTests: XCTestCase {
     func testResumingHoldsTheFrameShownWhilePaused() async throws {
         let (player, audio, pump) = try await playingClip(loadID: 94)
         defer { player.cleanup() }
-        defer { _ = pump.stop() }
+        defer { pump.stop() }
         let ahead = 0.2
         // A device's output latency, here as long as the view's lead: nothing
         // is heard that long after play, so the view's time starts again from
@@ -396,7 +355,7 @@ final class LoopSeamTests: XCTestCase {
     func testResumingInTheNextPassHoldsNoFrameFromTheEndingPass() async throws {
         let (player, audio, pump) = try await playingClip(loadID: 95, range: PlaybackRange(start: 0, end: 0.375))
         defer { player.cleanup() }
-        defer { _ = pump.stop() }
+        defer { pump.stop() }
         let ahead = 0.1
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(4))
@@ -467,10 +426,9 @@ final class LoopSeamTests: XCTestCase {
         player.setPlaybackRange(PlaybackRange(start: 0, end: 0.5))
         let end = CMTimeGetSeconds(player.duration) * 0.5
 
-        let pump = RealTimePump(engine: audio)
         player.play()
-        pump.start()
-        defer { _ = pump.stop() }
+        let pump = RealTimePump(audio)
+        defer { pump.stop() }
         var heard = 0.0
         var heardAt = CACurrentMediaTime()
         var unheard = 0.0
