@@ -234,7 +234,8 @@ final class CueListWindowView: DeckModelView {
             var files: [CueFile] = []
             for file in list.cues.compactMap(\.file) where !files.contains(file) { files.append(file) }
             files.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            editor.show(edited, problem: problem, rate: rate, files: files, presets: presets?.presets ?? [])
+            editor.show(edited, problem: problem, rate: rate, files: files, presets: presets?.presets ?? [],
+                        effects: model.effects(for: edited.id))
         }
         // The list follows the time while where it is shows, and not away from an edit.
         let follows = editedID == nil && (shownNext.map(table.isShown) ?? true)

@@ -242,10 +242,80 @@ final class CueListWindowTests: XCTestCase {
         choose(editor.valuePopup, "45%")
         XCTAssertEqual(cue(id)?.target, .layer(103))
         XCTAssertEqual(cue(id)?.opacity ?? 0, 0.45, accuracy: 1e-6)
-        choose(editor.targetPopup, "Effects")
-        choose(editor.actionPopup, "Deck 2 preset")
+        chooseScope("Deck 2")
         XCTAssertEqual(cue(id)?.target, .effects(.deck(2)))
+        XCTAssertEqual(editor.targetPopup.effectsCell?.shownTitle, "Deck 2 FX")
         XCTAssertEqual(editor.valuePopup.titleOfSelectedItem, "None")
+        choose(editor.targetPopup, "Deck 1")
+        XCTAssertEqual(editor.targetPopup.effectsCell?.shownTitle, "Deck 1")
+    }
+
+    /// From the menu in the target menu.
+    private func chooseScope(_ title: String) {
+        let menu = view.editor.targetPopup.item(withTitle: "Effects")!.submenu!
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: title))
+        lay()
+    }
+
+    func testAnEffectIsChosenFromItsChain() {
+        let blur = CueEffect(kindID: "blur", number: 1), blur2 = CueEffect(kindID: "blur", number: 2)
+        stage.chain = [blur, blur2]
+        let id = add("effect", at: 1)
+        click("effect", \.action)
+        let editor = view.editor
+        func choose(_ popup: NSPopUpButton, _ title: String) {
+            popup.selectItem(withTitle: title)
+            popup.sendAction(popup.action, to: popup.target)
+            lay()
+        }
+        chooseScope("Master")
+        XCTAssertEqual(editor.actionPopup.itemTitles, ["Preset", "On", "Off"])
+        choose(editor.actionPopup, "On")
+        XCTAssertEqual(editor.valuePopup.itemTitles, ["No effect", "Blur", "Blur 2"])
+        choose(editor.valuePopup, "Blur 2")
+        XCTAssertEqual(cue(id)?.effect, blur2)
+        XCTAssertEqual(editor.valuePopup.itemTitles, ["Blur", "Blur 2"])
+        choose(editor.actionPopup, "Off")
+        XCTAssertEqual(cue(id)?.effect, blur2)
+        XCTAssertEqual(editor.valuePopup.itemTitles, ["All effects", "", "Blur", "Blur 2"])
+        // Taken out of the chain while the editor shows it.
+        stage.chain = [blur]
+        stage.restructured.send()
+        lay()
+        XCTAssertEqual(editor.valuePopup.itemTitles, ["All effects", "", "Blur", "Blur 2"])
+        XCTAssertEqual(editor.valuePopup.titleOfSelectedItem, "Blur 2")
+        choose(editor.valuePopup, "All effects")
+        XCTAssertNil(cue(id)?.effect)
+        XCTAssertEqual(editor.valuePopup.itemTitles, ["All effects", "", "Blur"])
+        // The popups do not meet in the narrowest window.
+        lay(width: CueListWindowView.minimumSize.width)
+        XCTAssertLessThan(editor.targetPopup.frame.maxX, editor.actionPopup.frame.minX)
+        XCTAssertLessThan(editor.actionPopup.frame.maxX, editor.valuePopup.frame.minX)
+        XCTAssertGreaterThan(editor.valuePopup.frame.width, 60)
+        XCTAssertLessThanOrEqual(editor.valuePopup.frame.maxX, editor.bounds.width)
+    }
+
+    func testEffectCuesKnowTheOthersOfTheirTime() {
+        let blur = CueEffect(kindID: "blur", number: 1)
+        func effect(_ name: String, at seconds: Double, _ kind: Cue.Kind, _ effect: CueEffect? = nil) {
+            add(name, at: seconds) { cue in
+                cue.setTarget(.effects(.master))
+                cue.setKind(kind)
+                cue.effect = effect
+            }
+        }
+        effect("first", at: 1, .preset)
+        effect("on", at: 5, .on, blur)
+        effect("off", at: 5, .off, blur)
+        effect("all", at: 5, .off)
+        effect("same time", at: 5, .preset)
+        effect("later", at: 6, .preset)
+        effect("later on", at: 7, .on, blur)
+        XCTAssertEqual(stage.presetsBefore["on"], ["first", "same time"], "a preset of its time comes first")
+        XCTAssertEqual(row("on").problem, "Overridden by a later cue")
+        for name in ["off", "all", "later on"] { XCTAssertNil(row(name).problem, name) }
+        XCTAssertEqual(row("on").cue.actionTitle, "On")
+        XCTAssertEqual(row("all").cue.valueTitle, "All effects")
     }
 
     func testAFileIsChosenOrKept() throws {

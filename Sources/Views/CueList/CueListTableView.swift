@@ -37,7 +37,7 @@ final class CueListTableView: NSView, NSViewToolTipOwner {
     private nonisolated static let gap: CGFloat = 6
     private nonisolated static let checkboxWidth: CGFloat = 22
     private nonisolated static let timeWidth: CGFloat = 82
-    private nonisolated static let targetWidth: CGFloat = 54
+    private nonisolated static let targetWidth: CGFloat = 60
     private nonisolated static let statusWidth: CGFloat = 36
     /// Narrower than this the NAME column goes.
     nonisolated static let narrowWidth: CGFloat = 430

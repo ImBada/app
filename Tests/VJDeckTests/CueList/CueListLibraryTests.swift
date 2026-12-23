@@ -26,6 +26,7 @@ final class CueListLibraryTests: XCTestCase {
                 if kind.usesFile { cue.file = try CueFile(url: media) }
                 if kind == .hotCue { cue.hotCue = 8 }
                 if kind == .opacity { cue.opacity = 0.25 }
+                if case .effects = target, kind == .on { cue.effect = CueEffect(kindID: "blur", number: 2) }
                 if kind == .preset { cue.preset = CuePreset(id: UUID(), name: "Glow") }
                 return cue
             }

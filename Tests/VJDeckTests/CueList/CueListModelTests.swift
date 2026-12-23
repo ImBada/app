@@ -10,6 +10,12 @@ final class FakeCueStage: CueStaging {
     var changes: AnyPublisher<Void, Never> { changed.eraseToAnyPublisher() }
     var failures: AnyPublisher<UUID, Never> { failed.eraseToAnyPublisher() }
 
+    let restructured = PassthroughSubject<Void, Never>()
+    var chainChanges: AnyPublisher<Void, Never> { restructured.eraseToAnyPublisher() }
+    var chain: [CueEffect] = []
+    /// The names of the cues before an effect cue, as last asked.
+    private(set) var presetsBefore: [String: [String]] = [:]
+
     private(set) var runs: [(names: [String], time: CFTimeInterval)] = []
     private(set) var armed: (names: [String], time: CFTimeInterval)?
     private(set) var loads: [String] = []
@@ -23,8 +29,10 @@ final class FakeCueStage: CueStaging {
     func follow(_ files: Set<CueFile>) { self.files = files }
     func checkFiles() {}
     func problem(for cue: Cue, after earlier: [Cue], isNear: Bool) -> String? {
-        failing.contains(cue.name) ? "problem" : nil
+        if cue.switchesEffects { presetsBefore[cue.name] = earlier.map(\.name) }
+        return failing.contains(cue.name) ? "problem" : nil
     }
+    func effects(in scope: FXScope, after earlier: [Cue]) -> [CueEffect] { chain }
     func loadAhead(_ cue: Cue, after earlier: [Cue]) -> Bool {
         loads.append(cue.name)
         before = earlier.map(\.name)
