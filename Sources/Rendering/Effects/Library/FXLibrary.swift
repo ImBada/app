@@ -33,7 +33,7 @@ extension FXDefinition {
         // Glitch · Motion
         .rgbShift, .glitch, .timeGlitch, .vhs, .feedback, .echo, .strobe,
         // Scene
-        .countdown,
+        .countdown, .clock,
     ]
 
     static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })

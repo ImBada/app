@@ -269,6 +269,8 @@ struct FXChain: Codable, Sendable {
         let historyID: UUID?
         /// Set for effects whose time starts when the step appears.
         let clockID: UUID?
+        /// Set for effects whose time is the time of day.
+        let timeOfDay: Bool
         /// The beats in one cycle of the effect's time, set when its speed is set in beats (#242):
         /// the time then counts cycles from the BPM Clock's first beat, also for an effect whose
         /// time otherwise starts when it appears.
@@ -539,6 +541,7 @@ struct FXChain: Codable, Sendable {
             steps.append(Step(kindID: effect.kindID,
                               historyID: definition.needsPreviousFrame ? effect.id : nil,
                               clockID: clockID,
+                              timeOfDay: definition.timeOfDay,
                               cycleBeats: cycleBeats,
                               mipmappedInput: definition.mipmappedInputWhen.map { when in samples.contains(where: when) }
                                   ?? false,
