@@ -29,7 +29,7 @@ final class FXPickerTests: XCTestCase {
     func testEveryEffectShowsByCategoryAndChipsFilter() {
         let picker = makePicker()
         XCTAssertEqual(picker.visible.map(\.id), FXDefinition.all.map(\.id))
-        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 6, 3, 3, 7, 1])
+        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 6, 3, 3, 7, 2])
         XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false, false, false])
         XCTAssertEqual(picker.selected?.id, "color-adjust")
         XCTAssertLessThanOrEqual(picker.chips.last?.chip.frame.maxX ?? .infinity, FXPicker.width - 12,

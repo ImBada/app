@@ -85,6 +85,7 @@ xcrun swiftc -O -swift-version 5 -target arm64-apple-macos15.4 \
   "$repo_root/Sources/Services/Audio/FXAudioListener.swift" \
   "$repo_root/Sources/Services/Audio/LiveSoundLevels.swift" \
   "$repo_root/Sources/Services/Clock/BeatClock.swift" \
+  "$repo_root/Sources/Services/Clock/TimecodeClock.swift" \
   "${effects[@]}" \
   "$repo_root/Sources/Rendering/Effects/FXDistanceField.swift" \
   "$repo_root/Sources/Rendering/Effects/FXPipelines.swift" \

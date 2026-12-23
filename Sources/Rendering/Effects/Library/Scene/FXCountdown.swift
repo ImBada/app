@@ -29,7 +29,7 @@ extension FXDefinition {
 /// the nearest edge, negative inside, so the shader draws them sharp at any
 /// size and lights the frame by the distance. One texture holds the digits, five
 /// to a row in square cells, in cap heights, and below them one row of texels
-/// whose first ten are the digits' advances. Another holds the text, laid out in
+/// that starts with their advances (FXGlyphs.h reads it). Another holds the text, laid out in
 /// a 16:9 frame, in frame heights.
 enum FXCountdownShapes {
     /// The side of a digit's cell in texels, and in cap heights (the shader's `cell`).
@@ -78,20 +78,24 @@ enum FXCountdownShapes {
     }
 
     /// The digits, `width` texels wide.
-    static func digits() -> FXDistanceField {
+    static func digits() -> FXDistanceField { glyphs("0123456789", cell: cell) }
+
+    /// The characters in the digits' layout, in cells of `cell` texels.
+    static func glyphs(_ characters: String, cell: Int) -> FXDistanceField {
         let cap = CGFloat(cell) / cellHeights
         let size = 100 * cap / ink(line("0", size: 100)).height
-        var sheet = FXDistanceField(width: width, height: 2 * cell + 1)
-        for digit in 0..<10 {
-            let glyph = line(String(digit), size: size)
+        let rows = (characters.count + 4) / 5
+        var sheet = FXDistanceField(width: 5 * cell, height: rows * cell + 1)
+        for (index, character) in characters.enumerated() {
+            let glyph = line(String(character), size: size)
             let box = ink(glyph)
             var field = FXDistanceField(width: cell, height: cell) { context in
                 context.textPosition = CGPoint(x: CGFloat(cell) / 2 - box.midX, y: CGFloat(cell) / 2 - box.midY)
                 CTLineDraw(glyph, context)
             }
             field.scale(by: 1 / Float(cap))
-            sheet.place(field, x: digit % 5 * cell, y: digit / 5 * cell)
-            sheet.set(Float(box.width / cap) + 0.07, x: digit, y: 2 * cell)
+            sheet.place(field, x: index % 5 * cell, y: index / 5 * cell)
+            sheet.set(Float(box.width / cap) + 0.07, x: index, y: rows * cell)
         }
         return sheet
     }

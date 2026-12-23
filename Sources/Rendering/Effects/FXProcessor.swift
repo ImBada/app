@@ -300,6 +300,10 @@ final class FXProcessor {
     }
     #endif
 
+    /// The local time of day at a `targetTimestamp`, in seconds after midnight, as the Timecode
+    /// window reads it. Tests set their own.
+    var timeOfDay: @Sendable (TimeInterval) -> Double = TimecodeClock.localTimeOfDay(at:)
+
     /// Joins the device's background compile, starting it if needed.
     convenience init(device: MTLDevice, audio: FXAudioListener? = nil) {
         self.init(loader: FXPipelines.loader(device: device), audio: audio)
@@ -471,6 +475,7 @@ final class FXProcessor {
                 }
                 uniforms.time = Self.shaderTime(targetTimestamp, since: start)
             }
+            if step.timeOfDay { uniforms.time = Self.shaderTime(timeOfDay(targetTimestamp), since: 0) }
 
             if step.mipmappedInput {
                 // Our own textures, and an input that already has levels, get

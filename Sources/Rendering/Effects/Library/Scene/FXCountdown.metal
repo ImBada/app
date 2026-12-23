@@ -1,3 +1,4 @@
+#include "../../FXGlyphs.h"
 #include "../../FXRandom.h"
 
 struct FXCountdownParameters {
@@ -60,25 +61,12 @@ static float2 countdownSplit2(uint hash) {
 
 // MARK: Shapes
 
-// The distance to a digit, in cap heights. Outside its cell it goes on from the
-// cell's edge.
-constant constexpr float countdownCell = 1.7f;
-
-static float countdownDigit(FXCountdownShapes shapes, int n, float2 p) {
-    float2 q = clamp(p, -countdownCell * 0.495f, countdownCell * 0.495f);
-    float2 cell = float2(q.x, -q.y) / countdownCell + 0.5f;
-    float side = float(shapes.get_width()) / 5.0f;
-    float2 uv = (float2(n % 5, n / 5) + cell) * side / float2(shapes.get_width(), shapes.get_height());
-    return shapes.sample(fxSampler, uv, level(0)).r + length(p - q);
-}
-
 static float countdownNumber(FXCountdownShapes shapes, int n, float2 p) {
-    if (n < 10) return countdownDigit(shapes, max(n, 0), p);
-    uint row = shapes.get_width() / 5 * 2;
+    if (n < 10) return fxGlyph(shapes, max(n, 0), p);
     int tens = min(n / 10, 9), ones = n % 10;
-    float a = shapes.read(uint2(tens, row)).r, b = shapes.read(uint2(ones, row)).r;
-    return min(countdownDigit(shapes, tens, p + float2(b * 0.5f, 0)),
-               countdownDigit(shapes, ones, p - float2(a * 0.5f, 0)));
+    float a = fxGlyphAdvance(shapes, tens), b = fxGlyphAdvance(shapes, ones);
+    return min(fxGlyph(shapes, tens, p + float2(b * 0.5f, 0)),
+               fxGlyph(shapes, ones, p - float2(a * 0.5f, 0)));
 }
 
 // The distance to the text, in the frame's unit.

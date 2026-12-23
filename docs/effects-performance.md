@@ -292,6 +292,15 @@ works them out only there, which took the frame at 32 s from 2.0–2.6 to about
 its shapes takes 40–60 ms of the pipelines' setup in an optimized build, on the
 compile queue.
 
+### Added later: Clock
+
+Measured on 2026-12-23 at about 16:10 with `scripts/fx-bench.sh --pace none --runs 2
+--frames 60 --warmup 10` and a Debug Metal library, while other builds ran. It
+draws in one pass that samples each digit once. Medians in the first run, on a
+slower GPU clock: 1.20 ms at 1080p and 2.02 ms at 4K, against 0.28 and 0.57 for
+Invert and 0.82 and 1.33 for Glow. In the second: 0.06 ms at both sizes,
+against 0.04 and 0.05 for Invert and 0.09 and 0.12 for Glow.
+
 ## Preset switches
 
 Loading a preset replaces the whole chain in one snapshot. The pipelines are

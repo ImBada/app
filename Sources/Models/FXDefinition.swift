@@ -190,6 +190,8 @@ struct FXDefinition: Sendable {
     /// the clock decks and Master share. A strobe can then flash on the frame a
     /// key goes down.
     var timeFromAppearance = false
+    /// The shader time of this effect is the Mac's local time of day, in seconds after midnight.
+    var timeOfDay = false
     var producesAlpha = false
     /// Replaces `producesAlpha` when set. `FXChain.prepare()` calls it off the render
     /// thread with the resolved (defaulted, clamped) values.

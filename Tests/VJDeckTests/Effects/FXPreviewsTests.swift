@@ -197,6 +197,8 @@ private final class FXPreviewRenderer {
         let loader = FXPipelines.loader(device: device)
         _ = try loader.wait()
         let processor = FXProcessor(loader: loader)
+        // Clock starts at 10:09:58, a quarter into the second so that rounding never shows another.
+        processor.timeOfDay = { [start = FXProcessor.timeEpoch + Self.time] in 36_598.25 + $0 - start }
         let buffer = try XCTUnwrap(queue.makeCommandBuffer())
         let source = try XCTUnwrap(makeTexture(storage: .private, usage: [.shaderRead, .shaderWrite, .renderTarget]))
         context.render(Self.fitted(Self.sample), to: source, commandBuffer: buffer,
