@@ -51,7 +51,8 @@ final class WallClockTests: XCTestCase {
         // a second before the end of the pass before that.
         let reading = clock.reading(isPlaying: true)
         let before = try XCTUnwrap(reading.timeInPassBefore(at: reading.jumpedAt - 1))
-        XCTAssertEqual(before, 5, accuracy: 0.05)
+        let played = reading.jumpedAt - (try XCTUnwrap(reading.passBefore)).start
+        XCTAssertEqual(before, 5 + played, accuracy: 1e-6)
         XCTAssertNil(reading.timeInPassBefore(at: reading.jumpedAt))
         XCTAssertNil(clock.reading(isPlaying: false).timeInPassBefore(at: reading.jumpedAt - 1))
 
