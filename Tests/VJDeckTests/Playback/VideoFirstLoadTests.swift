@@ -34,7 +34,7 @@ final class VideoFirstLoadTests: XCTestCase {
         var firstFrame: CVPixelBuffer? { lock.withLock { _firstFrame } }
         var willStartSound: Int { lock.withLock { _willStartSound } }
 
-        func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, savedRange: PlaybackRange?, loadID: Int) {
+        func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, saved: SavedMedia?, loadID: Int) {
             lock.withLock { _firstFrame = firstFrame }
         }
         func playerDidUpdateTime(_ time: CMTime, loadID: Int) {}

@@ -15,8 +15,8 @@ enum PlaybackState {
 protocol VideoPlayerServiceDelegate: AnyObject {
     /// The media can be played. A video's sound may still be on its way
     /// (`playerDidPrepareSound`). `firstFrame`: its first picture, nil if there is none yet.
-    /// `savedRange`: the section kept for the file, nil to play all of it.
-    func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, savedRange: PlaybackRange?, loadID: Int)
+    /// `saved`: what the cache has kept of it, nil for a picture.
+    func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, saved: SavedMedia?, loadID: Int)
     func playerDidUpdateTime(_ time: CMTime, loadID: Int)
     func playerDidChangeState(_ state: PlaybackState, loadID: Int)
     #if DEBUG
@@ -101,7 +101,7 @@ final class VideoPlayerService: @unchecked Sendable {
         settingsSnapshot: AppSettingsSnapshot,
         outputDevice: AudioDeviceSelection,
         displayTitle: String? = nil,
-        savedRange: @escaping @Sendable () -> PlaybackRange? = { nil }
+        saved: @escaping @Sendable () -> SavedMedia? = { nil }
     ) async throws {
         currentLoadID = loadID
         let previousPlayer = libPlayer
@@ -148,7 +148,7 @@ final class VideoPlayerService: @unchecked Sendable {
                 kind: kind,
                 pdfPageCount: pdfPageCount
             )
-            delegate?.playerDidLoadVideo(item, firstFrame: decodedImage.pixelBuffer, savedRange: nil, loadID: loadID)
+            delegate?.playerDidLoadVideo(item, firstFrame: decodedImage.pixelBuffer, saved: nil, loadID: loadID)
             return
         }
 
@@ -166,7 +166,7 @@ final class VideoPlayerService: @unchecked Sendable {
         }
         registerDisplayPlayer(player)
 
-        try await player.loadVideo(url: url, displayTitle: displayTitle, savedRange: savedRange, videoReady: {
+        try await player.loadVideo(url: url, displayTitle: displayTitle, saved: saved, videoReady: {
             player.setVolume(self.currentVolume)
             self.duration = player.duration
             self.state = player.state
