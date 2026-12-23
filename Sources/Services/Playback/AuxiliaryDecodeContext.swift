@@ -60,9 +60,23 @@ extension UnsafeMutablePointer where Pointee == AVCodecContext {
         if ret == 0, let hwCtx = hwDeviceCtx {
             pointee.hw_device_ctx = av_buffer_ref(hwCtx)
             av_buffer_unref(&hwDeviceCtx)
+            removeUpperHEVCLayers()
             print("[FFmpegLib] VideoToolbox HW acceleration enabled")
         } else {
             print("[FFmpegLib] VideoToolbox not available, using SW decoding")
         }
+    }
+
+    /// Given the parameter sets of an alpha layer too, VideoToolbox takes a
+    /// picture in video range for one in full range, and squeezes it once more.
+    private func removeUpperHEVCLayers() {
+        guard pointee.codec_id == AV_CODEC_ID_HEVC, let extradata = pointee.extradata,
+              let smaller = HEVCConfiguration.withoutUpperLayers(
+                  UnsafeBufferPointer(start: extradata, count: Int(pointee.extradata_size))
+              ) else { return }
+        // The bytes after it have to be zero.
+        extradata.update(repeating: 0, count: Int(pointee.extradata_size))
+        extradata.update(from: smaller, count: smaller.count)
+        pointee.extradata_size = Int32(smaller.count)
     }
 }

@@ -57,3 +57,12 @@ on every Mac. Frame n has the luma 40 + 2n, in 8-bit terms, and a constant tint.
 ffmpeg -nostdin -f lavfi -i "nullsrc=s=64x64:r=30,format=yuv420p,geq=lum='40+2*N':cb=100:cr=160" -frames:v 60 \
   -pix_fmt yuv420p10le -c:v libsvtav1 -preset 8 -crf 10 -an core-10-bit.mp4
 ```
+
+`core-alpha.mov` has 6 half transparent white frames in HEVC with an alpha
+layer.
+
+```sh
+ffmpeg -nostdin -f lavfi -i color=c=white@0.5:size=128x128:rate=30,format=bgra -frames:v 6 \
+  -c:v hevc_videotoolbox -alpha_quality 0.8 -tag:v hvc1 -b:v 200k \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 core-alpha.mov
+```
