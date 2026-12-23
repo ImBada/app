@@ -212,6 +212,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private var cueStore: WebBrowserVideoStore?
     private var cueIdentity: WebBrowserVideoIdentity?
     private var cueStoreKey: String?
+    /// Counts the times another video's cue state, or none, took the place of the tab's.
+    private(set) var cueStateSerial = 0
     private var isRestoringCueState = false
     /// Edits made while none could be saved (an ad, several videos the tab cannot tell apart, the
     /// outgoing video after an address change, or before a video was named). They are not the
@@ -663,6 +665,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     }
 
     private func clearCuePositionsWithoutSaving() {
+        cueStateSerial += 1
         isRestoringCueState = true
         clearCuePositions()
         isRestoringCueState = false
@@ -720,6 +723,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
 
     /// Replaces the tab's cue state with `saved`, or clears it, without saving it again.
     private func applySavedCues(_ saved: WebBrowserVideoStore.Cues?, duration: Double) {
+        cueStateSerial += 1
         isRestoringCueState = true
         defer {
             isRestoringCueState = false

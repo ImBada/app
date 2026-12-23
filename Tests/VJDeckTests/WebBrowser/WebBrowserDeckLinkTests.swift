@@ -193,6 +193,30 @@ final class WebBrowserDeckLinkTests: XCTestCase {
         XCTAssertNil(deck.playbackRange)
     }
 
+    /// The page moves on to its next video while a range bracket is held on the Deck.
+    func testABracketDragDoesNotReachTheTabsNextVideo() {
+        deck.connectBrowserInput(tab: tab)
+        browser.handleAddressChange("https://example.com/a", for: tab.id)
+        report(playing: false, time: 30)
+        let bar = DeckOverviewBarView(player: deck, sync: nil, waveform: Just(nil).eraseToAnyPublisher(), showsHint: false)
+        bar.frame = NSRect(x: 0, y: 0, width: 200, height: DeckOverviewBarView.height)
+        bar.reconcile()
+        bar.beginDrag(atX: 0)
+        bar.continueDrag(toX: 40)
+        // The same video's reports leave the drag alone.
+        report(playing: false, time: 31)
+        bar.continueDrag(toX: 60)
+        XCTAssertEqual(tab.playbackRange?.start ?? 0, 0.3, accuracy: 1e-9)
+
+        browser.handleAddressChange("https://example.com/b", for: tab.id)
+        report(playing: false, time: 1, duration: 95)
+        XCTAssertTrue(deck.hasSeekableTimeline)
+        XCTAssertNil(tab.playbackRange)
+        bar.continueDrag(toX: 80)
+        bar.endDrag(atX: 80)
+        XCTAssertNil(tab.playbackRange)
+    }
+
     /// Sets the Deck rate fader range for this test and puts the user's setting back afterwards.
     private func setRateRange(_ percent: Int) {
         let settings = AppSettings.shared
