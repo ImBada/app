@@ -299,6 +299,16 @@ struct CachedFrame {
         self.height = height
     }
 
+    /// Whether the picture can be kept as it is, without a copy.
+    static func isDirectlyCacheable(_ pixelBuffer: CVPixelBuffer) -> Bool {
+        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        return fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            || fmt == kCVPixelFormatType_32BGRA
+    }
+
     /// Return a CVPixelBuffer for Metal rendering.
     /// Direct VideoToolbox frames are returned without CPU copy.
     /// When a pool is provided, buffers are recycled instead of malloc'd each time.
@@ -746,6 +756,10 @@ final class TimelinePreviewFrameCache {
             ensurePool(width: width, height: height)
         }
     }
+    #endif
+
+    #if VJDECK_TESTING
+    var countForTesting: Int { lock.withLock { frames.count } }
     #endif
 
     func contains(nearPTS pts: Double, tolerance: Double) -> Bool {

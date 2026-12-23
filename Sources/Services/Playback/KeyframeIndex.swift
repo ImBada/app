@@ -42,8 +42,9 @@ final class KeyframeIndex: @unchecked Sendable {
         reset()
     }
 
-    /// The last keyframe before `time`, or nil if there is none. While the times
-    /// are not known, a step back that `fps` makes long enough to be worth a seek.
+    /// The last keyframe more than 10 ms before `time`, or nil if there is none.
+    /// While the times are not known, 60 frames back, but 0.5 to 2 seconds, or
+    /// nil if that is before the file's start.
     func keyframe(before time: Double, fps: Double) -> Double? {
         lock.lock()
         defer { lock.unlock() }
