@@ -247,9 +247,8 @@ final class MetalRenderer {
     /// Create Y + UV textures from an 8-bit NV12 or 10-bit p010 pixel buffer
     /// (VideoToolbox HW output). 10-bit samples are stored in the high bits of
     /// 16-bit components; sampling via `.r16Unorm`/`.rg16Unorm` yields
-    /// normalized floats nearly identical to the 8-bit case, so the same
-    /// yuvToRGBFragment shader renders both correctly.
-    func texturesNV12(from pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache? = nil) -> (y: MTLTexture, uv: MTLTexture)? {
+    /// normalized floats, which `YUVPlanes.levels` makes the same as in the 8-bit case.
+    func texturesNV12(from pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache? = nil) -> YUVPlanes? {
         guard let cache = cache ?? textureCache else { return nil }
 
         let width = CVPixelBufferGetWidth(pixelBuffer)
@@ -278,7 +277,7 @@ final class MetalRenderer {
         guard uvStatus == kCVReturnSuccess, let uvRef = uvTexRef,
               let uvTex = CVMetalTextureGetTexture(uvRef) else { return nil }
 
-        return (y: yTex, uv: uvTex)
+        return YUVPlanes(y: yTex, uv: uvTex, format: fmt)
     }
 
     static func isNV12(_ pixelBuffer: CVPixelBuffer) -> Bool {
@@ -341,10 +340,10 @@ final class MetalRenderer {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
     }
 
-    func encodeYUVRender(encoder: MTLRenderCommandEncoder, yTexture: MTLTexture, uvTexture: MTLTexture, viewSize: CGSize,
+    func encodeYUVRender(encoder: MTLRenderCommandEncoder, planes: YUVPlanes, viewSize: CGSize,
                          contentMode: MediaContentMode = .fit) {
         let scale = Self.presentationScale(
-            textureSize: SIMD2<Float>(Float(yTexture.width), Float(yTexture.height)),
+            textureSize: SIMD2<Float>(Float(planes.y.width), Float(planes.y.height)),
             viewSize: SIMD2<Float>(Float(viewSize.width), Float(viewSize.height)),
             contentMode: contentMode
         )
@@ -354,8 +353,7 @@ final class MetalRenderer {
         )
         encoder.setRenderPipelineState(yuvPipelineState)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-        encoder.setFragmentTexture(yTexture, index: 0)
-        encoder.setFragmentTexture(uvTexture, index: 1)
+        planes.bind(to: encoder)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
     }
 
@@ -385,15 +383,15 @@ final class MetalRenderer {
     }
 
     /// Render YUV to offscreen BGRA texture (for Syphon) + to view. Returns (commandBuffer, bgraTexture).
-    func renderYUVAndGetTexture(yTexture: MTLTexture, uvTexture: MTLTexture, to view: MTKView) -> (MTLCommandBuffer, MTLTexture)? {
+    func renderYUVAndGetTexture(planes: YUVPlanes, to view: MTKView) -> (MTLCommandBuffer, MTLTexture)? {
         guard let drawable = view.currentDrawable,
               let viewRPD = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer() else {
             return nil
         }
 
-        let w = yTexture.width
-        let h = yTexture.height
+        let w = planes.y.width
+        let h = planes.y.height
 
         // Create/reuse offscreen texture at video resolution
         if offscreenTexture == nil || offscreenTexture!.width != w || offscreenTexture!.height != h {
@@ -416,8 +414,7 @@ final class MetalRenderer {
             var uniforms = VideoVertexUniforms.identity
             encoder.setRenderPipelineState(yuvPipelineState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-            encoder.setFragmentTexture(yTexture, index: 0)
-            encoder.setFragmentTexture(uvTexture, index: 1)
+            planes.bind(to: encoder)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             encoder.endEncoding()
         }
@@ -432,7 +429,7 @@ final class MetalRenderer {
         return (commandBuffer, offscreen)
     }
 
-    func renderAndGetCommandBufferYUV(yTexture: MTLTexture, uvTexture: MTLTexture, to view: MTKView) -> MTLCommandBuffer? {
+    func renderAndGetCommandBufferYUV(planes: YUVPlanes, to view: MTKView) -> MTLCommandBuffer? {
         guard let drawable = view.currentDrawable,
               let renderPassDescriptor = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer(),
@@ -440,7 +437,7 @@ final class MetalRenderer {
             return nil
         }
 
-        encodeYUVRender(encoder: encoder, yTexture: yTexture, uvTexture: uvTexture, viewSize: view.drawableSize)
+        encodeYUVRender(encoder: encoder, planes: planes, viewSize: view.drawableSize)
         encoder.endEncoding()
 
         commandBuffer.present(drawable)
@@ -618,22 +615,22 @@ final class MetalRenderer {
 
     /// Draws YUV straight into the drawable, for when nothing needs the
     /// full-size BGRA frame that `renderYUVAndGetTexture` makes for Syphon.
-    func renderYUV(yTexture: MTLTexture, uvTexture: MTLTexture, toDrawable drawable: CAMetalDrawable, viewSize: CGSize) -> MTLCommandBuffer? {
+    func renderYUV(planes: YUVPlanes, toDrawable drawable: CAMetalDrawable, viewSize: CGSize) -> MTLCommandBuffer? {
         let rpd = Self.renderPassDescriptor(for: drawable)
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return nil }
-        encodeYUVRender(encoder: encoder, yTexture: yTexture, uvTexture: uvTexture, viewSize: viewSize)
+        encodeYUVRender(encoder: encoder, planes: planes, viewSize: viewSize)
         encoder.endEncoding()
         commandBuffer.present(drawable)
         return commandBuffer
     }
 
     /// Without a drawable, only the BGRA frame.
-    func renderYUVAndGetTexture(yTexture: MTLTexture, uvTexture: MTLTexture, toDrawable drawable: CAMetalDrawable?, viewSize: CGSize) -> (MTLCommandBuffer, MTLTexture)? {
+    func renderYUVAndGetTexture(planes: YUVPlanes, toDrawable drawable: CAMetalDrawable?, viewSize: CGSize) -> (MTLCommandBuffer, MTLTexture)? {
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
 
-        let w = yTexture.width
-        let h = yTexture.height
+        let w = planes.y.width
+        let h = planes.y.height
         if offscreenTexture == nil || offscreenTexture!.width != w || offscreenTexture!.height != h {
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
             desc.usage = [.renderTarget, .shaderRead]
@@ -651,8 +648,7 @@ final class MetalRenderer {
             var uniforms = VideoVertexUniforms.identity
             encoder.setRenderPipelineState(yuvPipelineState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-            encoder.setFragmentTexture(yTexture, index: 0)
-            encoder.setFragmentTexture(uvTexture, index: 1)
+            planes.bind(to: encoder)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             encoder.endEncoding()
         }

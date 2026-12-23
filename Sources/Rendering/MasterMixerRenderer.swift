@@ -941,8 +941,7 @@ final class MasterMixerRenderer {
             var uniforms = VideoVertexUniforms.identity
             encoder.setRenderPipelineState(yuvPipelineState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-            encoder.setFragmentTexture(yTex, index: 0)
-            encoder.setFragmentTexture(uvTex, index: 1)
+            YUVPlanes(y: yTex, uv: uvTex, format: fmt).bind(to: encoder)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             encoder.endEncoding()
             return off

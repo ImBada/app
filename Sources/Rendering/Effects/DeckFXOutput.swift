@@ -784,12 +784,12 @@ final class DeckFXOutput: @unchecked Sendable {
 
         let input: MTLTexture
         if let texture = frame.syphonTexture {
-            guard let upright = convert(texture, uv: nil, flipped: true, limit: limit, at: time, into: buffer) else { return nil }
+            guard let upright = convert(texture, flipped: true, limit: limit, at: time, into: buffer) else { return nil }
             input = upright
         } else if let pixels = frame.pixelBuffer {
             if MetalRenderer.isNV12(pixels) {
                 guard let planes = renderer.texturesNV12(from: pixels, cache: textureCache),
-                      let bgra = convert(planes.y, uv: planes.uv, limit: limit, at: time, into: buffer) else { return nil }
+                      let bgra = convert(planes.y, planes: planes, limit: limit, at: time, into: buffer) else { return nil }
                 input = bgra
             } else {
                 guard let bgra = renderer.opaqueTexture(from: pixels, cache: textureCache) else { return nil }
@@ -797,7 +797,7 @@ final class DeckFXOutput: @unchecked Sendable {
                 if size == (bgra.width, bgra.height) {
                     input = bgra
                 } else {
-                    guard let smaller = convert(bgra, uv: nil, limit: limit, at: time, into: buffer) else { return nil }
+                    guard let smaller = convert(bgra, limit: limit, at: time, into: buffer) else { return nil }
                     input = smaller
                 }
             }
@@ -1063,7 +1063,7 @@ final class DeckFXOutput: @unchecked Sendable {
 
     /// YUV and upside-down Syphon frames need a normalization pass, and so
     /// does a BGRA frame larger than the limit. The pass also shrinks to it.
-    private func convert(_ source: MTLTexture, uv: MTLTexture?, flipped: Bool = false, limit: UInt64,
+    private func convert(_ source: MTLTexture, planes: YUVPlanes? = nil, flipped: Bool = false, limit: UInt64,
                          at time: TimeInterval, into buffer: MTLCommandBuffer) -> MTLTexture? {
         let (width, height) = Self.inputSize(width: source.width, height: source.height, limit: limit)
         conversionUsed = max(conversionUsed, time)
@@ -1089,8 +1089,8 @@ final class DeckFXOutput: @unchecked Sendable {
         // Fill: a rounded size can differ from the source aspect by a
         // fraction of a texel, and the pass leaves uncovered texels undefined.
         let size = CGSize(width: width, height: height)
-        if let uv {
-            renderer.encodeYUVRender(encoder: encoder, yTexture: source, uvTexture: uv, viewSize: size,
+        if let planes {
+            renderer.encodeYUVRender(encoder: encoder, planes: planes, viewSize: size,
                                      contentMode: .fill)
         } else {
             renderer.encodeRender(encoder: encoder, texture: source, viewSize: size, flipped: flipped,
