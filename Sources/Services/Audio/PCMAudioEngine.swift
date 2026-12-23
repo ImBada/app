@@ -41,6 +41,8 @@ final class PCMAudioEngine {
     /// Lifecycle queue only. Queued blocks hold self weakly and touch this
     /// only while they hold self, so deinit can take it over.
     private var output: PCMAudioOutput?
+    /// Lifecycle queue only: the device `output` was last given, nil before it took one.
+    private var outputDeviceID: AudioDeviceID?
 
     private let lifecycleLock = NSLock()
     /// Bumped by cleanup(). Switches queued and configuration changes posted
@@ -340,30 +342,38 @@ final class PCMAudioEngine {
             }
         ))
         self.output = output
+        outputDeviceID = nil
 
-        // Apply global default output device before starting (per-deck override applied by PlayerViewModel).
+        // The deck's device is set before the start, the system default's
+        // too, so PlayerViewModel's check after the load finds it there and
+        // does not start the output a second time.
         // A saved device that is not connected starts on the system default
         // and stays saved; PlayerViewModel switches back when it reconnects.
-        let outputDeviceID: AudioDeviceID?
+        let savedDeviceID: AudioDeviceID?
         switch deviceDirectory.resolve(outputDevice) {
         case .systemDefault:
-            outputDeviceID = nil
+            savedDeviceID = nil
         case .device(let deviceID):
-            outputDeviceID = deviceID
+            savedDeviceID = deviceID
         case .notConnected:
-            outputDeviceID = nil
+            savedDeviceID = nil
             Self.logger.notice("Saved output device is not connected; starting on the system default")
         }
-        if let deviceID = outputDeviceID {
-            let status = output.setDevice(deviceID)
+        if let deviceID = savedDeviceID {
+            let status = setDevice(deviceID, on: output)
             if status != noErr {
                 Self.logger.error("Failed to apply saved output device \(deviceID, privacy: .public): \(status, privacy: .public). Falling back to system default.")
                 if let defaultID = deviceDirectory.query.defaultOutputDeviceID() {
-                    let fallbackStatus = output.setDevice(defaultID)
+                    let fallbackStatus = setDevice(defaultID, on: output)
                     if fallbackStatus != noErr {
                         Self.logger.error("Failed to apply system default output device \(defaultID, privacy: .public): \(fallbackStatus, privacy: .public)")
                     }
                 }
+            }
+        } else if let defaultID = deviceDirectory.query.defaultOutputDeviceID() {
+            let status = setDevice(defaultID, on: output)
+            if status != noErr {
+                Self.logger.error("Failed to apply system default output device \(defaultID, privacy: .public): \(status, privacy: .public)")
             }
         }
 
@@ -371,10 +381,10 @@ final class PCMAudioEngine {
             try output.start()
             updateOutputLatency(output, reason: "Engine started")
         } catch {
-            if let deviceID = outputDeviceID {
+            if let deviceID = savedDeviceID {
                 Self.logger.error("Engine start failed for saved output device \(deviceID, privacy: .public): \(String(describing: error), privacy: .public). Falling back to system default.")
                 if let defaultID = deviceDirectory.query.defaultOutputDeviceID() {
-                    let status = output.setDevice(defaultID)
+                    let status = setDevice(defaultID, on: output)
                     if status == noErr {
                         do {
                             try output.start()
@@ -392,6 +402,13 @@ final class PCMAudioEngine {
         }
     }
 
+    /// Lifecycle queue only.
+    private func setDevice(_ deviceID: AudioDeviceID, on output: PCMAudioOutput) -> OSStatus {
+        let status = output.setDevice(deviceID)
+        if status == noErr { outputDeviceID = deviceID }
+        return status
+    }
+
     // MARK: - Output Device
 
     /// Switches the output to `deviceID`; nil means the system default.
@@ -401,7 +418,11 @@ final class PCMAudioEngine {
     /// replaces one that has not begun yet. Once this returns, the deck
     /// renders silence until the newest switch has started the output on
     /// its device (or failed to), so nothing plays on the old device.
-    func setOutputDevice(_ deviceID: AudioDeviceID?) {
+    ///
+    /// With `onlyIfNeeded`, an output already running on that device is left
+    /// alone. Without it the output restarts even there, which brings back one
+    /// that stopped playing.
+    func setOutputDevice(_ deviceID: AudioDeviceID?, onlyIfNeeded: Bool = false) {
         let (generation, request) = lifecycleLock.withLock { () -> (UInt64, UInt64) in
             latestDeviceRequest &+= 1
             // Under lifecycleLock, so the pending request always follows the
@@ -412,16 +433,17 @@ final class PCMAudioEngine {
             return (outputGeneration, latestDeviceRequest)
         }
         lifecycleQueue.async { [weak self] in
-            self?.switchOutputDevice(to: deviceID, request: request, generation: generation)
+            self?.switchOutputDevice(to: deviceID, onlyIfNeeded: onlyIfNeeded, request: request, generation: generation)
         }
     }
 
-    /// Lifecycle queue only. Always ends by starting the output, which is
-    /// meant to run for as long as it exists, so a switch also recovers an
-    /// output that stopped and could not restart. Every request ends its own
+    /// Lifecycle queue only. Ends by starting the output unless
+    /// `onlyIfNeeded` finds it running there: it is meant to run for as long
+    /// as it exists, so a switch also recovers an output that stopped and
+    /// could not restart. Every request ends its own
     /// silence on the way out; a newer one keeps the deck silent until it
     /// finishes.
-    private func switchOutputDevice(to deviceID: AudioDeviceID?, request: UInt64, generation: UInt64) {
+    private func switchOutputDevice(to deviceID: AudioDeviceID?, onlyIfNeeded: Bool, request: UInt64, generation: UInt64) {
         defer { endDeviceRequest(request) }
         guard beginDeviceRequest(request, generation: generation) else {
             Self.logger.debug("Skipped output device request \(request, privacy: .public); a newer request or a teardown replaced it")
@@ -429,14 +451,17 @@ final class PCMAudioEngine {
         }
         guard let output else { return }
 
+        let targetID = deviceID ?? deviceDirectory.query.defaultOutputDeviceID()
+        if onlyIfNeeded, let targetID, targetID == outputDeviceID, output.isRunning { return }
+
         if output.isRunning { output.stop() }
 
-        if let targetID = deviceID ?? deviceDirectory.query.defaultOutputDeviceID() {
-            let status = output.setDevice(targetID)
+        if let targetID {
+            let status = setDevice(targetID, on: output)
             if status != noErr {
                 Self.logger.error("Failed to set output device: \(status, privacy: .public)")
                 if deviceID != nil, let defaultID = deviceDirectory.query.defaultOutputDeviceID() {
-                    let fallbackStatus = output.setDevice(defaultID)
+                    let fallbackStatus = setDevice(defaultID, on: output)
                     if fallbackStatus == noErr {
                         Self.logger.notice("Fell back to system default output device")
                     } else {
@@ -565,6 +590,7 @@ final class PCMAudioEngine {
     private func tearDownOutput() {
         guard let output else { return }
         self.output = nil
+        outputDeviceID = nil
         output.tearDown()
     }
 

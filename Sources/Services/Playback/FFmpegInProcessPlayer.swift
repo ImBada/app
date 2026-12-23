@@ -14,6 +14,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     weak var delegate: VideoPlayerServiceDelegate?
     let loadID: Int
     private let settingsSnapshot: AppSettingsSnapshot
+    private let outputDevice: AudioDeviceSelection
     private var timelinePreviewCacheBudgetMB: Int
 
     private var displayLink: AppDisplayLinkDriver?
@@ -265,9 +266,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     }
 
 
-    init(loadID: Int, settingsSnapshot: AppSettingsSnapshot) {
+    /// `outputDevice` is where the deck plays to; nil follows Settings.
+    init(loadID: Int, settingsSnapshot: AppSettingsSnapshot, outputDevice: AudioDeviceSelection? = nil) {
         self.loadID = loadID
         self.settingsSnapshot = settingsSnapshot
+        self.outputDevice = outputDevice ?? settingsSnapshot.selectedOutputDevice
         self.timelinePreviewCacheBudgetMB = Self.clampedTimelinePreviewCacheBudgetMB(settingsSnapshot.timelinePreviewCacheMB)
     }
 
@@ -450,7 +453,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                         samples: pcm,
                         originalPeak: peak,
                         normalizeAudio: settingsSnapshot.normalizeAudio,
-                        outputDevice: settingsSnapshot.selectedOutputDevice
+                        outputDevice: outputDevice
                     )
                 }
                 #else
@@ -459,7 +462,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     samples: pcm,
                     originalPeak: peak,
                     normalizeAudio: settingsSnapshot.normalizeAudio,
-                    outputDevice: settingsSnapshot.selectedOutputDevice
+                    outputDevice: outputDevice
                 )
                 #endif
                 engine.setMasterTempo(settingsSnapshot.masterTempo)

@@ -70,7 +70,7 @@ final class RealPlayerLifecycleTests: XCTestCase {
 
         try await service.loadVideo(
             url: fixture("core-red-silent.mp4"), kind: .video, loadID: 11,
-            settingsSnapshot: settings
+            settingsSnapshot: settings, outputDevice: .systemDefault
         )
         guard case .paused = service.state else { return XCTFail("Expected paused after load") }
         XCTAssertGreaterThan(CMTimeGetSeconds(service.duration), 0.5)
@@ -93,24 +93,24 @@ final class RealPlayerLifecycleTests: XCTestCase {
 
         try await service.loadVideo(
             url: fixture("core-red-silent.mp4"), kind: .video, loadID: 21,
-            settingsSnapshot: settings
+            settingsSnapshot: settings, outputDevice: .systemDefault
         )
         try await service.loadVideo(
             url: fixture("core-blue-silent.mp4"), kind: .video, loadID: 22,
-            settingsSnapshot: settings
+            settingsSnapshot: settings, outputDevice: .systemDefault
         )
         XCTAssertEqual(delegate.loads, [21, 22])
         XCTAssertTrue(service.seek(toNormalized: 0.75))
         do {
             try await service.loadVideo(
                 url: fixture("missing.mp4"), kind: .video, loadID: 23,
-                settingsSnapshot: settings
+                settingsSnapshot: settings, outputDevice: .systemDefault
             )
             XCTFail("Expected bad media to fail")
         } catch { }
         try await service.loadVideo(
             url: fixture("core-red-silent.mp4"), kind: .video, loadID: 24,
-            settingsSnapshot: settings
+            settingsSnapshot: settings, outputDevice: .systemDefault
         )
         XCTAssertEqual(delegate.loads, [21, 22, 24])
         XCTAssertTrue(service.seek(toNormalized: 0.25))

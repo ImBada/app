@@ -89,6 +89,7 @@ final class VideoPlayerService: @unchecked Sendable {
         kind: MediaKind,
         loadID: Int,
         settingsSnapshot: AppSettingsSnapshot,
+        outputDevice: AudioDeviceSelection,
         displayTitle: String? = nil
     ) async throws {
         currentLoadID = loadID
@@ -150,7 +151,7 @@ final class VideoPlayerService: @unchecked Sendable {
             return
         }
 
-        let player = FFmpegInProcessPlayer(loadID: loadID, settingsSnapshot: settingsSnapshot)
+        let player = FFmpegInProcessPlayer(loadID: loadID, settingsSnapshot: settingsSnapshot, outputDevice: outputDevice)
         #if VJDECK_TESTING
         player.makeOfflineAudioEngineForTesting = makeOfflineAudioEngineForTesting
         player.audioReadyGateForTesting = audioReadyGateForTesting
@@ -329,8 +330,8 @@ final class VideoPlayerService: @unchecked Sendable {
         }
     }
 
-    func setOutputDevice(_ deviceID: AudioDeviceID?) {
-        libPlayer?.pcmAudio?.setOutputDevice(deviceID)
+    func setOutputDevice(_ deviceID: AudioDeviceID?, onlyIfNeeded: Bool) {
+        libPlayer?.pcmAudio?.setOutputDevice(deviceID, onlyIfNeeded: onlyIfNeeded)
     }
 
     /// The queued video frame for a vsync at `target` that the player's

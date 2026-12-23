@@ -299,14 +299,62 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         let devices = FakeAudioDeviceQuery(defaultOutputDeviceID: 1, resolvesNumberedUIDs: true)
         let factory = FakeOutputFactory()
         _ = makeLoadedEngine(factory: factory, devices: devices, outputDevice: .numbered(42))
-        XCTAssertEqual(factory.output.deviceSets, [42])
+        XCTAssertEqual(factory.output.loadDeviceSets, [42])
 
         devices.remove(uid: FakeAudioDeviceQuery.numberedUID(42))
         let fallbackFactory = FakeOutputFactory()
         let engine = makeLoadedEngine(factory: fallbackFactory, devices: devices, outputDevice: .numbered(42))
-        XCTAssertEqual(fallbackFactory.output.deviceSets, [], "a missing device starts on the system default")
+        XCTAssertEqual(fallbackFactory.output.loadDeviceSets, [1], "a missing device starts on the system default")
         XCTAssertTrue(fallbackFactory.output.runningState)
         XCTAssertEqual(engine.outputLatencyForTesting, Self.latencies[1])
+    }
+
+    /// The deck's device is handed to a new engine again after its load, in
+    /// case it changed meanwhile; each start keeps the deck silent for long.
+    @MainActor
+    func testANewEngineOnTheDecksDeviceIsStartedOnce() {
+        let devices = FakeAudioDeviceQuery(defaultOutputDeviceID: Self.speakers.id)
+        let factory = FakeOutputFactory()
+        let engine = makeLoadedEngine(factory: factory, devices: devices)
+        let output = factory.output
+        let controller = makeController(for: engine)
+        defer { controller.stop() }
+
+        controller.engineCreated()
+        drain(engine)
+        XCTAssertEqual(output.count(.start), 1)
+        XCTAssertEqual(output.count(.stop), 0)
+        engine.play()
+        XCTAssertFalse(output.render(frameCount: 512).isSilence, "the skipped request leaves no silence behind")
+
+        // The user choosing the same device restarts the output there.
+        controller.select(.systemDefault)
+        drain(engine)
+        XCTAssertEqual(output.count(.start), 2)
+        XCTAssertEqual(output.deviceSets, [Self.speakers.id])
+    }
+
+    @MainActor
+    func testANewEngineMovesToADeviceChosenDuringItsLoad() {
+        let factory = FakeOutputFactory()
+        let engine = makeLoadedEngine(factory: factory)
+        let output = factory.output
+
+        engine.setOutputDevice(Self.headset.id, onlyIfNeeded: true)
+        drain(engine)
+        XCTAssertEqual(output.deviceSets, [Self.headset.id])
+        XCTAssertEqual(output.count(.start), 2)
+        XCTAssertTrue(output.runningState)
+    }
+
+    func testANewEngineThatDidNotStartIsStartedOnTheSameDevice() {
+        let factory = FakeOutputFactory { $0.failNextStarts(1) }
+        let engine = makeLoadedEngine(factory: factory)
+        XCTAssertFalse(factory.output.runningState)
+
+        engine.setOutputDevice(nil, onlyIfNeeded: true)
+        drain(engine)
+        XCTAssertTrue(factory.output.runningState)
     }
 
     func testSwitchToTheSystemDefaultUsesTheCurrentDefaultDevice() {
@@ -332,13 +380,13 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
     // MARK: - Fallbacks
 
     func testSwitchFallsBackToTheSystemDefaultWhenTheDeviceCannotBeSet() {
-        // The fake output starts on device 1, so a default of 30 shows the
-        // fallback actually moved it.
-        let devices = FakeAudioDeviceQuery(defaultOutputDeviceID: 30)
+        let devices = FakeAudioDeviceQuery(defaultOutputDeviceID: 1)
         let factory = FakeOutputFactory()
         let engine = makeLoadedEngine(factory: factory, devices: devices)
         let output = factory.output
         output.setDeviceStatus(Self.badDevice, for: 10)
+        // Another default than the load started on shows the fallback moved it.
+        devices.setDefaultOutputDeviceID(30)
 
         engine.setOutputDevice(10)
         drain(engine)
@@ -355,7 +403,7 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         let engine = makeLoadedEngine(factory: factory, devices: devices, outputDevice: .numbered(42))
         let output = factory.output
 
-        XCTAssertEqual(output.deviceSets, [42, 30])
+        XCTAssertEqual(output.loadDeviceSets, [42, 30])
         XCTAssertEqual(output.count(.start), 1)
         XCTAssertEqual(output.currentDevice, 30)
         XCTAssertTrue(output.runningState)
@@ -368,7 +416,7 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         let engine = makeLoadedEngine(factory: factory, devices: devices, outputDevice: .numbered(42))
         let output = factory.output
 
-        XCTAssertEqual(output.deviceSets, [42, 30])
+        XCTAssertEqual(output.loadDeviceSets, [42, 30])
         XCTAssertEqual(output.count(.start), 2)
         XCTAssertEqual(output.currentDevice, 30)
         XCTAssertTrue(output.runningState)
@@ -658,6 +706,7 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         private let lock = NSLock()
         private var latencies: [AudioDeviceID: Double]
         private var callsStorage: [Call] = []
+        private var callsDuringLoad = 0
         private var mainThreadCallsStorage = 0
         private var stalls: [Step: Gate] = [:]
         private var running = false
@@ -681,11 +730,25 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         /// output unit only takes a device while stopped.
         var setDevicesWhileRunning: Int { locked { setDevicesWhileRunningStorage } }
 
+        /// Devices set once the engine was loaded.
         var deviceSets: [AudioDeviceID] {
+            Self.deviceSets(in: calls.dropFirst(locked { callsDuringLoad }))
+        }
+
+        /// Devices set by the load.
+        var loadDeviceSets: [AudioDeviceID] {
+            Self.deviceSets(in: calls.prefix(locked { callsDuringLoad }))
+        }
+
+        private static func deviceSets(in calls: ArraySlice<Call>) -> [AudioDeviceID] {
             calls.compactMap {
                 guard case .setDevice(let deviceID) = $0 else { return nil }
                 return deviceID
             }
+        }
+
+        func loadFinished() {
+            locked { callsDuringLoad = callsStorage.count }
         }
 
         func count(_ call: Call) -> Int {
@@ -885,6 +948,7 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
             loaded.fulfill()
         }
         wait(for: [loaded], timeout: waitTimeout)
+        factory.output.loadFinished()
         return engine
     }
 
@@ -904,8 +968,8 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         return DeckAudioOutputController(
             deviceSnapshots: CurrentValueSubject<AudioDeviceSnapshot?, Never>(snapshot).eraseToAnyPublisher(),
             appDefault: CurrentValueSubject<AudioDeviceSelection, Never>(.systemDefault).eraseToAnyPublisher()
-        ) { [weak engine] deviceID in
-            engine?.setOutputDevice(deviceID)
+        ) { [weak engine] deviceID, onlyIfNeeded in
+            engine?.setOutputDevice(deviceID, onlyIfNeeded: onlyIfNeeded)
         }
     }
 

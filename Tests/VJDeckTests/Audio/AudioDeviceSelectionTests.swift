@@ -477,7 +477,7 @@ final class AudioOutputRouterTests: XCTestCase {
 
     func testMissingOutputPlaysToSystemDefaultAndSwitchesBackOnReconnect() {
         var applied: [AudioDeviceID?] = []
-        let router = AudioOutputRouter { applied.append($0) }
+        let router = AudioOutputRouter { deviceID, _ in applied.append(deviceID) }
 
         router.apply(airpods, snapshot: snapshot([speakers, airpodsDevice(id: 20)], defaultOutput: 20))
         XCTAssertEqual(applied, [20])
@@ -499,7 +499,7 @@ final class AudioOutputRouterTests: XCTestCase {
 
     func testMissingOutputFollowsDefaultChangesWhileFallingBack() {
         var applied: [AudioDeviceID?] = []
-        let router = AudioOutputRouter { applied.append($0) }
+        let router = AudioOutputRouter { deviceID, _ in applied.append(deviceID) }
 
         // The default can still name the departed device when the list
         // changes; the default's own change applies the system default again.
@@ -511,7 +511,7 @@ final class AudioOutputRouterTests: XCTestCase {
 
     func testOutputSelectionAppliesOnceTheDeviceListArrives() {
         var applied: [AudioDeviceID?] = []
-        let router = AudioOutputRouter { applied.append($0) }
+        let router = AudioOutputRouter { deviceID, _ in applied.append(deviceID) }
 
         router.apply(airpods, snapshot: nil)
         XCTAssertEqual(applied, [], "the engine keeps the device it started with")
@@ -523,7 +523,7 @@ final class AudioOutputRouterTests: XCTestCase {
 
     func testSystemDefaultAndUnchangedSelectionsDoNotReapply() {
         var applied: [AudioDeviceID?] = []
-        let router = AudioOutputRouter { applied.append($0) }
+        let router = AudioOutputRouter { deviceID, _ in applied.append(deviceID) }
 
         router.apply(.systemDefault, snapshot: nil)
         router.update(.systemDefault, snapshot: snapshot([speakers], defaultOutput: 10))
@@ -542,7 +542,7 @@ final class AudioOutputRouterTests: XCTestCase {
 
     func testOutputSelectionNeedsADeviceWithOutputChannels() {
         var applied: [AudioDeviceID?] = []
-        let router = AudioOutputRouter { applied.append($0) }
+        let router = AudioOutputRouter { deviceID, _ in applied.append(deviceID) }
 
         router.apply(.device(uid: "usb-mic", name: "USB Mic"), snapshot: snapshot([speakers, usbMic], defaultOutput: 10))
 
@@ -568,6 +568,7 @@ final class DeckAudioOutputControllerTests: XCTestCase {
     private var appDefault: CurrentValueSubject<AudioDeviceSelection, Never>!
     private var outputs: DeckOutputSelections!
     private var applied: [AudioDeviceID?] = []
+    private var appliedOnlyIfNeeded: [Bool] = []
 
     override func setUp() async throws {
         try await super.setUp()
@@ -582,7 +583,10 @@ final class DeckAudioOutputControllerTests: XCTestCase {
             deviceSnapshots: devices.eraseToAnyPublisher(),
             appDefault: appDefault.eraseToAnyPublisher(),
             outputs: outputs
-        ) { [weak self] in self?.applied.append($0) }
+        ) { [weak self] deviceID, onlyIfNeeded in
+            self?.applied.append(deviceID)
+            self?.appliedOnlyIfNeeded.append(onlyIfNeeded)
+        }
     }
 
     private func airpodsDevice(id: AudioDeviceID) -> AudioDeviceInfo {
@@ -607,6 +611,8 @@ final class DeckAudioOutputControllerTests: XCTestCase {
 
         controller.engineCreated()
         XCTAssertEqual(applied, [20, 20, nil, nil, nil])
+        XCTAssertEqual(appliedOnlyIfNeeded, [false, false, false, false, true],
+                       "only a new engine, which started on its device, may skip it")
     }
 
     func testDeviceListChangesApplyOnlyWhatChanged() {
