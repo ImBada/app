@@ -137,10 +137,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _reverseCurrentPTS }
         set { stateLock.lock(); _reverseCurrentPTS = newValue; stateLock.unlock() }
     }
-    var currentRate: Float {
-        get { stateLock.lock(); defer { stateLock.unlock() }; return _currentRate }
-        set { stateLock.lock(); _currentRate = newValue; stateLock.unlock() }
-    }
+    var currentRate: Float { clock.rate }
 
     // Frame queue + decode thread (resized on video load based on memory budget)
     private let frameQueue = FrameQueue(capacity: 30)
@@ -170,15 +167,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private static let cleanupThreadStopTimeout: DispatchTimeInterval = .seconds(2)
     private static let decodePrerollTolerance = 0.05
 
-    // Playback clock (access via stateLock)
-    private var _startTime: CFTimeInterval = 0
-    private var _pausedTime: CFTimeInterval = 0
-    private var _seekOffset: Double = 0
-    /// When the clock last jumped, whether a loop's restart jumped it, and
-    /// the clock of the loop pass such a restart ended (`restartClock`).
-    private var _clockJumpedAt: CFTimeInterval = 0
-    private var _clockJumpRestartedLoop = false
-    private var _passBeforeJump: WallClock.Pass?
+    private let clock = WallClock()
     private var _isSeekPreviewing = false
     private var _pendingDecodeSeekTarget: Double?
     private var _decodeSeekGeneration: UInt64 = 0
@@ -186,7 +175,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var preparedScrubPlayback: PreparedScrubPlayback?  // protected by stateLock
     private var _isReversing = false
     private var _reverseCurrentPTS: Double = 0
-    private var _currentRate: Float = 1.0
     private var _playbackRange: PlaybackRange?
     private var _playbackBounds = PlaybackBounds()
     private let playbackBoundsUpdateLock = NSLock()
@@ -196,63 +184,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _decodeShouldStop }
         set { stateLock.lock(); _decodeShouldStop = newValue; stateLock.unlock() }
     }
-    private var startTime: CFTimeInterval {
-        get { stateLock.lock(); defer { stateLock.unlock() }; return _startTime }
-        set { stateLock.lock(); _startTime = newValue; stateLock.unlock() }
-    }
-    private var pausedTime: CFTimeInterval {
-        get { stateLock.lock(); defer { stateLock.unlock() }; return _pausedTime }
-        set { stateLock.lock(); _pausedTime = newValue; stateLock.unlock() }
-    }
-    private var seekOffset: Double {
-        get { stateLock.lock(); defer { stateLock.unlock() }; return _seekOffset }
-        set { stateLock.lock(); _seekOffset = newValue; stateLock.unlock() }
-    }
-    /// Starts the clock at `offset` now, and at `rate` if given, in one write.
-    /// The display link and the outputs read the clock on their own threads:
-    /// between separate writes they would take the new offset with the old
-    /// start time, a time anywhere in the clip.
-    ///
-    /// A rate change carries the time on (`continuing`). Anything else (load,
-    /// play, stop, a seek, a loop's restart) jumps it, and a view drawing for
-    /// before the jump (a negative fine offset) is not given a time carried
-    /// back from the new start (`WallClock`). `endsPassOf`: the jump is a
-    /// loop's restart, and such a time is in the pass it ended, of that loop
-    /// (its range then: an edit after the restart applies to the new pass).
-    private func restartClock(at offset: Double, rate: Float? = nil, continuing: Bool = false,
-                              endsPassOf loop: (start: Double, end: Double?)? = nil) {
-        let now = CACurrentMediaTime()
-        stateLock.lock()
-        if !continuing {
-            _passBeforeJump = loop.map {
-                WallClock.Pass(offset: _seekOffset, start: _startTime, rate: Double(_currentRate),
-                               jumpedAt: _clockJumpedAt, restartedLoop: _clockJumpRestartedLoop,
-                               loopStart: $0.start, loopEnd: $0.end)
-            }
-            _clockJumpedAt = now
-            _clockJumpRestartedLoop = loop != nil
-        }
-        _seekOffset = offset
-        _pausedTime = 0
-        _startTime = now
-        if let rate { _currentRate = rate }
-        stateLock.unlock()
-    }
-    /// Moves the clock without starting it over: a scrub or a scratch, which
-    /// ends with a seek. Paused, it stands there; else it goes on from there.
-    private func moveClock(to offset: Double) {
-        stateLock.withLock {
-            _seekOffset = offset
-            _pausedTime = 0
-            _startTime = CACurrentMediaTime()
-        }
-    }
     private var isSeekPreviewing: Bool {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _isSeekPreviewing }
         set { stateLock.lock(); _isSeekPreviewing = newValue; stateLock.unlock() }
     }
 
-    /// Thread-safe copy of seekOffset for decode thread to read
+    /// Thread-safe copy of the clock's offset for decode thread to read
     private var _decodeSkipPTS: Double = 0
     private var decodeSkipPTS: Double {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _decodeSkipPTS }
@@ -425,7 +362,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         applyCacheBudget(budgetMB: settingsSnapshot.frameCacheMB)
         timelinePreview.configure(width: Int(frameWidth), height: Int(frameHeight), durationSec: durationSec ?? 0)
 
-        restartClock(at: 0)
+        clock.restart(at: 0)
         decodeSkipPTS = 0
         currentTime = .zero
 
@@ -596,17 +533,17 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         playbackSeekLock.lock()
         defer { playbackSeekLock.unlock() }
         playbackBoundsUpdateLock.withLock {
-            let (settings, rate) = stateLock.withLock { (soundSettings, _currentRate) }
+            let settings = stateLock.withLock { soundSettings }
             audio.setVolume(settings.volume)
             audio.setNormalize(settings.normalize)
             audio.setMasterTempo(settings.masterTempo)
-            audio.setRate(rate)
+            audio.setRate(clock.rate)
             applyBounds(playbackBounds, to: audio)
-            let clock = wallClock
-            if clock.isPlaying {
-                audio.join(at: clock.offset, time: clock.start, notBefore: clock.jumpedAt)
+            let reading = clockReading
+            if reading.isPlaying {
+                audio.join(at: reading.offset, time: reading.start, notBefore: reading.jumpedAt)
             } else {
-                let position = clock.time(at: 0)
+                let position = reading.time(at: 0)
                 audio.seek(to: position)
                 // Resuming still holds the frame shown while paused.
                 stateLock.withLock {
@@ -704,7 +641,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
            !paused.fromAnEarlierPass {
             frameQueue.hold(paused.frame)
         }
-        restartClock(at: playbackPosition)
+        clock.restart(at: playbackPosition)
         isSeekPreviewing = false
         state = .playing
         startDecodeThread()
@@ -713,7 +650,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
     func pause() {
         guard state == .playing else { return }
-        pausedTime = (CACurrentMediaTime() - startTime) * Double(currentRate)
+        clock.pause()
         state = .paused
         isSeekPreviewing = false
         pcmAudio?.pause()
@@ -739,7 +676,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         cancelScrubRefinement()
         // Stopping returns to the in point so the next play starts the section.
         let start = playbackBounds.start
-        restartClock(at: start)
+        clock.restart(at: start)
         isSeekPreviewing = false
         state = .stopped
         pcmAudio?.stop()
@@ -777,24 +714,24 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         cancelScrubRefinement()
         ensurePreDecodeRunning()
         let target = clampedPlaybackSeconds(seconds)
-        moveClock(to: target)
+        clock.move(to: target)
         currentTime = CMTimeMakeWithSeconds(target, preferredTimescale: 600)
         delegate?.playerDidUpdateTime(currentTime, loadID: loadID)
         outputCachedFrame(near: target, at: currentTime)
     }
 
-    /// Called when scratch ends — full seek to sync all state (startTime, decodeSkipPTS, etc.)
+    /// Called when scratch ends — full seek to sync all state (clock, decodeSkipPTS, etc.)
     func finalizeScratchPosition() {
         guard !isTearingDown else { return }
-        guard seek(toSeconds: seekOffset) else { return }
+        guard seek(toSeconds: clock.offset) else { return }
         guard !isDecodeThreadActive else { return }
 
         // If seek didn't produce a visible frame (VP9 edge case after reverse),
         // briefly play to capture one frame then stop.
         if !lastSeekProducedFrame {
             frameQueue.flush()
-            seekLibav(to: seekOffset)
-            decodeSkipPTS = seekOffset
+            seekLibav(to: clock.offset)
+            decodeSkipPTS = clock.offset
             startDecodeThread()
             startDisplayLink()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -829,12 +766,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             }
         }
 
-        restartClock(at: target)
+        clock.restart(at: target)
         decodeSkipPTS = target
 
-        currentTime = CMTimeMakeWithSeconds(seekOffset, preferredTimescale: 600)
+        currentTime = CMTimeMakeWithSeconds(clock.offset, preferredTimescale: 600)
         delegate?.playerDidUpdateTime(currentTime, loadID: loadID)
-        pcmAudio?.seek(to: seekOffset)
+        pcmAudio?.seek(to: clock.offset)
 
         lastSeekProducedFrame = false
         if !wasPlaying {
@@ -844,22 +781,22 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             // This is not a frame-accuracy bug. Do not add exact-frame/interval checks
             // or decode up to the target in this path. Only mini-bar release may request
             // separate background refinement of the image, without delaying this seek.
-            lastSeekProducedFrame = outputCachedFrame(near: seekOffset, at: currentTime)
+            lastSeekProducedFrame = outputCachedFrame(near: clock.offset, at: currentTime)
             if lastSeekProducedFrame {
                 frameQueue.flush()
-                seekLibav(to: seekOffset)
+                seekLibav(to: clock.offset)
                 return true
             }
         } else {
-            bidirectionalCache.updatePosition(seekOffset)
+            bidirectionalCache.updatePosition(clock.offset)
         }
 
         frameQueue.flush()
-        seekLibav(to: seekOffset)
+        seekLibav(to: clock.offset)
 
         if wasPlaying {
-            let primedUntil = primeFrameQueueFromCache(startingAt: seekOffset)
-            setDecodeSkipPTS(target: seekOffset, primedUntil: primedUntil)
+            let primedUntil = primeFrameQueueFromCache(startingAt: clock.offset)
+            setDecodeSkipPTS(target: clock.offset, primedUntil: primedUntil)
             isSeekPreviewing = false
             pcmAudio?.play()
             startDecodeThread()
@@ -875,7 +812,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private func seekWhilePlaying(to target: Double) -> Bool {
         playbackSeekLock.lock()
         invalidateDecodeSeekForPreview()
-        restartClock(at: target)
+        clock.restart(at: target)
         decodeSkipPTS = target
         pcmAudio?.seek(to: target)
         playbackSeekLock.unlock()
@@ -950,7 +887,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     lastSeekProducedFrame = true
                     av_frame_unref(frame)
                     // Re-seek so next play() starts from the right position
-                    seekLibav(to: seekOffset)
+                    seekLibav(to: clock.offset)
                     return
                 }
                 av_frame_unref(frame)
@@ -972,7 +909,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             guard stopDecodeThread() else { return }
             frameQueue.flush()
             reverseFrameQueue.flush()
-            restartClock(at: pos, rate: rate)
+            clock.restart(at: pos, rate: rate)
             isReversing = true
             reverseCurrentPTS = pos
             pcmAudio?.seek(to: pos)
@@ -987,7 +924,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             isReversing = false
             reverseFrameQueue.flush()
             let currentPos = reverseCurrentPTS
-            restartClock(at: currentPos, rate: rate)
+            clock.restart(at: currentPos, rate: rate)
 
             frameQueue.flush()
             seekLibav(to: currentPos)
@@ -999,7 +936,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 startDecodeThread()
             }
         } else {
-            restartClock(at: pos, rate: rate, continuing: true)
+            clock.restart(at: pos, rate: rate, continuing: true)
 
             pcmAudio?.setRate(rate)
         }
@@ -1030,7 +967,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             return
         }
         let pos = clampedPlaybackSeconds(currentPlaybackTime())
-        restartClock(at: pos)
+        clock.restart(at: pos)
         decodeSkipPTS = pos
         seekLibav(to: pos)
     }
@@ -1054,7 +991,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             invalidateDecodeSeekForPreview()
             frameQueue.flush()
         }
-        moveClock(to: target)
+        clock.move(to: target)
         pcmAudio?.seek(to: target)
         playbackSeekLock.unlock()
 
@@ -1071,7 +1008,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     @discardableResult
     func commitPreviewSeek() -> Bool {
         guard isSeekPreviewing else { return true }
-        return seek(toSeconds: seekOffset)
+        return seek(toSeconds: clock.offset)
     }
 
     /// Refines the paused image and retains its decoder for a prompt play start.
@@ -1722,7 +1659,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         var lastTargetPTS: Double = -1
 
         while !preDecodeShouldStop {
-            let targetPTS = seekOffset
+            let targetPTS = clock.offset
             guard let dur = boundedDurationSeconds else {
                 Thread.sleep(forTimeInterval: 0.1)
                 continue
@@ -1803,7 +1740,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 }
 
                 // Check if target moved during decode
-                if abs(seekOffset - lastTargetPTS) > 0.5 {
+                if abs(clock.offset - lastTargetPTS) > 0.5 {
                     break
                 }
             }
@@ -2175,7 +2112,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         let start = bounds.start
         // Frames decoded before the out point moved earlier must not block the loop.
         frameQueue.flush()
-        restartClock(at: start, endsPassOf: (start, bounds.end))
+        clock.restart(at: start, endsPassOf: (start, bounds.end))
 
         seekLibav(to: start)
         let primedUntil = primeFrameQueueFromCache(startingAt: start)
@@ -2545,7 +2482,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     revPTS = start
                 }
                 reverseCurrentPTS = revPTS
-                seekOffset = revPTS
+                clock.offset = revPTS
             } else {
                 revPTS = reverseCurrentPTS
             }
@@ -2554,7 +2491,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 // Without audio the frames shown move the position.
                 revPTS = max(playbackBounds.start, frame.pts)
                 reverseCurrentPTS = revPTS
-                moveClock(to: revPTS)
+                clock.move(to: revPTS)
             }
             let time = CMTimeMakeWithSeconds(max(0, revPTS), preferredTimescale: 600)
             currentTime = time
@@ -2824,14 +2761,14 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         if let audio = pcmAudio {
             return (audio.videoFrameTime(at: target), 0)
         }
-        let clock = wallClock
-        if let before = clock.timeInPassBefore(at: target) { return (before, -1) }
-        let time = clock.time(at: target)
+        let reading = clockReading
+        if let before = reading.timeInPassBefore(at: target) { return (before, -1) }
+        let time = reading.time(at: target)
         let bounds = playbackBounds
-        guard clock.isPlaying, let end = bounds.end, end > bounds.start, time >= end, isLooping else {
+        guard reading.isPlaying, let end = bounds.end, end > bounds.start, time >= end, isLooping else {
             return (time, 0)
         }
-        let intoNextPass = max(0, min(time - end, (target - CACurrentMediaTime()) * clock.rate))
+        let intoNextPass = max(0, min(time - end, (target - CACurrentMediaTime()) * reading.rate))
         return (bounds.start + intoNextPass.truncatingRemainder(dividingBy: end - bounds.start), 1)
     }
 
@@ -2863,76 +2800,13 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             return audio.currentTime
         }
         // Fallback only when no audio loaded at all
-        return wallClock.time(at: CACurrentMediaTime())
-    }
-
-    /// The playback clock without audio: the time played since the last
-    /// play, seek, rate change or loop, at the rate.
-    private struct WallClock {
-        /// A clock running from `start`, since it jumped at `jumpedAt` (a
-        /// loop's restart if `restartedLoop`), until a restart of the loop
-        /// from `loopStart` to `loopEnd` ended it.
-        struct Pass {
-            let offset: Double
-            let start: CFTimeInterval
-            let rate: Double
-            let jumpedAt: CFTimeInterval
-            let restartedLoop: Bool
-            let loopStart: Double
-            let loopEnd: Double?
-        }
-
-        let offset: Double
-        let start: CFTimeInterval
-        let paused: Double
-        let rate: Double
-        let isPlaying: Bool
-        /// When the time last jumped (`restartClock`), and the clock of the
-        /// loop pass the jump ended, if it was a loop's restart.
-        let jumpedAt: CFTimeInterval
-        let passBefore: Pass?
-
-        /// The playback time at `time` (`CACurrentMediaTime` seconds). Before
-        /// the last jump, the time it jumped to: as the audio clock holds a
-        /// play's or a seek's position until it is heard, nothing from before
-        /// it is shown, at a time before the in point or one never played.
-        func time(at time: CFTimeInterval) -> Double {
-            isPlaying ? offset + (max(time, jumpedAt) - start) * rate : offset + paused
-        }
-
-        /// The time at `time`, before a loop's restart, in the pass it ended.
-        /// Before that pass began, the time it jumped to, as `time(at:)`; but
-        /// a loop's restart began it: an earlier pass of a loop shorter than
-        /// the time back. Wrapped into the loop as that restart left it, as is
-        /// a time past its end until the decoder restarted it, shown then as
-        /// the next pass.
-        func timeInPassBefore(at time: CFTimeInterval) -> Double? {
-            guard isPlaying, time < jumpedAt, let pass = passBefore else { return nil }
-            let from = pass.restartedLoop ? time : max(time, pass.jumpedAt)
-            let before = pass.offset + (from - pass.start) * pass.rate
-            guard let end = pass.loopEnd, end > pass.loopStart, before < pass.loopStart || before >= end else {
-                return before
-            }
-            let length = end - pass.loopStart
-            let into = (before - pass.loopStart).truncatingRemainder(dividingBy: length)
-            return pass.loopStart + (into < 0 ? into + length : into)
-        }
+        return clockReading.time(at: CACurrentMediaTime())
     }
 
     /// The state is read first: play and pause write the clock before the
     /// state, so a change in between still gives a consistent time.
-    private var wallClock: WallClock {
-        let isPlaying = state == .playing
-        stateLock.lock()
-        let offset = _seekOffset
-        let start = _startTime
-        let paused = _pausedTime
-        let rate = _currentRate
-        let jumpedAt = _clockJumpedAt
-        let passBefore = _passBeforeJump
-        stateLock.unlock()
-        return WallClock(offset: offset, start: start, paused: paused, rate: Double(rate), isPlaying: isPlaying,
-                         jumpedAt: jumpedAt, passBefore: passBefore)
+    private var clockReading: WallClock.Reading {
+        clock.reading(isPlaying: state == .playing)
     }
 
     // MARK: - Reverse Playback
