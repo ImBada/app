@@ -72,6 +72,7 @@ final class CueListModel {
         timecode.events.sink { [weak self] in self?.timecodeDid($0) }.store(in: &subscriptions)
         timecode.$rate.dropFirst().sink { [weak self] _ in self?.setNeedsRefresh() }.store(in: &subscriptions)
         stage.changes.sink { [weak self] in self?.setNeedsRefresh(hasChanges: false) }.store(in: &subscriptions)
+        stage.chainChanges.sink { [weak self] in self?.setNeedsRefresh() }.store(in: &subscriptions)
         stage.failures.sink { [weak self] id in
             guard let self, self.progress.marks[id] == .ran else { return }
             self.progress.mark(id, .failed)
@@ -271,11 +272,24 @@ final class CueListModel {
         var problems: [UUID: String] = [:]
         var readiness: [UUID: CueReadiness] = [:]
         var earlier: [Cue] = []
-        for timed in cues where timed.cue.isOn && (!isOnItsSource || progress.isWaiting(timed)) {
-            let isNear = isMoving && isArmed && timed.offset - progress.offset <= list.loadAhead
-            problems[timed.cue.id] = stage.problem(for: timed.cue, after: earlier, isNear: isNear)
-            if isNear, problems[timed.cue.id] == nil { readiness[timed.cue.id] = stage.readiness(of: timed.cue) }
-            earlier.append(timed.cue)
+        // One pass over the cues, a time at a time: a moving fader comes here at every step.
+        var presets: [CueTarget: [Cue]] = [:]
+        let coming = cues.filter { $0.cue.isOn && (!isOnItsSource || progress.isWaiting($0)) }
+        var start = 0
+        while start < coming.count {
+            let group = coming[start...].prefix { $0.offset <= coming[start].offset + CueProgress.tolerance }
+            start = group.endIndex
+            // A preset loads before the effects of its time turn, wherever it is in the list.
+            for timed in group where timed.cue.kind == .preset { presets[timed.cue.target, default: []].append(timed.cue) }
+            let overridden = Cue.overridden(in: group.map(\.cue))
+            for timed in group {
+                let isNear = isMoving && isArmed && timed.offset - progress.offset <= list.loadAhead
+                let before = timed.cue.switchesEffects ? presets[timed.cue.target] ?? [] : earlier
+                problems[timed.cue.id] = stage.problem(for: timed.cue, after: before, isNear: isNear)
+                    ?? (overridden.contains(timed.cue.id) ? "Overridden by a later cue" : nil)
+                if isNear, problems[timed.cue.id] == nil { readiness[timed.cue.id] = stage.readiness(of: timed.cue) }
+                earlier.append(timed.cue)
+            }
         }
         // The decks and Master send much that changes nothing here, such as a moving fader.
         guard hasChanges || problems != self.problems || readiness != self.readiness else { return }
@@ -283,6 +297,18 @@ final class CueListModel {
         self.problems = problems
         self.readiness = readiness
         changes.send()
+    }
+
+    /// The effects the cue can turn on or off: those its chain has by then, after the presets that
+    /// load on it before, or with it. For a cue that waits, as `refresh` has them.
+    func effects(for id: UUID) -> [CueEffect] {
+        guard let timed = cues.first(where: { $0.cue.id == id }), case .effects(let scope) = timed.cue.target else { return [] }
+        let onlyWaiting = isOnItsSource && progress.isWaiting(timed)
+        let presets = cues.filter {
+            $0.cue.kind == .preset && $0.cue.target == timed.cue.target && $0.cue.isOn
+                && $0.offset <= timed.offset + CueProgress.tolerance && (!onlyWaiting || progress.isWaiting($0))
+        }
+        return stage.effects(in: scope, after: presets.map(\.cue))
     }
 
     // MARK: - Running by hand

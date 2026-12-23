@@ -46,7 +46,9 @@ enum CueTarget: Hashable, Sendable {
         case .master: return "Master"
         case .abLayer: return "A/B"
         case .layer(let deck): return MiniDeckNumbers.isMini(deck) ? MiniDeckNumbers.badge(for: deck) : "Layer \(deck)"
-        case .effects: return "Effects"
+        case .effects(.master): return "Master FX"
+        case .effects(.deck(let number)):
+            return (MiniDeckNumbers.isMini(number) ? MiniDeckNumbers.badge(for: number) : "Deck \(number)") + " FX"
         }
     }
 
@@ -55,7 +57,7 @@ enum CueTarget: Hashable, Sendable {
         case .deck: return [.play, .load, .pause, .cue, .hotCue, .stop]
         case .master: return [.fadeToA, .fadeToB, .on, .off, .opacity]
         case .abLayer, .layer: return [.show, .hide, .opacity]
-        case .effects: return [.preset]
+        case .effects: return [.preset, .on, .off]
         }
     }
 }
@@ -103,6 +105,30 @@ struct CueFile: Codable, Hashable, Sendable {
 struct CuePreset: Codable, Hashable, Sendable {
     let id: UUID
     let name: String
+}
+
+/// The n-th effect of one kind in a chain, as effect mappings have it (`FXMappingTarget`): a preset
+/// gives its effects new IDs each time it loads.
+struct CueEffect: Hashable, Sendable {
+    let kindID: String
+    /// 2 for "Blur 2".
+    let number: Int
+
+    /// As the Effects window titles the row.
+    var title: String { FXMappingTarget.effectTitle(FXDefinition.byID[kindID]?.displayName ?? kindID, number: number) }
+
+    /// The chain's effects, in its order.
+    static func all(in chain: FXChain) -> [CueEffect] {
+        var counts: [String: Int] = [:]
+        return chain.effects.map { effect in
+            counts[effect.kindID, default: 0] += 1
+            return CueEffect(kindID: effect.kindID, number: counts[effect.kindID] ?? 1)
+        }
+    }
+}
+
+extension CueEffect: Codable {
+    private enum CodingKeys: String, CodingKey { case kindID = "kind", number }
 }
 
 /// One row: one thing done at one time.
@@ -154,6 +180,8 @@ struct Cue: Identifiable, Equatable, Sendable {
     var opacity: Float = 1
     /// Nil: no preset, an empty chain.
     var preset: CuePreset?
+    /// What On or Off changes in a chain. Nil: for Off all its effects, for On none chosen yet.
+    var effect: CueEffect?
 
     init(time: Double, target: CueTarget = .deck(1), kind: Kind? = nil) {
         self.time = time
@@ -171,13 +199,31 @@ struct Cue: Identifiable, Equatable, Sendable {
         if target.kinds.contains(kind) { self.kind = kind }
     }
 
-    /// The action, and what it is given: "Play" and "Opening.mp4".
-    var actionTitle: String {
-        guard case .effects(let scope) = target else { return kind.title }
-        return "\(scope.title) preset"
+    /// Turns effects of a chain on or off.
+    var switchesEffects: Bool {
+        guard case .effects = target else { return false }
+        return kind == .on || kind == .off
     }
 
+    /// Those of `together`, the cues of one time in order, that turn an effect one way while the last
+    /// for the same effect turns it the other. All effects off is no such cue: it comes first.
+    static func overridden(in together: [Cue]) -> Set<UUID> {
+        struct Switched: Hashable {
+            let target: CueTarget
+            let effect: CueEffect
+        }
+        var cues: [Switched: [Cue]] = [:]
+        for cue in together where cue.switchesEffects {
+            if let effect = cue.effect { cues[Switched(target: cue.target, effect: effect), default: []].append(cue) }
+        }
+        return Set(cues.values.flatMap { cues in cues.filter { $0.kind != cues.last?.kind }.map(\.id) })
+    }
+
+    /// The action, and what it is given: "Play" and "Opening.mp4".
+    var actionTitle: String { kind.title }
+
     var valueTitle: String? {
+        if switchesEffects { return effect?.title ?? (kind == .off ? "All effects" : "No effect") }
         switch kind {
         case .play: return file?.name
         case .load: return file?.name ?? "No file"
@@ -189,12 +235,16 @@ struct Cue: Identifiable, Equatable, Sendable {
         }
     }
 
-    var title: String { name.isEmpty ? [actionTitle, valueTitle].compactMap { $0 }.joined(separator: " ") : name }
+    var title: String {
+        guard name.isEmpty else { return name }
+        let scope: String? = if case .effects = target { target.title } else { nil }
+        return [scope, actionTitle, valueTitle].compactMap { $0 }.joined(separator: " ")
+    }
 }
 
 extension Cue: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, isOn = "enabled", time, target, kind = "action", name, file, hotCue, seconds, beats, opacity, preset
+        case id, isOn = "enabled", time, target, kind = "action", name, file, hotCue, seconds, beats, opacity, preset, effect
     }
 
     init(from decoder: Decoder) throws {
@@ -220,6 +270,7 @@ extension Cue: Codable {
         }
         opacity = min(max(try container.decodeIfPresent(Float.self, forKey: .opacity) ?? 1, 0), 1)
         preset = try container.decodeIfPresent(CuePreset.self, forKey: .preset)
+        effect = try container.decodeIfPresent(CueEffect.self, forKey: .effect)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -241,6 +292,7 @@ extension Cue: Codable {
         }
         if kind == .opacity { try container.encode(opacity, forKey: .opacity) }
         if kind == .preset { try container.encodeIfPresent(preset, forKey: .preset) }
+        if switchesEffects { try container.encodeIfPresent(effect, forKey: .effect) }
     }
 }
 

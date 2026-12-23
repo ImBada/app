@@ -27,6 +27,7 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
     private var rate = TimecodeRate.standard
     private var files: [CueFile] = []
     private var presets: [FXPreset] = []
+    private var effects: [CueEffect] = []
 
     private let labels = ["Time", "Action", "Name"].map {
         DeckPassiveLabel($0, font: .systemFont(ofSize: 11), color: .white.withAlphaComponent(0.6))
@@ -90,6 +91,8 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
             item.representedObject = target
             targetPopup.menu?.addItem(item)
         }
+        targetPopup.menu?.addItem(.separator())
+        targetPopup.menu?.addItem(effectsItem)
         for view in labels + [timeField, nowButton] + laterButtons + [targetPopup, actionPopup, valuePopup, nameField, duplicateButton,
                                                                       deleteButton, problemLabel] as [NSView] { addSubview(view) }
     }
@@ -107,36 +110,62 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
 
     // MARK: Contents
 
-    /// Nil is a separator. Effects' own targets are its actions.
+    /// Nil is a separator. The chains are in a menu of their own (`effectsItem`).
     private static let targets: [CueTarget?] =
         CueTarget.deckNumbers.map { .deck($0) } + [nil, .master, nil, .abLayer]
-        + CueTarget.deckNumbers.map { .layer($0) } + MiniDeckNumbers.all.map { .layer($0) } + [nil, .effects(.master)]
+        + CueTarget.deckNumbers.map { .layer($0) } + MiniDeckNumbers.all.map { .layer($0) }
+    private static let scopes: [FXScope?] =
+        [.master, nil] + CueTarget.deckNumbers.map { .deck($0) } + [nil] + MiniDeckNumbers.all.map { .deck($0) }
 
-    /// `files`: those the list's cues have, to choose again.
-    func show(_ cue: Cue, problem: String?, rate: TimecodeRate, files: [CueFile], presets: [FXPreset]) {
+    private lazy var effectsItem: NSMenuItem = {
+        let item = NSMenuItem(title: "Effects", action: nil, keyEquivalent: "")
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for scope in Self.scopes {
+            guard let scope else {
+                menu.addItem(.separator())
+                continue
+            }
+            let choice = NSMenuItem(title: scope.title, action: #selector(scopeChosen(_:)), keyEquivalent: "")
+            choice.target = self
+            choice.representedObject = CueTarget.effects(scope)
+            menu.addItem(choice)
+        }
+        item.submenu = menu
+        return item
+    }()
+
+    /// `files`: those the list's cues have, to choose again. `effects`: those the cue's chain has by then.
+    func show(_ cue: Cue, problem: String?, rate: TimecodeRate, files: [CueFile], presets: [FXPreset], effects: [CueEffect]) {
         // Another cue: what is typed was for the one before.
         if cue.id != self.cue?.id { endEditing() }
         self.cue = cue
         self.rate = rate
         self.files = files
         self.presets = presets
+        self.effects = effects
         if !timeField.isEditing { revert(timeField) }
         if !nameField.isEditing { revert(nameField) }
         problemLabel.stringValue = problem ?? ""
         problemLabel.isHidden = problem == nil
-        let isEffects = if case .effects = cue.target { true } else { false }
-        targetPopup.selectItem(at: targetPopup.itemArray.firstIndex {
-            guard let target = $0.representedObject as? CueTarget else { return false }
-            if isEffects, case .effects = target { return true }
-            return target == cue.target
-        } ?? 0)
-        if isEffects {
-            fill(actionPopup, FXScope.all.map { "\($0.title) preset" }, selected: FXScope.all.firstIndex { cue.target == .effects($0) })
-        } else {
-            fill(actionPopup, cue.target.kinds.map(\.title), selected: cue.target.kinds.firstIndex(of: cue.kind))
-        }
+        showTarget(of: cue)
+        fill(actionPopup, cue.target.kinds.map(\.title), selected: cue.target.kinds.firstIndex(of: cue.kind))
         showValues(of: cue)
         needsLayout = true
+    }
+
+    private func showTarget(of cue: Cue) {
+        let isEffects = if case .effects = cue.target { true } else { false }
+        if isEffects {
+            targetPopup.select(effectsItem)
+        } else {
+            targetPopup.selectItem(at: targetPopup.itemArray.firstIndex { $0.representedObject as? CueTarget == cue.target } ?? 0)
+        }
+        // The item is only "Effects": the button says whose.
+        targetPopup.effectsCell?.movingTitle = isEffects ? cue.target.title : nil
+        for item in effectsItem.submenu?.items ?? [] {
+            item.state = item.representedObject as? CueTarget == cue.target ? .on : .off
+        }
     }
 
     private func fill(_ popup: NSPopUpButton, _ titles: [String], selected: Int?) {
@@ -163,6 +192,16 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
         func set(_ change: @escaping (inout Cue) -> Void) -> () -> Void { { [weak self] in self?.onChange(change) } }
 
         switch cue.kind {
+        case .on where cue.switchesEffects, .off where cue.switchesEffects:
+            // Nothing chosen yet.
+            if cue.kind == .on, cue.effect == nil { add("No effect", isSelected: true) }
+            if cue.kind == .off {
+                add("All effects", isSelected: cue.effect == nil, set { $0.effect = nil })
+                if !effects.isEmpty { add("") }
+            }
+            for effect in effects { add(effect.title, isSelected: effect == cue.effect, set { $0.effect = effect }) }
+            // Not there now.
+            if let effect = cue.effect, selected == nil { add(effect.title, isSelected: true) }
         case .play, .load:
             if cue.kind == .play { add("Current file", isSelected: cue.file == nil, set { $0.file = nil }) }
             // Nothing chosen yet.
@@ -197,19 +236,18 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
 
     @objc private func targetChosen() {
         guard let target = targetPopup.selectedItem?.representedObject as? CueTarget else { return }
-        if case .effects = target, case .effects? = cue?.target { return }
+        onChange { $0.setTarget(target) }
+    }
+
+    @objc private func scopeChosen(_ item: NSMenuItem) {
+        guard let target = item.representedObject as? CueTarget else { return }
         onChange { $0.setTarget(target) }
     }
 
     @objc private func actionChosen() {
         guard let cue else { return }
-        let index = actionPopup.indexOfSelectedItem
-        if case .effects = cue.target {
-            onChange { $0.setTarget(.effects(FXScope.all[index])) }
-        } else {
-            let kind = cue.target.kinds[index]
-            onChange { $0.setKind(kind) }
-        }
+        let kind = cue.target.kinds[actionPopup.indexOfSelectedItem]
+        onChange { $0.setKind(kind) }
     }
 
     @objc private func valueChosen() {
@@ -338,6 +376,10 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
 
     // MARK: Layout
 
+    private func buttonWidth(_ title: String?) -> CGFloat {
+        ceil(((title ?? "") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width) + 28
+    }
+
     override func layout() {
         super.layout()
         let x = Self.padding.left + Self.labelWidth + 8
@@ -356,11 +398,10 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
         }
 
         // The target and the action as wide as they need; the value has the rest.
-        let targetWidth: CGFloat = 70
+        let targetWidth = max(70, buttonWidth(targetPopup.effectsCell?.shownTitle))
         targetPopup.frame = NSRect(x: x, y: line(1), width: targetWidth, height: Self.lineHeight)
         let actionX = x + targetWidth + Self.gap
-        let title = (actionPopup.titleOfSelectedItem ?? "") as NSString
-        let actionWidth = min(ceil(title.size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width) + 28, (right - actionX) * 0.6)
+        let actionWidth = min(buttonWidth(actionPopup.titleOfSelectedItem), (right - actionX) * 0.6)
         actionPopup.frame = NSRect(x: actionX, y: line(1), width: actionWidth, height: Self.lineHeight)
         let valueX = actionX + actionWidth + Self.gap
         valuePopup.frame = NSRect(x: valueX, y: line(1), width: min(max(right - valueX, 0), 220), height: Self.lineHeight)

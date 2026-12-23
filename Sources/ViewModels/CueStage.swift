@@ -13,6 +13,8 @@ enum CueReadiness: Equatable {
 protocol CueStaging: AnyObject {
     /// Something changed that `problem` or `readiness` may depend on.
     var changes: AnyPublisher<Void, Never> { get }
+    /// A chain has other effects: `effects` may be others too.
+    var chainChanges: AnyPublisher<Void, Never> { get }
     /// A cue's file could not be opened after `run` began to.
     var failures: AnyPublisher<UUID, Never> { get }
     /// The files the list's cues open.
@@ -26,6 +28,8 @@ protocol CueStaging: AnyObject {
     /// hear it. True once it is on its way.
     func loadAhead(_ cue: Cue, after earlier: [Cue]) -> Bool
     func readiness(of cue: Cue) -> CueReadiness?
+    /// The effects a chain has once `earlier` ran, for a cue to turn on or off.
+    func effects(in scope: FXScope, after earlier: [Cue]) -> [CueEffect]
     /// The cues will run together at `time` (`CACurrentMediaTime` seconds).
     func arm(_ cues: [Cue], at time: CFTimeInterval)
     func disarm()
@@ -45,6 +49,7 @@ final class CueStage: CueStaging {
     private let changed = PassthroughSubject<Void, Never>()
     private let failed = PassthroughSubject<UUID, Never>()
     var changes: AnyPublisher<Void, Never> { changed.eraseToAnyPublisher() }
+    var chainChanges: AnyPublisher<Void, Never> { effects.restructured.map { _ in }.eraseToAnyPublisher() }
     var failures: AnyPublisher<UUID, Never> { failed.eraseToAnyPublisher() }
 
     /// What a deck does once the file it is opening is there.
@@ -131,10 +136,10 @@ final class CueStage: CueStaging {
         switch cue.target {
         case .deck(let number): return deckProblem(for: cue, on: number, after: earlier, isNear: isNear)
         case .master, .effects(.master):
-            if let missing = presetProblem(for: cue) { return missing }
+            if let missing = effectsProblem(for: cue, after: earlier) { return missing }
             return master.isActive ? nil : "Master Output closed"
         case .effects(.deck(let number)):
-            return decks[number] == nil ? "\(MiniDeckNumbers.title(for: number)) closed" : presetProblem(for: cue)
+            return decks[number] == nil ? "\(MiniDeckNumbers.title(for: number)) closed" : effectsProblem(for: cue, after: earlier)
         case .abLayer: return layersProblem
         case .layer(let deck):
             guard decks[deck] != nil else { return "\(MiniDeckNumbers.title(for: deck)) closed" }
@@ -150,9 +155,30 @@ final class CueStage: CueStaging {
         return master.isLayersModeEnabled ? nil : "Layers is OFF"
     }
 
-    private func presetProblem(for cue: Cue) -> String? {
-        guard cue.kind == .preset, let preset = cue.preset, effects.presets?.preset(id: preset.id) == nil else { return nil }
+    private func effectsProblem(for cue: Cue, after earlier: [Cue]) -> String? {
+        if cue.switchesEffects, case .effects(let scope) = cue.target {
+            guard let effect = cue.effect else { return cue.kind == .on ? "No effect" : nil }
+            let (chain, preset) = chain(in: scope, after: earlier)
+            guard !CueEffect.all(in: chain).contains(effect) else { return nil }
+            return "\(effect.title) not in " + (preset.map { "“\($0)”" } ?? scope.title)
+        }
+        guard cue.kind == .preset, let preset = cue.preset, presetIsGone(cue) else { return nil }
         return "Preset “\(preset.name)” deleted"
+    }
+
+    /// The chain once `earlier` ran, as far as which effects it has, and the name of the preset that
+    /// one of them loads. One that is gone will not.
+    private func chain(in scope: FXScope, after earlier: [Cue]) -> (chain: FXChain, preset: String?) {
+        for cue in earlier.reversed() where cue.target == .effects(scope) && cue.kind == .preset {
+            guard let id = cue.preset?.id else { return (FXChain(), nil) }
+            if let preset = effects.presets?.preset(id: id) { return (preset.chain, preset.name) }
+        }
+        // A closed deck's comes back with it.
+        return (effects.chain(for: scope) ?? effects.autosave?.chains[scope] ?? FXChain(), nil)
+    }
+
+    func effects(in scope: FXScope, after earlier: [Cue]) -> [CueEffect] {
+        CueEffect.all(in: chain(in: scope, after: earlier).chain)
     }
 
     private func deckProblem(for cue: Cue, on number: Int, after earlier: [Cue], isNear: Bool) -> String? {
@@ -207,6 +233,9 @@ final class CueStage: CueStaging {
                 || (player.isVideoLoaded && player.isStillImage)
         }
         var stack = master.layerStack
+        // Those that `earlier` changed.
+        var chains: [FXScope: FXChain] = [:]
+        func chain(_ scope: FXScope) -> FXChain? { chains[scope] ?? effects.chain(for: scope) }
         func isShown(_ crossfade: Float) -> Bool {
             let visibility = BeatClockSourceRules.visibility(
                 layersEnabled: master.isLayersModeEnabled, stack: stack, deckA: master.deckA, deckB: master.deckB,
@@ -214,17 +243,18 @@ final class CueStage: CueStaging {
             var shown = Set(visibility.filter { $0.value.weight > 0 }.keys)
             // A keyer shows the other deck behind its own.
             if !master.isLayersModeEnabled || stack.isABMixerEffectivelyVisible, let a = master.deckA, let b = master.deckB {
-                if shown.contains(a), decks[a]?.fxChain.producesAlpha == true { shown.insert(b) }
-                if shown.contains(b), decks[b]?.fxChain.producesAlpha == true { shown.insert(a) }
+                if shown.contains(a), chain(.deck(a))?.producesAlpha == true { shown.insert(b) }
+                if shown.contains(b), chain(.deck(b))?.producesAlpha == true { shown.insert(a) }
             }
             // So does an effect that takes its picture.
-            let readers = [master.fxChain] + shown.compactMap { decks[$0]?.fxChain }
+            let readers = [chain(.master)].compactMap { $0 } + shown.compactMap { chain(.deck($0)) }
             return shown.contains(number) || readers.contains { $0.sourceDecks & (1 << UInt64(number)) != 0 }
         }
         let faders = [master.crossfade] + master.fadeTargets
         if faders.contains(where: isShown) { return true }
         var fader = faders.last ?? 0
         var layers: [MasterOutputViewModel.CueChange.Layer] = []
+        var together: [Cue] = []
         for (index, cue) in earlier.enumerated() {
             switch cue.target {
             case .master where cue.kind.usesLength: fader = cue.kind == .fadeToA ? 0 : 1
@@ -234,7 +264,12 @@ final class CueStage: CueStaging {
             default: break
             }
             // Those of one time change together.
+            together.append(cue)
             if index + 1 < earlier.count, earlier[index + 1].time == cue.time { continue }
+            for (scope, change) in effectChanges(together) {
+                if let chain = chain(scope) { chains[scope] = effects.chain(chain, after: change, in: scope) }
+            }
+            together = []
             if isShown(fader) { return true }
         }
         return false
@@ -354,7 +389,7 @@ final class CueStage: CueStaging {
     func arm(_ cues: [Cue], at time: CFTimeInterval) {
         disarm()
         if let change = masterChange(cues) { master.armCues(change, at: time) }
-        for (scope, cue) in presetCues(cues) { effects.armCue(preset: cue.preset?.id, in: scope, at: time) }
+        for (scope, change) in effectChanges(cues) { effects.armCue(change, in: scope, at: time) }
     }
 
     func disarm() {
@@ -374,8 +409,9 @@ final class CueStage: CueStaging {
             }
         }
         if let change = masterChange(cues) { master.runCues(change, at: time) }
-        for (scope, cue) in presetCues(cues) where !effects.runCue(preset: cue.preset?.id, in: scope) {
-            failures.insert(cue.id)
+        for (scope, change) in effectChanges(cues) {
+            let misses = effects.runCue(change, in: scope)
+            for cue in cues where cue.target == .effects(scope) && isMissed(cue, misses) { failures.insert(cue.id) }
         }
         for cue in cues {
             if case .layer(let deck) = cue.target, master.regularLayer(forDeck: deck) == nil { failures.insert(cue.id) }
@@ -410,11 +446,30 @@ final class CueStage: CueStaging {
             opacity: cue.kind == .opacity ? cue.opacity : nil)
     }
 
-    private func presetCues(_ cues: [Cue]) -> [FXScope: Cue] {
+    /// Everything the cues change on each chain. The last cue wins where two change the same.
+    private func effectChanges(_ cues: [Cue]) -> [FXScope: FXCueChange] {
         cues.reduce(into: [:]) { result, cue in
-            if case .effects(let scope) = cue.target { result[scope] = cue }
+            guard case .effects(let scope) = cue.target else { return }
+            var change = result[scope] ?? FXCueChange()
+            if cue.kind == .preset {
+                change.load = cue.preset.map { .preset($0.id) } ?? .nothing
+            } else if let effect = cue.effect {
+                change.states[effect] = cue.kind == .on
+            } else if cue.kind == .off {
+                change.turnsAllOff = true
+            }
+            result[scope] = change
         }
     }
+
+    /// `misses` are nil when the deck is gone.
+    private func isMissed(_ cue: Cue, _ misses: FXMappingEngine.CueMisses?) -> Bool {
+        guard let misses else { return true }
+        if cue.kind == .preset { return misses.preset && presetIsGone(cue) }
+        return cue.effect.map(misses.effects.contains) ?? (cue.kind == .on)
+    }
+
+    private func presetIsGone(_ cue: Cue) -> Bool { cue.preset.map { effects.presets?.preset(id: $0.id) == nil } ?? false }
 
     private func runOnDeck(_ cue: Cue, _ number: Int, _ player: PlayerViewModel) -> Bool {
         if cue.kind.usesFile, let file = cue.file {

@@ -1,6 +1,19 @@
 import Combine
 import Foundation
 
+/// What the cues of one time change on a chain: its preset loads first, then its effects turn on
+/// or off, all of them before single ones.
+struct FXCueChange: Equatable {
+    enum Load: Equatable {
+        case preset(UUID)
+        /// No preset: an empty chain.
+        case nothing
+    }
+    var load: Load?
+    var turnsAllOff = false
+    var states: [CueEffect: Bool] = [:]
+}
+
 /// The live chains of every deck, mini deck and Master, for the Effects window and for
 /// effect mappings. A knob sends hundreds of messages a second; each one only
 /// changes a value in a working copy of its chain. The copy is published,
@@ -22,6 +35,8 @@ final class FXMappingEngine {
     let audio: FXAudioModel
     /// Sent after mapped values reach a chain, so the Effects window can show them.
     let published = PassthroughSubject<FXScope, Never>()
+    /// Sent once a chain has other effects, or in another order.
+    let restructured = PassthroughSubject<FXScope, Never>()
 
     private struct Effect: Hashable {
         let kindID: String
@@ -83,7 +98,10 @@ final class FXMappingEngine {
     private var nextChains: [FXScope: FXChain] = [:]
     /// Chains the renderer has for cues whose time is near.
     private struct ArmedCue {
-        let chain: FXChain
+        let change: FXCueChange
+        /// The preset's chain. Without one the cue changes what is there, and follows its edits.
+        let loaded: FXChain?
+        var chain: FXChain
         let moment: BeatMoment
     }
     private var armedCues: [FXScope: ArmedCue] = [:]
@@ -153,6 +171,10 @@ final class FXMappingEngine {
     func set(_ chain: FXChain, for scope: FXScope) {
         // An edit made while something waits stays once the wait is over.
         nextChains[scope] = chainAfterWait(from: chain, in: scope)
+        if let armed = armedCues[scope], armed.loaded == nil {
+            armedCues[scope]?.chain = turned(chain, to: states(after: armed.change, in: chain), in: scope)
+        }
+        let isRestructured = self.chain(for: scope)?.structureVersion != chain.structureVersion
         let next = nextChains[scope].flatMap { next in quantizer.moment.map { FXChainNext(chain: next, moment: $0) } }
             ?? armedCues[scope].map { FXChainNext(chain: $0.chain, moment: $0.moment) }
         switch scope {
@@ -161,6 +183,7 @@ final class FXMappingEngine {
         }
         autosave?.chainDidChange()
         audio.chainDidChange(for: scope)
+        if isRestructured { restructured.send(scope) }
     }
 
     // MARK: - Waiting for a beat (#243)
@@ -172,11 +195,18 @@ final class FXMappingEngine {
     private func chainAfterWait(from chain: FXChain, in scope: FXScope) -> FXChain? {
         if let preset = waitingPresets[scope] { return preset.chain }
         guard let waiting = waitingOn[scope], !waiting.isEmpty else { return nil }
+        return turned(chain, to: waiting, in: scope)
+    }
+
+    /// `chain` with those effects on or off.
+    private func turned(_ chain: FXChain, to states: [UUID: Bool], in scope: FXScope) -> FXChain {
+        guard !states.isEmpty else { return chain }
         var effects = chain.effects
         for index in effects.indices {
-            guard let isOn = waiting[effects[index].id] else { continue }
-            // Under a held button it stays on until the release.
-            effects[index].enabled = isOn || holds[heldOnOff(effects[index].id, in: scope)] != nil
+            guard let isOn = states[effects[index].id] else { continue }
+            // Under a held button it stays on until the release, unless it was turned off meanwhile.
+            effects[index].enabled = isOn
+                || (effects[index].enabled && holds[heldOnOff(effects[index].id, in: scope)] != nil)
         }
         var next = chain
         next.effects = effects
@@ -312,13 +342,18 @@ final class FXMappingEngine {
 
     // MARK: - Cues
 
-    /// Gives the renderer the chain that `runCue` will load at `time`, so it changes in the frame
+    /// Gives the renderer the chain as `runCue` will change it at `time`, so it changes in the frame
     /// that shows then. Not while something on it waits for Quantize.
-    func armCue(preset id: UUID?, in scope: FXScope, at time: CFTimeInterval) {
-        guard nextChains[scope] == nil, let chain = cueChain(preset: id, in: scope) else { return }
+    func armCue(_ change: FXCueChange, in scope: FXScope, at time: CFTimeInterval) {
+        guard nextChains[scope] == nil else { return }
+        flush()
+        guard let chain = chain(for: scope) else { return }
+        let loaded = loadedChain(change)
+        let base = loaded ?? chain
         let moment = BeatMoment(clock: quantizer.clock, period: 1)
         moment.come(at: time)
-        armedCues[scope] = ArmedCue(chain: chain, moment: moment)
+        armedCues[scope] = ArmedCue(change: change, loaded: loaded,
+                                    chain: turned(base, to: states(after: change, in: base), in: scope), moment: moment)
         setNext(for: scope)
     }
 
@@ -330,22 +365,74 @@ final class FXMappingEngine {
         }
     }
 
-    /// Loads the preset now, or with none empties the chain. What waits for Quantize there goes
-    /// with the old chain. False when the deck or the preset is gone.
-    @discardableResult
-    func runCue(preset id: UUID?, in scope: FXScope) -> Bool {
-        quantizer.settle()
-        guard let chain = armedCues.removeValue(forKey: scope)?.chain ?? cueChain(preset: id, in: scope) else { return false }
-        for id in (waitingOn.removeValue(forKey: scope) ?? [:]).keys { quantizer.cancel(.effect(scope, id)) }
-        if waitingPresets.removeValue(forKey: scope) != nil { quantizer.cancel(.preset(scope)) }
-        replaceChain(with: chain, preset: id, in: scope)
-        return true
+    /// What of a change could not be done.
+    struct CueMisses: Equatable {
+        /// The preset is gone.
+        var preset = false
+        /// Not in the chain.
+        var effects: Set<CueEffect> = []
     }
 
-    private func cueChain(preset id: UUID?, in scope: FXScope) -> FXChain? {
-        guard chain(for: scope) != nil else { return nil }
-        guard let id else { return FXChain() }
-        return presets?.preset(id: id)?.chain.withNewInstanceIDs()
+    /// Changes the chain now. What waits for Quantize goes with an effect the cue turns on or off,
+    /// or all of it with the old chain. Nil when the deck is gone.
+    @discardableResult
+    func runCue(_ change: FXCueChange, in scope: FXScope) -> CueMisses? {
+        quantizer.settle()
+        let armed = armedCues[scope]
+        let loaded = armed?.loaded ?? loadedChain(change)
+        // Mapped values not yet published go with the chain they are for.
+        if loaded != nil { working[scope] = nil }
+        flush()
+        // As the last edit left it.
+        let armedChain = armedCues.removeValue(forKey: scope)?.chain
+        guard let chain = chain(for: scope) else { return nil }
+        let base = loaded ?? chain
+        let states = states(after: change, in: base)
+        let there = Set(CueEffect.all(in: base))
+        let misses = CueMisses(preset: change.load != nil && loaded == nil,
+                               effects: Set(change.states.keys.filter { !there.contains($0) }))
+        guard loaded != nil || armedChain != nil || !states.isEmpty else { return misses }
+        for id in (waitingOn[scope] ?? [:]).keys where loaded != nil || states[id] != nil {
+            waitingOn[scope]?[id] = nil
+            quantizer.cancel(.effect(scope, id))
+        }
+        // The release of a button held over the cue goes to the new state, not back to the old.
+        for (id, isOn) in states { holds[heldOnOff(id, in: scope)]?.wasOn = isOn ? 1 : 0 }
+        let next = armedChain ?? turned(base, to: states, in: scope)
+        if loaded != nil {
+            if waitingPresets.removeValue(forKey: scope) != nil { quantizer.cancel(.preset(scope)) }
+            var preset: UUID?
+            if case .preset(let id) = change.load { preset = id }
+            replaceChain(with: next, preset: preset, in: scope)
+        } else {
+            set(next, for: scope)
+            published.send(scope)
+        }
+        return misses
+    }
+
+    /// `chain` once a cue has changed it, to see ahead what it will show.
+    func chain(_ chain: FXChain, after change: FXCueChange, in scope: FXScope) -> FXChain {
+        let base = loadedChain(change) ?? chain
+        return turned(base, to: states(after: change, in: base), in: scope)
+    }
+
+    /// The chain a cue loads, with IDs of its own; nil when it loads none, or one that is gone.
+    private func loadedChain(_ change: FXCueChange) -> FXChain? {
+        switch change.load {
+        case .preset(let id)?: return presets?.preset(id: id)?.chain.withNewInstanceIDs()
+        case .nothing?: return FXChain()
+        case nil: return nil
+        }
+    }
+
+    /// The effects of `chain` that the change turns on or off.
+    private func states(after change: FXCueChange, in chain: FXChain) -> [UUID: Bool] {
+        var states: [UUID: Bool] = [:]
+        for (key, effect) in zip(CueEffect.all(in: chain), chain.effects) {
+            if let isOn = change.states[key] ?? (change.turnsAllOff ? false : nil) { states[effect.id] = isOn }
+        }
+        return states
     }
 
     private func replaceChain(with chain: FXChain, preset id: UUID?, in scope: FXScope) {
@@ -465,9 +552,10 @@ final class FXMappingEngine {
         holdDidChange(effect, press.target)
     }
 
-    /// An On/Off that waits comes out otherwise while a button holds the effect on.
+    /// An On/Off that waits, or a cue's, comes out otherwise while a button holds the effect on.
     private func holdDidChange(_ effect: UUID, _ target: FXMappingTarget) {
-        if target.control == .on, waitingOn[target.scope]?[effect] != nil { setNext(for: target.scope) }
+        guard target.control == .on else { return }
+        if waitingOn[target.scope]?[effect] != nil || armedCues[target.scope] != nil { setNext(for: target.scope) }
     }
 
     /// An OSC message no learned mapping claimed. Addresses under `/deck{n}/fx/`,

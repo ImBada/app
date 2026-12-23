@@ -282,6 +282,149 @@ final class CueStageTests: XCTestCase {
         XCTAssertEqual(stage.problem(for: cues[0], after: [], isNear: false), "Preset “Glow” deleted")
     }
 
+    private func turn(_ kind: Cue.Kind, _ effect: CueEffect?, _ scope: FXScope = .master) -> Cue {
+        cue(.effects(scope), kind) { $0.effect = effect }
+    }
+    private let blur = CueEffect(kindID: "blur", number: 1), blur2 = CueEffect(kindID: "blur", number: 2)
+    private let invert = CueEffect(kindID: "invert", number: 1)
+    private func states(_ chain: FXChain) -> [Bool] { chain.effects.map(\.enabled) }
+
+    func testEffectsTurnOnAndOffAtTheirTime() {
+        effects.set(FXChain([FXInstance(.blur), FXInstance(.invert, enabled: false), FXInstance(.blur, enabled: false)]), for: .master)
+        let ids = master.fxChain.effects.map(\.id)
+        let cues = [turn(.off, blur), turn(.on, blur2)]
+        stage.arm(cues, at: start + 1)
+        XCTAssertEqual(states(master.renderSnapshot(at: start + 0.99).fxChain), [true, false, false])
+        let armed = master.renderSnapshot(at: start + 1).fxChain
+        XCTAssertEqual(states(armed), [false, false, true])
+        XCTAssertEqual(states(master.fxChain), [true, false, false])
+        XCTAssertEqual(stage.run(cues, at: start + 1), [])
+        XCTAssertEqual(master.fxChain.version, armed.version, "the chain the frames had already")
+        XCTAssertEqual(states(master.renderSnapshot(at: start).fxChain), [false, false, true])
+        // Again: as they are.
+        XCTAssertEqual(stage.run(cues, at: start + 2), [])
+        XCTAssertEqual(states(master.fxChain), [false, false, true])
+        XCTAssertEqual(master.fxChain.effects.map(\.id), ids)
+        // Taken back.
+        stage.arm([turn(.on, invert)], at: start)
+        stage.disarm()
+        XCTAssertEqual(states(master.renderSnapshot(at: start + 1).fxChain), [false, false, true])
+    }
+
+    func testAllEffectsOffComesBeforeSingleOnes() {
+        effects.set(FXChain([FXInstance(.blur), FXInstance(.invert, enabled: false)]), for: .master)
+        XCTAssertEqual(stage.run([turn(.on, invert), turn(.off, nil)], at: start), [])
+        XCTAssertEqual(states(master.fxChain), [false, true])
+        XCTAssertEqual(stage.run([turn(.off, nil)], at: start), [])
+        XCTAssertEqual(states(master.fxChain), [false, false])
+        // Two for the same effect: the last.
+        stage.run([turn(.off, blur), turn(.on, blur)], at: start)
+        XCTAssertEqual(states(master.fxChain), [true, false])
+    }
+
+    /// A knob moved between arming and the cue's time stays where it was put.
+    func testAnArmedOnKeepsEditsMadeMeanwhile() {
+        effects.set(FXChain([FXInstance(.blur), FXInstance(.invert, enabled: false)]), for: .master)
+        let cues = [turn(.on, invert)]
+        stage.arm(cues, at: start + 1)
+        effects.apply(.value(0.25), to: FXMappingTarget(scope: .master, kindID: "blur", number: 1, control: .mix))
+        effects.flush()
+        XCTAssertEqual(master.renderSnapshot(at: start + 1).fxChain.effects[0].mix, 0.25)
+        XCTAssertEqual(states(master.renderSnapshot(at: start + 1).fxChain), [true, true])
+        // Not published yet at the cue's time.
+        effects.apply(.value(0.5), to: FXMappingTarget(scope: .master, kindID: "blur", number: 1, control: .mix))
+        XCTAssertEqual(stage.run(cues, at: start + 1), [])
+        XCTAssertEqual(master.fxChain.effects[0].mix, 0.5)
+        XCTAssertEqual(states(master.fxChain), [true, true])
+    }
+
+    func testAPresetLoadsBeforeEffectsOfItsTimeTurn() throws {
+        let wash = try presets.save(named: "Wash", chain: FXChain([FXInstance(.blur), FXInstance(.invert, enabled: false)]))
+        let load = cue(.effects(.master), .preset) { $0.preset = CuePreset(id: wash.id, name: wash.name) }
+        let cues = [turn(.on, invert), load, turn(.off, blur)]
+        master.activate()
+        XCTAssertEqual(stage.problem(for: cues[0], after: [], isNear: false), "Invert not in Master")
+        XCTAssertNil(stage.problem(for: cues[0], after: [load], isNear: false))
+        XCTAssertEqual(stage.effects(in: .master, after: [load]), [blur, invert])
+        stage.arm(cues, at: start)
+        XCTAssertEqual(states(master.renderSnapshot(at: start).fxChain), [false, true])
+        XCTAssertEqual(stage.run(cues, at: start), [])
+        XCTAssertEqual(states(master.fxChain), [false, true])
+        XCTAssertEqual(stage.problem(for: turn(.on, blur2), after: [load], isNear: false), "Blur 2 not in “Wash”")
+        // None leaves nothing to turn on, and a preset that is gone changes nothing.
+        XCTAssertEqual(stage.problem(for: cues[0], after: [cue(.effects(.master), .preset)], isNear: false), "Invert not in Master")
+        presets.delete(wash.id)
+        XCTAssertNil(stage.problem(for: cues[0], after: [load], isNear: false))
+        XCTAssertEqual(stage.run([load, turn(.on, blur)], at: start), [load.id])
+        XCTAssertEqual(states(master.fxChain), [true, true])
+    }
+
+    func testAnEffectThatIsNotThereFails() {
+        master.activate()
+        effects.set(FXChain([FXInstance(.blur, enabled: false)]), for: .master)
+        let cues = [turn(.on, blur), turn(.on, invert), turn(.on, nil), turn(.off, blur, .deck(3))]
+        XCTAssertEqual(stage.run(cues, at: start), Set(cues.dropFirst().map(\.id)))
+        XCTAssertEqual(states(master.fxChain), [true])
+        XCTAssertEqual(cues.map { stage.problem(for: $0, after: [], isNear: false) },
+                       [nil, "Invert not in Master", "No effect", "Deck 3 closed"])
+        XCTAssertNil(stage.problem(for: turn(.off, nil), after: [], isNear: false))
+    }
+
+    /// What waits on the same effect goes; the rest still waits.
+    func testAnEffectCueTakesThePlaceOfItsPressThatWaits() {
+        effects.set(FXChain([FXInstance(.blur), FXInstance(.invert, enabled: false)]), for: .master)
+        let ids = master.fxChain.effects.map(\.id)
+        quantizer.setMode(.bar)
+        effects.pressOnOff(ids[0], in: .master)
+        effects.pressOnOff(ids[1], in: .master)
+        stage.run([turn(.on, blur)], at: start)
+        XCTAssertEqual(states(master.renderSnapshot(at: start).fxChain), [true, false])
+        XCTAssertEqual(states(master.renderSnapshot(at: start + 5).fxChain), [true, true])
+    }
+
+    /// The hand has the effect until it lets go; then it is as the cue set it.
+    func testAHeldEffectGoesToTheCuesStateOnRelease() {
+        effects.set(FXChain([FXInstance(.blur)]), for: .master)
+        let target = FXMappingTarget(scope: .master, kindID: "blur", number: 1, control: .on)
+        let cues = [turn(.off, blur)]
+        stage.arm(cues, at: start)
+        effects.apply(.press(.hold), to: target)
+        XCTAssertEqual(states(master.renderSnapshot(at: start).fxChain), [true], "held after the cue was armed")
+        stage.run(cues, at: start)
+        XCTAssertEqual(states(master.fxChain), [true])
+        effects.apply(.release(.hold), to: target)
+        effects.flush()
+        XCTAssertEqual(states(master.fxChain), [false])
+    }
+
+    /// Turned off by hand under a button still down, an Off leaves it off.
+    func testAnOffCueNeverTurnsAHeldEffectOn() {
+        effects.set(FXChain([FXInstance(.blur, enabled: false)]), for: .master)
+        let target = FXMappingTarget(scope: .master, kindID: "blur", number: 1, control: .on)
+        effects.apply(.press(.hold), to: target)
+        effects.apply(.nearest(0), to: target)
+        effects.flush()
+        XCTAssertEqual(states(master.fxChain), [false])
+        for off in [turn(.off, nil), turn(.off, blur)] {
+            stage.arm([off], at: start)
+            XCTAssertEqual(states(master.renderSnapshot(at: start).fxChain), [false])
+            stage.run([off], at: start)
+            XCTAssertEqual(states(master.fxChain), [false])
+        }
+    }
+
+    func testAChainSaysWhenItHasOtherEffects() {
+        var count = 0
+        let subscription = stage.chainChanges.sink { count += 1 }
+        effects.set(FXChain([FXInstance(.blur)]), for: .master)
+        XCTAssertEqual(count, 1)
+        var chain = master.fxChain
+        chain.effects[0].mix = 0.5
+        effects.set(chain, for: .master)
+        XCTAssertEqual(count, 1, "a value is none")
+        subscription.cancel()
+    }
+
     /// Until its time the chain there keeps its trails and frames: they are on the screen.
     func testAnArmedPresetLeavesTheChainBeforeItAlone() throws {
         let renderer = try XCTUnwrap(MasterMixerRenderer())
@@ -724,6 +867,34 @@ final class CueStageTests: XCTestCase {
         // Its source is Deck 2 unless set.
         effects.set(FXChain([FXInstance(.displace)]), for: .master)
         XCTAssertTrue(isSeen())
+    }
+
+    /// So will one that an effect shows only after a cue.
+    func testADeckAnEffectWillShowIsNotOpenedAhead() async throws {
+        _ = openDeck(1)
+        let deckB = openDeck(2)
+        master.setDeckA(1)
+        master.setDeckB(2)
+        master.crossfade = 0
+        master.activate()
+        let file = try await follow([try media("core-long-silent.mp4")])[0]
+        let play = cue(.deck(2), .play) { $0.file = file; $0.time = 10 }
+        let key = CueEffect(kindID: "luma-key", number: 1)
+        func at(_ time: Double, _ kind: Cue.Kind, _ scope: FXScope, _ change: (inout Cue) -> Void) -> Cue {
+            cue(.effects(scope), kind) { $0.time = time; change(&$0) }
+        }
+        effects.set(FXChain([FXInstance(.lumaKey, enabled: false)]), for: .deck(1))
+        let on = at(5, .on, .deck(1)) { $0.effect = key }, off = at(5, .off, .deck(1)) { $0.effect = nil }
+        XCTAssertNil(stage.problem(for: play, after: [], isNear: true))
+        XCTAssertNil(stage.problem(for: play, after: [off], isNear: true))
+        XCTAssertEqual(stage.problem(for: play, after: [on], isNear: true), "Deck 2 shows on Master before: opens at its time")
+        XCTAssertFalse(stage.loadAhead(play, after: [on]))
+        let source = try presets.save(named: "Source", chain: FXChain([FXInstance(.displace)]))
+        let load = at(5, .preset, .master) { $0.preset = CuePreset(id: source.id, name: source.name) }
+        XCTAssertFalse(stage.loadAhead(play, after: [load]))
+        XCTAssertNil(deckB.loadedVideoURL)
+        // Off in the same frame it loads.
+        XCTAssertTrue(stage.loadAhead(play, after: [at(5, .off, .master) { $0.effect = nil }, load]))
     }
 
     /// Go right after another list is chosen: its files are not looked up yet.
