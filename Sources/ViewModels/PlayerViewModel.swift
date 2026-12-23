@@ -739,18 +739,21 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// `holdsPicture`: false for a deck nobody sees, whose old picture must not come up if it is
-    /// shown before the file is there.
+    /// shown before the file is there. `checksLength`: false for a file whose length is known not to
+    /// need a confirmation; it opens before this returns, instead of once its length was read.
     @discardableResult
     func loadVideo(
         url: URL,
         displayTitle: String? = nil,
         playlistItemID: UUID? = nil,
-        holdsPicture: Bool = true
+        holdsPicture: Bool = true,
+        checksLength: Bool = true
     ) -> Bool {
         guard permitMediaChangeOrPresentNotice() else { return false }
         cancelWebVideoLoad()
         pendingLoadRequestID = nil
-        prepareVideoLoad(url: url, displayTitle: displayTitle, playlistItemID: playlistItemID, holdsPicture: holdsPicture)
+        prepareVideoLoad(url: url, displayTitle: displayTitle, playlistItemID: playlistItemID, holdsPicture: holdsPicture,
+                         checksLength: checksLength)
         return true
     }
 
@@ -909,7 +912,8 @@ final class PlayerViewModel: ObservableObject {
         preacquiredCacheLease: WebVideoCacheLease? = nil,
         webSourceURL: URL? = nil,
         playlistItemID: UUID? = nil,
-        holdsPicture: Bool = true
+        holdsPicture: Bool = true,
+        checksLength: Bool = true
     ) {
         mediaLoadPreflight.cancel()
         // Keep cached web media alive while the confirmation is pending.
@@ -933,7 +937,7 @@ final class PlayerViewModel: ObservableObject {
                 holdsPicture: holdsPicture
             )
         }
-        if MediaFileSupport.kind(for: url).isStillVisual {
+        if !checksLength || MediaFileSupport.kind(for: url).isStillVisual {
             load()
         } else {
             mediaLoadPreflight.check(
@@ -1003,7 +1007,7 @@ final class PlayerViewModel: ObservableObject {
                     settingsSnapshot: settingsSnapshot,
                     outputDevice: outputDevice,
                     displayTitle: displayTitle,
-                    savedStart: { WaveformCache.loadPlaybackRange(for: url)?.start ?? 0 }
+                    savedRange: { WaveformCache.loadPlaybackRange(for: url) }
                 )
                 try Task.checkCancellation()
                 await MainActor.run { [weak self] in
@@ -2776,7 +2780,7 @@ final class PlayerViewModel: ObservableObject {
 // MARK: - VideoPlayerServiceDelegate
 
 extension PlayerViewModel: VideoPlayerServiceDelegate {
-    nonisolated func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, loadID: Int) {
+    nonisolated func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, savedRange: PlaybackRange?, loadID: Int) {
         // Set before MainActor task so display link can use it immediately
         guard withAcceptedCallback(loadID: loadID, {
             updateRenderState { state in
@@ -2818,8 +2822,8 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
             self.playbackState = .paused
             self.loadedVideoURL = item.url
             if !item.isStillImage { self.applySettingsToLoadedVideo() }
-            // A range restored while loading starts the media at its in point.
-            self.movePlayheadIntoPlaybackRange()
+            // Before anything plays it: the media starts at its in point.
+            self.restorePlaybackRange(savedRange)
         }
     }
 

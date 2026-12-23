@@ -15,7 +15,8 @@ enum PlaybackState {
 protocol VideoPlayerServiceDelegate: AnyObject {
     /// The media can be played. A video's sound may still be on its way
     /// (`playerDidPrepareSound`). `firstFrame`: its first picture, nil if there is none yet.
-    func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, loadID: Int)
+    /// `savedRange`: the section kept for the file, nil to play all of it.
+    func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, savedRange: PlaybackRange?, loadID: Int)
     func playerDidUpdateTime(_ time: CMTime, loadID: Int)
     func playerDidChangeState(_ state: PlaybackState, loadID: Int)
     #if DEBUG
@@ -100,7 +101,7 @@ final class VideoPlayerService: @unchecked Sendable {
         settingsSnapshot: AppSettingsSnapshot,
         outputDevice: AudioDeviceSelection,
         displayTitle: String? = nil,
-        savedStart: @escaping @Sendable () -> Double = { 0 }
+        savedRange: @escaping @Sendable () -> PlaybackRange? = { nil }
     ) async throws {
         currentLoadID = loadID
         let previousPlayer = libPlayer
@@ -147,7 +148,7 @@ final class VideoPlayerService: @unchecked Sendable {
                 kind: kind,
                 pdfPageCount: pdfPageCount
             )
-            delegate?.playerDidLoadVideo(item, firstFrame: decodedImage.pixelBuffer, loadID: loadID)
+            delegate?.playerDidLoadVideo(item, firstFrame: decodedImage.pixelBuffer, savedRange: nil, loadID: loadID)
             return
         }
 
@@ -165,7 +166,7 @@ final class VideoPlayerService: @unchecked Sendable {
         }
         registerDisplayPlayer(player)
 
-        try await player.loadVideo(url: url, displayTitle: displayTitle, savedStart: savedStart, videoReady: {
+        try await player.loadVideo(url: url, displayTitle: displayTitle, savedRange: savedRange, videoReady: {
             player.setVolume(self.currentVolume)
             self.duration = player.duration
             self.state = player.state

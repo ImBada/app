@@ -17,7 +17,7 @@ final class RealPlayerLifecycleTests: XCTestCase {
         /// the display link reports from its own thread.
         var timeReportedOnMain: Double? { lock.withLock { mainThreadTime } }
 
-        func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, loadID: Int) {
+        func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, savedRange: PlaybackRange?, loadID: Int) {
             lock.withLock { loadedIDs.append(loadID) }
         }
         func playerDidUpdateTime(_ time: CMTime, loadID: Int) {

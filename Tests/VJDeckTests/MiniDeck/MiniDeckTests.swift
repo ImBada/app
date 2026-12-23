@@ -45,17 +45,17 @@ final class MiniDeckTests: XCTestCase {
 
     /// A deck's saved markers and range for a file show on a mini deck that loads it, so the
     /// mini deck's own edits add to them instead of wiping them.
-    func testLoadingAFileRestoresItsSavedMarkersAndPlaybackRange() throws {
+    func testLoadingAFileRestoresItsSavedMarkersAndPlaybackRange() async throws {
         let source = FileManager.default.temporaryDirectory
             .appendingPathComponent("mini-deck-markers-\(UUID().uuidString).mp4")
+        try FileManager.default.copyItem(at: TestPaths.fixture("core-long-silent.mp4"), to: source)
         defer {
-            let key = SHA256.hash(data: Data("\(source.lastPathComponent)|0".utf8))
-                .map { String(format: "%02x", $0) }.joined()
             let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("VJDeck/waveforms", isDirectory: true)
             for suffix in [".json", ".metadata.json"] {
-                try? FileManager.default.removeItem(at: cacheDirectory.appendingPathComponent(key + suffix))
+                try? FileManager.default.removeItem(at: cacheDirectory.appendingPathComponent(WaveformCache.hotCueSourceIdentifier(for: source) + suffix))
             }
+            try? FileManager.default.removeItem(at: source)
         }
         let range = try XCTUnwrap(PlaybackRange(start: 0.1, end: 0.6))
         WaveformCache.saveMarkers([0.2, 0.5], for: source)
@@ -69,13 +69,10 @@ final class MiniDeckTests: XCTestCase {
         controller.start()
         defer { controller.stop() }
         let player = controller.player
-        player.markerSourceURL = source
-        player.loadedVideoURL = source
+        XCTAssertTrue(player.loadVideo(url: source))
 
         let deadline = Date().addingTimeInterval(5)
-        while player.markers.isEmpty, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
+        while player.markers.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(player.markers, [0.2, 0.5])
         XCTAssertEqual(player.playbackRange, range)
     }

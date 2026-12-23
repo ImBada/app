@@ -278,7 +278,9 @@ final class CueStage: CueStaging {
         openings[number] = Opening(file: file, url: url, start: start, cue: cue)
         // A cue of the same time may show the deck, or turn Master on: not with the picture nobody saw.
         let holdsPicture = !master.isActive || (master.masterOpacity > 0 && isSeen(number))
-        guard player.loadVideo(url: url, holdsPicture: holdsPicture) else {
+        // Its length is known already. Reading it again would leave that picture up meanwhile.
+        let checksLength = files.infos[file]?.asksBeforeOpening ?? true
+        guard player.loadVideo(url: url, holdsPicture: holdsPicture, checksLength: checksLength) else {
             openings[number] = nil
             return false
         }

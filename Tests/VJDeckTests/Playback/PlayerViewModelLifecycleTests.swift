@@ -91,7 +91,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         try await waitUntil { model.loadedVideoURL == blue }
         XCTAssertEqual(model.copyMediaFrameSnapshot().sourceID?.loadID, 2)
 
-        model.playerDidLoadVideo(VideoItem(url: red, title: "Stale"), firstFrame: nil, loadID: 1)
+        model.playerDidLoadVideo(VideoItem(url: red, title: "Stale"), firstFrame: nil, savedRange: nil, loadID: 1)
         model.playerDidUpdateTime(CMTime(seconds: 99, preferredTimescale: 600), loadID: 1)
         model.playerDidPrepareSound(URL(string: "vjdeck-audio:///stale")!, hasSound: true, loadID: 1)
         await Task.yield()
@@ -102,7 +102,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         XCTAssertEqual(model.copyMediaFrameSnapshot().sourceID?.loadID, 2)
 
         XCTAssertTrue(model.unloadVideo())
-        model.playerDidLoadVideo(VideoItem(url: blue, title: "After unload"), firstFrame: nil, loadID: 2)
+        model.playerDidLoadVideo(VideoItem(url: blue, title: "After unload"), firstFrame: nil, savedRange: nil, loadID: 2)
         await Task.yield()
         XCTAssertFalse(model.isVideoLoaded)
         XCTAssertNil(model.loadedVideoURL)

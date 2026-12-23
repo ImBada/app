@@ -427,12 +427,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// decoded: `videoReady` is called, then the delegate's
     /// `playerDidLoadVideo`. The sound takes longer the longer the file is; it
     /// joins the video then, playing or not (`joinSound`). Returns once the
-    /// sound is ready, or known to be missing. `savedStart`: the in point kept
-    /// for the file (0–1), which it is about to be moved to; it is read while
-    /// the file opens.
-    func loadVideo(url: URL, displayTitle: String? = nil, savedStart: @escaping @Sendable () -> Double = { 0 },
+    /// sound is ready, or known to be missing. `savedRange`: the section
+    /// kept for the file, whose start it shows first; it is read while the
+    /// file opens.
+    func loadVideo(url: URL, displayTitle: String? = nil, savedRange: @escaping @Sendable () -> PlaybackRange? = { nil },
                    videoReady: () -> Void = {}) async throws {
-        async let start = savedStart()
+        async let range = savedRange()
         cleanup()
         stateLock.lock()
         _isTearingDown = false
@@ -463,7 +463,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         self.duration = CMTimeMakeWithSeconds(durationSec ?? 0, preferredTimescale: 600)
         updatePlaybackBounds()
         // What lies before the in point was cut off: it must not flash up.
-        let firstFrame = decodeFirstFrame(at: await start * (durationSec ?? 0))
+        let savedRange = await range
+        let firstFrame = decodeFirstFrame(at: (savedRange?.start ?? 0) * (durationSec ?? 0))
         try Task.checkCancellation()
 
         let naturalSize = CGSize(width: Int(frameWidth), height: Int(frameHeight))
@@ -486,7 +487,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
         state = .paused
         videoReady()
-        delegate?.playerDidLoadVideo(item, firstFrame: firstFrame, loadID: loadID)
+        delegate?.playerDidLoadVideo(item, firstFrame: firstFrame, savedRange: savedRange, loadID: loadID)
         startKeyframeIndexing(url: url)
         startTimelinePreviewThread(url: url)
         async let scrubbingReady: Void = preparePreDecoding(url: url)

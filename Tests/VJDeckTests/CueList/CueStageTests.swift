@@ -394,6 +394,28 @@ final class CueStageTests: XCTestCase {
         }
     }
 
+    /// A mini deck too, which reads the rest of what the file has saved later.
+    func testAMiniDeckStartsAtTheFilesRange() async throws {
+        let url = try media("core-long-silent.mp4")
+        WaveformCache.savePlaybackRange(PlaybackRange(start: 0.5, end: 1), for: url)
+        let file = try await follow([url])[0]
+        for _ in 0..<5 {
+            let controller = MiniDeckController(number: 101, player: PlayerViewModel(miniDeckNumber: 101),
+                                                midi: MIDIViewModel(deck: 101, liveInputsEnabled: false))
+            controller.start()
+            defer { controller.stop() }
+            let player = controller.player
+            var startedAt: Double?
+            let subscription = player.$playbackState.sink { state in
+                if state == .playing, startedAt == nil { startedAt = player.normalizedPosition }
+            }
+            defer { subscription.cancel() }
+            XCTAssertEqual(stage.run([cue(.deck(101), .play) { $0.file = file }], at: start), [])
+            try await waitUntil("playing") { startedAt != nil }
+            XCTAssertEqual(startedAt ?? 0, 0.5, accuracy: 0.05)
+        }
+    }
+
     /// The video plays before its sound is there, with what the file has saved, and an edit made
     /// meanwhile stays.
     func testADeckHasTheFilesCuesBeforeItsSoundIsThere() async throws {
@@ -660,6 +682,8 @@ final class CueStageTests: XCTestCase {
             defer { subscription.cancel() }
             let play = cue(.deck(3), .play) { $0.file = files[1] }
             XCTAssertEqual(stage.run([play, cues.with].compactMap { $0 }, at: start), [], "\(turn)")
+            // In the turn that shows the deck, not once the file's length was read.
+            XCTAssertEqual(deck.copyMediaFrameSnapshot().pixelBuffer == nil, cues.before != nil, "\(turn)")
             try await waitUntil("opened") { self.isSame(deck, new) }
             XCTAssertEqual(isHeld, cues.before == nil, "\(turn)")
             try await waitUntil("played") { deck.playbackState == .playing }
