@@ -116,6 +116,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var frameWidth: Int32 = 0
     private var frameHeight: Int32 = 0
     private var sourceURL: URL?
+    /// The disk it is on. Set before the threads that read it start.
+    private var volume: VideoReadPriority.Volume?
     /// The extracted sound's key in `AudioUtils`' cache. Under `pcmAudioLock`:
     /// the extraction sets it while the video already plays.
     private var _audioURL: URL?
@@ -127,6 +129,9 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     var soundExtractedGateForTesting: (() async -> Void)?
     private var completedLoopsForTesting = 0
     var completedLoopCountForTesting: Int { stateLock.withLock { completedLoopsForTesting } }
+    /// How much of the sound is decoded, in seconds.
+    var decodedSoundSecondsForTesting: Double { stateLock.withLock { feedForTesting }?.duration ?? 0 }
+    private weak var feedForTesting: SoundFeed?
     var audioURLForTesting: URL? { pcmAudioLock.withLock { _audioURL } }
     var waitingAudioForTesting: PCMAudioEngine? { waitingAudio }
     private var workerThreadStartsForTesting = 0
@@ -439,6 +444,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         stateLock.unlock()
         state = .loading
         sourceURL = url
+        volume = VideoReadPriority.volume(of: url)
 
         do {
             try openLibav(url: url)
@@ -452,6 +458,9 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
              formatCtx.map { av_find_best_stream($0, AVMEDIA_TYPE_AUDIO, -1, -1, nil, 0) >= 0 } ?? false)
         }
         let feed = SoundFeed()
+        #if VJDECK_TESTING
+        stateLock.withLock { feedForTesting = feed }
+        #endif
         if !hasSoundTrack { feed.end() }
         // A load that ends early cancels these and waits for them.
         async let soundURL = hasSoundTrack ? await extractSound(from: url, estimatedDuration: estimatedDuration, into: feed) : nil
@@ -536,6 +545,17 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
     // MARK: - Sound
 
+    /// A sound decoded this far ahead of where it plays can wait for the video.
+    private static let soundAheadSeconds = 5.0
+
+    /// For each part, of 0.7 seconds in stereo. A video the disk is too slow for stays short of frames, and the
+    /// sound has to get to its end all the same.
+    #if VJDECK_TESTING
+    var longestSoundWait = 0.25
+    #else
+    private let longestSoundWait = 0.25
+    #endif
+
     /// A file's sound while it is decoded, front to back. Its engine gets each part at once.
     private final class SoundFeed: @unchecked Sendable {
         /// Decoding runs far ahead of playback, so this much is enough to start with.
@@ -545,12 +565,15 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         private var _samples = DeckPCM(mono: [])
         private var peak: Float = 0
         private var hasEnded = false
+        private var _isCancelled = false
         private var engine: PCMAudioEngine?
         private let (start, startContinuation) = AsyncStream<Void>.makeStream()
 
         /// What is there so far.
         var samples: DeckPCM { lock.withLock { _samples } }
         var isDecoding: Bool { lock.withLock { !hasEnded } }
+        /// The load was dropped: nothing is to wait any more.
+        var isCancelled: Bool { lock.withLock { _isCancelled } }
         var duration: Double { Double(samples.count) / 44_100 }
         /// More than an empty audio track.
         var isAudible: Bool { lock.withLock { peak > 1e-6 } }
@@ -572,6 +595,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             startContinuation.finish()
         }
 
+        func cancel() { lock.withLock { _isCancelled = true } }
+
         func waitUntilItCanStart() async {
             for await _ in start {}
         }
@@ -590,9 +615,28 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         defer { feed.end() }
         // Kept at once, so that cleanup() drops the samples from the cache
         // even if this load is cancelled now.
-        let audioURL = try? await FFmpegDecoder.extractAudio(from: url, estimatedDuration: estimatedDuration, decoded: feed.add)
+        // A file that does not say how long it is opens only with all of its sound.
+        let canWait = estimatedDuration != nil
+        let audioURL = await withTaskCancellationHandler {
+            try? await FFmpegDecoder.extractAudio(from: url, estimatedDuration: estimatedDuration) { samples, peak in
+                feed.add(samples, peak: peak)
+                if canWait { self.letVideoReadFirst(feed) }
+            }
+        } onCancel: {
+            feed.cancel()
+        }
         pcmAudioLock.withLock { _audioURL = audioURL }
         return audioURL
+    }
+
+    /// Holds the decoder up while a playing video is short of frames for the disk both are on, as long
+    /// as this sound is well ahead of where it plays. ffmpeg stops reading once its output is not taken.
+    private func letVideoReadFirst(_ feed: SoundFeed) {
+        let end = CACurrentMediaTime() + longestSoundWait
+        while VideoReadPriority.isVideoShort(on: volume), CACurrentMediaTime() < end, !feed.isCancelled, !isTearingDown,
+              feed.duration - currentPlaybackTime() > Self.soundAheadSeconds {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
     }
 
     /// `savedPeak`: for a sound still being decoded. Without one it is taken to be at full scale, which
@@ -2336,7 +2380,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     decoderNeedsDrain = false
                     readRet = 0
                 } else {
+                    let readStart = CACurrentMediaTime()
                     readRet = av_read_frame(fmtCtx, packet)
+                    VideoReadPriority.videoDidRead(from: volume, in: CACurrentMediaTime() - readStart,
+                                                   framesAhead: frameQueue.count, of: frameQueue.capacity)
                     if readRet < 0 {
                         // Flush delayed frames before handling EOF.
                         avcodec_send_packet(cdcCtx, nil)

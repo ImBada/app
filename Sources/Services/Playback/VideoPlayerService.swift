@@ -57,6 +57,8 @@ final class VideoPlayerService: @unchecked Sendable {
     var makeOfflineAudioEngineForTesting: ((DeckPCM) -> PCMAudioEngine)?
     var audioReadyGateForTesting: ((URL) async -> Void)?
     var soundExtractedGateForTesting: (() async -> Void)?
+    var longestSoundWaitForTesting: Double?
+    var decodedSoundSecondsForTesting: Double { libPlayer?.decodedSoundSecondsForTesting ?? 0 }
     var currentAudioEngineForTesting: PCMAudioEngine? { libPlayer?.pcmAudio ?? libPlayer?.waitingAudioForTesting }
     #endif
 
@@ -156,6 +158,7 @@ final class VideoPlayerService: @unchecked Sendable {
         let player = FFmpegInProcessPlayer(loadID: loadID, settingsSnapshot: settingsSnapshot, outputDevice: outputDevice)
         #if VJDECK_TESTING
         player.makeOfflineAudioEngineForTesting = makeOfflineAudioEngineForTesting
+        if let longestSoundWaitForTesting { player.longestSoundWait = longestSoundWaitForTesting }
         player.audioReadyGateForTesting = audioReadyGateForTesting
         player.soundExtractedGateForTesting = soundExtractedGateForTesting
         #endif

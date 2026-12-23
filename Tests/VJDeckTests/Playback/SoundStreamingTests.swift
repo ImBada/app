@@ -34,6 +34,7 @@ final class SoundStreamingTests: XCTestCase {
 
     override func tearDown() async throws {
         FileManager.default.createFile(atPath: goOn.path, contents: nil)
+        VideoReadPriority.resetForTesting()
         model.cleanup()
         FFmpegDecoder.setExecutableForTesting(nil, for: media)
         try? FileManager.default.removeItem(at: directory)
@@ -147,5 +148,74 @@ final class SoundStreamingTests: XCTestCase {
         XCTAssertTrue(model.loadVideo(url: TestPaths.fixture("core-long-silent.mp4")))
         try await waitUntil("the other file") { self.model.isVideoLoaded && self.model.audioProcessing != .processing }
         try await waitUntil("freed") { engine == nil }
+    }
+
+    // MARK: - Video first
+
+    /// Opens the file while a video on its disk stays short of frames, up to where its sound waits.
+    private func loadUntilTheSoundWaits(atMost longestWait: Double? = 60) async throws {
+        model.playerService.longestSoundWaitForTesting = longestWait
+        VideoReadPriority.keepVideoShortForTesting(on: try XCTUnwrap(VideoReadPriority.volume(of: media)))
+        FFmpegDecoder.setExecutableForTesting(try BundledFFmpegForTests.executablePath(), for: media)
+        XCTAssertTrue(model.loadVideo(url: media))
+        try await waitUntil("five seconds") { self.model.playerService.decodedSoundSecondsForTesting > 5 }
+    }
+
+    func testDecodingTheSoundWaitsWhileAVideoIsShortOfFrames() async throws {
+        try await loadUntilTheSoundWaits()
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNotNil(model.playerService.audioCurrentTime, "it can be played meanwhile")
+        XCTAssertLessThan(model.playerService.decodedSoundSecondsForTesting, 7.9)
+        XCTAssertNil(model.earlyAudioURL)
+
+        VideoReadPriority.resetForTesting()
+        try await waitUntil("the rest") { self.model.earlyAudioURL != nil }
+        let whole = try XCTUnwrap(AudioUtils.playbackPCM(for: XCTUnwrap(model.earlyAudioURL)))
+        XCTAssertEqual(Double(whole.count) / 44_100, 8, accuracy: 0.2)
+    }
+
+    /// The disk may be too slow for that video for good.
+    func testTheSoundGetsToItsEndThoughAVideoStaysShortOfFrames() async throws {
+        try await loadUntilTheSoundWaits(atMost: nil)
+        try await waitUntil("the rest") { self.model.earlyAudioURL != nil }
+    }
+
+    /// What is about to be heard is never held up.
+    func testASoundPlayedCloseToItsDecodedEndDoesNotWait() async throws {
+        try await loadUntilTheSoundWaits()
+        try await waitUntil("the sound") { self.model.playerService.audioCurrentTime != nil }
+        XCTAssertTrue(model.seek(toNormalized: 0.9))
+        try await waitUntil("the rest") { self.model.earlyAudioURL != nil }
+    }
+
+    func testAnotherFileOpensWhileTheSoundWaits() async throws {
+        try await loadUntilTheSoundWaits()
+        let other = TestPaths.fixture("core-long-silent.mp4")
+        XCTAssertTrue(model.loadVideo(url: other))
+        try await waitUntil("the other file") { self.model.loadedVideoURL == other && self.model.isVideoLoaded }
+    }
+
+    func testOnlyAVideoThatWaitsForItsDiskIsShort() {
+        VideoReadPriority.resetForTesting()
+        VideoReadPriority.videoDidRead(from: 1, in: 0.0005, framesAhead: 0, of: 30)
+        XCTAssertFalse(VideoReadPriority.isVideoShort(on: 1), "the decoder is slow, not the disk")
+        VideoReadPriority.videoDidRead(from: 1, in: 0.05, framesAhead: 20, of: 30)
+        XCTAssertFalse(VideoReadPriority.isVideoShort(on: 1), "enough is decoded ahead")
+        VideoReadPriority.videoDidRead(from: 1, in: 0.05, framesAhead: 3, of: 30)
+        XCTAssertTrue(VideoReadPriority.isVideoShort(on: 1))
+        XCTAssertFalse(VideoReadPriority.isVideoShort(on: 2), "another disk")
+        usleep(300_000)
+        XCTAssertFalse(VideoReadPriority.isVideoShort(on: 1))
+    }
+
+    func testAPlayingVideoTellsOfItsReads() async throws {
+        FFmpegDecoder.setExecutableForTesting(try BundledFFmpegForTests.executablePath(), for: media)
+        XCTAssertTrue(model.loadVideo(url: media))
+        try await waitUntil("the video") { self.model.isVideoLoaded }
+        let volume = try XCTUnwrap(VideoReadPriority.volume(of: media))
+        let reads = { VideoReadPriority.readsForTesting.withLock { $0[volume] ?? 0 } }
+        let before = reads()
+        model.play()
+        try await waitUntil("a read") { reads() > before }
     }
 }
