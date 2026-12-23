@@ -2701,8 +2701,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         reverseFrameQueue.flush()
     }
 
-    /// Background thread loop for reverse playback.
-    /// Decodes GOPs in reverse and enqueues frames for display link.
+    /// Background thread loop for reverse playback. Decodes forward from the
+    /// keyframe before the position and enqueues the frames newest first. A long
+    /// keyframe interval takes several rounds, each keeping the frames right
+    /// before the ones already shown: all of them at once would take too much memory.
     private func reverseDecodeLoop() {
         var currentTarget = reverseCurrentPTS
 
@@ -2715,16 +2717,30 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         guard let packet = pkt, let frame = frm else { return }
 
         let start = playbackBounds.start
+        let frameDuration = 1.0 / fpsValue
+        let maxFrames = 60
+        // Where the sound has got to, but far enough from the in point for
+        // another round (more than 10 ms): its picture is still to come.
+        var reachedTarget: Double { max(reverseCurrentPTS, start + max(frameDuration, 0.02)) }
         while !decodeShouldStop && currentTarget > start + 0.01 {
+            // Decoding up to the position can take a second in a large video:
+            // frames cached there, as around a paused position, come first.
+            let cached = cachedFrames(rightBefore: currentTarget, notBefore: start - LibavTime.tolerance, maxCount: maxFrames)
+            if let oldest = cached.first {
+                enqueueReversed(cached, frameDuration: frameDuration)
+                currentTarget = min(oldest.pts, reachedTarget)
+                continue
+            }
+
             guard let prevKF = keyframeIndex.keyframe(before: currentTarget, fps: fpsValue) else { break }
 
-            // Decode GOP forward from keyframe, collect frames up to currentTarget
+            // Decode from the keyframe up to currentTarget, keeping the frames from roundStart on.
+            var roundStart = max(prevKF, currentTarget - Double(maxFrames) * frameDuration)
             seekLibav(to: prevKF)
 
-            var gopFrames: [DecodedFrame] = []
-            let maxFrames = 60
+            var roundFrames: [DecodedFrame] = []
 
-            decodeGOP: while gopFrames.count < maxFrames && !decodeShouldStop {
+            decodeRound: while !decodeShouldStop {
                 libavLock.lock()
                 guard let fmtCtx = formatCtx, let cdcCtx = codecCtx else {
                     libavLock.unlock()
@@ -2732,16 +2748,17 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 }
 
                 let readRet = av_read_frame(fmtCtx, packet)
-                if readRet < 0 { libavLock.unlock(); break }
-
-                if packet.pointee.stream_index != videoStreamIdx {
+                if readRet < 0 {
+                    // The file's last frames are still in the decoder.
+                    avcodec_send_packet(cdcCtx, nil)
+                } else if packet.pointee.stream_index != videoStreamIdx {
                     av_packet_unref(packet)
                     libavLock.unlock()
                     continue
+                } else {
+                    avcodec_send_packet(cdcCtx, packet)
+                    av_packet_unref(packet)
                 }
-
-                avcodec_send_packet(cdcCtx, packet)
-                av_packet_unref(packet)
 
                 while !decodeShouldStop {
                     let recvRet = avcodec_receive_frame(cdcCtx, frame)
@@ -2756,10 +2773,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     if pts >= currentTarget {
                         av_frame_unref(frame)
                         libavLock.unlock()
-                        break decodeGOP
+                        break decodeRound
                     }
-                    // Frames before the in point are outside the playable section.
-                    if pts < start - LibavTime.tolerance {
+                    // Left for the next round, or before the in point and so
+                    // outside the playable section.
+                    if pts < roundStart || pts < start - LibavTime.tolerance {
                         av_frame_unref(frame)
                         continue
                     }
@@ -2771,31 +2789,62 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
                     if let pb = frameToPixelBuffer(frame) {
                         #if DEBUG
-                        gopFrames.append(DecodedFrame(pixelBuffer: pb, pts: pts, source: .reverseQueue))
+                        roundFrames.append(DecodedFrame(pixelBuffer: pb, pts: pts, source: .reverseQueue))
                         #else
-                        gopFrames.append(DecodedFrame(pixelBuffer: pb, pts: pts))
+                        roundFrames.append(DecodedFrame(pixelBuffer: pb, pts: pts))
                         #endif
+                        // More frames than the average rate gives: the oldest wait for the next round.
+                        if roundFrames.count > maxFrames {
+                            roundFrames.removeFirst()
+                            roundStart = roundFrames[0].pts
+                        }
                     }
                     av_frame_unref(frame)
                 }
                 libavLock.unlock()
+                if readRet < 0 { break }
             }
 
             if decodeShouldStop { break }
 
-            // Enqueue in reverse order, paced by frame rate
-            let frameDuration = 1.0 / fpsValue
-            for reversedFrame in gopFrames.reversed() {
-                if decodeShouldStop { break }
+            enqueueReversed(roundFrames, frameDuration: frameDuration)
+            currentTarget = min(roundStart, reachedTarget)
+        }
+    }
 
-                while !decodeShouldStop && !reverseFrameQueue.enqueue(reversedFrame) {
-                    Thread.sleep(forTimeInterval: 0.005)
-                }
+    /// Enqueues frames newest first, paced by the frame rate.
+    private func enqueueReversed(_ frames: [DecodedFrame], frameDuration: Double) {
+        for (index, frame) in frames.enumerated().reversed() {
+            if decodeShouldStop { return }
+            // The sound went on while these were decoded: catch up with it.
+            if index > 0, frame.pts > reverseCurrentPTS + frameDuration { continue }
 
-                Thread.sleep(forTimeInterval: frameDuration)
+            while !decodeShouldStop && !reverseFrameQueue.enqueue(frame) {
+                Thread.sleep(forTimeInterval: 0.005)
             }
 
-            currentTarget = prevKF
+            Thread.sleep(forTimeInterval: frameDuration)
         }
+    }
+
+    /// The cached frames that lead up to `time` without a gap, oldest first.
+    /// Only VideoToolbox's own: the copies kept of other decoders' pictures are
+    /// wrong for a file that is not 8-bit 4:2:0 (`captureFrameForCache`).
+    private func cachedFrames(rightBefore time: Double, notBefore start: Double, maxCount: Int) -> [DecodedFrame] {
+        let longestGap = 1.5 / fpsValue
+        let cached = bidirectionalCache.framesInRange(from: max(start, time - Double(maxCount) / fpsValue), to: time)
+        var next = time
+        var frames: [DecodedFrame] = []
+        for frame in cached.reversed() where frame.pts < time {
+            guard next - frame.pts <= longestGap, frames.count < maxCount, frame.isDirectPixelBuffer,
+                  let buffer = bidirectionalCache.displayPixelBuffer(for: frame) else { break }
+            next = frame.pts
+            #if DEBUG
+            frames.append(DecodedFrame(pixelBuffer: buffer, pts: frame.pts, source: .reverseQueue))
+            #else
+            frames.append(DecodedFrame(pixelBuffer: buffer, pts: frame.pts))
+            #endif
+        }
+        return frames.reversed()
     }
 }
