@@ -5,9 +5,10 @@ import QuartzCore
 /// seek, rate change or loop, at the rate. With audio, that leads instead, and
 /// this one keeps where playback last started or was moved to.
 ///
-/// The display link and the outputs read it on their own threads, the decoder
-/// restarts it for a loop. Every change is one write under one lock, and no
-/// other lock is taken under it.
+/// The display link, the outputs and the decoders read it on their own
+/// threads. The decoder also restarts it for a loop, and the display link moves
+/// it in reverse. Every change is one write under one lock, and no other lock
+/// is taken under it.
 final class WallClock: @unchecked Sendable {
     /// The clock at one moment.
     struct Reading {
