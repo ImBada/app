@@ -114,10 +114,20 @@ final class CueListWindowView: DeckModelView {
         editor.currentTime = { [weak model] in model?.currentTime ?? 0 }
         editor.onChange = { [weak self] change in
             guard let self, !self.model.isLocked, let id = self.editor.cue?.id else { return }
+            let time = self.editor.cue?.time
             self.model.editCue(id, change)
             // At once: the editor goes on from what it shows.
             self.reconcile()
-            if self.editedID == id { self.table.reveal(id) }
+            guard self.editedID == id else { return }
+            if self.editor.cue?.time != time { self.table.removeRoom() }
+            self.table.reveal(id)
+        }
+        editor.onChangeInPlace = { [weak self] change in
+            guard let self, !self.model.isLocked, let id = self.editor.cue?.id else { return }
+            self.table.keepInPlace(id) {
+                self.model.editCue(id, change)
+                self.reconcile()
+            }
         }
         editor.onDuplicate = { [weak self] in
             guard let self, let id = self.editedID, let copy = self.model.duplicateCue(id) else { return }

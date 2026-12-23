@@ -324,6 +324,226 @@ final class CueListWindowTests: XCTestCase {
         XCTAssertEqual(view.editor.timeField.text, "00:00:06:00")
     }
 
+    private func mouse(_ type: NSEvent.EventType, on button: NSView, off: CGFloat = 0) {
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY + off), to: nil)
+        let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                       context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        switch type {
+        case .leftMouseDown: button.mouseDown(with: event)
+        case .leftMouseDragged: button.mouseDragged(with: event)
+        default: button.mouseUp(with: event)
+        }
+    }
+
+    private func press(_ button: NSView) {
+        mouse(.leftMouseDown, on: button)
+        mouse(.leftMouseUp, on: button)
+    }
+
+    func testAHeldLaterButtonGoesOnAndTheCueGetsTheTimeOnRelease() {
+        let id = add("cue", at: 0)
+        click("cue", \.action)
+        let editor = view.editor
+        let button = editor.laterButtons[1]
+        var shown: Double { Timecode(text: editor.timeField.text, rate: .fps60)!.seconds }
+        func hold(until time: Double) {
+            let end = Date(timeIntervalSinceNow: 10)
+            while shown < time, Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        }
+        mouse(.leftMouseDown, on: button)
+        XCTAssertEqual(shown, 60, "at once")
+        hold(until: 240)
+        XCTAssertGreaterThanOrEqual(shown, 240)
+        XCTAssertEqual(cue(id)?.time, 0)
+        // What else changes in the list leaves it as it is.
+        let before = shown
+        view.reconcile()
+        XCTAssertEqual(shown, before)
+        // Off the button it stands still, and goes on back on it.
+        mouse(.leftMouseDragged, on: button, off: 100)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+        XCTAssertEqual(shown, before)
+        mouse(.leftMouseDragged, on: button)
+        hold(until: before + 60)
+        XCTAssertGreaterThan(shown, before)
+        let last = shown
+        mouse(.leftMouseUp, on: button)
+        XCTAssertEqual(cue(id)?.time, last)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+        XCTAssertEqual(shown, last)
+        XCTAssertEqual(cue(id)?.time, last)
+
+        // The window closes: what shows counts. The lock: the cue stays as it was.
+        mouse(.leftMouseDown, on: button)
+        view.stop()
+        XCTAssertEqual(cue(id)?.time, last + 60)
+        lay()
+        click("cue", \.action)
+        mouse(.leftMouseDown, on: button)
+        model.toggleLocked()
+        lay()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+        mouse(.leftMouseUp, on: button)
+        XCTAssertEqual(cue(id)?.time, last + 60)
+    }
+
+    func testTheLaterButtonsAddToTheTime() {
+        let id = add("cue", at: 1.5)
+        click("cue", \.action)
+        let editor = view.editor
+        let (second, minute, hour) = (editor.laterButtons[0], editor.laterButtons[1], editor.laterButtons[2])
+        press(second)
+        press(minute)
+        press(minute)
+        press(hour)
+        XCTAssertEqual(editor.timeField.text, "01:02:02:30")
+        XCTAssertEqual(cue(id)?.time, Timecode(text: "01:02:02:30", rate: .fps60)?.seconds, "as if typed")
+
+        // From a time being typed, or from the cue's when that is none.
+        for (typed, time) in [("9:00", 69.0), ("99:99", 129)] {
+            window.makeFirstResponder(editor.timeField.textField)
+            editor.timeField.textField.currentEditor()?.string = typed
+            press(minute)
+            XCTAssertFalse(editor.timeField.isEditing)
+            XCTAssertEqual(cue(id)?.time, time)
+        }
+
+        model.editCue(id) { $0.time = 23 * 3600 + 5 }
+        lay()
+        press(hour)
+        XCTAssertEqual(cue(id)?.time, 5, "past midnight")
+    }
+
+    func testTheEditorStaysWhereItIsWhenItsCueMoves() {
+        for minute in 1...4 { add("\(minute)", at: Double(minute) * 60 - 30) }
+        let id = add("cue", at: 0)
+        for count in [5, 40] {
+            // Few cues leave nothing to scroll by; many do.
+            for minute in model.cues.count..<count { add("\(minute)", at: Double(minute) * 60 - 30) }
+            model.editCue(id) { $0.time = 0 }
+            view.table.scroll(.zero)
+            lay()
+            click("cue", \.action)
+            XCTAssertEqual(view.editedID, id)
+            let button = view.editor.laterButtons[1]
+            let place = button.convert(button.bounds, to: nil)
+            for moved in 1...4 {
+                press(button)
+                lay()
+                XCTAssertEqual(view.table.rows.firstIndex { $0.cue.id == id }, moved)
+                XCTAssertEqual(button.convert(button.bounds, to: nil), place)
+            }
+            // Closed, a list that fits is back at its top.
+            click("cue", \.action)
+            XCTAssertNil(view.editedID)
+            if count == 5 { XCTAssertEqual(view.table.visibleRect.minY, 0) }
+        }
+    }
+
+    /// The Time line shows, but not all of the row and its editor: that is no reason to scroll either.
+    func testALaterButtonStaysUnderThePointerWithTheEditorPartlyOutOfView() {
+        for minute in 1...40 { add("\(minute)", at: Double(minute) * 60 - 30) }
+        let id = add("cue", at: 0)
+        for isTopCut in [true, false] {
+            model.editCue(id) { $0.time = 10 * 60 }
+            lay()
+            if view.editedID == nil { click("cue", \.action) }
+            let row = view.table.rowRect(10)
+            let shown = view.table.visibleRect.height
+            view.table.scroll(NSPoint(x: 0, y: isTopCut ? row.maxY + 4 : row.maxY + 40 - shown))
+            let button = view.editor.laterButtons[1]
+            let place = button.convert(button.bounds, to: nil)
+            for name in ["cue", "typed", "again"] {
+                // A name still being typed counts, and moves nothing.
+                window.makeFirstResponder(view.editor.nameField.textField)
+                view.table.scroll(NSPoint(x: 0, y: view.table.visibleRect.minY + button.convert(button.bounds, to: nil).minY - place.minY))
+                XCTAssertEqual(button.convert(button.bounds, to: nil), place)
+                view.editor.nameField.textField.currentEditor()?.string = name
+                press(button)
+                lay()
+                XCTAssertEqual(cue(id)?.name, name)
+                XCTAssertEqual(button.convert(button.bounds, to: nil), place, isTopCut ? "top" : "bottom")
+            }
+            model.editCue(id) { $0.name = "cue" }
+        }
+    }
+
+    func testTheEditorStaysWhereItIsWhenItsProblemGoesAway() {
+        for minute in 1...4 { add("\(minute)", at: Double(minute) * 60 - 30) }
+        stage.failing = ["cue"]
+        add("cue", at: 0)
+        click("cue", \.action)
+        let button = view.editor.laterButtons[1]
+        let place = button.convert(button.bounds, to: nil)
+        press(button)
+        press(button)
+        lay()
+        XCTAssertNotNil(row("cue").problem)
+        XCTAssertGreaterThan(view.table.visibleRect.minY, 0)
+        stage.failing = []
+        lay()
+        XCTAssertNil(row("cue").problem)
+        XCTAssertEqual(button.convert(button.bounds, to: nil), place)
+    }
+
+    func testTheEditorStaysWhereItIsWhenItsCueGoesRoundToTheTop() {
+        for hour in 1...4 { add("\(hour)", at: Double(hour) * 3600) }
+        let id = add("cue", at: 22.5 * 3600)
+        click("cue", \.action)
+        let button = view.editor.laterButtons[2]
+        let place = button.convert(button.bounds, to: nil)
+        for index in [4, 0, 1, 2, 3, 4] {
+            press(button)
+            lay()
+            XCTAssertEqual(view.table.rows.firstIndex { $0.cue.id == id }, index)
+            XCTAssertEqual(button.convert(button.bounds, to: nil), place)
+            // Every row is where it is clicked.
+            for row in view.table.rows.indices.dropLast() {
+                XCTAssertLessThanOrEqual(view.table.rowRect(row).maxY, view.table.rowRect(row + 1).minY)
+            }
+        }
+        // A typed time brings the list back to its top.
+        model.editCue(id) { $0.time = 23.5 * 3600 }
+        lay()
+        press(button)
+        lay()
+        XCTAssertGreaterThan(view.table.rowRect(0).minY, 0)
+        window.makeFirstResponder(view.editor.timeField.textField)
+        view.editor.timeField.textField.currentEditor()?.string = "10:00"
+        view.editor.commitAndEndEditing()
+        lay()
+        XCTAssertEqual(view.table.rowRect(0).minY, 0)
+        XCTAssertEqual(view.table.visibleRect.minY, 0)
+    }
+
+    func testClosingTheEditorLeavesItsRowWhereItIs() {
+        for hour in 1...12 { add("\(hour)", at: Double(hour) * 3600) }
+        add("cue", at: 23.5 * 3600)
+        click("cue", \.action)
+        press(view.editor.laterButtons[2])
+        lay()
+        let table = view.table
+        XCTAssertGreaterThan(table.rowRect(0).minY, 60, "room above")
+        table.scroll(NSPoint(x: 0, y: table.visibleRect.minY + 30))
+        let place = table.rowRect(0).minY - table.visibleRect.minY
+        XCTAssertGreaterThan(place, 0)
+        click("cue", \.action)
+        XCTAssertNil(view.editedID)
+        XCTAssertEqual(table.rowRect(0).minY, 0)
+        XCTAssertTrue(table.visibleRect.contains(table.rowRect(0)))
+    }
+
+    func testTheEditorsTimeLineFitsTheNarrowestWindow() {
+        add("cue", at: 1)
+        click("cue", \.action)
+        lay(width: CueListWindowView.minimumSize.width)
+        let editor = view.editor
+        editor.layoutSubtreeIfNeeded()
+        let line = [editor.timeField, editor.nowButton] + editor.laterButtons as [NSView]
+        for (left, right) in zip(line, line.dropFirst()) { XCTAssertLessThan(left.frame.maxX, right.frame.minX) }
+        XCTAssertLessThanOrEqual(line.last!.frame.maxX, editor.bounds.width - 8)
+    }
+
     /// None of these takes the focus from the field.
     func testAPressElsewhereTakesWhatIsTyped() throws {
         let mapping = try XCTUnwrap(view.subviews.compactMap { $0 as? InputMappingButton }.first)
