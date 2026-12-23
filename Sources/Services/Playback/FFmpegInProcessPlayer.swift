@@ -2234,7 +2234,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             } else {
                 revPTS = reverseCurrentPTS
             }
-            let frame = reverseFrameQueue.dequeue()
+            var frame = reverseFrameQueue.dequeue()
+            // More than one frame a vsync, at a fast rate or in a 120 fps file:
+            // the last is shown. One stays queued, to even out the vsyncs.
+            while reverseFrameQueue.count > 1 { frame = reverseFrameQueue.dequeue() }
             if let frame, pcmAudio == nil {
                 // Without audio the frames shown move the position.
                 revPTS = max(playbackBounds.start, frame.pts)
@@ -2687,18 +2690,29 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         }
     }
 
-    /// Enqueues frames newest first, paced by the frame rate.
+    /// Enqueues frames newest first, paced by the frame rate and the playback rate.
     private func enqueueReversed(_ frames: [DecodedFrame], frameDuration: Double) {
+        var due = CACurrentMediaTime()
         for (index, frame) in frames.enumerated().reversed() {
             if decodeShouldStop { return }
             // The sound went on while these were decoded: catch up with it.
-            if index > 0, frame.pts > reverseCurrentPTS + frameDuration { continue }
+            if index > 0, frame.pts > reverseCurrentPTS + frameDuration {
+                due = max(due, CACurrentMediaTime())
+                continue
+            }
 
             while !decodeShouldStop && !reverseFrameQueue.enqueue(frame) {
                 Thread.sleep(forTimeInterval: 0.005)
             }
 
-            Thread.sleep(forTimeInterval: frameDuration)
+            // The rate can change while it is held.
+            due += frameDuration / max(0.05, Double(abs(clock.rate)))
+            // In short steps: releasing the nudge waits for this thread.
+            while !decodeShouldStop {
+                let wait = due - CACurrentMediaTime()
+                guard wait > 0 else { break }
+                Thread.sleep(forTimeInterval: min(wait, 0.005))
+            }
         }
     }
 
