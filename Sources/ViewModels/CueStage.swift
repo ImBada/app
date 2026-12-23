@@ -192,9 +192,9 @@ final class CueStage: CueStaging {
 
     private func hasMedia(_ player: PlayerViewModel) -> Bool { player.isVideoLoaded || player.browserInputActive }
 
+    /// The file can be played there. Its sound may still be on its way, and joins it then.
     private func has(_ url: URL, _ player: PlayerViewModel) -> Bool {
-        player.isVideoLoaded && player.audioProcessing != .processing
-            && player.loadedVideoURL?.standardizedFileURL == url.standardizedFileURL
+        player.isVideoLoaded && player.loadedVideoURL?.standardizedFileURL == url.standardizedFileURL
     }
 
     /// Whether the audience would see the deck's file change: Master shows the deck, or will once
@@ -269,7 +269,8 @@ final class CueStage: CueStaging {
         guard cue.kind == .play, let file = cue.file, case .deck(let number) = cue.target, let player = decks[number],
               let url = files.infos[file]?.url else { return nil }
         if openings[number]?.url == url { return player.mediaLoadPreflight.needsConfirmation ? nil : .loading }
-        return has(url, player) && player.playbackState != .playing ? .ready : nil
+        guard has(url, player), player.playbackState != .playing else { return nil }
+        return player.audioProcessing == .processing ? .loading : .ready
     }
 
     private func open(_ file: CueFile, at url: URL, on number: Int, _ player: PlayerViewModel, then start: Start, for cue: UUID?) -> Bool {

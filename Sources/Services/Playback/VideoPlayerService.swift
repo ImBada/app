@@ -13,7 +13,9 @@ enum PlaybackState {
 }
 
 protocol VideoPlayerServiceDelegate: AnyObject {
-    func playerDidLoadVideo(_ item: VideoItem, loadID: Int)
+    /// The media can be played. A video's sound may still be on its way
+    /// (`playerDidPrepareSound`). `firstFrame`: its picture, for a video.
+    func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, loadID: Int)
     func playerDidUpdateTime(_ time: CMTime, loadID: Int)
     func playerDidChangeState(_ state: PlaybackState, loadID: Int)
     #if DEBUG
@@ -21,7 +23,11 @@ protocol VideoPlayerServiceDelegate: AnyObject {
     #else
     func playerDidOutputPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime, loadID: Int)
     #endif
-    func playerDidExtractAudio(_ audioURL: URL, loadID: Int)
+    /// The loaded video's whole sound is extracted; nil if it has none that
+    /// can be read. `hasSound`: more than an empty audio track.
+    func playerDidPrepareSound(_ audioURL: URL?, hasSound: Bool, loadID: Int)
+    /// The sound starts next: the last moment to choose its output.
+    @MainActor func playerWillStartSound(loadID: Int)
 }
 
 /// Unified media player — video uses FFmpeg/VideoToolbox while still images
@@ -48,7 +54,8 @@ final class VideoPlayerService: @unchecked Sendable {
     #if VJDECK_TESTING
     var makeOfflineAudioEngineForTesting: ((DeckPCM) -> PCMAudioEngine)?
     var audioReadyGateForTesting: ((URL) async -> Void)?
-    var currentAudioEngineForTesting: PCMAudioEngine? { libPlayer?.pcmAudio }
+    var soundExtractedGateForTesting: (() async -> Void)?
+    var currentAudioEngineForTesting: PCMAudioEngine? { libPlayer?.pcmAudio ?? libPlayer?.waitingAudioForTesting }
     #endif
 
     private(set) var state: PlaybackState = .idle {
@@ -84,13 +91,16 @@ final class VideoPlayerService: @unchecked Sendable {
 
     // MARK: - Load Media
 
+    /// Returns once a video's sound is ready too; the delegate hears before
+    /// that when the video can be played.
     func loadVideo(
         url: URL,
         kind: MediaKind,
         loadID: Int,
         settingsSnapshot: AppSettingsSnapshot,
         outputDevice: AudioDeviceSelection,
-        displayTitle: String? = nil
+        displayTitle: String? = nil,
+        savedStart: @escaping @Sendable () -> Double = { 0 }
     ) async throws {
         currentLoadID = loadID
         let previousPlayer = libPlayer
@@ -137,7 +147,7 @@ final class VideoPlayerService: @unchecked Sendable {
                 kind: kind,
                 pdfPageCount: pdfPageCount
             )
-            delegate?.playerDidLoadVideo(item, loadID: loadID)
+            delegate?.playerDidLoadVideo(item, firstFrame: nil, loadID: loadID)
             #if DEBUG
             delegate?.playerDidOutputPixelBuffer(
                 decodedImage.pixelBuffer,
@@ -155,6 +165,7 @@ final class VideoPlayerService: @unchecked Sendable {
         #if VJDECK_TESTING
         player.makeOfflineAudioEngineForTesting = makeOfflineAudioEngineForTesting
         player.audioReadyGateForTesting = audioReadyGateForTesting
+        player.soundExtractedGateForTesting = soundExtractedGateForTesting
         #endif
         player.delegate = delegate
         player.isLooping = isLooping
@@ -164,12 +175,12 @@ final class VideoPlayerService: @unchecked Sendable {
         }
         registerDisplayPlayer(player)
 
-        try await player.loadVideo(url: url, displayTitle: displayTitle)
+        try await player.loadVideo(url: url, displayTitle: displayTitle, savedStart: savedStart, videoReady: {
+            player.setVolume(self.currentVolume)
+            self.duration = player.duration
+            self.state = player.state
+        })
         try Task.checkCancellation()
-        player.setVolume(currentVolume)
-
-        self.duration = player.duration
-        self.state = player.state
     }
 
     // MARK: - Playback Control
@@ -331,7 +342,7 @@ final class VideoPlayerService: @unchecked Sendable {
     }
 
     func setOutputDevice(_ deviceID: AudioDeviceID?, onlyIfNeeded: Bool) {
-        libPlayer?.pcmAudio?.setOutputDevice(deviceID, onlyIfNeeded: onlyIfNeeded)
+        libPlayer?.setOutputDevice(deviceID, onlyIfNeeded: onlyIfNeeded)
     }
 
     /// The queued video frame for a vsync at `target` that the player's

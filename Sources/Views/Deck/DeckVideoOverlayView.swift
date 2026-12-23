@@ -124,6 +124,8 @@ final class DeckVideoOverlayView: DeckModelView {
         rateBadge.isHidden = !(player.hasPlayableTimeline && abs(rate - 1.0) > 0.0001)
         rateBadge.text = String(format: "x%.2f", rate)
         loadingBadge.isHidden = player.audioProcessing != .processing
+        // The video plays before its sound is there.
+        loadingBadge.text = player.isVideoLoaded ? "Loading sound" : "Loading"
         readyBadge.isHidden = player.audioProcessing != .ready
 
         let muted = player.isMuted

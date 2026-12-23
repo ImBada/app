@@ -1251,4 +1251,86 @@ final class PCMAudioEngineTests: XCTestCase {
         }
         XCTAssertEqual(wraps, 1)
     }
+
+    // MARK: - Joining a video that already plays
+
+    /// Samples that say where they are.
+    private func ramp(seconds: Double) -> [Float] {
+        let count = Int(seconds * 44_100)
+        return (0..<count).map { Float($0) / Float(count) }
+    }
+
+    func testAJoinedClockIsHeardWhereTheVideoIsByThen() {
+        let sampleRate = 44_100.0
+        let latency = 0.2
+        for rate: Float in [1, 1.5] {
+            let samples = ramp(seconds: 10)
+            let player = PCMAudioEngine()
+            player.prepareOffline(samples: samples)
+            player.setOutputLatencyForTesting(latency)
+            player.setRate(rate)
+            let started = CACurrentMediaTime() - 1  // the video has played for a second, from 2 s
+            func video(at time: CFTimeInterval) -> Double { 2 + (time - started) * Double(rate) }
+            player.join(at: 2, time: started, notBefore: started)
+            for ahead in [0, 0.01, 0.5] {
+                let time = CACurrentMediaTime() + ahead
+                XCTAssertEqual(player.videoFrameTime(at: time), video(at: time), accuracy: 1e-6, "not rendered yet")
+            }
+
+            let before = CACurrentMediaTime()
+            let output = player.renderOffline(frameCount: 512)
+            let after = CACurrentMediaTime()
+            let position = Double(output[400]) * Double(samples.count) - 400 * Double(rate)
+            XCTAssertGreaterThan(position / sampleRate, video(at: before + latency) - 0.0005)
+            XCTAssertLessThan(position / sampleRate, video(at: after + latency) + 0.0005)
+
+            // Rendered, but not heard for another 200 ms.
+            let time = CACurrentMediaTime()
+            XCTAssertEqual(player.videoFrameTime(at: time), video(at: time), accuracy: 1e-6)
+            // As it is first heard, the audio's clock takes over in the same place.
+            XCTAssertEqual(player.videoFrameTime(at: after + latency + 0.0001), video(at: after + latency), accuracy: 0.002)
+        }
+    }
+
+    /// The video loops on while the output's latency passes, more than once if the loop is shorter.
+    func testAJoinedClockLoopsBeforeItIsHeard() {
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: ramp(seconds: 4))
+        player.setOutputLatencyForTesting(0.25)
+        player.setLoop(start: 1, end: 1.1)
+        let started = CACurrentMediaTime()
+        func video(at time: CFTimeInterval) -> Double { 1 + (0.05 + time - started).truncatingRemainder(dividingBy: 0.1) }
+        player.join(at: 1.05, time: started, notBefore: started)
+        XCTAssertFalse(player.takeLoopWrap())
+        _ = player.renderOffline(frameCount: 512)
+        for ahead in stride(from: 0, to: 0.2, by: 0.013) {
+            XCTAssertEqual(player.videoFrameTime(at: started + ahead), video(at: started + ahead), accuracy: 1e-4)
+        }
+        XCTAssertTrue(player.hasPendingLoopWrap)
+        while CACurrentMediaTime() < started + 0.06 { usleep(500) }
+        XCTAssertTrue(player.takeLoopWrap(), "the video's first wrap, before any audio is heard")
+        XCTAssertGreaterThanOrEqual(player.offlinePositionSamples, 44_100)
+        XCTAssertLessThan(player.offlinePositionSamples, 1.1 * 44_100 + 1)
+    }
+
+    func testAPauseOrARateChangeBeforeAJoinIsRenderedFollowsTheVideo() {
+        let player = PCMAudioEngine()
+        player.prepareOffline(samples: ramp(seconds: 10))
+        player.setOutputLatencyForTesting(0.2)
+        let started = CACurrentMediaTime() - 1
+        player.join(at: 2, time: started, notBefore: started)
+        let before = CACurrentMediaTime()
+        player.setRate(2)
+        let after = CACurrentMediaTime()
+        let later = after + 0.5
+        XCTAssertEqual(player.videoFrameTime(at: later), 3 + (before - started - 1) + (later - before) * 2,
+                       accuracy: 0.0001 + (after - before) * 2)
+        player.pause()
+        let paused = player.currentTime
+        XCTAssertEqual(paused, 3, accuracy: 0.1)
+        usleep(20_000)
+        XCTAssertEqual(player.currentTime, paused)
+        player.seek(to: 5)
+        XCTAssertEqual(player.currentTime, 5)
+    }
 }

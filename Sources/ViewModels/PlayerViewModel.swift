@@ -81,12 +81,13 @@ final class PlayerViewModel: ObservableObject {
     @Published var loadedVideoURL: URL?
     /// Original web URL for the loaded cached media, used by playlist history.
     @Published private(set) var loadedWebSourceURL: URL?
-    /// Original media URL used only when FFmpeg audio extraction did not produce
+    /// Original media URL used only when FFmpeg audio extraction failed to produce
     /// a synthetic in-memory PCM handle for waveform/sync preparation.
     @Published var fallbackAudioSourceURL: URL?
-    /// Audio URL extracted early (for waveform/sync before video is ready)
+    /// The loaded video's extracted sound, for the waveform and Auto Sync. Nil until it is there.
     @Published var earlyAudioURL: URL?
-    /// The loaded file has a sound to play: more than an empty audio track.
+    /// The loaded file has a sound to play: more than an empty audio track. Until its sound is
+    /// extracted, whether it has an audio track.
     private(set) var mediaHasSound = false
     @Published private(set) var webVideoDownloadState: WebVideoDownloadState = .idle
     #if DEBUG
@@ -962,20 +963,15 @@ final class PlayerViewModel: ObservableObject {
                     loadID: loadID,
                     settingsSnapshot: settingsSnapshot,
                     outputDevice: outputDevice,
-                    displayTitle: displayTitle
+                    displayTitle: displayTitle,
+                    savedStart: { WaveformCache.loadPlaybackRange(for: url)?.start ?? 0 }
                 )
                 try Task.checkCancellation()
                 await MainActor.run { [weak self] in
                     guard let self, self.acceptsCallback(loadID: loadID) else { return }
                     self.finishMediaCacheTransition(keeping: loadCacheLease)
-                    let currentSettings = AppSettings.shared.snapshot
-                    self.playerService.setNormalize(currentSettings.normalizeAudio)
-                    self.playerService.setMasterTempo(currentSettings.masterTempo)
-                    self.applySustainedPlaybackRate()
-                    self.playerService.setFrameCacheBudget(currentSettings.frameCacheMB)
-                    self.playerService.setTimelinePreviewCacheBudget(currentSettings.timelinePreviewCacheMB)
-                    self.applyOutputDevice()
-                    self.audioProcessing = mediaKind.isStillVisual ? .idle : .ready
+                    // Already playing, it needs no word that it can.
+                    self.audioProcessing = mediaKind.isStillVisual || self.playbackState == .playing ? .idle : .ready
                 }
             } catch is CancellationError {
                 return
@@ -2722,7 +2718,7 @@ final class PlayerViewModel: ObservableObject {
 // MARK: - VideoPlayerServiceDelegate
 
 extension PlayerViewModel: VideoPlayerServiceDelegate {
-    nonisolated func playerDidLoadVideo(_ item: VideoItem, loadID: Int) {
+    nonisolated func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, loadID: Int) {
         // Set before MainActor task so display link can use it immediately
         guard withAcceptedCallback(loadID: loadID, {
             updateRenderState { state in
@@ -2732,8 +2728,12 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
                 state.isStillImage = item.isStillImage
                 state.contentMode = item.kind.contentMode
                 state.stillImageRevision = 0
+                if let firstFrame { latestPixelBuffer = firstFrame }
             }
         }) else { return }
+        #if DEBUG
+        if firstFrame != nil { updateDebugFrameSource(.firstFrameDecode, loadID: loadID) }
+        #endif
         Task { @MainActor [weak self] in
             // Reject stale delegate that was dispatched from a superseded load.
             guard let self, self.acceptsCallback(loadID: loadID) else { return }
@@ -2752,9 +2752,7 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
             self.isPDFPageLoading = false
             self.playbackState = .paused
             self.loadedVideoURL = item.url
-            if !item.isStillImage, self.earlyAudioURL == nil {
-                self.fallbackAudioSourceURL = item.url
-            }
+            if !item.isStillImage { self.applySettingsToLoadedVideo() }
             // A range restored while loading starts the media at its in point.
             self.movePlayheadIntoPlaybackRange()
         }
@@ -2807,18 +2805,38 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
     }
     #endif
 
-    nonisolated func playerDidExtractAudio(_ audioURL: URL, loadID: Int) {
+    /// What may have changed since the load began.
+    private func applySettingsToLoadedVideo() {
+        let settings = AppSettings.shared.snapshot
+        playerService.setNormalize(settings.normalizeAudio)
+        playerService.setMasterTempo(settings.masterTempo)
+        applySustainedPlaybackRate()
+        playerService.setFrameCacheBudget(settings.frameCacheMB)
+        playerService.setTimelinePreviewCacheBudget(settings.timelinePreviewCacheMB)
+    }
+
+    nonisolated func playerDidPrepareSound(_ audioURL: URL?, hasSound: Bool, loadID: Int) {
         guard acceptsCallback(loadID: loadID) else { return }
         Task { @MainActor [weak self] in
             // Reject stale audio from a superseded/cancelled load.
             guard let self, self.acceptsCallback(loadID: loadID) else { return }
-            self.earlyAudioURL = audioURL
+            self.mediaHasSound = hasSound
+            if let audioURL {
+                self.earlyAudioURL = audioURL
+            } else {
+                self.fallbackAudioSourceURL = self.loadedVideoURL
+            }
         }
+    }
+
+    func playerWillStartSound(loadID: Int) {
+        guard acceptsCallback(loadID: loadID) else { return }
+        applyOutputDevice()
     }
 
     // MARK: - Per-Deck Audio Output
 
-    /// Gives a newly loaded audio engine this deck's output, if it changed
+    /// Gives a new audio engine this deck's output, if it changed
     /// during the load, resolved against the monitor's device list so the
     /// main thread makes no UID lookup.
     private func applyOutputDevice() {

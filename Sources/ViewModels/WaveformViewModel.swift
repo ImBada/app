@@ -27,6 +27,9 @@ final class WaveformViewModel: ObservableObject {
     /// Currently loaded source URL (for marker save)
     private(set) var currentSourceURL: URL?
 
+    /// The file `restoreSaved` read, until `loadWaveform` takes over.
+    private var restored: (file: URL, samples: WaveformData?)?
+
     /// Callback to restore cached markers when waveform is loaded from cache
     var cachedMarkersCallback: (([Double]) -> Void)?
 
@@ -51,6 +54,7 @@ final class WaveformViewModel: ObservableObject {
     }
 
     func clear() {
+        restored = nil
         loadGeneration += 1
         loadTask?.cancel()
         loadTask = nil
@@ -62,6 +66,53 @@ final class WaveformViewModel: ObservableObject {
         rawWaveformData = nil
         isLoading = false
         currentSourceURL = nil
+    }
+
+    /// Restores what the cache has kept of `file`, its cues and its waveform, as soon as its video
+    /// can be played. `loadWaveform` follows once its audio is there.
+    func restoreSaved(for file: URL) {
+        loadGeneration += 1
+        let generation = loadGeneration
+        loadTask?.cancel()
+        loadTask = nil
+        beatTask?.cancel()
+        beatTask = nil
+        beatGrid = nil
+        beatGridFile = nil
+        isLoading = true
+        currentSourceURL = file
+        var saved = readSaved(for: file)
+        restored = (file, saved)
+        saved?.detailPending = true
+        rawWaveformData = saved
+        waveformData = saved.map(applyNormalize)
+        guard let saved else { return }
+        loadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let detail = WaveformCache.loadDetail(for: file), !Task.isCancelled else { return }
+            var shown = saved
+            shown.detail = detail
+            shown.detailPending = false
+            await self?.show(shown, generation: generation, cacheURL: file, finished: true)
+        }
+    }
+
+    /// Reads the saved waveform of `file`, and hands on its cues.
+    private func readSaved(for file: URL) -> WaveformData? {
+        let cached = WaveformCache.loadIncludingPendingMetadata(for: file)
+        if let entry = cached.entry {
+            print("[Waveform] cache hit: samples=\(entry.waveform.samples.count), markers=\(entry.markers.count)")
+            cachedMarkersCallback?(entry.markers)
+            cachedHotCuesCallback?(entry.hotCues)
+            cachedCueCallback?(entry.cuePoint)
+            cachedPlaybackRangeCallback?(entry.playbackRange)
+            return entry.waveform
+        }
+        let pending = cached.pending
+        if let markers = pending.markers { cachedMarkersCallback?(markers) }
+        cachedHotCuesCallback?(pending.hotCues ?? HotCueSlots.empty)
+        cachedCueCallback?(pending.hasCuePoint ? pending.cuePoint : nil)
+        cachedPlaybackRangeCallback?(pending.hasPlaybackRange ? pending.playbackRange : nil)
+        return nil
     }
 
     /// Load waveform from audio/video URL; cacheKey is the original file URL for cache lookup
@@ -87,15 +138,16 @@ final class WaveformViewModel: ObservableObject {
 
         // Cues and peaks come from the cache at once; the strip's levels follow
         // from their own file, read off the main thread.
-        let cachedWaveform = WaveformCache.loadIncludingPendingMetadata(for: cacheURL)
-        let cachedSamples = cachedWaveform.entry?.waveform
-        if let cached = cachedWaveform.entry {
-            print("[Waveform] cache hit: samples=\(cached.waveform.samples.count), markers=\(cached.markers.count)")
-            cachedMarkersCallback?(cached.markers)
-            cachedHotCuesCallback?(cached.hotCues)
-            cachedCueCallback?(cached.cuePoint)
-            cachedPlaybackRangeCallback?(cached.playbackRange)
-            var peaks = cached.waveform
+        // Those restored when the video was ready are not read, or handed on, again:
+        // the cues may have been edited since.
+        let cachedSamples: WaveformData?
+        if let restored, restored.file == cacheURL {
+            cachedSamples = restored.samples
+        } else {
+            cachedSamples = readSaved(for: cacheURL)
+        }
+        restored = nil
+        if var peaks = cachedSamples {
             peaks.detail = loadedLevels
             peaks.detailPending = loadedLevels == nil
             rawWaveformData = peaks
@@ -105,15 +157,6 @@ final class WaveformViewModel: ObservableObject {
                 loadBeatGrid(from: url, cacheURL: cacheURL, generation: generation, after: nil)
                 return
             }
-        } else {
-            if let markers = cachedWaveform.pending.markers {
-                cachedMarkersCallback?(markers)
-            }
-            cachedHotCuesCallback?(cachedWaveform.pending.hotCues ?? HotCueSlots.empty)
-            cachedCueCallback?(cachedWaveform.pending.hasCuePoint ? cachedWaveform.pending.cuePoint : nil)
-            cachedPlaybackRangeCallback?(
-                cachedWaveform.pending.hasPlaybackRange ? cachedWaveform.pending.playbackRange : nil
-            )
         }
 
         loadTask = Task.detached(priority: .userInitiated) { [weak self, url, cacheURL, generation] in
