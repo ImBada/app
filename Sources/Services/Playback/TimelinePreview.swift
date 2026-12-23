@@ -12,10 +12,8 @@ final class TimelinePreview: @unchecked Sendable {
         var height = 0
     }
 
-    private static let threadStopTimeout: DispatchTimeInterval = .milliseconds(500)
-
     private let cache = TimelinePreviewFrameCache()
-    /// Serializes start and stop, so each thread is joined once. Taken before `lock`.
+    /// Serializes start and stop. Taken before `lock`.
     private let lifecycleLock = NSLock()
     /// Protects everything below. Never held while decoding or waiting.
     private let lock = NSLock()
@@ -23,7 +21,7 @@ final class TimelinePreview: @unchecked Sendable {
     private var sampling = Sampling()
     private var thread: Thread?
     private var stoppedSemaphore: DispatchSemaphore?
-    private var shouldStop = false
+    /// A thread with another generation stops at its next frame.
     private var generation = 0
     private var _isClosed = false
     #if VJDECK_TESTING
@@ -75,18 +73,18 @@ final class TimelinePreview: @unchecked Sendable {
         #endif
     }
 
-    /// Stops the thread and starts it on this file. The pictures stay: `flush`
-    /// drops the last file's.
+    /// Stops the thread and starts a new one on this file, which waits for the
+    /// old one to end: reading a slow disk can take it longer than the caller,
+    /// the main thread, may wait. The pictures stay: `flush` drops the last file's.
     func start(url: URL) {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
 
-        guard !isClosed, stopLocked(timeout: Self.threadStopTimeout) else { return }
+        guard !isClosed else { return }
 
-        let generation = lock.withLock {
-            shouldStop = false
+        let (generation, previousStopped) = lock.withLock {
             self.generation &+= 1
-            return self.generation
+            return (self.generation, self.stoppedSemaphore)
         }
 
         let stoppedSemaphore = DispatchSemaphore(value: 0)
@@ -103,6 +101,7 @@ final class TimelinePreview: @unchecked Sendable {
                 stoppedSemaphore.signal()
             }
 
+            previousStopped?.wait()
             self?.decodeLoop(url: url, generation: generation)
         }
         thread.name = "FFmpegTimelinePreviewThread"
@@ -149,7 +148,6 @@ final class TimelinePreview: @unchecked Sendable {
 
     private func stopLocked(timeout: DispatchTimeInterval) -> Bool {
         let stoppedSemaphore = lock.withLock {
-            shouldStop = true
             generation &+= 1
             return self.stoppedSemaphore
         }
@@ -168,11 +166,11 @@ final class TimelinePreview: @unchecked Sendable {
     }
 
     private func isCurrent(_ generation: Int) -> Bool {
-        lock.withLock { !shouldStop && self.generation == generation }
+        lock.withLock { self.generation == generation }
     }
 
     private func decodeLoop(url: URL, generation: Int) {
-        guard let context = AuxiliaryDecodeContext.open(url: url) else { return }
+        guard isCurrent(generation), let context = AuxiliaryDecodeContext.open(url: url) else { return }
         defer { context.close() }
 
         var pkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
