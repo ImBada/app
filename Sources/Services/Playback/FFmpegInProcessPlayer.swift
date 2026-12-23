@@ -8,9 +8,6 @@ import AppKit
 /// In-process video player using libavcodec directly.
 /// Replaces FFmpegPipePlayer — no subprocess, instant seek, frame-accurate PTS.
 final class FFmpegInProcessPlayer: @unchecked Sendable {
-    private static let noPTS = Int64(bitPattern: UInt64(0x8000000000000000))
-    private static let timestampTolerance = 1.0 / Double(AV_TIME_BASE)
-
     weak var delegate: VideoPlayerServiceDelegate?
     let loadID: Int
     private let settingsSnapshot: AppSettingsSnapshot
@@ -78,7 +75,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// once playback is at the end. Main thread.
     private func resumeDecodingIfEnded() {
         guard state == .playing, !isReversing, !isTearingDown, !isDecodeThreadActive else { return }
-        if let end = playbackBounds.end, currentPlaybackTime() >= end - Self.timestampTolerance {
+        if let end = playbackBounds.end, currentPlaybackTime() >= end - LibavTime.tolerance {
             stop()
         } else {
             pause()
@@ -138,13 +135,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     // Pixel buffer pool
     private var pixelBufferPool: CVPixelBufferPool?
 
-    // Keyframe index for seeking + reverse playback
-    private var keyframePTS: [Double] = []  // sorted ascending
-    private let keyframeIndexLock = NSLock()
-    private var keyframeIndexTask: Task<Void, Never>?
-    private var keyframeIndexGeneration = 0
-
     // Reverse playback
+    private let keyframeIndex = KeyframeIndex()
     private var reverseFrameQueue = FrameQueue(capacity: 60)
     private(set) var isReversing: Bool {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _isReversing }
@@ -376,7 +368,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         _isTearingDown = true
         stateLock.unlock()
         cancelScrubRefinement()
-        cancelKeyframeIndexing()
+        keyframeIndex.cancel()
         stopDisplayLink()
         pcmAudio?.stop()
         let decodeStopped = stopDecodeThread(timeout: Self.cleanupThreadStopTimeout)
@@ -492,7 +484,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         state = .paused
         videoReady()
         delegate?.playerDidLoadVideo(item, firstFrame: firstFrame, saved: saved, loadID: loadID)
-        startKeyframeIndexing(url: url)
+        keyframeIndex.start(url: url)
         startTimelinePreviewThread(url: url)
         async let scrubbingReady: Void = preparePreDecoding(url: url)
 
@@ -1141,7 +1133,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         guard !isTearingDown else { return }
         guard state == .paused || state == .stopped, !isReversing, let url = sourceURL else { return }
         let target = clampedPlaybackSeconds(seconds)
-        guard abs(currentPlaybackTime() - target) <= Self.timestampTolerance else { return }
+        guard abs(currentPlaybackTime() - target) <= LibavTime.tolerance else { return }
         let generation = cancelScrubRefinement()
         let startSeconds = timelineStartSeconds
         scrubRefinementQueue.async { [weak self] in
@@ -1156,7 +1148,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isScrubRefinementCurrent(generation),
                       self.state == .paused || self.state == .stopped, !self.isReversing,
-                      abs(self.currentPlaybackTime() - target) <= Self.timestampTolerance else { return }
+                      abs(self.currentPlaybackTime() - target) <= LibavTime.tolerance else { return }
                 let time = CMTimeMakeWithSeconds(target, preferredTimescale: 600)
                 #if DEBUG
                 self.delegate?.playerDidOutputPixelBuffer(frame, at: time, source: .seekDecode, loadID: self.loadID)
@@ -1199,7 +1191,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard let prepared = preparedScrubPlayback, !_isReversing,
-              abs(prepared.position - position) <= Self.timestampTolerance,
+              abs(prepared.position - position) <= LibavTime.tolerance,
               CVPixelBufferGetWidth(prepared.preview) == Int(frameWidth),
               CVPixelBufferGetHeight(prepared.preview) == Int(frameHeight) else { return nil }
         preparedScrubPlayback = nil
@@ -1252,9 +1244,9 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
         func prepare(_ selected: UnsafeMutablePointer<AVFrame>, following: UnsafeMutablePointer<AVFrame>? = nil) -> PreparedScrubPlayback? {
             func snapshot(_ source: UnsafeMutablePointer<AVFrame>) -> DecodedFrame? {
-                let rawPTS = source.pointee.pts != Self.noPTS ? source.pointee.pts : source.pointee.best_effort_timestamp
-                guard rawPTS != Self.noPTS, let pixelBuffer = firstFrameToPixelBuffer(source) else { return nil }
-                let pts = Self.correctedTimestamp(Double(rawPTS) * av_q2d(context.timeBase) - startSeconds)
+                let rawPTS = source.pointee.pts != LibavTime.noPTS ? source.pointee.pts : source.pointee.best_effort_timestamp
+                guard rawPTS != LibavTime.noPTS, let pixelBuffer = firstFrameToPixelBuffer(source) else { return nil }
+                let pts = LibavTime.correctedTimestamp(Double(rawPTS) * av_q2d(context.timeBase) - startSeconds)
                 return DecodedFrame(pixelBuffer: pixelBuffer, pts: pts)
             }
             guard let selectedFrame = snapshot(selected) else { return nil }
@@ -1280,11 +1272,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             }
             while CACurrentMediaTime() < deadline && isScrubRefinementCurrent(generation) {
                 guard avcodec_receive_frame(context.codecCtx, frame) >= 0 else { break }
-                let rawPTS = frame.pointee.pts != Self.noPTS ? frame.pointee.pts : frame.pointee.best_effort_timestamp
-                guard rawPTS != Self.noPTS else { av_frame_unref(frame); continue }
-                let pts = Self.correctedTimestamp(Double(rawPTS) * av_q2d(context.timeBase) - startSeconds)
-                if pts >= target - Self.timestampTolerance {
-                    if pts > target + Self.timestampTolerance {
+                let rawPTS = frame.pointee.pts != LibavTime.noPTS ? frame.pointee.pts : frame.pointee.best_effort_timestamp
+                guard rawPTS != LibavTime.noPTS else { av_frame_unref(frame); continue }
+                let pts = LibavTime.correctedTimestamp(Double(rawPTS) * av_q2d(context.timeBase) - startSeconds)
+                if pts >= target - LibavTime.tolerance {
+                    if pts > target + LibavTime.tolerance {
                         // Some demuxers land after the target. Keep the cached
                         // preview if its presentation interval cannot be established.
                         guard previousFrame.pointee.width > 0 else { return nil }
@@ -1351,7 +1343,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private func primeFrameQueueFromCache(startingAt target: Double) -> Double? {
         let frameDuration = 1.0 / max(1.0, fpsValue)
         // Nothing from the out point on, which the decoder never queues either.
-        let rangeEnd = playbackBounds.earlyEnd.map { $0 - Self.timestampTolerance } ?? .infinity
+        let rangeEnd = playbackBounds.earlyEnd.map { $0 - LibavTime.tolerance } ?? .infinity
         let endPTS = min(target + frameDuration * Double(max(2, frameQueue.capacity)), rangeEnd)
         let maxPrimedFrames = max(2, frameQueue.capacity / 2)
         let cachedFrames = bidirectionalCache.decodedFramesInRange(
@@ -1434,7 +1426,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         guard ret >= 0 else {
             throw FFmpegDecoder.DecoderError.transcodeFailed("avformat_find_stream_info failed: \(ret)")
         }
-        timelineStartSeconds = Self.timelineStart(in: fmtCtx)
+        timelineStartSeconds = LibavTime.timelineStart(in: fmtCtx)
 
         // Find best video stream
         let streamIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
@@ -1577,8 +1569,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// Playback resumed outside the section (or at its out point) begins at the in point.
     private func playbackStartPosition(from position: Double) -> Double {
         let bounds = playbackBounds
-        if position < bounds.start - Self.timestampTolerance { return bounds.start }
-        if let end = bounds.earlyEnd, position >= end - Self.timestampTolerance { return bounds.start }
+        if position < bounds.start - LibavTime.tolerance { return bounds.start }
+        if let end = bounds.earlyEnd, position >= end - LibavTime.tolerance { return bounds.start }
         return position
     }
 
@@ -1604,24 +1596,13 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         return seconds
     }
 
-    private static func timelineStart(in format: UnsafeMutablePointer<AVFormatContext>) -> Double {
-        let start = format.pointee.start_time
-        return start == noPTS ? 0 : Double(start) / Double(AV_TIME_BASE)
-    }
-
-    private static func correctedTimestamp(_ seconds: Double) -> Double {
-        // Container start_time is rounded to microseconds. Preserve actual
-        // negative preroll, but keep a rounded first frame on the zero origin.
-        seconds < 0 && seconds >= -timestampTolerance ? 0 : seconds
-    }
-
     private static func formatDurationSeconds(_ duration: Int64) -> Double? {
-        guard duration != Self.noPTS, duration > 0 else { return nil }
+        guard duration != LibavTime.noPTS, duration > 0 else { return nil }
         return validDurationSeconds(Double(duration) / Double(AV_TIME_BASE))
     }
 
     private static func streamDurationSeconds(_ stream: AVStream) -> Double? {
-        guard stream.duration != Self.noPTS, stream.duration > 0 else { return nil }
+        guard stream.duration != LibavTime.noPTS, stream.duration > 0 else { return nil }
         return validDurationSeconds(Double(stream.duration) * av_q2d(stream.time_base))
     }
 
@@ -1906,10 +1887,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     if recvRet < 0 { break }
 
                     var rawPTS = frame.pointee.pts
-                    if rawPTS == Self.noPTS {
+                    if rawPTS == LibavTime.noPTS {
                         rawPTS = frame.pointee.best_effort_timestamp
                     }
-                    let pts = Self.correctedTimestamp(Double(rawPTS) * av_q2d(preVideoTimeBase) - timelineStartSeconds)
+                    let pts = LibavTime.correctedTimestamp(Double(rawPTS) * av_q2d(preVideoTimeBase) - timelineStartSeconds)
 
                     // Skip frames outside window
                     if pts > windowEnd {
@@ -2072,15 +2053,15 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 decoded += 1
 
                 var rawPTS = frame.pointee.pts
-                if rawPTS == Self.noPTS {
+                if rawPTS == LibavTime.noPTS {
                     rawPTS = frame.pointee.best_effort_timestamp
                 }
-                guard rawPTS != Self.noPTS else {
+                guard rawPTS != LibavTime.noPTS else {
                     av_frame_unref(frame)
                     continue
                 }
 
-                let pts = Self.correctedTimestamp(Double(rawPTS) * av_q2d(context.timeBase) - timelineStartSeconds)
+                let pts = LibavTime.correctedTimestamp(Double(rawPTS) * av_q2d(context.timeBase) - timelineStartSeconds)
                 guard pts.isFinite, pts >= 0 else {
                     av_frame_unref(frame)
                     continue
@@ -2356,10 +2337,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     if recvRet < 0 { break }
 
                     var rawPTS = frame.pointee.pts
-                    if rawPTS == Self.noPTS {
+                    if rawPTS == LibavTime.noPTS {
                         rawPTS = frame.pointee.best_effort_timestamp
                     }
-                    let pts = Self.correctedTimestamp(Double(rawPTS) * av_q2d(videoTimeBase) - timelineStartSeconds)
+                    let pts = LibavTime.correctedTimestamp(Double(rawPTS) * av_q2d(videoTimeBase) - timelineStartSeconds)
 
                     // Skip pre-seek frames (keyframe → target gap)
                     if pts < decodeSkipPTS - Self.decodePrerollTolerance {
@@ -2369,7 +2350,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     reachedSkipPoint = true
 
                     // Frames from the out point on are never shown; treat it as EOF.
-                    if let rangeEnd, pts >= rangeEnd - Self.timestampTolerance {
+                    if let rangeEnd, pts >= rangeEnd - LibavTime.tolerance {
                         passedRangeEndAt = pts
                         // The packet may still have output. If the out point moves
                         // later, read it before sending the next packet.
@@ -2431,7 +2412,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             if isSeekPreviewing || hasPendingDecodeSeek { return true }
             let bounds = playbackBounds
             if let passedRangeEndAt,
-               bounds.earlyEnd.map({ passedRangeEndAt < $0 - Self.timestampTolerance }) ?? true {
+               bounds.earlyEnd.map({ passedRangeEndAt < $0 - LibavTime.tolerance }) ?? true {
                 return true  // The out point moved past the decoder; keep decoding.
             }
             // Audio that loops by itself, or already wrapped before its loop
@@ -3269,7 +3250,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             let lastDue = bounds.earlyEnd.map { Self.lastDue(before: $0) } ?? .infinity
             let playbackTime = min(frameTime.seconds, lastDue)
             // Nothing before the in point is shown, nor a stale frame.
-            let oldest = max(bounds.start - Self.timestampTolerance, playbackTime - stalePlaybackFrameTolerance)
+            let oldest = max(bounds.start - LibavTime.tolerance, playbackTime - stalePlaybackFrameTolerance)
             if frameTime.pass > 0 {
                 // The next pass: without it cached, the pass that is ending
                 // holds its last frame, the newest queued (the display link
@@ -3311,7 +3292,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// due a little early (`FrameQueue.dueTolerance`), and one at `end` lies
     /// outside the range.
     private static func lastDue(before end: Double) -> Double {
-        end - FrameQueue.dueTolerance - timestampTolerance
+        end - FrameQueue.dueTolerance - LibavTime.tolerance
     }
 
     /// The cached frame due at `time`, display-ready. The same buffer while the
@@ -3482,155 +3463,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                          jumpedAt: jumpedAt, passBefore: passBefore)
     }
 
-    // MARK: - Keyframe Index
-
-    private func startKeyframeIndexing(url: URL) {
-        let generation = resetKeyframeIndexForNewTask()
-        let task = Task.detached(priority: .utility) { [weak self, url, generation] in
-            do {
-                let keyframes = try Self.scanKeyframeIndex(url: url)
-                try Task.checkCancellation()
-                self?.completeKeyframeIndex(keyframes, generation: generation)
-            } catch is CancellationError {
-                return
-            } catch {
-                self?.failKeyframeIndex(generation: generation)
-                print("[FFmpegLib] Keyframe index failed: \(error)")
-            }
-        }
-
-        keyframeIndexLock.lock()
-        if keyframeIndexGeneration == generation {
-            keyframeIndexTask = task
-        } else {
-            task.cancel()
-        }
-        keyframeIndexLock.unlock()
-    }
-
-    private func resetKeyframeIndexForNewTask() -> Int {
-        keyframeIndexLock.lock()
-        let oldTask = keyframeIndexTask
-        keyframeIndexTask = nil
-        keyframeIndexGeneration += 1
-        keyframePTS.removeAll()
-        let generation = keyframeIndexGeneration
-        keyframeIndexLock.unlock()
-
-        oldTask?.cancel()
-        return generation
-    }
-
-    private func cancelKeyframeIndexing() {
-        keyframeIndexLock.lock()
-        let oldTask = keyframeIndexTask
-        keyframeIndexTask = nil
-        keyframeIndexGeneration += 1
-        keyframePTS.removeAll()
-        keyframeIndexLock.unlock()
-
-        oldTask?.cancel()
-    }
-
-    private func completeKeyframeIndex(_ keyframes: [Double], generation: Int) {
-        keyframeIndexLock.lock()
-        guard keyframeIndexGeneration == generation else {
-            keyframeIndexLock.unlock()
-            return
-        }
-        keyframePTS = keyframes
-        keyframeIndexTask = nil
-        keyframeIndexLock.unlock()
-
-        print("[FFmpegLib] Keyframe index: \(keyframes.count) keyframes")
-    }
-
-    private func failKeyframeIndex(generation: Int) {
-        keyframeIndexLock.lock()
-        if keyframeIndexGeneration == generation {
-            keyframeIndexTask = nil
-            keyframePTS.removeAll()
-        }
-        keyframeIndexLock.unlock()
-    }
-
-    private static func scanKeyframeIndex(url: URL) throws -> [Double] {
-        var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
-
-        var ret = avformat_open_input(&fmtCtx, url.path, nil, nil)
-        guard ret == 0, let openedFmtCtx = fmtCtx else {
-            throw FFmpegDecoder.DecoderError.transcodeFailed("keyframe avformat_open_input failed: \(ret)")
-        }
-        defer { avformat_close_input(&fmtCtx) }
-
-        ret = avformat_find_stream_info(openedFmtCtx, nil)
-        guard ret >= 0 else {
-            throw FFmpegDecoder.DecoderError.transcodeFailed("keyframe avformat_find_stream_info failed: \(ret)")
-        }
-
-        let streamIdx = av_find_best_stream(openedFmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
-        guard streamIdx >= 0 else {
-            throw FFmpegDecoder.DecoderError.transcodeFailed("keyframe video stream not found")
-        }
-
-        let stream = openedFmtCtx.pointee.streams[Int(streamIdx)]!
-        let timeBase = stream.pointee.time_base
-        let timelineStartSeconds = Self.timelineStart(in: openedFmtCtx)
-
-        var keyframes: [Double] = []
-        var pkt = av_packet_alloc()
-        defer { av_packet_free(&pkt) }
-        guard let packet = pkt else { return keyframes }
-
-        // Scan all video packets for keyframes
-        while av_read_frame(openedFmtCtx, packet) >= 0 {
-            if Task.isCancelled {
-                av_packet_unref(packet)
-                throw CancellationError()
-            }
-
-            if packet.pointee.stream_index == streamIdx,
-               packet.pointee.flags & AV_PKT_FLAG_KEY != 0 {
-                let rawPTS = packet.pointee.pts != Self.noPTS ? packet.pointee.pts : packet.pointee.dts
-                if rawPTS != Self.noPTS {
-                    let pts = Self.correctedTimestamp(Double(rawPTS) * av_q2d(timeBase) - timelineStartSeconds)
-                    if pts.isFinite && pts >= 0 {
-                        keyframes.append(pts)
-                    }
-                }
-            }
-            av_packet_unref(packet)
-        }
-
-        return keyframes.sorted()
-    }
-
-    /// Find the keyframe PTS just before the given time
-    private func previousKeyframePTS(before time: Double) -> Double? {
-        keyframeIndexLock.lock()
-        defer { keyframeIndexLock.unlock() }
-
-        guard !keyframePTS.isEmpty else {
-            let fallbackStep = max(0.5, min(2.0, 60.0 / max(1.0, fpsValue)))
-            let fallbackPTS = time - fallbackStep
-            return fallbackPTS > 0.01 ? max(0, fallbackPTS) : nil
-        }
-
-        // Binary search for largest keyframe PTS < time
-        var lo = 0, hi = keyframePTS.count - 1
-        var result: Double?
-        while lo <= hi {
-            let mid = (lo + hi) / 2
-            if keyframePTS[mid] < time - 0.01 {
-                result = keyframePTS[mid]
-                lo = mid + 1
-            } else {
-                hi = mid - 1
-            }
-        }
-        return result
-    }
-
     // MARK: - Reverse Playback
 
     func stopReverse() {
@@ -3655,7 +3487,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
         let start = playbackBounds.start
         while !decodeShouldStop && currentTarget > start + 0.01 {
-            guard let prevKF = previousKeyframePTS(before: currentTarget) else { break }
+            guard let prevKF = keyframeIndex.keyframe(before: currentTarget, fps: fpsValue) else { break }
 
             // Decode GOP forward from keyframe, collect frames up to currentTarget
             seekLibav(to: prevKF)
@@ -3687,10 +3519,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     if recvRet < 0 { break }
 
                     var rawPTS = frame.pointee.pts
-                    if rawPTS == Self.noPTS {
+                    if rawPTS == LibavTime.noPTS {
                         rawPTS = frame.pointee.best_effort_timestamp
                     }
-                    let pts = Self.correctedTimestamp(Double(rawPTS) * av_q2d(videoTimeBase) - timelineStartSeconds)
+                    let pts = LibavTime.correctedTimestamp(Double(rawPTS) * av_q2d(videoTimeBase) - timelineStartSeconds)
 
                     if pts >= currentTarget {
                         av_frame_unref(frame)
@@ -3698,7 +3530,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                         break decodeGOP
                     }
                     // Frames before the in point are outside the playable section.
-                    if pts < start - Self.timestampTolerance {
+                    if pts < start - LibavTime.tolerance {
                         av_frame_unref(frame)
                         continue
                     }
