@@ -55,6 +55,30 @@ final class TimelinePreviewTests: XCTestCase {
         XCTAssertFalse(preview.setBudget(4000), "The largest budget")
     }
 
+    /// A deck's teardown flushes the cache on its own thread while a scrub looks up a picture. Without
+    /// a lock around the pixel buffer pool this crashed within a second or two.
+    func testLooksUpPicturesWhileTheCacheIsFlushed() {
+        let cache = TimelinePreviewFrameCache()
+        let frame = CachedFrame(nv12Data: [UInt8](repeating: 100, count: 64 * 64 * 3 / 2), pts: 1, width: 64, height: 64)
+        let end = ContinuousClock.now + .seconds(2)
+        let flushing = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: flushing) {
+            while ContinuousClock.now < end { cache.flush() }
+        }
+        var found = 0
+        while ContinuousClock.now < end {
+            cache.insert(frame)
+            #if DEBUG
+            let picture = cache.pixelBufferHit(nearPTS: 1, tolerance: 0.1)?.pixelBuffer
+            #else
+            let picture = cache.pixelBuffer(nearPTS: 1, tolerance: 0.1)
+            #endif
+            if picture != nil { found += 1 }
+        }
+        flushing.wait()
+        XCTAssertGreaterThan(found, 0)
+    }
+
     private var longClip: URL { TestPaths.fixture("core-long-silent.mp4") }
 
     private func picture(near time: Double) -> CVPixelBuffer? {

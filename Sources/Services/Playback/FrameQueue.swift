@@ -780,7 +780,10 @@ final class TimelinePreviewFrameCache {
         return CachedFrameLookup.nearestFrame(in: frames, nearPTS: pts, tolerance: tolerance)
     }
 
+    /// Locked: a teardown flushes the cache while a scrub may still look up a picture.
     private func ensurePool(width: Int, height: Int) -> CVPixelBufferPool? {
+        lock.lock()
+        defer { lock.unlock() }
         if let pool = _pool, _poolWidth == width, _poolHeight == height { return pool }
         _poolWidth = width
         _poolHeight = height
