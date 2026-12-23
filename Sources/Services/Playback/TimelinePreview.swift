@@ -281,9 +281,9 @@ final class TimelinePreview: @unchecked Sendable {
 
     // MARK: - Frame Capture
 
-    /// A software decoder's picture that the compact 8-bit 4:2:0 copy cannot hold.
+    /// A software decoder's picture that the compact copy cannot hold.
     private static func isKeptAsBGRA(_ frame: UnsafeMutablePointer<AVFrame>) -> Bool {
-        ![AV_PIX_FMT_VIDEOTOOLBOX, AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P].contains { $0.rawValue == frame.pointee.format }
+        frame.pointee.format != AV_PIX_FMT_VIDEOTOOLBOX.rawValue && !SoftwareFrameConverter.canKeepSamples(of: frame)
     }
 
     /// What a picture takes once it is kept, or the estimate if that is more.

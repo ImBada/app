@@ -2012,7 +2012,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
     /// Capture a decoded frame for seek/scrub caching.
     /// HW path keeps the VideoToolbox CVPixelBuffer directly to avoid CPU copies.
-    /// SW path: 8-bit 4:2:0 is kept as compact bytes. Any other format, or a
+    /// SW path: BT.709 8-bit 4:2:0 is kept as compact bytes. Anything else, or a
     /// size that changed within the file, as `displayed`, the picture as it is shown.
     private func captureFrameForCache(
         _ frame: UnsafeMutablePointer<AVFrame>, pts: Double, displayed: @autoclosure () -> CVPixelBuffer?
@@ -2030,7 +2030,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 ? CachedFrame(pixelBuffer: pixelBuffer, pts: pts)
                 : nil
 
-        } else if frame.pointee.format != AV_PIX_FMT_YUV420P.rawValue
+        } else if frame.pointee.format != AV_PIX_FMT_YUV420P.rawValue || !SoftwareFrameConverter.canKeepSamples(of: frame)
                     || frame.pointee.width != frameWidth || frame.pointee.height != frameHeight {
             return displayed().map { CachedFrame(pixelBuffer: $0, pts: pts) }
 
@@ -2725,8 +2725,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     }
 
     /// The cached frames that lead up to `time` without a gap, oldest first.
-    /// Not the compact 8-bit 4:2:0 copies, whose contrast differs from the
-    /// BGRA pictures decoded after them (`captureFrameForCache`).
+    /// Not the compact 8-bit 4:2:0 copies: the shader converts those, and swscale
+    /// the BGRA pictures decoded after them (`captureFrameForCache`).
     private func cachedFrames(rightBefore time: Double, notBefore start: Double, maxCount: Int) -> [DecodedFrame] {
         let longestGap = 1.5 / fpsValue
         let cached = bidirectionalCache.framesInRange(from: max(start, time - Double(maxCount) / fpsValue), to: time)

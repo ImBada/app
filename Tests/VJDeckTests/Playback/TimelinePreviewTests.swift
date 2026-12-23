@@ -26,8 +26,8 @@ final class TimelinePreviewTests: XCTestCase {
 
     /// A budget too small for every picture spreads them out.
     func testALongerFileHasItsPicturesFurtherApart() async throws {
-        // 170,666 pictures of this size fit, over twice as many seconds.
-        preview.configure(width: 32, height: 32, durationSec: 341_332)
+        // 128,000 pictures of this size fit, over twice as many seconds.
+        preview.configure(width: 32, height: 32, durationSec: 256_000)
         preview.start(url: longClip)
         // One every 2 seconds, each taken up to a quarter of that early.
         try await waitForPictures(4)
