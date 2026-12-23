@@ -10,6 +10,14 @@ final class TimelinePreview: @unchecked Sendable {
         var interval = 0.2
         var width = 0
         var height = 0
+        var byteBudget = 0
+        var durationSec = 0.0
+
+        /// Spreads what the budget holds over the file.
+        mutating func spread(bytesPerPixel: Int) {
+            let capacity = max(1, byteBudget / max(1, width * height * bytesPerPixel))
+            interval = 1 / min(12, max(0.25, Double(capacity) / durationSec))
+        }
     }
 
     private let cache = TimelinePreviewFrameCache()
@@ -62,14 +70,12 @@ final class TimelinePreview: @unchecked Sendable {
         let byteBudget = budgetMB * 1024 * 1024
         cache.resize(byteBudget: byteBudget)
 
-        let frameBytes = Self.estimatedFrameBytes(width: previewW, height: previewH)
-        let frameCapacity = max(1, byteBudget / frameBytes)
-        let capacityFPS = Double(frameCapacity) / durationSec
-        let targetFPS = min(12.0, max(0.25, capacityFPS))
-        lock.withLock { sampling = Sampling(interval: 1.0 / targetFPS, width: previewW, height: previewH) }
+        var sampling = Sampling(width: previewW, height: previewH, byteBudget: byteBudget, durationSec: durationSec)
+        sampling.spread(bytesPerPixel: Self.usualBytesPerPixel)
+        lock.withLock { self.sampling = sampling }
 
         #if DEBUG
-        print("[FFmpegLib] Timeline preview cache: \(budgetMB)MB -> ~\(frameCapacity) full-res frames @ \(String(format: "%.2f", targetFPS))fps (\(previewW)x\(previewH))")
+        print("[FFmpegLib] Timeline preview cache: \(budgetMB)MB @ \(String(format: "%.2f", 1 / sampling.interval))fps (\(previewW)x\(previewH))")
         #endif
     }
 
@@ -182,9 +188,10 @@ final class TimelinePreview: @unchecked Sendable {
         guard let packet = pkt, let frame = frm else { return }
 
         let timelineStartSeconds = LibavTime.timelineStart(in: context.formatCtx)
-        let sampling = lock.withLock { self.sampling }
-        let interval = max(0.05, sampling.interval)
+        var sampling = lock.withLock { self.sampling }
         guard sampling.width > 0, sampling.height > 0 else { return }
+        var interval = max(0.05, sampling.interval)
+        let converter = SoftwareFrameConverter(width: sampling.width, height: sampling.height)
 
         var nextSamplePTS = 0.0
         var inserted = 0
@@ -207,6 +214,14 @@ final class TimelinePreview: @unchecked Sendable {
                 let recvRet = avcodec_receive_frame(context.codecCtx, frame)
                 if recvRet < 0 { break }
                 decoded += 1
+                if decoded == 1, Self.isKeptAsBGRA(frame) {
+                    lock.withLock {
+                        guard self.generation == generation else { return }
+                        self.sampling.spread(bytesPerPixel: 4)
+                        sampling = self.sampling
+                    }
+                    interval = max(0.05, sampling.interval)
+                }
 
                 var rawPTS = frame.pointee.pts
                 if rawPTS == LibavTime.noPTS {
@@ -225,7 +240,7 @@ final class TimelinePreview: @unchecked Sendable {
 
                 if pts + interval * 0.25 >= nextSamplePTS {
                     if !cache.contains(nearPTS: pts, tolerance: interval * 0.45),
-                       let cached = Self.capture(frame, pts: pts, width: sampling.width, height: sampling.height) {
+                       let cached = Self.capture(frame, pts: pts, width: sampling.width, height: sampling.height, converter: converter) {
                         cache.insert(cached)
                         inserted += 1
                     }
@@ -255,12 +270,10 @@ final class TimelinePreview: @unchecked Sendable {
         return max(2, value - (value % 2))
     }
 
-    private static func estimatedFrameBytes(width: Int, height: Int) -> Int {
-        // Timeline preview mostly caches VideoToolbox biplanar frames. Use a
-        // conservative 10-bit/stride estimate so FPS planning matches real memory
-        // pressure better than the compact 8-bit NV12 fallback size.
-        return max(1, width * height * 3)
-    }
+    /// Timeline preview mostly caches VideoToolbox biplanar frames. A
+    /// conservative 10-bit/stride estimate, so FPS planning matches real memory
+    /// pressure better than the compact 8-bit NV12 fallback size.
+    private static let usualBytesPerPixel = 3
 
     private static func clampedBudgetMB(_ budgetMB: Int) -> Int {
         return max(500, min(4000, budgetMB))
@@ -268,13 +281,23 @@ final class TimelinePreview: @unchecked Sendable {
 
     // MARK: - Frame Capture
 
+    /// A software decoder's picture that the compact 8-bit 4:2:0 copy cannot hold.
+    private static func isKeptAsBGRA(_ frame: UnsafeMutablePointer<AVFrame>) -> Bool {
+        ![AV_PIX_FMT_VIDEOTOOLBOX, AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P].contains { $0.rawValue == frame.pointee.format }
+    }
+
     private static func capture(
         _ frame: UnsafeMutablePointer<AVFrame>,
         pts: Double,
         width dstW: Int,
-        height dstH: Int
+        height dstH: Int,
+        converter: SoftwareFrameConverter
     ) -> CachedFrame? {
         guard dstW > 0, dstH > 0, dstW % 2 == 0, dstH % 2 == 0 else { return nil }
+
+        if isKeptAsBGRA(frame) {
+            return converter.pixelBuffer(from: frame).map { CachedFrame(pixelBuffer: $0, pts: pts) }
+        }
 
         if frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
             guard let cvBuf = frame.pointee.data.3 else { return nil }

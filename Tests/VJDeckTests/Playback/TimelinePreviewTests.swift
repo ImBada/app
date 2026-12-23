@@ -35,6 +35,23 @@ final class TimelinePreviewTests: XCTestCase {
         for time in [0.75, 2.5, 4.5] { XCTAssertNil(picture(near: time), "at \(time)") }
     }
 
+    /// Software decoded 10-bit pictures are kept in BGRA.
+    func testKeepsPicturesOfATenBitFile() async throws {
+        preview.configure(width: 64, height: 64, durationSec: 2)
+        preview.start(url: TenBitClip.url)
+        try await waitForPictures(24)
+        for frame in [0, 30, 55] {
+            try TenBitClip.check(XCTUnwrap(picture(near: Double(frame) / 30)), isNear: frame, within: 3)
+        }
+    }
+
+    /// They take more memory each, so fewer fit: 32,000, two a second here.
+    func testSpreadsThePicturesOfATenBitFileFurtherApart() async throws {
+        preview.configure(width: 64, height: 64, durationSec: 16_000)
+        preview.start(url: TenBitClip.url)
+        try await waitForPictures(5)
+    }
+
     /// Another budget while a slow disk holds up the thread: nobody waits for it, and the new
     /// thread takes over once it ends.
     func testStartsAgainOnceAThreadHeldUpByItsFileEnds() async throws {
