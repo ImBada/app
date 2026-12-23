@@ -294,7 +294,7 @@ final class CueStage: CueStaging {
         if has(url, player) {
             guard !opening.isThere else { return }
             openings[number]?.isThere = true
-            // After the deck's own turn, which puts back the range the file plays in.
+            // The deck publishes that its file is there before it has put back what was kept of it.
             DispatchQueue.main.async { [weak self] in
                 guard let self, let opening = self.openings[number], opening.id == id, let player = self.decks[number] else { return }
                 self.openings[number] = nil

@@ -157,6 +157,18 @@ struct WaveformCacheEntry: Codable {
     }
 }
 
+/// What the cache has kept of a media file, read once while the file opens.
+struct SavedMedia: Sendable {
+    let url: URL
+    /// Its peaks; nil until it was analyzed.
+    var waveform: WaveformData?
+    var markers: [Double] = []
+    var cuePoint: Double?
+    var hotCues: [Double?] = HotCueSlots.empty
+    /// Nil plays the whole file.
+    var playbackRange: PlaybackRange?
+}
+
 enum WaveformCache {
     typealias PendingMetadata = (
         markers: [Double]?,
@@ -385,10 +397,16 @@ enum WaveformCache {
         return (entry, emptyPendingMetadata())
     }
 
-    /// The playback range kept for `url`; nil plays the whole file.
-    static func loadPlaybackRange(for url: URL) -> PlaybackRange? {
+    /// Everything kept for `url`. Reads and decodes the cache file: a few milliseconds, off the main thread.
+    static func loadSaved(for url: URL) -> SavedMedia {
         let (entry, pending) = loadIncludingPendingMetadata(for: url)
-        return entry.map(\.playbackRange) ?? (pending.hasPlaybackRange ? pending.playbackRange : nil)
+        if let entry {
+            return SavedMedia(url: url, waveform: entry.waveform, markers: entry.markers, cuePoint: entry.cuePoint,
+                              hotCues: entry.hotCues, playbackRange: entry.playbackRange)
+        }
+        return SavedMedia(url: url, markers: pending.markers ?? [], cuePoint: pending.hasCuePoint ? pending.cuePoint : nil,
+                          hotCues: pending.hotCues ?? HotCueSlots.empty,
+                          playbackRange: pending.hasPlaybackRange ? pending.playbackRange : nil)
     }
 
     static func saveWaveform(_ waveform: WaveformData, for url: URL) {
@@ -687,7 +705,19 @@ enum WaveformCache {
     }
     #endif
 
+    #if VJDECK_TESTING
+    /// Whether each cache entry read since this was set to [] was read on the main thread.
+    nonisolated(unsafe) private static var entryReads: [Bool] = []
+    static var entryReadsForTesting: [Bool] {
+        get { cacheLock.withLock { entryReads } }
+        set { cacheLock.withLock { entryReads = newValue } }
+    }
+    #endif
+
     private static func loadEntry(from files: [URL]) -> (entry: WaveformCacheEntry, data: Data, file: URL)? {
+        #if VJDECK_TESTING
+        entryReads.append(Thread.isMainThread)
+        #endif
         for file in files {
             guard let data = try? Data(contentsOf: file),
                   let entry = try? JSONDecoder().decode(WaveformCacheEntry.self, from: data) else {

@@ -49,7 +49,6 @@ final class DeckControllerTests: XCTestCase {
         XCTAssertTrue(PlaylistViewModel.shared.sortedDeckNumbers.contains(number))
         XCTAssertNotNil(deck.midi.onAction)
         XCTAssertNotNil(deck.midi.onCCValue)
-        XCTAssertNotNil(deck.waveform.cachedHotCuesCallback)
 
         deck.stop()
         XCTAssertFalse(PlaylistViewModel.shared.sortedDeckNumbers.contains(number))
@@ -82,12 +81,96 @@ final class DeckControllerTests: XCTestCase {
                        DeckPlaybackRate.rate(forNormalizedPosition: 1, in: AppSettings.shared.playbackRateRange))
     }
 
-    func testCachedHotCuesReachThePlayer() {
+    /// A copy of the fixture under a name of its own, and what the cache keeps of it.
+    private func savedFile() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("deck-saved-\(UUID().uuidString).mp4")
+        try FileManager.default.copyItem(at: TestPaths.fixture("core-long-silent.mp4"), to: url)
+        addTeardownBlock {
+            WaveformCache.clearHotCueSessionForTesting(for: url)
+            let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("VJDeck/waveforms", isDirectory: true)
+            for suffix in [".json", ".metadata.json"] {
+                try? FileManager.default.removeItem(at: cache.appendingPathComponent(WaveformCache.hotCueSourceIdentifier(for: url) + suffix))
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
+        WaveformCache.saveWaveform(WaveformData(samples: [0.2, 0.8], bands: [], sampleRate: 44_100, duration: 2), for: url)
+        WaveformCache.saveMarkers([0.3], for: url)
+        WaveformCache.saveCuePoint(0.4, for: url)
+        WaveformCache.savePlaybackRange(PlaybackRange(start: 0.25, end: 0.75), for: url)
+        WaveformCache.mutateHotCue(at: 7, mutation: .assignIfEmpty(0.6), for: url)
+        // As after a relaunch: from the file.
+        WaveformCache.clearHotCueSessionForTesting(for: url)
+        return url
+    }
+
+    /// Decoding what is kept of a file takes milliseconds: once a load, and never on the main thread.
+    func testWhatIsKeptOfAFileIsReadOnceOffTheMainThread() async throws {
+        let url = try savedFile()
         let deck = makeController()
         deck.start()
-        let cues: [Double?] = [0.25, nil, nil, nil, nil, nil, nil, 0.75]
-        deck.waveform.cachedHotCuesCallback?(cues)
-        XCTAssertEqual(deck.player.hotCues, cues)
+        let registry = MiniDeckRegistry()
+        let number = try XCTUnwrap(registry.reserveNumber())
+        let mini = MiniDeckController(number: number, registry: registry, player: PlayerViewModel(miniDeckNumber: number),
+                                      midi: MIDIViewModel(deck: number, liveInputsEnabled: false))
+        mini.start()
+        defer { mini.stop() }
+        for player in [deck.player, mini.player] {
+            WaveformCache.entryReadsForTesting = []
+            XCTAssertTrue(player.loadVideo(url: url))
+            try await waitUntilReady(player)
+            // The deck's own turns after the load.
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(WaveformCache.entryReadsForTesting, [false], "read once, not on the main thread")
+            XCTAssertEqual(player.markers, [0.3])
+            XCTAssertEqual(player.cuePoint, 0.4)
+            XCTAssertEqual(player.hotCues, [nil, nil, nil, nil, nil, nil, nil, 0.6])
+            XCTAssertEqual(player.playbackRange, PlaybackRange(start: 0.25, end: 0.75))
+            XCTAssertEqual(player.normalizedPosition, 0.25, accuracy: 0.01)
+        }
+        XCTAssertEqual(deck.waveform.waveformData?.samples.count, 2)
+    }
+
+    /// Another deck gave the file a hot cue after it was read here, and before the video was there.
+    func testAHotCueEditedWhileTheFileOpensStays() async throws {
+        let url = try savedFile()
+        let player = makeController().player
+        let read = WaveformCache.loadSaved(for: url)
+        XCTAssertTrue(player.loadVideo(url: url, checksLength: false))
+        XCTAssertFalse(player.isVideoLoaded)
+        WaveformCache.mutateHotCue(at: 0, mutation: .assignIfEmpty(0.1), for: url)
+        var shown: [[Double?]] = []
+        let subscription = player.$hotCues.sink { shown.append($0) }
+        defer { subscription.cancel() }
+        // What was read before the edit; the load's own reading may have it already.
+        player.playerDidLoadVideo(VideoItem(url: url), firstFrame: nil, saved: read, loadID: try XCTUnwrap(player.currentLoadID()))
+        try await waitUntilReady(player)
+        XCTAssertEqual(player.hotCues, [0.1, nil, nil, nil, nil, nil, nil, 0.6])
+        XCTAssertTrue(shown.allSatisfy { $0[0] == 0.1 }, "\(shown)")
+    }
+
+    /// The deck shows none of what is kept of the file yet: an edit must not take its place.
+    func testEditsWhileAFileOpensLeaveWhatIsKeptOfIt() async throws {
+        let url = try savedFile()
+        let player = makeController().player
+        XCTAssertTrue(player.loadVideo(url: url, checksLength: false))
+        XCTAssertFalse(player.isVideoLoaded)
+        player.toggleMarker(at: 0.9)
+        player.commitPlaybackRange()
+        try await waitUntilReady(player)
+        XCTAssertEqual(player.markers, [0.3])
+        XCTAssertEqual(player.playbackRange, PlaybackRange(start: 0.25, end: 0.75))
+        let kept = WaveformCache.loadSaved(for: url)
+        XCTAssertEqual(kept.markers, [0.3])
+        XCTAssertEqual(kept.playbackRange, PlaybackRange(start: 0.25, end: 0.75))
+        player.toggleMarker(at: 0.9)
+        XCTAssertEqual(WaveformCache.loadSaved(for: url).markers, [0.3, 0.9])
+    }
+
+    private func waitUntilReady(_ player: PlayerViewModel) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while player.audioProcessing != .ready, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(player.isVideoLoaded)
     }
 
     func testUnloadingTheVideoClearsTheWaveform() {

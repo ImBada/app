@@ -13,7 +13,6 @@ final class MiniDeckController {
     weak var master: MasterOutputViewModel?
     private let registry: MiniDeckRegistry
     private var subscriptions: Set<AnyCancellable> = []
-    private var savedMarkersTask: Task<Void, Never>?
     /// The file whose levels are read, once effects react to its sound (#131), and what came of
     /// it: `unread` until then. A mini deck draws no waveform, so it has no other use for them.
     private var levels: (file: URL, sound: DeckSound)?
@@ -40,12 +39,6 @@ final class MiniDeckController {
         player.$playbackState
             .removeDuplicates()
             .sink { [weak self] state in self?.midi.updateFeedback(action: .playPause, isOn: state == .playing) }
-            .store(in: &subscriptions)
-        // A deck reads a file's saved markers with its waveform; a mini deck has none, so it reads
-        // them here. Without them its marker edits, saved per file, would wipe the deck's.
-        player.$loadedVideoURL
-            .removeDuplicates()
-            .sink { [weak self] url in if url != nil { self?.restoreSavedMarkers() } }
             .store(in: &subscriptions)
         let soundChanges: [AnyPublisher<Void, Never>] = [
             player.$needsSound.map { _ in () }.eraseToAnyPublisher(),
@@ -82,8 +75,6 @@ final class MiniDeckController {
         isStarted = false
         isReleased = true
         subscriptions.removeAll()
-        savedMarkersTask?.cancel()
-        savedMarkersTask = nil
         dropLevels()
         player.shownSound = .none
         midi.cancelMapping()
@@ -149,20 +140,6 @@ final class MiniDeckController {
 
     private func show(_ sound: DeckSound) {
         if !sound.isSame(as: player.shownSound) { player.shownSound = sound }
-    }
-
-    /// Reads the loaded file's saved markers off the main thread and shows them.
-    private func restoreSavedMarkers() {
-        savedMarkersTask?.cancel()
-        guard let source = player.markerSourceURL else { return }
-        savedMarkersTask = Task { [weak self] in
-            let markers = await Task.detached(priority: .userInitiated) {
-                let cached = WaveformCache.loadIncludingPendingMetadata(for: source)
-                return cached.entry?.markers ?? cached.pending.markers ?? []
-            }.value
-            guard let self, !Task.isCancelled, self.player.markerSourceURL == source else { return }
-            self.player.restoreMarkers(markers)
-        }
     }
 
     // MARK: Layer

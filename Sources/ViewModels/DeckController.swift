@@ -70,11 +70,6 @@ final class DeckController: ObservableObject {
         guard !isStarted else { return }
         isStarted = true
 
-        waveform.cachedMarkersCallback = { [weak player] in player?.restoreMarkers($0) }
-        waveform.cachedCueCallback = { [weak player] in player?.restoreCuePoint($0) }
-        waveform.cachedHotCuesCallback = { [weak player] in player?.restoreHotCues($0) }
-        waveform.cachedPlaybackRangeCallback = { [weak player] in player?.restorePlaybackRange($0) }
-
         PlaylistViewModel.shared.registerDeck(player.syphonInstanceNumber, viewModel: player)
         player.setFXSourceNumber(player.syphonInstanceNumber)
         midi.onAction = { [weak self] in self?.perform($0) }
@@ -306,8 +301,8 @@ final class DeckController: ObservableObject {
             if new.loadedVideoURL == nil {
                 resetFileSyncAudio()
             } else if !player.isStillImage, let file = player.markerSourceURL {
-                // Before the sound is there: the video can be played, and cued, already.
-                waveform.restoreSaved(for: file)
+                // Before the sound is there: the video can be played already.
+                waveform.restoreSaved(player.savedWaveform, for: file)
             }
         }
         if new.browserSyncAudioURL != old.browserSyncAudioURL {

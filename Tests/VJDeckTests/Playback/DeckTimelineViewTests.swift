@@ -84,6 +84,7 @@ final class DeckTimelineViewTests: XCTestCase {
 
     func testOverviewRightClickTogglesAMarkerUnderThePointer() {
         let player = makePlayer()
+        player.isVideoLoaded = true
         let bar = DeckOverviewBarView(player: player, sync: makeSync(), waveform: noWaveform())
         bar.frame = NSRect(x: 0, y: 0, width: 200, height: DeckOverviewBarView.height)
 
@@ -353,6 +354,7 @@ final class DeckTimelineViewTests: XCTestCase {
 
     func testStripRightClickTogglesAMarkerAtThePlayhead() {
         let player = makePlayer()
+        player.isVideoLoaded = true
         let strip = DeckWaveformStripView(
             player: player,
             midi: MIDIViewModel(deck: 1, liveInputsEnabled: false),

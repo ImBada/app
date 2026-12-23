@@ -1007,7 +1007,7 @@ final class PlayerViewModel: ObservableObject {
                     settingsSnapshot: settingsSnapshot,
                     outputDevice: outputDevice,
                     displayTitle: displayTitle,
-                    savedRange: { WaveformCache.loadPlaybackRange(for: url) }
+                    saved: { WaveformCache.loadSaved(for: url) }
                 )
                 try Task.checkCancellation()
                 await MainActor.run { [weak self] in
@@ -1855,6 +1855,8 @@ final class PlayerViewModel: ObservableObject {
         loadedWebSourceURL = nil
         loadedPlaylistItemID = nil
         webSourceURLsByLoadID.removeAll()
+        savedWaveform = nil
+        hotCuesChangedWhileOpening = false
         playbackState = .idle
         durationSeconds = 0
         playbackClock.jump(to: 0)
@@ -2291,7 +2293,8 @@ final class PlayerViewModel: ObservableObject {
         if browserLink != nil {
             guard hasSeekableTimeline else { return }
         } else {
-            guard !isLiveExternalInputActive, !isStillImage else { return }
+            // While a file opens, its saved markers are not here yet: one of these would replace them.
+            guard isVideoLoaded, !isLiveExternalInputActive, !isStillImage else { return }
         }
         let threshold = removeRadius ?? (durationSeconds > 0 ? 2.0 / durationSeconds : 0.01)  // ~2 seconds
         if let idx = markers.firstIndex(where: { abs($0 - position) < threshold }) {
@@ -2304,6 +2307,12 @@ final class PlayerViewModel: ObservableObject {
         linkedBrowserTab?.markers = markers
         saveMarkersToCache()
     }
+
+    /// The loaded file's peaks as the cache had them, for the deck's waveform; nil without any.
+    private(set) var savedWaveform: WaveformData?
+
+    /// Another deck edited the hot cues of the file this one is opening: `hotCues` has them.
+    private var hotCuesChangedWhileOpening = false
 
     /// Original media URL shared by marker, cue, and hot-cue caches.
     var markerSourceURL: URL? {
@@ -2379,6 +2388,7 @@ final class PlayerViewModel: ObservableObject {
     private func reloadHotCuesFromCache(matching identifier: String) {
         guard hotCueSourceIdentifier == identifier, let url = markerSourceURL else { return }
         restoreHotCues(WaveformCache.loadHotCues(for: url))
+        hotCuesChangedWhileOpening = !isVideoLoaded
     }
 
     /// Apply a cached cue point (nil = no saved cue → default to 0.0).
@@ -2429,6 +2439,8 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func commitPlaybackRange() {
+        // A drag may end while the next file opens: that one keeps its own.
+        guard hasSeekableTimeline else { return }
         savePlaybackRangeToCache()
     }
 
@@ -2780,7 +2792,7 @@ final class PlayerViewModel: ObservableObject {
 // MARK: - VideoPlayerServiceDelegate
 
 extension PlayerViewModel: VideoPlayerServiceDelegate {
-    nonisolated func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, savedRange: PlaybackRange?, loadID: Int) {
+    nonisolated func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, saved: SavedMedia?, loadID: Int) {
         // Set before MainActor task so display link can use it immediately
         guard withAcceptedCallback(loadID: loadID, {
             updateRenderState { state in
@@ -2822,9 +2834,18 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
             self.playbackState = .paused
             self.loadedVideoURL = item.url
             if !item.isStillImage { self.applySettingsToLoadedVideo() }
-            // Before anything plays it: the media starts at its in point.
-            self.restorePlaybackRange(savedRange)
+            if let saved { self.restore(saved) }
         }
+    }
+
+    /// Puts back what was kept of the file, before anything plays it: it starts at its in point.
+    private func restore(_ saved: SavedMedia) {
+        savedWaveform = saved.waveform
+        restoreMarkers(saved.markers)
+        restoreCuePoint(saved.cuePoint)
+        // Edited on another deck while the file opened, they are here already.
+        if !hotCuesChangedWhileOpening { restoreHotCues(saved.hotCues) }
+        restorePlaybackRange(saved.playbackRange)
     }
 
     nonisolated func playerDidUpdateTime(_ time: CMTime, loadID: Int) {
