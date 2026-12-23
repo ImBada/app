@@ -59,6 +59,8 @@ final class DeckOverviewBarView: NSView {
     private var dragTarget: DragTarget?
     private var dragStartX: CGFloat = 0
     private var didMoveRangeEdge = false
+    /// Whose range a bracket drag moves.
+    private var dragRangeOwner: PlayerViewModel.PlaybackRangeOwner?
     private(set) var dragPosition: Double?
     private var isPreviewSeeking = false
     private var hoveredRangeEdge: PlaybackRange.Edge?
@@ -386,8 +388,10 @@ final class DeckOverviewBarView: NSView {
 
     func beginDrag(atX x: CGFloat) {
         // A drag whose mouse-up never came keeps what it set.
+        dropRangeDragOfAnotherFile()
         if case .rangeEdge = dragTarget, didMoveRangeEdge { player.commitPlaybackRange() }
         dragStartX = x
+        dragRangeOwner = player.playbackRangeOwner
         didMoveRangeEdge = false
         dragTarget = rangeEdge(near: x).map(DragTarget.rangeEdge) ?? .seek
         updateCursor()
@@ -395,6 +399,7 @@ final class DeckOverviewBarView: NSView {
     }
 
     func continueDrag(toX x: CGFloat) {
+        dropRangeDragOfAnotherFile()
         guard let dragTarget else { return }
         if case .rangeEdge(let edge) = dragTarget {
             // Ignore jitter so a click on a bracket still seeks.
@@ -420,6 +425,7 @@ final class DeckOverviewBarView: NSView {
     }
 
     func endDrag(atX x: CGFloat) {
+        dropRangeDragOfAnotherFile()
         guard let target = dragTarget else { return }
         defer {
             dragTarget = nil
@@ -441,6 +447,14 @@ final class DeckOverviewBarView: NSView {
         isPreviewSeeking = false
         dragPosition = nil
         updateMovingLayers()
+    }
+
+    /// A cue or MIDI can load another file while a bracket is held; that file keeps its own range.
+    private func dropRangeDragOfAnotherFile() {
+        guard case .rangeEdge = dragTarget, dragRangeOwner != player.playbackRangeOwner else { return }
+        dragTarget = nil
+        didMoveRangeEdge = false
+        updateCursor()
     }
 
     private func moveRangeEdge(_ edge: PlaybackRange.Edge, toX x: CGFloat) {

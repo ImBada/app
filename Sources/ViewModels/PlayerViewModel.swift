@@ -2409,6 +2409,19 @@ final class PlayerViewModel: ObservableObject {
 
     var canEditPlaybackRange: Bool { hasSeekableTimeline }
 
+    /// What `playbackRange` belongs to: one load of a file, or one video of a linked tab.
+    struct PlaybackRangeOwner: Equatable {
+        fileprivate var loadID: Int?
+        fileprivate var tab: ObjectIdentifier?
+        fileprivate var tabCueState = 0
+    }
+
+    /// A drag of an edge ends when this changes: the range it moved is gone.
+    var playbackRangeOwner: PlaybackRangeOwner {
+        guard let tab = linkedBrowserTab else { return PlaybackRangeOwner(loadID: currentLoadID()) }
+        return PlaybackRangeOwner(tab: ObjectIdentifier(tab), tabCueState: tab.cueStateSerial)
+    }
+
     /// Moves one edge of the playback range. Drags pass `persist: false` for
     /// each update and call `commitPlaybackRange()` when the gesture ends.
     func setPlaybackRangeEdge(_ edge: PlaybackRange.Edge, to position: Double, persist: Bool = true) {

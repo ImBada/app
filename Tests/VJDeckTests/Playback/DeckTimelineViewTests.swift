@@ -53,13 +53,21 @@ final class DeckTimelineViewTests: XCTestCase {
     }
 
     private func loadFixture(_ player: PlayerViewModel) async throws {
-        XCTAssertTrue(player.loadVideo(url: TestPaths.fixture("core-red-silent.mp4"), displayTitle: "Red"))
+        try await load(TestPaths.fixture("core-red-silent.mp4"), in: player)
+    }
+
+    private func load(_ url: URL, in player: PlayerViewModel) async throws {
+        XCTAssertTrue(player.loadVideo(url: url, displayTitle: url.lastPathComponent))
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(3))
-        while !(player.isVideoLoaded && player.durationSeconds > 0) && clock.now < deadline {
+        while !isOpen(url, in: player) && clock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertTrue(player.isVideoLoaded && player.durationSeconds > 0, "fixture did not load")
+        XCTAssertTrue(isOpen(url, in: player), "fixture did not load")
+    }
+
+    private func isOpen(_ url: URL, in player: PlayerViewModel) -> Bool {
+        player.loadedVideoURL == url && player.isVideoLoaded && player.durationSeconds > 0
     }
 
     // MARK: Overview bar
@@ -172,6 +180,74 @@ final class DeckTimelineViewTests: XCTestCase {
         bar.continueDrag(toX: 160)
         XCTAssertNil(bar.dragPosition, "the old drag is over")
         XCTAssertEqual(player.normalizedPosition, 0.5, accuracy: 1e-3)
+    }
+
+    /// A cue or MIDI loads the next file while a range bracket is held.
+    func testABracketDragDoesNotReachTheFileLoadedMeanwhile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Named for this test: what the cache keeps goes by the name.
+        let files = try ["core-red-silent.mp4", "core-blue-silent.mp4"].map { fixture in
+            let url = directory.appendingPathComponent("\(UUID().uuidString)-\(fixture)")
+            try FileManager.default.copyItem(at: TestPaths.fixture(fixture), to: url)
+            return url
+        }
+        defer {
+            for file in files {
+                let cache = WaveformCache.beatGridFile(for: file).deletingLastPathComponent()
+                let key = WaveformCache.hotCueSourceIdentifier(for: file)
+                for saved in (try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)) ?? []
+                where saved.lastPathComponent.hasPrefix(key) {
+                    try? FileManager.default.removeItem(at: saved)
+                }
+            }
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let nextRange = try XCTUnwrap(PlaybackRange(start: 0.25, end: 0.75))
+
+        enum Then { case release, pressAgain, onlyPressed }
+        for then in [Then.release, .pressAgain, .onlyPressed] {
+            WaveformCache.savePlaybackRange(nextRange, for: files[1])
+            let player = makePlayer()
+            try await load(files[0], in: player)
+            let bar = DeckOverviewBarView(player: player, sync: makeSync(), waveform: noWaveform())
+            bar.frame = NSRect(x: 0, y: 0, width: 200, height: DeckOverviewBarView.height)
+            bar.reconcile()
+            bar.beginDrag(atX: 0)
+            if then != .onlyPressed {
+                bar.continueDrag(toX: 80)
+                XCTAssertEqual(player.playbackRange?.start ?? 0, 0.4, accuracy: 1e-9)
+            }
+
+            try await load(files[1], in: player)
+            // The file's saved range follows a moment after it opened.
+            for _ in 0..<100 where player.playbackRange != nextRange { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(player.playbackRange, nextRange)
+            let position = player.normalizedPosition
+            if then == .pressAgain {
+                // The mouse-up never came.
+                player.setPlaybackRangeEdge(.start, to: 0.5, persist: false)
+                bar.beginDrag(atX: 120)
+                XCTAssertEqual(bar.dragPosition ?? 0, 0.6, accuracy: 1e-9, "a new drag works")
+                bar.endDrag(atX: 120)
+            } else {
+                bar.continueDrag(toX: 90)
+                bar.endDrag(atX: 90)
+                XCTAssertEqual(player.playbackRange, nextRange, "\(then)")
+                XCTAssertEqual(player.normalizedPosition, position, accuracy: 1e-9, "\(then)")
+            }
+            XCTAssertEqual(WaveformCache.loadSaved(for: files[1]).playbackRange, nextRange, "\(then)")
+        }
+
+        // A drag that starts on the file is saved for it.
+        let player = try XCTUnwrap(players.last)
+        let bar = DeckOverviewBarView(player: player, sync: makeSync(), waveform: noWaveform())
+        bar.frame = NSRect(x: 0, y: 0, width: 200, height: DeckOverviewBarView.height)
+        bar.reconcile()
+        bar.beginDrag(atX: 50)
+        bar.continueDrag(toX: 80)
+        bar.endDrag(atX: 80)
+        XCTAssertEqual(WaveformCache.loadSaved(for: files[1]).playbackRange?.start ?? 0, 0.4, accuracy: 1e-9)
     }
 
     func testPausingDuringAnOverviewDragKeepsTheDragAsAPausedScrub() async throws {
