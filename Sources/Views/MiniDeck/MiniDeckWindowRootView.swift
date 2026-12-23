@@ -22,7 +22,8 @@ final class MiniDeckWindowRootView: DeckModelView {
     static let bottomHeight = DeckOverviewBarView.height + rowSpacing + DeckStatusLineView.height + rowSpacing
         + controlsHeight
     static let defaultSize = NSSize(width: 340, height: 284)
-    static let minimumSize = NSSize(width: 220, height: 170)
+    /// Wide enough for the title row's buttons, with no title left between them.
+    static let minimumSize = NSSize(width: 240, height: 170)
 
     let deck: MiniDeckController
     private var player: PlayerViewModel { deck.player }

@@ -381,6 +381,10 @@ final class MiniDeckTests: XCTestCase {
             XCTAssertGreaterThan(title.blendPill.frame.width, 40)
             XCTAssertTrue(title.bounds.contains(title.blendPill.frame), "pill \(title.blendPill.frame) at \(size)")
             XCTAssertLessThan(title.blendPill.frame.maxX, title.ejectButton.frame.minX)
+            // Play on Load sits between the number and the title.
+            let bolt = title.playOnLoadButton.shapeRect.offsetBy(dx: title.playOnLoadButton.frame.minX, dy: 0)
+            XCTAssertLessThan(title.numberBadge.frame.maxX, bolt.minX)
+            XCTAssertLessThan(bolt.maxX, title.blendPill.frame.minX, "bolt \(bolt), pill \(title.blendPill.frame) at \(size)")
             // The show/hide button sits under the opacity bar, as on Master Output.
             let column = root.opacityView
             column.layoutSubtreeIfNeeded()
