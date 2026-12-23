@@ -17,7 +17,7 @@ extension FXDefinition {
             FXParameter(id: "outlineColor", kind: .color(default: SIMD4(0, 0, 0, 1)), label: "Outline color", takesAlpha: true),
             FXParameter(id: "glow", kind: .slider(range: 0...1, default: 0.5), label: "Glow", format: .percent),
             FXParameter(id: "dim", kind: .slider(range: 0...1, default: 0), label: "Background dim", format: .percent)
-        ], fragment: "fxTitle",
+        ], fragment: "fxTitle", drawsAlone: true,
         textLookup: FXTextLookup(parameter: "text", font: "font") {
             try FXCountdownShapes.texture(of: FXTitleShapes.sheet($0), device: $1)
         }

@@ -124,7 +124,8 @@ float luminance(float3 color) {
 // as its inputs are already normalized (an empty side is alpha 0, a still's
 // or Syphon frame's alpha is its own), so no side turns opaque black and an
 // unkeyed side is the endpoint by itself. Layers OFF forces unkeyed sides
-// opaque, where `a + b * (1 - a.a)` is `a`, exactly as before.
+// opaque, where `a + b * (1 - a.a)` is `a`, exactly as before, and shows black
+// where both sides have gaps.
 fragment float4 masterKeyedAddition(VertexOut in [[stage_in]],
                                     texture2d<float> textureA [[texture(0)]],
                                     texture2d<float> textureB [[texture(1)]],
@@ -144,7 +145,7 @@ fragment float4 masterKeyedAddition(VertexOut in [[stage_in]],
     float4 endpoint = crossfade < 0.5 ? overA : overB;
     float4 result = mix(saturate(a + b), endpoint, abs(2.0 * crossfade - 1.0));
     if (normalizedAlpha != 0) return saturate(result) * opacity;
-    return float4(result.rgb * opacity, result.a);
+    return float4(result.rgb * opacity, 1.0);
 }
 
 // MARK: - Master Layer Compositing

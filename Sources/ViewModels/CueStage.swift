@@ -106,6 +106,7 @@ final class CueStage: CueStaging {
                 player.$hotCues.map { _ in }.eraseToAnyPublisher(),
                 player.$isMediaLoadLocked.map { _ in }.eraseToAnyPublisher(),
                 player.$browserInputActive.map { _ in }.eraseToAnyPublisher(),
+                player.$syphonInputActive.map { _ in }.eraseToAnyPublisher(),
                 // Not at every step of the volume.
                 player.$volume.combineLatest(player.$isMuted) { $0 > 0 && !$1 }.removeDuplicates().map { _ in }
                     .eraseToAnyPublisher(),
@@ -218,6 +219,10 @@ final class CueStage: CueStaging {
 
     private func hasMedia(_ player: PlayerViewModel) -> Bool { player.isVideoLoaded || player.browserInputActive }
 
+    private func isEmpty(_ number: Int) -> Bool {
+        decks[number].map { !hasMedia($0) && !$0.syphonInputActive } ?? false
+    }
+
     /// The file can be played there. Its sound may still be on its way, and joins it then.
     private func has(_ url: URL, _ player: PlayerViewModel) -> Bool {
         player.isVideoLoaded && player.loadedVideoURL?.standardizedFileURL == url.standardizedFileURL
@@ -231,6 +236,7 @@ final class CueStage: CueStaging {
             guard let player = decks[number] else { return false }
             return player.playbackState == .playing || player.syphonInputActive || player.browserInputActive
                 || (player.isVideoLoaded && player.isStillImage)
+                || (isEmpty(number) && effects.chain(for: .deck(number))?.drawsAlone == true)
         }
         var stack = master.layerStack
         // Those that `earlier` changed.
@@ -241,10 +247,14 @@ final class CueStage: CueStaging {
                 layersEnabled: master.isLayersModeEnabled, stack: stack, deckA: master.deckA, deckB: master.deckB,
                 crossfade: Double(crossfade), openDecks: Set(decks.keys))
             var shown = Set(visibility.filter { $0.value.weight > 0 }.keys)
-            // A keyer shows the other deck behind its own.
+            // A keyer shows the other deck behind its own, and so do effects on an empty deck.
+            func hasGaps(_ number: Int) -> Bool {
+                guard let chain = chain(.deck(number)) else { return false }
+                return chain.producesAlpha || (chain.drawsAlone && isEmpty(number))
+            }
             if !master.isLayersModeEnabled || stack.isABMixerEffectivelyVisible, let a = master.deckA, let b = master.deckB {
-                if shown.contains(a), chain(.deck(a))?.producesAlpha == true { shown.insert(b) }
-                if shown.contains(b), chain(.deck(b))?.producesAlpha == true { shown.insert(a) }
+                if shown.contains(a), hasGaps(a) { shown.insert(b) }
+                if shown.contains(b), hasGaps(b) { shown.insert(a) }
             }
             // So does an effect that takes its picture.
             let readers = [chain(.master)].compactMap { $0 } + shown.compactMap { chain(.deck($0)) }

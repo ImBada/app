@@ -197,6 +197,8 @@ final class PlayerViewModel: ObservableObject {
     // never acquire the producer lock or even create an FX command buffer.
     nonisolated(unsafe) private var activeFX: DeckFXOutput?
     nonisolated(unsafe) private var syphonFrameID: UInt64 = 0
+    /// The size of the last picture sent to the Syphon output, until it is cleared. Display link only.
+    nonisolated(unsafe) private var publishedSize: (width: Int, height: Int)?
     nonisolated(unsafe) private var hasSyphonInput = false
     /// The lead Master's leading view last drew this deck with, and when
     /// (`noteMasterLead`). Under `syphonInputLock`, with `activeFX`.
@@ -2674,8 +2676,9 @@ final class PlayerViewModel: ObservableObject {
     nonisolated var hasPreviewContent: Bool {
         syphonInputLock.lock()
         let hasSyphon = hasSyphonInput
+        let drawsAlone = activeFX?.drawsAlone == true
         syphonInputLock.unlock()
-        if hasSyphon { return true }
+        if hasSyphon || drawsAlone { return true }
 
         browserInputLock.lock()
         let hasBrowser = hasBrowserInput
@@ -2732,6 +2735,11 @@ final class PlayerViewModel: ObservableObject {
             guard syphon != nil, drawables.takesWindowlessFrame else { return false }
         }
         let inWindow = drawable != nil
+        func publish(_ texture: MTLTexture, on commandBuffer: MTLCommandBuffer, flipped: Bool = true) {
+            guard let syphon else { return }
+            syphon.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: flipped)
+            publishedSize = (texture.width, texture.height)
+        }
         func commit(_ commandBuffer: MTLCommandBuffer) {
             if inWindow {
                 stats?.commit(commandBuffer)
@@ -2752,25 +2760,33 @@ final class PlayerViewModel: ObservableObject {
                    transform: frame.renderState.transform, sourceID: id,
                    contentMode: frame.renderState.contentMode, into: buffer
                ) {
-                syphon?.publishFrame(texture: canvas, commandBuffer: buffer, flipped: true)
+                publish(canvas, on: buffer)
             } else {
                 _ = renderer.renderAndGetCommandBuffer(
                     texture: result.texture, toDrawable: drawable, viewSize: size, into: buffer
                 )
-                syphon?.publishFrame(texture: result.texture, commandBuffer: buffer, flipped: true)
+                publish(result.texture, on: buffer)
             }
             return inWindow
         }
 
         if let texture = frame.syphonTexture {
             if let cb = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size, flipped: true) {
-                syphon?.publishFrame(texture: texture, commandBuffer: cb)
+                publish(texture, on: cb, flipped: false)
                 commit(cb)
             }
             return inWindow
         }
 
         guard let pixelBuffer = frame.pixelBuffer else {
+            // Whoever receives the output keeps its last frame: clear it once, also for one that
+            // connects later. The same size keeps Syphon's surface.
+            if let last = publishedSize, let syphonService, let buffer = renderer.commandQueue.makeCommandBuffer(),
+               let clear = renderer.makeClearTexture(width: last.width, height: last.height, into: buffer) {
+                syphonService.publishFrame(texture: clear, commandBuffer: buffer, flipped: true)
+                buffer.commit()
+                publishedSize = nil
+            }
             if let drawable { renderer.clearDrawable(drawable) }
             return inWindow
         }
@@ -2779,7 +2795,7 @@ final class PlayerViewModel: ObservableObject {
         // full-size BGRA; the preview alone can draw the YUV planes directly.
         if YUVPlanes.canHold(pixelBuffer),
            let planes = renderer.yuvPlanes(from: pixelBuffer) {
-            guard let syphon else {
+            guard syphon != nil else {
                 if let drawable, let commandBuffer = renderer.renderYUV(
                     planes: planes, toDrawable: drawable, viewSize: size
                 ) {
@@ -2790,7 +2806,7 @@ final class PlayerViewModel: ObservableObject {
             if let (commandBuffer, bgraTexture) = renderer.renderYUVAndGetTexture(
                 planes: planes, toDrawable: drawable, viewSize: size
             ) {
-                syphon.publishFrame(texture: bgraTexture, commandBuffer: commandBuffer, flipped: true)
+                publish(bgraTexture, on: commandBuffer)
                 commit(commandBuffer)
             }
             return inWindow
@@ -2810,17 +2826,13 @@ final class PlayerViewModel: ObservableObject {
                sourceID: sourceID,
                contentMode: mediaRenderState.contentMode
            ) {
-            syphon?.publishFrame(
-                texture: transformedTexture,
-                commandBuffer: commandBuffer,
-                flipped: true
-            )
+            publish(transformedTexture, on: commandBuffer)
             commit(commandBuffer)
             return inWindow
         }
 
         if let commandBuffer = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size) {
-            syphon?.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
+            publish(texture, on: commandBuffer)
             commit(commandBuffer)
         } else if let drawable {
             renderer.render(texture: texture, toDrawable: drawable, viewSize: size)

@@ -97,6 +97,11 @@ final class SyphonOutputService {
         server.publishFrameTexture(texture, on: commandBuffer, imageRegion: region, flipped: flipped)
     }
 
+    #if VJDECK_TESTING
+    /// What a receiver connects with.
+    var serverDescription: [String: any NSCoding]? { currentServer()?.serverDescription }
+    #endif
+
     // MARK: - Private
 
     private func currentServer() -> SyphonMetalServer? {
