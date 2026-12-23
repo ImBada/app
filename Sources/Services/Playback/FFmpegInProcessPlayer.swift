@@ -12,7 +12,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     let loadID: Int
     private let settingsSnapshot: AppSettingsSnapshot
     private let outputDevice: AudioDeviceSelection
-    private var timelinePreviewCacheBudgetMB: Int
 
     private var displayLink: AppDisplayLinkDriver?
     private var displayLinkStartPending = false
@@ -93,14 +92,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var timelineStartSeconds: Double = 0
     private(set) var fpsValue: Double = 30.0
 
-    // Contexts cross queues by ownership transfer, never by concurrent decoding.
-    private struct AuxiliaryDecodeContext: @unchecked Sendable {
-        let formatCtx: UnsafeMutablePointer<AVFormatContext>
-        let codecCtx: UnsafeMutablePointer<AVCodecContext>
-        let streamIdx: Int32
-        let timeBase: AVRational
-    }
-
     /// The worker transfers ownership here after decoding the paused image.
     /// Play takes the context; cancellation closes it on the refinement queue.
     private struct PreparedScrubPlayback {
@@ -127,7 +118,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     var audioURLForTesting: URL? { pcmAudioLock.withLock { _audioURL } }
     var waitingAudioForTesting: PCMAudioEngine? { waitingAudio }
     private var workerThreadStartsForTesting = 0
-    var workerThreadStartCountForTesting: Int { stateLock.withLock { workerThreadStartsForTesting } }
+    var workerThreadStartCountForTesting: Int { stateLock.withLock { workerThreadStartsForTesting } + timelinePreview.threadStartsForTesting }
     var isDecodeThreadActiveForTesting: Bool { isDecodeThreadActive }
     #endif
     private let scrubRefinementQueue = DispatchQueue(label: "com.bada.VJDeck.scrub-refinement", qos: .userInitiated)
@@ -155,7 +146,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private let frameQueue = FrameQueue(capacity: 30)
     private let recentFrameCache = RecentFrameCache(capacity: 30)
     let bidirectionalCache = BidirectionalFrameCache()
-    private let timelinePreviewCache = TimelinePreviewFrameCache()
+    private let timelinePreview: TimelinePreview
     private var decodeThread: Thread?
     private var _decodeShouldStop = false
     private var decodeStoppedSemaphore: DispatchSemaphore?
@@ -170,17 +161,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
     /// Serializes decode thread start/stop so each thread generation is joined once.
     private let decodeLifecycleLock = NSLock()
-    private let timelinePreviewLifecycleLock = NSLock()
     /// Set by cleanup() before joining worker threads so a concurrent caller
     /// (UI scrub/pause/reverse on the main thread) cannot restart a worker
     /// whose libav contexts are about to be freed. Guarded by stateLock.
     private var _isTearingDown = false
     private var isTearingDown: Bool { stateLock.withLock { _isTearingDown } }
-    private var timelinePreviewThread: Thread?
-    private var timelinePreviewStoppedSemaphore: DispatchSemaphore?
-    private var timelinePreviewInterval: Double = 0.2
-    private var timelinePreviewWidth = 0
-    private var timelinePreviewHeight = 0
     private static let threadStopTimeout: DispatchTimeInterval = .milliseconds(500)
     private static let cleanupThreadStopTimeout: DispatchTimeInterval = .seconds(2)
     private static let decodePrerollTolerance = 0.05
@@ -199,8 +184,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var _decodeSeekGeneration: UInt64 = 0
     private var _scrubRefinementGeneration: UInt64 = 0
     private var preparedScrubPlayback: PreparedScrubPlayback?  // protected by stateLock
-    private var _timelinePreviewShouldStop = false
-    private var _timelinePreviewGeneration = 0
     private var _isReversing = false
     private var _reverseCurrentPTS: Double = 0
     private var _currentRate: Float = 1.0
@@ -283,7 +266,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         self.settingsSnapshot = settingsSnapshot
         self.outputDevice = outputDevice ?? settingsSnapshot.selectedOutputDevice
         soundSettings = (1, settingsSnapshot.normalizeAudio, settingsSnapshot.masterTempo)
-        self.timelinePreviewCacheBudgetMB = Self.clampedTimelinePreviewCacheBudgetMB(settingsSnapshot.timelinePreviewCacheMB)
+        timelinePreview = TimelinePreview(budgetMB: settingsSnapshot.timelinePreviewCacheMB)
     }
 
     func setFrameCacheBudget(_ budgetMB: Int) {
@@ -291,14 +274,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     }
 
     func setTimelinePreviewCacheBudget(_ budgetMB: Int) {
-        let clampedBudgetMB = Self.clampedTimelinePreviewCacheBudgetMB(budgetMB)
-        guard clampedBudgetMB != timelinePreviewCacheBudgetMB else { return }
-        timelinePreviewCacheBudgetMB = clampedBudgetMB
+        guard timelinePreview.setBudget(budgetMB) else { return }
         if let durationSec = boundedDurationSeconds {
-            configureTimelinePreviewCache(durationSec: durationSec)
+            timelinePreview.configure(width: Int(frameWidth), height: Int(frameHeight), durationSec: durationSec)
         }
         if let sourceURL {
-            startTimelinePreviewThread(url: sourceURL)
+            timelinePreview.start(url: sourceURL)
         }
     }
 
@@ -319,67 +300,33 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         print("[FFmpegLib] Cache: \(budgetMB)MB → \(forwardFrames) fwd(BGRA) + \(biCacheFrames) bidir frames (\(w)x\(h))")
     }
 
-    private func configureTimelinePreviewCache(durationSec: Double) {
-        let srcW = Int(frameWidth)
-        let srcH = Int(frameHeight)
-        guard srcW > 0, srcH > 0, durationSec.isFinite, durationSec > 0 else { return }
-
-        let previewW = Self.evenDimension(srcW)
-        let previewH = Self.evenDimension(srcH)
-        timelinePreviewWidth = previewW
-        timelinePreviewHeight = previewH
-
-        let budgetMB = Self.clampedTimelinePreviewCacheBudgetMB(timelinePreviewCacheBudgetMB)
-        let byteBudget = budgetMB * 1024 * 1024
-        timelinePreviewCache.resize(byteBudget: byteBudget)
-
-        let previewFrameBytes = Self.estimatedTimelinePreviewFrameBytes(width: previewW, height: previewH)
-        let frameCapacity = max(1, byteBudget / previewFrameBytes)
-        let capacityFPS = Double(frameCapacity) / durationSec
-        let targetFPS = min(12.0, max(0.25, capacityFPS))
-        timelinePreviewInterval = 1.0 / targetFPS
-
-        #if DEBUG
-        print("[FFmpegLib] Timeline preview cache: \(budgetMB)MB -> ~\(frameCapacity) full-res frames @ \(String(format: "%.2f", targetFPS))fps (\(previewW)x\(previewH))")
-        #endif
-    }
-
-    private static func evenDimension(_ value: Int) -> Int {
-        return max(2, value - (value % 2))
-    }
-
-    private static func estimatedTimelinePreviewFrameBytes(width: Int, height: Int) -> Int {
-        // Timeline preview mostly caches VideoToolbox biplanar frames. Use a
-        // conservative 10-bit/stride estimate so FPS planning matches real memory
-        // pressure better than the compact 8-bit NV12 fallback size.
-        return max(1, width * height * 3)
-    }
-
-    private static func clampedTimelinePreviewCacheBudgetMB(_ budgetMB: Int) -> Int {
-        return max(500, min(4000, budgetMB))
-    }
-
     deinit {
-        cleanup()
+        // The preview's thread uses only what `TimelinePreview` holds, so it can end after the player.
+        cleanup(previewStopTimeout: .seconds(0))
     }
 
     func cleanup() {
+        cleanup(previewStopTimeout: Self.cleanupThreadStopTimeout)
+    }
+
+    private func cleanup(previewStopTimeout: DispatchTimeInterval) {
         stateLock.lock()
         _isTearingDown = true
         stateLock.unlock()
+        timelinePreview.isClosed = true
         cancelScrubRefinement()
         keyframeIndex.cancel()
         stopDisplayLink()
         pcmAudio?.stop()
         let decodeStopped = stopDecodeThread(timeout: Self.cleanupThreadStopTimeout)
         let preDecodeStopped = stopPreDecodeThread(timeout: Self.cleanupThreadStopTimeout)
-        let timelinePreviewStopped = stopTimelinePreviewThread(timeout: Self.cleanupThreadStopTimeout)
+        let timelinePreviewStopped = timelinePreview.stop(timeout: previewStopTimeout)
         frameQueue.flush()
         recentFrameCache.flush()
         bidirectionalCache.flush()
         // The next file's frames have the same times.
         cachedFrameLock.withLock { cachedFrameShown = nil }
-        timelinePreviewCache.flush()
+        timelinePreview.flush()
         if preDecodeStopped {
             closePreDecodeContext()
         } else {
@@ -429,6 +376,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         stateLock.lock()
         _isTearingDown = false
         stateLock.unlock()
+        timelinePreview.isClosed = false
         state = .loading
         sourceURL = url
 
@@ -475,7 +423,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
         // Resize caches based on memory budget and actual frame size
         applyCacheBudget(budgetMB: settingsSnapshot.frameCacheMB)
-        configureTimelinePreviewCache(durationSec: durationSec ?? 0)
+        timelinePreview.configure(width: Int(frameWidth), height: Int(frameHeight), durationSec: durationSec ?? 0)
 
         restartClock(at: 0)
         decodeSkipPTS = 0
@@ -485,7 +433,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         videoReady()
         delegate?.playerDidLoadVideo(item, firstFrame: firstFrame, saved: saved, loadID: loadID)
         keyframeIndex.start(url: url)
-        startTimelinePreviewThread(url: url)
+        timelinePreview.start(url: url)
         async let scrubbingReady: Void = preparePreDecoding(url: url)
 
         // A long file's sound starts with the part that is decoded.
@@ -1142,7 +1090,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                                                         startSeconds: startSeconds, generation: generation) else { return }
             let frame = prepared.preview
             guard self.storePreparedScrubPlayback(prepared, generation: generation) else {
-                Self.closeAuxiliaryDecodeContext(prepared.context)
+                prepared.context.close()
                 return
             }
             DispatchQueue.main.async { [weak self] in
@@ -1201,7 +1149,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private func discardPreparedScrubPlayback(_ prepared: PreparedScrubPlayback) {
         let context = prepared.context
         // No self capture: this is also reached from deinit/cleanup.
-        scrubRefinementQueue.async { Self.closeAuxiliaryDecodeContext(context) }
+        scrubRefinementQueue.async { context.close() }
     }
 
     private func adoptPreparedScrubPlayback(_ prepared: PreparedScrubPlayback) {
@@ -1219,14 +1167,14 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         decoderNeedsDrain = true
         libavLock.unlock()
         for frame in prepared.frames { frameQueue.enqueue(frame) }
-        if let previous { scrubRefinementQueue.async { Self.closeAuxiliaryDecodeContext(previous) } }
+        if let previous { scrubRefinementQueue.async { previous.close() } }
     }
 
     private func decodeScrubRefinement(url: URL, target: Double, startSeconds: Double, generation: UInt64) -> PreparedScrubPlayback? {
         let deadline = CACurrentMediaTime() + 5
-        guard let context = openAuxiliaryDecodeContext(url: url) else { return nil }
+        guard let context = AuxiliaryDecodeContext.open(url: url) else { return nil }
         var transferredContext = false
-        defer { if !transferredContext { Self.closeAuxiliaryDecodeContext(context) } }
+        defer { if !transferredContext { context.close() } }
         guard isScrubRefinementCurrent(generation) else { return nil }
         let timestamp = Int64((target + startSeconds) * Double(AV_TIME_BASE))
         guard av_seek_frame(context.formatCtx, -1, timestamp, AVSEEK_FLAG_BACKWARD) >= 0 else { return nil }
@@ -1320,7 +1268,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         }
 
         #if DEBUG
-        if let hit = timelinePreviewCache.pixelBufferHit(nearPTS: target, tolerance: timelinePreviewLookupTolerance) {
+        if let hit = timelinePreview.pixelBufferHit(nearPTS: target) {
             delegate?.playerDidOutputPixelBuffer(
                 hit.pixelBuffer,
                 at: time,
@@ -1330,7 +1278,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             return true
         }
         #else
-        if let pb = timelinePreviewCache.pixelBuffer(nearPTS: target, tolerance: timelinePreviewLookupTolerance) {
+        if let pb = timelinePreview.pixelBuffer(nearPTS: target) {
             delegate?.playerDidOutputPixelBuffer(pb, at: time, loadID: loadID)
             return true
         }
@@ -1466,7 +1414,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         }
 
         // Try VideoToolbox HW acceleration
-        setupVideoToolbox(cdcCtx)
+        cdcCtx.enableVideoToolbox()
 
         // Open codec
         ret = avcodec_open2(cdcCtx, codec, nil)
@@ -1626,18 +1574,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         return best
     }
 
-    private func setupVideoToolbox(_ cdcCtx: UnsafeMutablePointer<AVCodecContext>) {
-        var hwDeviceCtx: UnsafeMutablePointer<AVBufferRef>?
-        let ret = av_hwdevice_ctx_create(&hwDeviceCtx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0)
-        if ret == 0, let hwCtx = hwDeviceCtx {
-            cdcCtx.pointee.hw_device_ctx = av_buffer_ref(hwCtx)
-            av_buffer_unref(&hwDeviceCtx)
-            print("[FFmpegLib] VideoToolbox HW acceleration enabled")
-        } else {
-            print("[FFmpegLib] VideoToolbox not available, using SW decoding")
-        }
-    }
-
     private func setupSwscale() {
         guard let cdcCtx = codecCtx else { return }
         let srcFmt = cdcCtx.pointee.pix_fmt
@@ -1669,57 +1605,14 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// Asked for before its context was open. Under `preDecodeLifecycleLock`.
     private var preDecodeIsWanted = false
 
-    private func openAuxiliaryDecodeContext(url: URL) -> AuxiliaryDecodeContext? {
-        var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
-        var cdcCtx: UnsafeMutablePointer<AVCodecContext>?
-        defer {
-            if cdcCtx != nil { avcodec_free_context(&cdcCtx) }
-            if fmtCtx != nil { avformat_close_input(&fmtCtx) }
-        }
-
-        guard avformat_open_input(&fmtCtx, url.path, nil, nil) == 0, let openedFmtCtx = fmtCtx else { return nil }
-        guard avformat_find_stream_info(openedFmtCtx, nil) >= 0 else { return nil }
-
-        let streamIdx = av_find_best_stream(openedFmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
-        guard streamIdx >= 0 else { return nil }
-
-        let stream = openedFmtCtx.pointee.streams[Int(streamIdx)]!
-        let codecParams = stream.pointee.codecpar!
-        guard let codec = avcodec_find_decoder(codecParams.pointee.codec_id) else { return nil }
-        cdcCtx = avcodec_alloc_context3(codec)
-        guard let openedCodecCtx = cdcCtx else { return nil }
-
-        guard avcodec_parameters_to_context(openedCodecCtx, codecParams) >= 0 else { return nil }
-        // Enable VideoToolbox on auxiliary decode contexts too.
-        setupVideoToolbox(openedCodecCtx)
-        guard avcodec_open2(openedCodecCtx, codec, nil) == 0 else { return nil }
-
-        let context = AuxiliaryDecodeContext(
-            formatCtx: openedFmtCtx,
-            codecCtx: openedCodecCtx,
-            streamIdx: streamIdx,
-            timeBase: stream.pointee.time_base
-        )
-        fmtCtx = nil
-        cdcCtx = nil
-        return context
-    }
-
-    private static func closeAuxiliaryDecodeContext(_ context: AuxiliaryDecodeContext) {
-        var codecCtx: UnsafeMutablePointer<AVCodecContext>? = context.codecCtx
-        var formatCtx: UnsafeMutablePointer<AVFormatContext>? = context.formatCtx
-        avcodec_free_context(&codecCtx)
-        avformat_close_input(&formatCtx)
-    }
-
     /// Opens the second context, which scratch, scrubbing and reverse decode
     /// ahead with. After the video is ready, as it takes as long as opening
     /// the file; a scrub that began meanwhile has it from then on.
     private func preparePreDecoding(url: URL) async {
-        guard let context = openAuxiliaryDecodeContext(url: url) else { return }
+        guard let context = AuxiliaryDecodeContext.open(url: url) else { return }
         preDecodeLifecycleLock.lock()
         defer { preDecodeLifecycleLock.unlock() }
-        guard !isTearingDown, preFmtCtx == nil else { return Self.closeAuxiliaryDecodeContext(context) }
+        guard !isTearingDown, preFmtCtx == nil else { return context.close() }
         preFmtCtx = context.formatCtx
         preCodecCtx = context.codecCtx
         preVideoStreamIdx = context.streamIdx
@@ -1920,89 +1813,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         }
     }
 
-    private func startTimelinePreviewThread(url: URL) {
-        timelinePreviewLifecycleLock.lock()
-        defer { timelinePreviewLifecycleLock.unlock() }
-
-        guard !isTearingDown, stopTimelinePreviewThreadLocked() else { return }
-
-        stateLock.lock()
-        _timelinePreviewShouldStop = false
-        _timelinePreviewGeneration &+= 1
-        let generation = _timelinePreviewGeneration
-        stateLock.unlock()
-
-        let stoppedSemaphore = DispatchSemaphore(value: 0)
-        let thread = Thread { [weak self, url, generation] in
-            defer {
-                if let self {
-                    self.stateLock.lock()
-                    if self._timelinePreviewGeneration == generation {
-                        self.timelinePreviewThread = nil
-                        self.timelinePreviewStoppedSemaphore = nil
-                    }
-                    self.stateLock.unlock()
-                }
-                stoppedSemaphore.signal()
-            }
-
-            self?.timelinePreviewDecodeLoop(url: url, generation: generation)
-        }
-        thread.name = "FFmpegTimelinePreviewThread"
-        thread.qualityOfService = .utility
-
-        stateLock.lock()
-        timelinePreviewThread = thread
-        timelinePreviewStoppedSemaphore = stoppedSemaphore
-        #if VJDECK_TESTING
-        workerThreadStartsForTesting += 1
-        #endif
-        stateLock.unlock()
-
-        thread.start()
-    }
-
-    @discardableResult
-    private func stopTimelinePreviewThread(timeout: DispatchTimeInterval = FFmpegInProcessPlayer.threadStopTimeout) -> Bool {
-        timelinePreviewLifecycleLock.lock()
-        defer { timelinePreviewLifecycleLock.unlock() }
-
-        return stopTimelinePreviewThreadLocked(timeout: timeout)
-    }
-
-    @discardableResult
-    private func stopTimelinePreviewThreadLocked(timeout: DispatchTimeInterval = FFmpegInProcessPlayer.threadStopTimeout) -> Bool {
-        stateLock.lock()
-        _timelinePreviewShouldStop = true
-        _timelinePreviewGeneration &+= 1
-        guard let stoppedSemaphore = timelinePreviewStoppedSemaphore else {
-            stateLock.unlock()
-            return true
-        }
-        stateLock.unlock()
-
-        guard stoppedSemaphore.wait(timeout: .now() + timeout) == .success else {
-            print("[FFmpegLib] Timeline preview thread stop timed out")
-            return false
-        }
-
-        stateLock.lock()
-        timelinePreviewThread = nil
-        timelinePreviewStoppedSemaphore = nil
-        stateLock.unlock()
-        return true
-    }
-
-    private func timelinePreviewIsCurrent(generation: Int) -> Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return !_timelinePreviewShouldStop && _timelinePreviewGeneration == generation
-    }
-
-    private var timelinePreviewLookupTolerance: Double {
-        return max(0.05, min(0.25, timelinePreviewInterval * 0.75))
-    }
-
     private var playbackCacheLookupTolerance: Double {
         let frameDuration = 1.0 / max(1.0, fpsValue)
         return min(0.08, max(0.034, frameDuration * 1.25))
@@ -2011,86 +1821,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var stalePlaybackFrameTolerance: Double {
         let frameDuration = 1.0 / max(1.0, fpsValue)
         return max(0.05, frameDuration * 2.0)
-    }
-
-    private func timelinePreviewDecodeLoop(url: URL, generation: Int) {
-        guard let context = openAuxiliaryDecodeContext(url: url) else { return }
-        defer { Self.closeAuxiliaryDecodeContext(context) }
-
-        var pkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
-        var frm: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
-        defer {
-            av_packet_free(&pkt)
-            av_frame_free(&frm)
-        }
-        guard let packet = pkt, let frame = frm else { return }
-
-        let interval = max(0.05, timelinePreviewInterval)
-        let previewW = timelinePreviewWidth
-        let previewH = timelinePreviewHeight
-        guard previewW > 0, previewH > 0 else { return }
-
-        var nextSamplePTS = 0.0
-        var inserted = 0
-        var decoded = 0
-        let batchSize = 120
-
-        while timelinePreviewIsCurrent(generation: generation) {
-            let readRet = av_read_frame(context.formatCtx, packet)
-            if readRet < 0 { break }
-
-            if packet.pointee.stream_index != context.streamIdx {
-                av_packet_unref(packet)
-                continue
-            }
-
-            avcodec_send_packet(context.codecCtx, packet)
-            av_packet_unref(packet)
-
-            while timelinePreviewIsCurrent(generation: generation) {
-                let recvRet = avcodec_receive_frame(context.codecCtx, frame)
-                if recvRet < 0 { break }
-                decoded += 1
-
-                var rawPTS = frame.pointee.pts
-                if rawPTS == LibavTime.noPTS {
-                    rawPTS = frame.pointee.best_effort_timestamp
-                }
-                guard rawPTS != LibavTime.noPTS else {
-                    av_frame_unref(frame)
-                    continue
-                }
-
-                let pts = LibavTime.correctedTimestamp(Double(rawPTS) * av_q2d(context.timeBase) - timelineStartSeconds)
-                guard pts.isFinite, pts >= 0 else {
-                    av_frame_unref(frame)
-                    continue
-                }
-
-                if pts + interval * 0.25 >= nextSamplePTS {
-                    if !timelinePreviewCache.contains(nearPTS: pts, tolerance: interval * 0.45),
-                       let cached = captureTimelinePreviewFrame(frame, pts: pts, width: previewW, height: previewH) {
-                        timelinePreviewCache.insert(cached)
-                        inserted += 1
-                    }
-                    while nextSamplePTS <= pts {
-                        nextSamplePTS += interval
-                    }
-                }
-
-                av_frame_unref(frame)
-
-                if decoded % batchSize == 0 {
-                    Thread.sleep(forTimeInterval: 0.002)
-                }
-            }
-        }
-
-        #if DEBUG
-        if inserted > 0 {
-            print("[FFmpegLib] Timeline preview cache filled: \(inserted) frames")
-        }
-        #endif
     }
 
     private func closeLibav() {
@@ -2473,255 +2203,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
     // MARK: - Frame Cache Capture
 
-    private func captureTimelinePreviewFrame(
-        _ frame: UnsafeMutablePointer<AVFrame>,
-        pts: Double,
-        width dstW: Int,
-        height dstH: Int
-    ) -> CachedFrame? {
-        guard dstW > 0, dstH > 0, dstW % 2 == 0, dstH % 2 == 0 else { return nil }
-
-        if frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
-            guard let cvBuf = frame.pointee.data.3 else { return nil }
-            let pixelBuffer = Unmanaged<CVPixelBuffer>.fromOpaque(cvBuf).takeUnretainedValue()
-            if Self.isDirectlyCacheablePixelBuffer(pixelBuffer) {
-                return CachedFrame(pixelBuffer: pixelBuffer, pts: pts)
-            }
-            return makeCachedNV12Frame(from: pixelBuffer, pts: pts, width: dstW, height: dstH)
-        }
-
-        if frame.pointee.format == AV_PIX_FMT_NV12.rawValue {
-            guard let yData = frame.pointee.data.0,
-                  let uvData = frame.pointee.data.1 else { return nil }
-            return makeCachedNV12FrameFromNV12Planes(
-                yData: yData,
-                yStride: Int(frame.pointee.linesize.0),
-                uvData: uvData,
-                uvStride: Int(frame.pointee.linesize.1),
-                sourceWidth: Int(frame.pointee.width),
-                sourceHeight: Int(frame.pointee.height),
-                pts: pts,
-                width: dstW,
-                height: dstH
-            )
-        }
-
-        guard let yData = frame.pointee.data.0,
-              let uData = frame.pointee.data.1,
-              let vData = frame.pointee.data.2 else { return nil }
-
-        return makeCachedNV12FrameFromPlanarYUV420(
-            yData: yData,
-            yStride: Int(frame.pointee.linesize.0),
-            uData: uData,
-            uStride: Int(frame.pointee.linesize.1),
-            vData: vData,
-            vStride: Int(frame.pointee.linesize.2),
-            sourceWidth: Int(frame.pointee.width),
-            sourceHeight: Int(frame.pointee.height),
-            pts: pts,
-            width: dstW,
-            height: dstH
-        )
-    }
-
-    private func makeCachedNV12Frame(
-        from pixelBuffer: CVPixelBuffer,
-        pts: Double,
-        width dstW: Int,
-        height dstH: Int
-    ) -> CachedFrame? {
-        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
-        let srcW = CVPixelBufferGetWidth(pixelBuffer)
-        let srcH = CVPixelBufferGetHeight(pixelBuffer)
-        guard srcW > 0, srcH > 0, CVPixelBufferGetPlaneCount(pixelBuffer) >= 2 else { return nil }
-
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-
-        guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0),
-              let uvBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1) else { return nil }
-
-        let yStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
-        let uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1)
-
-        if fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
-            return makeCachedNV12FrameFromNV12Planes(
-                yData: yBase.assumingMemoryBound(to: UInt8.self),
-                yStride: yStride,
-                uvData: uvBase.assumingMemoryBound(to: UInt8.self),
-                uvStride: uvStride,
-                sourceWidth: srcW,
-                sourceHeight: srcH,
-                pts: pts,
-                width: dstW,
-                height: dstH
-            )
-        }
-
-        if fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange {
-            return makeCachedNV12FrameFromP010Planes(
-                yData: yBase.assumingMemoryBound(to: UInt16.self),
-                yStridePixels: yStride / MemoryLayout<UInt16>.stride,
-                uvData: uvBase.assumingMemoryBound(to: UInt16.self),
-                uvStridePixels: uvStride / MemoryLayout<UInt16>.stride,
-                sourceWidth: srcW,
-                sourceHeight: srcH,
-                pts: pts,
-                width: dstW,
-                height: dstH
-            )
-        }
-
-        return nil
-    }
-
-    private func makeCachedNV12FrameFromNV12Planes(
-        yData: UnsafePointer<UInt8>,
-        yStride: Int,
-        uvData: UnsafePointer<UInt8>,
-        uvStride: Int,
-        sourceWidth srcW: Int,
-        sourceHeight srcH: Int,
-        pts: Double,
-        width dstW: Int,
-        height dstH: Int
-    ) -> CachedFrame? {
-        guard srcW > 0, srcH > 0 else { return nil }
-
-        let ySize = dstW * dstH
-        let uvSize = ySize / 2
-        let nv12 = [UInt8](unsafeUninitializedCapacity: ySize + uvSize) { buffer, count in
-            let dst = buffer.baseAddress!
-            for row in 0..<dstH {
-                let srcY = min(srcH - 1, row * srcH / dstH)
-                let srcRow = yData + srcY * yStride
-                let dstRow = dst + row * dstW
-                for col in 0..<dstW {
-                    let srcX = min(srcW - 1, col * srcW / dstW)
-                    dstRow[col] = srcRow[srcX]
-                }
-            }
-
-            let uvDst = dst + ySize
-            let srcUVH = max(1, srcH / 2)
-            let srcUVW = max(1, srcW / 2)
-            let dstUVH = dstH / 2
-            let dstUVW = dstW / 2
-            for row in 0..<dstUVH {
-                let srcY = min(srcUVH - 1, row * srcUVH / max(1, dstUVH))
-                let srcRow = uvData + srcY * uvStride
-                let dstRow = uvDst + row * dstW
-                for col in 0..<dstUVW {
-                    let srcX = min(srcUVW - 1, col * srcUVW / max(1, dstUVW))
-                    dstRow[col * 2] = srcRow[srcX * 2]
-                    dstRow[col * 2 + 1] = srcRow[srcX * 2 + 1]
-                }
-            }
-            count = ySize + uvSize
-        }
-        return CachedFrame(nv12Data: nv12, pts: pts, width: dstW, height: dstH)
-    }
-
-    private func makeCachedNV12FrameFromP010Planes(
-        yData: UnsafePointer<UInt16>,
-        yStridePixels: Int,
-        uvData: UnsafePointer<UInt16>,
-        uvStridePixels: Int,
-        sourceWidth srcW: Int,
-        sourceHeight srcH: Int,
-        pts: Double,
-        width dstW: Int,
-        height dstH: Int
-    ) -> CachedFrame? {
-        guard srcW > 0, srcH > 0 else { return nil }
-
-        let ySize = dstW * dstH
-        let uvSize = ySize / 2
-        let nv12 = [UInt8](unsafeUninitializedCapacity: ySize + uvSize) { buffer, count in
-            let dst = buffer.baseAddress!
-            for row in 0..<dstH {
-                let srcY = min(srcH - 1, row * srcH / dstH)
-                let srcRow = yData + srcY * yStridePixels
-                let dstRow = dst + row * dstW
-                for col in 0..<dstW {
-                    let srcX = min(srcW - 1, col * srcW / dstW)
-                    dstRow[col] = UInt8(truncatingIfNeeded: srcRow[srcX] >> 8)
-                }
-            }
-
-            let uvDst = dst + ySize
-            let srcUVH = max(1, srcH / 2)
-            let srcUVW = max(1, srcW / 2)
-            let dstUVH = dstH / 2
-            let dstUVW = dstW / 2
-            for row in 0..<dstUVH {
-                let srcY = min(srcUVH - 1, row * srcUVH / max(1, dstUVH))
-                let srcRow = uvData + srcY * uvStridePixels
-                let dstRow = uvDst + row * dstW
-                for col in 0..<dstUVW {
-                    let srcX = min(srcUVW - 1, col * srcUVW / max(1, dstUVW))
-                    dstRow[col * 2] = UInt8(truncatingIfNeeded: srcRow[srcX * 2] >> 8)
-                    dstRow[col * 2 + 1] = UInt8(truncatingIfNeeded: srcRow[srcX * 2 + 1] >> 8)
-                }
-            }
-            count = ySize + uvSize
-        }
-        return CachedFrame(nv12Data: nv12, pts: pts, width: dstW, height: dstH)
-    }
-
-    private func makeCachedNV12FrameFromPlanarYUV420(
-        yData: UnsafePointer<UInt8>,
-        yStride: Int,
-        uData: UnsafePointer<UInt8>,
-        uStride: Int,
-        vData: UnsafePointer<UInt8>,
-        vStride: Int,
-        sourceWidth srcW: Int,
-        sourceHeight srcH: Int,
-        pts: Double,
-        width dstW: Int,
-        height dstH: Int
-    ) -> CachedFrame? {
-        guard srcW > 0, srcH > 0 else { return nil }
-
-        let ySize = dstW * dstH
-        let uvSize = ySize / 2
-        let nv12 = [UInt8](unsafeUninitializedCapacity: ySize + uvSize) { buffer, count in
-            let dst = buffer.baseAddress!
-            for row in 0..<dstH {
-                let srcY = min(srcH - 1, row * srcH / dstH)
-                let srcRow = yData + srcY * yStride
-                let dstRow = dst + row * dstW
-                for col in 0..<dstW {
-                    let srcX = min(srcW - 1, col * srcW / dstW)
-                    dstRow[col] = srcRow[srcX]
-                }
-            }
-
-            let uvDst = dst + ySize
-            let srcUVH = max(1, srcH / 2)
-            let srcUVW = max(1, srcW / 2)
-            let dstUVH = dstH / 2
-            let dstUVW = dstW / 2
-            for row in 0..<dstUVH {
-                let srcY = min(srcUVH - 1, row * srcUVH / max(1, dstUVH))
-                let uRow = uData + srcY * uStride
-                let vRow = vData + srcY * vStride
-                let dstRow = uvDst + row * dstW
-                for col in 0..<dstUVW {
-                    let srcX = min(srcUVW - 1, col * srcUVW / max(1, dstUVW))
-                    dstRow[col * 2] = uRow[srcX]
-                    dstRow[col * 2 + 1] = vRow[srcX]
-                }
-            }
-            count = ySize + uvSize
-        }
-        return CachedFrame(nv12Data: nv12, pts: pts, width: dstW, height: dstH)
-    }
-
     /// Capture a decoded frame for seek/scrub caching.
     /// HW path keeps the VideoToolbox CVPixelBuffer directly to avoid CPU copies.
     /// SW path: copies Y plane and interleaves U+V planes from YUV420P AVFrame.
@@ -2735,7 +2216,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
         if frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
             guard let pixelBuffer = videoToolboxPixelBuffer(from: frame) else { return nil }
-            return Self.isDirectlyCacheablePixelBuffer(pixelBuffer)
+            return CachedFrame.isDirectlyCacheable(pixelBuffer)
                 ? CachedFrame(pixelBuffer: pixelBuffer, pts: pts)
                 : nil
 
@@ -2771,15 +2252,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             }
             return CachedFrame(nv12Data: nv12, pts: pts, width: w, height: h)
         }
-    }
-
-    private static func isDirectlyCacheablePixelBuffer(_ pixelBuffer: CVPixelBuffer) -> Bool {
-        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
-        return fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-            || fmt == kCVPixelFormatType_32BGRA
     }
 
     // MARK: - Frame Conversion
