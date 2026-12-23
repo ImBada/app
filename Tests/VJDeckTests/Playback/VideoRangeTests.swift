@@ -3,20 +3,47 @@ import Metal
 import QuartzCore
 import XCTest
 
-/// Black, white and red of a decoded frame are drawn as such, whichever range and depth it has.
+/// Black, white and red of a decoded frame are drawn as such, whatever its range, depth and chroma size.
 final class VideoRangeTests: XCTestCase {
-    /// Y, Cb and Cr of black, white and BT.709 red.
-    private let samples: [(format: OSType, black: [Int], white: [Int], red: [Int])] = [
-        (kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [16, 128, 128], [235, 128, 128], [63, 102, 240]),
-        (kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, [0, 128, 128], [255, 128, 128], [54, 99, 255]),
-        (kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, [64, 512, 512], [940, 512, 512], [250, 409, 960]),
-        (kCVPixelFormatType_420YpCbCr10BiPlanarFullRange, [0, 512, 512], [1023, 512, 512], [217, 395, 1023]),
+    private struct Format {
+        let type: OSType
+        var isDeep = false
+        var isFullRange = false
+
+        /// Y, Cb and Cr, from 8-bit video range ones.
+        func samples(_ yuv: [Double]) -> [Int] {
+            let highest: Double = isDeep ? 1023 : 255
+            return yuv.enumerated().map { index, value in
+                let isLuma = index == 0
+                guard isFullRange else { return Int((value * (isDeep ? 4 : 1)).rounded()) }
+                let full = isLuma ? (value - 16) / 219 * highest : (value - 128) / 224 * highest + (isDeep ? 512 : 128)
+                return Int(min(highest, full).rounded())
+            }
+        }
+    }
+
+    private let formats = [
+        Format(type: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+        Format(type: kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange),
+        Format(type: kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange),
+        Format(type: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, isFullRange: true),
+        Format(type: kCVPixelFormatType_422YpCbCr8BiPlanarFullRange, isFullRange: true),
+        Format(type: kCVPixelFormatType_444YpCbCr8BiPlanarFullRange, isFullRange: true),
+        Format(type: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, isDeep: true),
+        Format(type: kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange, isDeep: true),
+        Format(type: kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange, isDeep: true),
+        Format(type: kCVPixelFormatType_422YpCbCr16BiPlanarVideoRange, isDeep: true),
+        Format(type: kCVPixelFormatType_444YpCbCr16BiPlanarVideoRange, isDeep: true),
+        Format(type: kCVPixelFormatType_420YpCbCr10BiPlanarFullRange, isDeep: true, isFullRange: true),
+        Format(type: kCVPixelFormatType_422YpCbCr10BiPlanarFullRange, isDeep: true, isFullRange: true),
+        Format(type: kCVPixelFormatType_444YpCbCr10BiPlanarFullRange, isDeep: true, isFullRange: true),
+        Format(type: kCVPixelFormatType_4444AYpCbCr16, isDeep: true),
     ]
 
     func testTheDeckDrawsTheWholeRange() throws {
         guard let renderer = MetalRenderer() else { throw XCTSkip("Metal device or shader library is unavailable") }
         try checkEveryFormat { frame in
-            let planes = try XCTUnwrap(renderer.texturesNV12(from: frame))
+            let planes = try XCTUnwrap(renderer.yuvPlanes(from: frame))
             let (buffer, texture) = try XCTUnwrap(renderer.renderYUVAndGetTexture(
                 planes: planes, toDrawable: nil, viewSize: CGSize(width: 8, height: 8)
             ))
@@ -47,41 +74,59 @@ final class VideoRangeTests: XCTestCase {
         }
     }
 
+    /// Otherwise a scrub decodes every picture again.
+    func testTheCachesKeepEveryFormat() throws {
+        for format in formats {
+            XCTAssertTrue(try CachedFrame.isDirectlyCacheable(makeFrame(format, format.samples([16, 128, 128]))), "\(format.type)")
+        }
+    }
+
     private func checkEveryFormat(_ draw: (CVPixelBuffer) throws -> [Int]) throws {
-        for sample in samples {
-            for (name, yuv, rgb) in [("black", sample.black, [0, 0, 0]), ("white", sample.white, [255, 255, 255]),
-                                     ("red", sample.red, [255, 0, 0])] {
-                let drawn = try draw(makeFrame(sample.format, yuv))
+        for format in formats {
+            // BT.709.
+            for (name, yuv, rgb) in [("black", [16, 128, 128], [0, 0, 0]), ("white", [235, 128, 128], [255, 255, 255]),
+                                     ("red", [62.6, 102.3, 240], [255, 0, 0])] as [(String, [Double], [Int])] {
+                let drawn = try draw(makeFrame(format, format.samples(yuv)))
                 for channel in 0..<3 {
-                    XCTAssertEqual(drawn[channel], rgb[channel], accuracy: 2, "\(name) of format \(sample.format): \(drawn)")
+                    XCTAssertEqual(drawn[channel], rgb[channel], accuracy: 2, "\(name) of format \(format.type): \(drawn)")
                 }
             }
         }
     }
 
-    private func makeFrame(_ format: OSType, _ yuv: [Int]) throws -> CVPixelBuffer {
+    private func makeFrame(_ format: Format, _ yuv: [Int]) throws -> CVPixelBuffer {
         let attributes: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
                                            kCVPixelBufferMetalCompatibilityKey: true]
         var created: CVPixelBuffer?
-        XCTAssertEqual(CVPixelBufferCreate(nil, 8, 8, format, attributes as CFDictionary, &created), kCVReturnSuccess)
+        XCTAssertEqual(CVPixelBufferCreate(nil, 8, 8, format.type, attributes as CFDictionary, &created), kCVReturnSuccess)
         let frame = try XCTUnwrap(created)
         CVPixelBufferLockBaseAddress(frame, [])
         defer { CVPixelBufferUnlockBaseAddress(frame, []) }
-        let isTenBit = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-        for plane in 0..<2 {
-            let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(frame, plane))
-            for y in 0..<CVPixelBufferGetHeightOfPlane(frame, plane) {
-                let row = base + y * CVPixelBufferGetBytesPerRowOfPlane(frame, plane)
-                for x in 0..<8 {
-                    let value = plane == 0 ? yuv[0] : yuv[1 + x % 2]
-                    if isTenBit {
-                        row.assumingMemoryBound(to: UInt16.self)[x] = UInt16(value << 6)
+
+        func fill(_ base: UnsafeMutableRawPointer?, rows: Int, bytesPerRow: Int, with samples: [Int], perRow: Int) throws {
+            let base = try XCTUnwrap(base)
+            for y in 0..<rows {
+                let row = base + y * bytesPerRow
+                for x in 0..<perRow {
+                    let sample = samples[x % samples.count]
+                    if format.isDeep {
+                        row.assumingMemoryBound(to: UInt16.self)[x] = UInt16(sample << 6)
                     } else {
-                        row.assumingMemoryBound(to: UInt8.self)[x] = UInt8(value)
+                        row.assumingMemoryBound(to: UInt8.self)[x] = UInt8(sample)
                     }
                 }
             }
+        }
+        if !CVPixelBufferIsPlanar(frame) {
+            // Half transparent.
+            try fill(CVPixelBufferGetBaseAddress(frame), rows: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(frame),
+                     with: [512] + yuv, perRow: 32)
+            return frame
+        }
+        for (plane, samples) in [[yuv[0]], [yuv[1], yuv[2]]].enumerated() {
+            try fill(CVPixelBufferGetBaseAddressOfPlane(frame, plane), rows: CVPixelBufferGetHeightOfPlane(frame, plane),
+                     bytesPerRow: CVPixelBufferGetBytesPerRowOfPlane(frame, plane), with: samples,
+                     perRow: CVPixelBufferGetWidthOfPlane(frame, plane) * samples.count)
         }
         return frame
     }

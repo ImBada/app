@@ -117,7 +117,7 @@ final class MasterMixerRenderer {
     private let layerCompositor: MasterLayerCompositor
     private var textureCache: CVMetalTextureCache?
 
-    /// Offscreen BGRA textures for NV12→BGRA conversion (one per deck, resized as needed)
+    /// Offscreen BGRA textures for YUV→BGRA conversion (one per deck, resized as needed)
     private var offscreenA: MTLTexture?
     private var offscreenB: MTLTexture?
 
@@ -895,7 +895,7 @@ final class MasterMixerRenderer {
         return true
     }
 
-    /// Convert CVPixelBuffer to BGRA MTLTexture, handling NV12 conversion if needed.
+    /// Convert CVPixelBuffer to BGRA MTLTexture, converting YUV if needed.
     /// Nil when it cannot: the offscreen texture would still hold an earlier frame.
     private func bgraTexture(
         from pixelBuffer: CVPixelBuffer?,
@@ -908,27 +908,11 @@ final class MasterMixerRenderer {
         if failsInputConversionForTesting { return nil }
         conversionCount += 1
         #endif
-        if MetalRenderer.isNV12(pixelBuffer) {
-            // NV12 → BGRA conversion via offscreen render pass
+        if YUVPlanes.canHold(pixelBuffer) {
+            // YUV → BGRA conversion via offscreen render pass
             let w = CVPixelBufferGetWidth(pixelBuffer)
             let h = CVPixelBufferGetHeight(pixelBuffer)
-
-            let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
-            let isTenBit = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-            let yPixelFmt: MTLPixelFormat = isTenBit ? .r16Unorm : .r8Unorm
-            let uvPixelFmt: MTLPixelFormat = isTenBit ? .rg16Unorm : .rg8Unorm
-
-            var yRef: CVMetalTexture?
-            let yStatus = CVMetalTextureCacheCreateTextureFromImage(
-                nil, cache, pixelBuffer, nil, yPixelFmt, w, h, 0, &yRef
-            )
-            var uvRef: CVMetalTexture?
-            let uvStatus = CVMetalTextureCacheCreateTextureFromImage(
-                nil, cache, pixelBuffer, nil, uvPixelFmt, w / 2, h / 2, 1, &uvRef
-            )
-            guard yStatus == kCVReturnSuccess, let yR = yRef, let yTex = CVMetalTextureGetTexture(yR),
-                  uvStatus == kCVReturnSuccess, let uvR = uvRef, let uvTex = CVMetalTextureGetTexture(uvR) else { return nil }
+            guard let planes = YUVPlanes(pixelBuffer, cache: cache) else { return nil }
 
             // Create/reuse offscreen at video resolution
             if offscreen == nil || offscreen!.width != w || offscreen!.height != h {
@@ -946,7 +930,7 @@ final class MasterMixerRenderer {
             var uniforms = VideoVertexUniforms.identity
             encoder.setRenderPipelineState(yuvPipelineState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-            YUVPlanes(y: yTex, uv: uvTex, format: fmt).bind(to: encoder)
+            planes.bind(to: encoder)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             encoder.endEncoding()
             return off

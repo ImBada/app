@@ -14,8 +14,8 @@ final class TimelinePreview: @unchecked Sendable {
         var durationSec = 0.0
 
         /// Spreads what the budget holds over the file.
-        mutating func spread(bytesPerPixel: Int) {
-            let capacity = max(1, byteBudget / max(1, width * height * bytesPerPixel))
+        mutating func spread(bytesPerPicture: Int) {
+            let capacity = max(1, byteBudget / max(1, bytesPerPicture))
             interval = 1 / min(12, max(0.25, Double(capacity) / durationSec))
         }
     }
@@ -71,7 +71,7 @@ final class TimelinePreview: @unchecked Sendable {
         cache.resize(byteBudget: byteBudget)
 
         var sampling = Sampling(width: previewW, height: previewH, byteBudget: byteBudget, durationSec: durationSec)
-        sampling.spread(bytesPerPixel: Self.usualBytesPerPixel)
+        sampling.spread(bytesPerPicture: previewW * previewH * Self.usualBytesPerPixel)
         lock.withLock { self.sampling = sampling }
 
         #if DEBUG
@@ -214,10 +214,10 @@ final class TimelinePreview: @unchecked Sendable {
                 let recvRet = avcodec_receive_frame(context.codecCtx, frame)
                 if recvRet < 0 { break }
                 decoded += 1
-                if decoded == 1, Self.isKeptAsBGRA(frame) {
+                if decoded == 1 {
                     lock.withLock {
                         guard self.generation == generation else { return }
-                        self.sampling.spread(bytesPerPixel: 4)
+                        self.sampling.spread(bytesPerPicture: Self.bytes(for: frame, width: sampling.width, height: sampling.height))
                         sampling = self.sampling
                     }
                     interval = max(0.05, sampling.interval)
@@ -286,6 +286,14 @@ final class TimelinePreview: @unchecked Sendable {
         ![AV_PIX_FMT_VIDEOTOOLBOX, AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P].contains { $0.rawValue == frame.pointee.format }
     }
 
+    /// What a picture takes once it is kept, or the estimate if that is more.
+    private static func bytes(for frame: UnsafeMutablePointer<AVFrame>, width: Int, height: Int) -> Int {
+        if isKeptAsBGRA(frame) { return width * height * 4 }
+        let estimate = width * height * usualBytesPerPixel
+        guard frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue, let data = frame.pointee.data.3 else { return estimate }
+        return max(estimate, estimateFrameBytes(Unmanaged<CVPixelBuffer>.fromOpaque(data).takeUnretainedValue()))
+    }
+
     private static func capture(
         _ frame: UnsafeMutablePointer<AVFrame>,
         pts: Double,
@@ -302,10 +310,7 @@ final class TimelinePreview: @unchecked Sendable {
         if frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
             guard let cvBuf = frame.pointee.data.3 else { return nil }
             let pixelBuffer = Unmanaged<CVPixelBuffer>.fromOpaque(cvBuf).takeUnretainedValue()
-            if CachedFrame.isDirectlyCacheable(pixelBuffer) {
-                return CachedFrame(pixelBuffer: pixelBuffer, pts: pts)
-            }
-            return makeCachedNV12Frame(from: pixelBuffer, pts: pts, width: dstW, height: dstH)
+            return CachedFrame.isDirectlyCacheable(pixelBuffer) ? CachedFrame(pixelBuffer: pixelBuffer, pts: pts) : nil
         }
 
         if frame.pointee.format == AV_PIX_FMT_NV12.rawValue {
@@ -341,59 +346,6 @@ final class TimelinePreview: @unchecked Sendable {
             width: dstW,
             height: dstH
         )
-    }
-
-    private static func makeCachedNV12Frame(
-        from pixelBuffer: CVPixelBuffer,
-        pts: Double,
-        width dstW: Int,
-        height dstH: Int
-    ) -> CachedFrame? {
-        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
-        let srcW = CVPixelBufferGetWidth(pixelBuffer)
-        let srcH = CVPixelBufferGetHeight(pixelBuffer)
-        guard srcW > 0, srcH > 0, CVPixelBufferGetPlaneCount(pixelBuffer) >= 2 else { return nil }
-
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-
-        guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0),
-              let uvBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1) else { return nil }
-
-        let yStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
-        let uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1)
-
-        if fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
-            return makeCachedNV12FrameFromNV12Planes(
-                yData: yBase.assumingMemoryBound(to: UInt8.self),
-                yStride: yStride,
-                uvData: uvBase.assumingMemoryBound(to: UInt8.self),
-                uvStride: uvStride,
-                sourceWidth: srcW,
-                sourceHeight: srcH,
-                pts: pts,
-                width: dstW,
-                height: dstH
-            )
-        }
-
-        if fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange {
-            return makeCachedNV12FrameFromP010Planes(
-                yData: yBase.assumingMemoryBound(to: UInt16.self),
-                yStridePixels: yStride / MemoryLayout<UInt16>.stride,
-                uvData: uvBase.assumingMemoryBound(to: UInt16.self),
-                uvStridePixels: uvStride / MemoryLayout<UInt16>.stride,
-                sourceWidth: srcW,
-                sourceHeight: srcH,
-                pts: pts,
-                width: dstW,
-                height: dstH
-            )
-        }
-
-        return nil
     }
 
     private static func makeCachedNV12FrameFromNV12Planes(
@@ -436,53 +388,6 @@ final class TimelinePreview: @unchecked Sendable {
                     let srcX = min(srcUVW - 1, col * srcUVW / max(1, dstUVW))
                     dstRow[col * 2] = srcRow[srcX * 2]
                     dstRow[col * 2 + 1] = srcRow[srcX * 2 + 1]
-                }
-            }
-            count = ySize + uvSize
-        }
-        return CachedFrame(nv12Data: nv12, pts: pts, width: dstW, height: dstH)
-    }
-
-    private static func makeCachedNV12FrameFromP010Planes(
-        yData: UnsafePointer<UInt16>,
-        yStridePixels: Int,
-        uvData: UnsafePointer<UInt16>,
-        uvStridePixels: Int,
-        sourceWidth srcW: Int,
-        sourceHeight srcH: Int,
-        pts: Double,
-        width dstW: Int,
-        height dstH: Int
-    ) -> CachedFrame? {
-        guard srcW > 0, srcH > 0 else { return nil }
-
-        let ySize = dstW * dstH
-        let uvSize = ySize / 2
-        let nv12 = [UInt8](unsafeUninitializedCapacity: ySize + uvSize) { buffer, count in
-            let dst = buffer.baseAddress!
-            for row in 0..<dstH {
-                let srcY = min(srcH - 1, row * srcH / dstH)
-                let srcRow = yData + srcY * yStridePixels
-                let dstRow = dst + row * dstW
-                for col in 0..<dstW {
-                    let srcX = min(srcW - 1, col * srcW / dstW)
-                    dstRow[col] = UInt8(truncatingIfNeeded: srcRow[srcX] >> 8)
-                }
-            }
-
-            let uvDst = dst + ySize
-            let srcUVH = max(1, srcH / 2)
-            let srcUVW = max(1, srcW / 2)
-            let dstUVH = dstH / 2
-            let dstUVW = dstW / 2
-            for row in 0..<dstUVH {
-                let srcY = min(srcUVH - 1, row * srcUVH / max(1, dstUVH))
-                let srcRow = uvData + srcY * uvStridePixels
-                let dstRow = uvDst + row * dstW
-                for col in 0..<dstUVW {
-                    let srcX = min(srcUVW - 1, col * srcUVW / max(1, dstUVW))
-                    dstRow[col * 2] = UInt8(truncatingIfNeeded: srcRow[srcX * 2] >> 8)
-                    dstRow[col * 2 + 1] = UInt8(truncatingIfNeeded: srcRow[srcX * 2 + 1] >> 8)
                 }
             }
             count = ySize + uvSize
