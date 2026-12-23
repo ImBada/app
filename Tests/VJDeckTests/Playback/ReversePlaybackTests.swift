@@ -89,6 +89,20 @@ final class ReversePlaybackTests: XCTestCase {
         XCTAssertEqual(delegate.shown.map { Int(($0.seconds * 240).rounded()) }, Array((0..<200).reversed()))
     }
 
+    /// Releasing the nudge leaves the deck paused, where nothing moves.
+    func testReleasingTheNudgeStopsTheDisplayLink() async throws {
+        try await load("core-long-gop.mp4")
+        service.seek(toNormalized: 1)
+        service.startScrub(rate: -1)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !service.hasDisplayLinkForTesting, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try XCTSkipUnless(service.hasDisplayLinkForTesting, "No screen for the display link")
+        service.stopScrub()
+        XCTAssertFalse(service.hasDisplayLinkForTesting)
+    }
+
     /// The sound sets the position; the picture must be the one there.
     func testThePictureFollowsTheSoundBackwards() async throws {
         let url = TestPaths.fixture("core-long-gop-audio.mp4")
@@ -106,9 +120,13 @@ final class ReversePlaybackTests: XCTestCase {
             delegate.shown = []
             service.startScrub(rate: rate)
             try await Task.sleep(for: .milliseconds(rate == -1 ? 1500 : 600))
-            service.stopScrub()
-
             let shown = delegate.shown
+            delegate.shown = []
+            service.stopScrub()
+            // However far the pictures had got, the one at the position stays.
+            let released = try XCTUnwrap(delegate.shown.last)
+            XCTAssertEqual(Double(released.gray - 20) / 60, released.seconds, accuracy: 0.1)
+
             XCTAssertGreaterThan(shown.count, 10)
             let furthest = shown.map { abs(Double($0.gray - 20) / 60 - $0.seconds) }.max() ?? 0
             // The sound goes on that much during a stall of the display link.

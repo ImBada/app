@@ -2562,8 +2562,16 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     func stopReverse() {
         guard !isTearingDown else { return }
         guard stopDecodeThread() else { return }
+        // Reverse ran it on a paused deck, where `pause` does nothing.
+        if state != .playing { stopDisplayLink() }
         isReversing = false
         reverseFrameQueue.flush()
+        // The sound may have moved on before its picture was decoded. Without
+        // sound the picture shown is the one at the position.
+        if state != .playing, let audio = pcmAudio {
+            let position = audio.currentTime
+            outputBidirectionalPlaybackFallback(near: position, at: CMTimeMakeWithSeconds(position, preferredTimescale: 600))
+        }
     }
 
     /// Background thread loop for reverse playback. Decodes forward from the

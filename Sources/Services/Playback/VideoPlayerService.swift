@@ -57,6 +57,7 @@ final class VideoPlayerService: @unchecked Sendable {
     var makeOfflineAudioEngineForTesting: ((DeckPCM) -> PCMAudioEngine)?
     var audioReadyGateForTesting: ((URL) async -> Void)?
     var soundExtractedGateForTesting: (() async -> Void)?
+    var hasDisplayLinkForTesting: Bool { libPlayer?.hasDisplayLinkForTesting ?? false }
     var currentAudioEngineForTesting: PCMAudioEngine? { libPlayer?.pcmAudio ?? libPlayer?.waitingAudioForTesting }
     #endif
 
