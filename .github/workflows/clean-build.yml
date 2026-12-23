@@ -3,10 +3,18 @@ name: Clean build
 on:
   push:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
+
+# Xcode 27 runners are scarce: only the newest commit of a branch or PR takes one. Closing a PR
+# stops its run, since a merge starts the same one on main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
+    if: github.event.action != 'closed'
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer

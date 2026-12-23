@@ -404,10 +404,12 @@ final class AppUpdaterTests: XCTestCase {
         let child = try XCTUnwrap(Int32(String(contentsOf: childPID, encoding: .utf8).trimmingCharacters(in: .newlines)))
         kill(child, SIGKILL)
         let groupDeadline = Date().addingTimeInterval(3)
-        while kill(-installer.processIdentifier, 0) == 0, Date() < groupDeadline {
+        // Killed but not yet reaped, it answers EPERM and counts as alive for the cleanup too.
+        func isGone() -> Bool { kill(-installer.processIdentifier, 0) == -1 && errno == ESRCH }
+        while !isGone(), Date() < groupDeadline {
             Thread.sleep(forTimeInterval: 0.02)
         }
-        XCTAssertEqual(kill(-installer.processIdentifier, 0), -1)
+        XCTAssertTrue(isGone())
         AppUpdater.cleanupAbandonedUpdates(in: root, beside: target)
         XCTAssertFalse(FileManager.default.fileExists(atPath: work.path))
         XCTAssertTrue(try stages().isEmpty)

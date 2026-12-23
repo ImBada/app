@@ -492,7 +492,8 @@ final class CueStageTests: XCTestCase {
         XCTAssertTrue(stage.loadAhead(play, after: []))
         XCTAssertEqual(stage.readiness(of: play), .loading)
         try await waitUntil("ready") { self.stage.readiness(of: play) == .ready }
-        XCTAssertEqual(said, .ready)
+        // It says so a turn of the main thread later.
+        try await waitUntil("said") { said == .ready }
     }
 
     func testAFileNotOpenedAheadPlaysOnceItIsThere() async throws {

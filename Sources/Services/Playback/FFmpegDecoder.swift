@@ -11,12 +11,15 @@ final class FFmpegDecoder {
     private static var executableOverrides: [URL: String] = [:]
     private static var processStartedHooks: [URL: @Sendable () -> Void] = [:]
 
+    /// One file has several URLs: a bookmark gives /private/var for /var.
+    private static func overrideKey(_ url: URL) -> URL { url.resolvingSymlinksInPath() }
+
     static func setExecutableForTesting(_ path: String?, for url: URL) {
-        executableOverrideLock.withLock { executableOverrides[url] = path }
+        executableOverrideLock.withLock { executableOverrides[overrideKey(url)] = path }
     }
 
     static func setProcessStartedHookForTesting(_ hook: (@Sendable () -> Void)?, for url: URL) {
-        executableOverrideLock.withLock { processStartedHooks[url] = hook }
+        executableOverrideLock.withLock { processStartedHooks[overrideKey(url)] = hook }
     }
     #endif
 
@@ -34,13 +37,15 @@ final class FFmpegDecoder {
 
     private static func findFFmpeg(for url: URL) -> String? {
         #if VJDECK_TESTING
-        if let path = executableOverrideLock.withLock({ executableOverrides[url] }) { return path }
-        #endif
+        // Never this Mac's own ffmpeg: a test that forgot to set one would pass here and fail on CI, which has none.
+        return executableOverrideLock.withLock { executableOverrides[overrideKey(url)] }
+        #else
         // Prefer bundled ffmpeg first, then system paths
         let bundled = Bundle.main.path(forResource: "ffmpeg", ofType: nil)
             ?? Bundle.main.path(forAuxiliaryExecutable: "ffmpeg")
         let candidates = [bundled, "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
         return candidates.compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0) }
+        #endif
     }
 
     // MARK: - Long Path Support
@@ -158,7 +163,7 @@ final class FFmpegDecoder {
                 do {
                     try process.run()
                     #if VJDECK_TESTING
-                    executableOverrideLock.withLock { processStartedHooks[url] }?()
+                    executableOverrideLock.withLock { processStartedHooks[overrideKey(url)] }?()
                     #endif
                     // Late-cancel window: if cancel fired between the
                     // checkCancellation above and process.run, terminate now.
