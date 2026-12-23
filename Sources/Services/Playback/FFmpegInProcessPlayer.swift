@@ -74,7 +74,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     // libav state
     private var formatCtx: UnsafeMutablePointer<AVFormatContext>?
     private var codecCtx: UnsafeMutablePointer<AVCodecContext>?
-    private var swsCtx: UnsafeMutablePointer<SwsContext>?
+    /// For the pictures of `codecCtx`. Under `libavLock`.
+    private var frameConverter: SoftwareFrameConverter?
     private var decoderNeedsDrain = false  // protected by libavLock
     private var videoStreamIdx: Int32 = -1
     private var videoTimeBase: AVRational = AVRational(num: 1, den: 1)
@@ -111,9 +112,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     var isDecodeThreadActiveForTesting: Bool { isDecodeThreadActive }
     #endif
     private let scrubRefinementQueue = DispatchQueue(label: "com.bada.VJDeck.scrub-refinement", qos: .userInitiated)
-
-    // Pixel buffer pool
-    private var pixelBufferPool: CVPixelBufferPool?
 
     // Reverse playback
     private let keyframeIndex = KeyframeIndex()
@@ -271,7 +269,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
     private func finishDecodeCleanup() {
         closeLibav()
-        pixelBufferPool = nil
         sound.release()
     }
 
@@ -1242,11 +1239,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             throw FFmpegDecoder.DecoderError.transcodeFailed("avcodec_open2 failed: \(ret)")
         }
 
-        // Create pixel buffer pool
-        createPixelBufferPool()
-
-        // Set up swscale context for BGRA conversion
-        setupSwscale()
+        frameConverter = SoftwareFrameConverter(width: Int(frameWidth), height: Int(frameHeight))
     }
 
     private var boundedDurationSeconds: Double? {
@@ -1394,20 +1387,6 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         return best
     }
 
-    private func setupSwscale() {
-        guard let cdcCtx = codecCtx else { return }
-        let srcFmt = cdcCtx.pointee.pix_fmt
-        let dstFmt = AV_PIX_FMT_BGRA
-
-        // swscale may not be needed if HW decoding outputs BGRA or NV12
-        // Set up anyway as fallback
-        swsCtx = sws_getContext(
-            frameWidth, frameHeight, srcFmt,
-            frameWidth, frameHeight, dstFmt,
-            Int32(SWS_BILINEAR.rawValue), nil, nil, nil
-        )
-    }
-
     // MARK: - Pre-decode Thread (separate ffmpeg context)
 
     private var preFmtCtx: UnsafeMutablePointer<AVFormatContext>?
@@ -1538,6 +1517,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             av_frame_free(&frm)
         }
         guard let packet = pkt, let frame = frm else { return }
+        let converter = SoftwareFrameConverter(width: Int(frameWidth), height: Int(frameHeight))
 
         var lastTargetPTS: Double = -1
 
@@ -1613,7 +1593,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
                     // Only cache if not already present
                     if bidirectionalCache.frame(nearPTS: pts, tolerance: 0.01) == nil {
-                        if let cached = captureFrameForCache(frame, pts: pts) {
+                        if let cached = captureFrameForCache(frame, pts: pts, displayed: converter.pixelBuffer(from: frame)) {
                             bidirectionalCache.insert(cached)
                             framesDecoded += 1
                         }
@@ -1648,10 +1628,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         defer { libavLock.unlock() }
         decoderNeedsDrain = false
 
-        if let ctx = swsCtx {
-            sws_freeContext(ctx)
-            swsCtx = nil
-        }
+        frameConverter = nil
         if codecCtx != nil {
             avcodec_free_context(&codecCtx)
         }
@@ -1909,14 +1886,16 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                         break
                     }
 
+                    let pb = frameToPixelBuffer(frame)
+
                     // Cache display-ready frame data when preDecodeLoop has not already cached it.
                     if bidirectionalCache.frame(nearPTS: pts, tolerance: 0.01) == nil {
-                        if let cached = captureFrameForCache(frame, pts: pts) {
+                        if let cached = captureFrameForCache(frame, pts: pts, displayed: pb) {
                             bidirectionalCache.insert(cached)
                         }
                     }
 
-                    if let pb = frameToPixelBuffer(frame) {
+                    if let pb {
                         #if DEBUG
                         let decoded = DecodedFrame(pixelBuffer: pb, pts: pts, source: .playbackQueue)
                         #else
@@ -2025,8 +2004,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
     /// Capture a decoded frame for seek/scrub caching.
     /// HW path keeps the VideoToolbox CVPixelBuffer directly to avoid CPU copies.
-    /// SW path: copies Y plane and interleaves U+V planes from YUV420P AVFrame.
-    private func captureFrameForCache(_ frame: UnsafeMutablePointer<AVFrame>, pts: Double) -> CachedFrame? {
+    /// SW path: 8-bit 4:2:0 is kept as compact bytes. Any other format, or a
+    /// size that changed within the file, as `displayed`, the picture as it is shown.
+    private func captureFrameForCache(
+        _ frame: UnsafeMutablePointer<AVFrame>, pts: Double, displayed: @autoclosure () -> CVPixelBuffer?
+    ) -> CachedFrame? {
         let w = Int(frameWidth)
         let h = Int(frameHeight)
         guard w > 0 && h > 0 else { return nil }
@@ -2039,6 +2021,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             return CachedFrame.isDirectlyCacheable(pixelBuffer)
                 ? CachedFrame(pixelBuffer: pixelBuffer, pts: pts)
                 : nil
+
+        } else if frame.pointee.format != AV_PIX_FMT_YUV420P.rawValue
+                    || frame.pointee.width != frameWidth || frame.pointee.height != frameHeight {
+            return displayed().map { CachedFrame(pixelBuffer: $0, pts: pts) }
 
         } else {
             // SW decoded — YUV420P planar (data[0]=Y, data[1]=U, data[2]=V)
@@ -2093,39 +2079,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             return pixelBuffer
         }
 
-        return swscaleConvertFirstFrame(frame)
-    }
-
-    private func swscaleConvertFirstFrame(_ frame: UnsafeMutablePointer<AVFrame>) -> CVPixelBuffer? {
-        let width = Int(frame.pointee.width)
-        let height = Int(frame.pointee.height)
-        guard width > 0, height > 0 else { return nil }
-
-        let srcFmt = AVPixelFormat(rawValue: frame.pointee.format)
-        guard let ctx = sws_getContext(
-            Int32(width), Int32(height), srcFmt,
-            Int32(width), Int32(height), AV_PIX_FMT_BGRA,
-            Int32(SWS_BILINEAR.rawValue), nil, nil, nil
-        ) else {
-            return nil
-        }
-        defer { sws_freeContext(ctx) }
-
-        let attrs: [String: Any] = [
-            kCVPixelBufferMetalCompatibilityKey as String: true
-        ]
-        var pixelBuffer: CVPixelBuffer?
-        CVPixelBufferCreate(
-            nil,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            attrs as CFDictionary,
-            &pixelBuffer
-        )
-        guard let pb = pixelBuffer else { return nil }
-
-        return copyFrameWithSwscale(frame, context: ctx, height: Int32(height), pixelBuffer: pb)
+        return SoftwareFrameConverter(width: Int(frame.pointee.width), height: Int(frame.pointee.height))
+            .pixelBuffer(from: frame)
     }
 
     private func frameToPixelBuffer(_ frame: UnsafeMutablePointer<AVFrame>) -> CVPixelBuffer? {
@@ -2134,97 +2089,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             return pixelBuffer
         }
 
-        // SW path: convert to BGRA via swscale
-        return swscaleConvert(frame)
-    }
-
-    private var lastSwsFmt: AVPixelFormat = AV_PIX_FMT_NONE
-
-    private func swscaleConvert(_ frame: UnsafeMutablePointer<AVFrame>) -> CVPixelBuffer? {
-        let srcFmt = AVPixelFormat(rawValue: frame.pointee.format)
-
-        // Recreate swsCtx if format changed or not yet created
-        if swsCtx == nil || srcFmt != lastSwsFmt {
-            if let old = swsCtx { sws_freeContext(old) }
-            lastSwsFmt = srcFmt
-            swsCtx = sws_getContext(
-                frameWidth, frameHeight, srcFmt,
-                frameWidth, frameHeight, AV_PIX_FMT_BGRA,
-                Int32(SWS_BILINEAR.rawValue), nil, nil, nil
-            )
-        }
-
-        guard let ctx = swsCtx else { return nil }
-
-        var pixelBuffer: CVPixelBuffer?
-        if let pool = pixelBufferPool {
-            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer)
-        }
-        if pixelBuffer == nil {
-            CVPixelBufferCreate(nil, Int(frameWidth), Int(frameHeight),
-                                kCVPixelFormatType_32BGRA, nil, &pixelBuffer)
-        }
-        guard let pb = pixelBuffer else { return nil }
-
-        return copyFrameWithSwscale(frame, context: ctx, height: frameHeight, pixelBuffer: pb)
-    }
-
-    private func copyFrameWithSwscale(
-        _ frame: UnsafeMutablePointer<AVFrame>,
-        context ctx: UnsafeMutablePointer<SwsContext>,
-        height: Int32,
-        pixelBuffer pb: CVPixelBuffer
-    ) -> CVPixelBuffer? {
-        CVPixelBufferLockBaseAddress(pb, [])
-        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
-
-        guard let dstData = CVPixelBufferGetBaseAddress(pb) else { return nil }
-        let dstLinesize = Int32(CVPixelBufferGetBytesPerRow(pb))
-
-        // Build source plane pointers from AVFrame
-        var srcSlices: [UnsafePointer<UInt8>?] = [
-            frame.pointee.data.0.map { UnsafePointer($0) },
-            frame.pointee.data.1.map { UnsafePointer($0) },
-            frame.pointee.data.2.map { UnsafePointer($0) },
-            frame.pointee.data.3.map { UnsafePointer($0) }
-        ]
-        var srcStrides: [Int32] = [
-            frame.pointee.linesize.0,
-            frame.pointee.linesize.1,
-            frame.pointee.linesize.2,
-            frame.pointee.linesize.3
-        ]
-
-        // Build destination
-        var dstSlice: UnsafeMutablePointer<UInt8>? = dstData.assumingMemoryBound(to: UInt8.self)
-        var dstStride: Int32 = dstLinesize
-
-        _ = srcSlices.withUnsafeMutableBufferPointer { srcBuf in
-            srcStrides.withUnsafeMutableBufferPointer { strideBuf in
-                withUnsafeMutablePointer(to: &dstSlice) { dstBuf in
-                    withUnsafeMutablePointer(to: &dstStride) { dstStrideBuf in
-                        sws_scale(ctx,
-                                  srcBuf.baseAddress,
-                                  strideBuf.baseAddress,
-                                  0, height,
-                                  dstBuf,
-                                  dstStrideBuf)
-                    }
-                }
-            }
-        }
-
-        return pb
-    }
-
-    private func createPixelBufferPool() {
-        let attrs: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: Int(frameWidth),
-            kCVPixelBufferHeightKey as String: Int(frameHeight),
-            kCVPixelBufferMetalCompatibilityKey as String: true
-        ]
-        CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &pixelBufferPool)
+        return frameConverter?.pixelBuffer(from: frame)
     }
 
     // MARK: - Display Link
@@ -2782,12 +2647,14 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                         continue
                     }
 
+                    let pb = frameToPixelBuffer(frame)
+
                     // Capture to bidirectional cache
-                    if let cached = captureFrameForCache(frame, pts: pts) {
+                    if let cached = captureFrameForCache(frame, pts: pts, displayed: pb) {
                         bidirectionalCache.insert(cached)
                     }
 
-                    if let pb = frameToPixelBuffer(frame) {
+                    if let pb {
                         #if DEBUG
                         roundFrames.append(DecodedFrame(pixelBuffer: pb, pts: pts, source: .reverseQueue))
                         #else
@@ -2828,8 +2695,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     }
 
     /// The cached frames that lead up to `time` without a gap, oldest first.
-    /// Only VideoToolbox's own: the copies kept of other decoders' pictures are
-    /// wrong for a file that is not 8-bit 4:2:0 (`captureFrameForCache`).
+    /// Not the compact 8-bit 4:2:0 copies, whose contrast differs from the
+    /// BGRA pictures decoded after them (`captureFrameForCache`).
     private func cachedFrames(rightBefore time: Double, notBefore start: Double, maxCount: Int) -> [DecodedFrame] {
         let longestGap = 1.5 / fpsValue
         let cached = bidirectionalCache.framesInRange(from: max(start, time - Double(maxCount) / fpsValue), to: time)

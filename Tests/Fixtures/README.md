@@ -49,3 +49,11 @@ ffmpeg -nostdin -f lavfi -i "nullsrc=s=64x48:r=60,format=yuv420p,geq=lum='20+N':
   -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.5 -frames:v 150 \
   -c:v libx264 -g 600 -keyint_min 600 -sc_threshold 0 -crf 12 -c:a aac -b:a 64k core-long-gop-audio.mp4
 ```
+
+`core-10-bit.mp4` has 60 frames of 10-bit AV1, which FFmpeg decodes in software
+on every Mac. Frame n has the luma 40 + 2n, in 8-bit terms, and a constant tint.
+
+```sh
+ffmpeg -nostdin -f lavfi -i "nullsrc=s=64x64:r=30,format=yuv420p,geq=lum='40+2*N':cb=100:cr=160" -frames:v 60 \
+  -pix_fmt yuv420p10le -c:v libsvtav1 -preset 8 -crf 10 -an core-10-bit.mp4
+```
