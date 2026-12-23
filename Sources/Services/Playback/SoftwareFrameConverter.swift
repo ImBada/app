@@ -6,8 +6,8 @@ final class SoftwareFrameConverter {
     private let width: Int
     private let height: Int
     private var context: UnsafeMutablePointer<SwsContext>?
-    /// The width, height and pixel format `context` takes.
-    private var source: (Int32, Int32, Int32) = (0, 0, 0)
+    /// The width, height, pixel format, color space and range `context` takes.
+    private var source: (Int32, Int32, Int32, UInt32, Bool) = (0, 0, 0, 0, false)
     private var pool: CVPixelBufferPool?
 
     init(width: Int, height: Int) {
@@ -26,8 +26,23 @@ final class SoftwareFrameConverter {
         sws_freeContext(context)
     }
 
+    /// Whether a compact copy of its samples, as 8-bit 4:2:0 in video range,
+    /// is drawn in the same colors: `yuvToRGBFragment` takes all as BT.709.
+    static func canKeepSamples(of frame: UnsafeMutablePointer<AVFrame>) -> Bool {
+        [AV_PIX_FMT_YUV420P.rawValue, AV_PIX_FMT_NV12.rawValue].contains(frame.pointee.format)
+            && colorSpace(of: frame) == AVCOL_SPC_BT709 && frame.pointee.color_range != AVCOL_RANGE_JPEG
+    }
+
+    /// What the file says, or else the usual one for the size: BT.709 in HD
+    /// and BT.601 below.
+    private static func colorSpace(of frame: UnsafeMutablePointer<AVFrame>) -> AVColorSpace {
+        guard frame.pointee.colorspace == AVCOL_SPC_UNSPECIFIED else { return frame.pointee.colorspace }
+        return frame.pointee.width >= 1280 || frame.pointee.height > 576 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M
+    }
+
     func pixelBuffer(from frame: UnsafeMutablePointer<AVFrame>) -> CVPixelBuffer? {
-        let newSource = (frame.pointee.width, frame.pointee.height, frame.pointee.format)
+        let newSource = (frame.pointee.width, frame.pointee.height, frame.pointee.format,
+                         Self.colorSpace(of: frame).rawValue, frame.pointee.color_range == AVCOL_RANGE_JPEG)
         if context == nil || newSource != source {
             sws_freeContext(context)
             source = newSource
@@ -36,6 +51,14 @@ final class SoftwareFrameConverter {
                 Int32(width), Int32(height), AV_PIX_FMT_BGRA,
                 Int32(SWS_BILINEAR.rawValue), nil, nil, nil
             )
+            // It would take BT.601, and video range but for the "yuvj" formats.
+            // Deep RGB goes through YUV, so both ways need the same coefficients.
+            if let context, let coefficients = sws_getCoefficients(Int32(newSource.3)) {
+                sws_setColorspaceDetails(
+                    context, coefficients, newSource.4 ? 1 : context.pointee.src_range,
+                    coefficients, 0, 0, 1 << 16, 1 << 16
+                )
+            }
         }
         guard let context, let pool else { return nil }
 

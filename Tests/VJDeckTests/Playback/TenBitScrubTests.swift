@@ -73,7 +73,7 @@ enum TenBitClip {
         defer { CVPixelBufferUnlockBaseAddress(picture, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(picture) else { return XCTFail("No pixels", file: file, line: line) }
         let row = CVPixelBufferGetBytesPerRow(picture)
-        // Cb 100 and Cr 160 as BT.601, as swscale converts.
+        // Cb 100 and Cr 160 as BT.601, as an untagged file this small is taken.
         let gray = 1.164 * Double(40 + 2 * frame - 16)
         let expected = [gray - 2.018 * 28, gray + 0.392 * 28 - 0.813 * 32, gray + 1.596 * 32]
         for (x, y) in [(4, 4), (32, 32), (60, 60)] {
