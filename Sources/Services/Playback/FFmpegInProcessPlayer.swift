@@ -425,11 +425,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
     /// Opens the file. The video can be played as soon as its first frame is
     /// decoded: `videoReady` is called, then the delegate's
-    /// `playerDidLoadVideo`. The sound takes longer the longer the file is; it
-    /// joins the video then, playing or not (`joinSound`). Returns once the
-    /// sound is ready, or known to be missing. `saved`: reads what is kept
-    /// for the file, while the file opens; it shows the start of the range
-    /// kept there first.
+    /// `playerDidLoadVideo`. The sound joins it once some of it is decoded,
+    /// playing or not (`joinSound`); decoding the rest takes longer the longer
+    /// the file is. Returns once all of it is, or known to be missing.
+    /// `saved`: reads what is kept for the file, while the file opens; it
+    /// shows the start of the range kept there first.
     func loadVideo(url: URL, displayTitle: String? = nil, saved: @escaping @Sendable () -> SavedMedia? = { nil },
                    videoReady: () -> Void = {}) async throws {
         async let kept = saved()
@@ -451,13 +451,17 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             (formatCtx.flatMap { Self.formatDurationSeconds($0.pointee.duration) },
              formatCtx.map { av_find_best_stream($0, AVMEDIA_TYPE_AUDIO, -1, -1, nil, 0) >= 0 } ?? false)
         }
-        // A load that ends early cancels this and waits for it.
-        async let preparedSound = hasSoundTrack ? await prepareSound(from: url, estimatedDuration: estimatedDuration) : nil
+        let feed = SoundFeed()
+        if !hasSoundTrack { feed.end() }
+        // A load that ends early cancels these and waits for them.
+        async let soundURL = hasSoundTrack ? await extractSound(from: url, estimatedDuration: estimatedDuration, into: feed) : nil
+        async let startedEngine = hasSoundTrack ? await startEngine() : nil
 
         // Only a file that does not say how long it is waits for its sound here.
         var durationSec = videoDurationSeconds()
         if durationSec == nil {
-            durationSec = Self.validDurationSeconds(await preparedSound?.duration) ?? otherStreamDurationSeconds()
+            let soundDuration = await soundURL == nil ? nil : feed.duration
+            durationSec = Self.validDurationSeconds(soundDuration) ?? otherStreamDurationSeconds()
             try Task.checkCancellation()
         }
         self.duration = CMTimeMakeWithSeconds(durationSec ?? 0, preferredTimescale: 600)
@@ -492,64 +496,130 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         startTimelinePreviewThread(url: url)
         async let scrubbingReady: Void = preparePreDecoding(url: url)
 
-        let sound = await preparedSound
+        // A long file's sound starts with the part that is decoded.
+        await feed.waitUntilItCanStart()
+        var engine = await startedEngine
+        let startsEarly = feed.isDecoding
+        if startsEarly {
+            try Task.checkCancellation()
+            engine = give(feed, to: engine, savedPeak: saved?.soundPeak)
+            if let engine { await startSound(engine) }
+        }
+
+        let audioURL = await soundURL
         await scrubbingReady
         #if VJDECK_TESTING
         await soundExtractedGateForTesting?()
         #endif
         try Task.checkCancellation()
-        delegate?.playerDidPrepareSound(sound?.url, hasSound: sound?.isAudible ?? false, loadID: loadID)
-        guard let sound else { return }
-        pcmAudioLock.withLock { _waitingAudio = sound.engine }
-        #if VJDECK_TESTING
-        if let audioReadyGateForTesting {
-            await audioReadyGateForTesting(sound.url)
-            try Task.checkCancellation()
+        delegate?.playerDidPrepareSound(audioURL, hasSound: audioURL == nil ? startsEarly : feed.isAudible, loadID: loadID)
+        guard let audioURL else {
+            // What was decoded before it failed plays on.
+            if !startsEarly { engine?.cleanup() }
+            return
         }
-        #endif
-        await MainActor.run {
-            guard !Task.isCancelled else { return }
-            delegate?.playerWillStartSound(loadID: loadID)
-            joinSound(sound.engine)
+        if startsEarly {
+            engine?.setOriginalPeak(feed.levelPeak)
+        } else {
+            engine = give(feed, to: engine, savedPeak: nil)
+            #if VJDECK_TESTING
+            if let audioReadyGateForTesting {
+                pcmAudioLock.withLock { _waitingAudio = engine }
+                await audioReadyGateForTesting(audioURL)
+                try Task.checkCancellation()
+            }
+            #endif
+            if let engine { await startSound(engine) }
         }
+        if feed.levelPeak != saved?.soundPeak { WaveformCache.saveSoundPeak(feed.levelPeak, for: url) }
     }
 
     // MARK: - Sound
 
-    private struct PreparedSound {
-        let url: URL
-        let engine: PCMAudioEngine
-        let duration: Double
+    /// A file's sound while it is decoded, front to back. Its engine gets each part at once.
+    private final class SoundFeed: @unchecked Sendable {
+        /// Decoding runs far ahead of playback, so this much is enough to start with.
+        private static let framesToStart = 2 * 44_100
+
+        private let lock = NSLock()
+        private var _samples = DeckPCM(mono: [])
+        private var peak: Float = 0
+        private var hasEnded = false
+        private var engine: PCMAudioEngine?
+        private let (start, startContinuation) = AsyncStream<Void>.makeStream()
+
+        /// What is there so far.
+        var samples: DeckPCM { lock.withLock { _samples } }
+        var isDecoding: Bool { lock.withLock { !hasEnded } }
+        var duration: Double { Double(samples.count) / 44_100 }
         /// More than an empty audio track.
-        let isAudible: Bool
+        var isAudible: Bool { lock.withLock { peak > 1e-6 } }
+        /// The peak Normalize goes by.
+        var levelPeak: Float { lock.withLock { peak > 1e-6 ? peak : 1 } }
+
+        func add(_ samples: DeckPCM, peak: Float) {
+            lock.withLock {
+                _samples = samples
+                self.peak = peak
+                engine?.extendSamples(samples)
+            }
+            if samples.count >= Self.framesToStart { startContinuation.finish() }
+        }
+
+        /// All of it was added, or no more can be.
+        func end() {
+            lock.withLock { (hasEnded, engine) = (true, nil) }
+            startContinuation.finish()
+        }
+
+        func waitUntilItCanStart() async {
+            for await _ in start {}
+        }
+
+        /// `engine` has some of the samples; it gets the rest as they come.
+        func attach(_ engine: PCMAudioEngine) {
+            lock.withLock {
+                engine.extendSamples(_samples)
+                if !hasEnded { self.engine = engine }
+            }
+        }
     }
 
-    /// Extracts the whole sound (Normalize needs its peak) and starts an
-    /// output for it meanwhile. Nil if there is none to play.
-    private func prepareSound(from url: URL, estimatedDuration: Double?) async -> PreparedSound? {
-        async let startedEngine = startEngine()
+    /// Decodes the whole sound. Nil if there is none, or not all of it can be decoded.
+    private func extractSound(from url: URL, estimatedDuration: Double?, into feed: SoundFeed) async -> URL? {
+        defer { feed.end() }
         // Kept at once, so that cleanup() drops the samples from the cache
         // even if this load is cancelled now.
-        let audioURL = try? await FFmpegDecoder.extractAudio(from: url, estimatedDuration: estimatedDuration)
+        let audioURL = try? await FFmpegDecoder.extractAudio(from: url, estimatedDuration: estimatedDuration, decoded: feed.add)
         pcmAudioLock.withLock { _audioURL = audioURL }
-        let engine = await startedEngine
-        guard let audioURL, !Task.isCancelled, let pcm = AudioUtils.playbackPCM(for: audioURL) else {
-            print("[Audio] No sound to play")
-            engine?.cleanup()
-            return nil
-        }
-        let duration = Double(pcm.count) / 44100.0
-        print("[Audio] PCM: \(pcm.count) samples (\(String(format: "%.1f", duration))s)")
-        let peak = pcm.peak
-        let isAudible = peak > 1e-6
+        return audioURL
+    }
+
+    /// `savedPeak`: for a sound still being decoded. Without one it is taken to be at full scale, which
+    /// most are, so that Normalize does not make it louder than it will be.
+    private func give(_ feed: SoundFeed, to engine: PCMAudioEngine?, savedPeak: Float?) -> PCMAudioEngine? {
         #if VJDECK_TESTING
         if let makeOfflineAudioEngineForTesting {
-            return PreparedSound(url: audioURL, engine: makeOfflineAudioEngineForTesting(pcm), duration: duration, isAudible: isAudible)
+            let engine = makeOfflineAudioEngineForTesting(feed.samples)
+            feed.attach(engine)
+            return engine
         }
         #endif
         guard let engine else { return nil }
-        engine.setSamples(pcm, originalPeak: isAudible ? peak : 1, normalizeAudio: settingsSnapshot.normalizeAudio)
-        return PreparedSound(url: audioURL, engine: engine, duration: duration, isAudible: isAudible)
+        engine.setSamples(feed.samples, originalPeak: feed.isDecoding ? savedPeak ?? 1 : feed.levelPeak,
+                          normalizeAudio: settingsSnapshot.normalizeAudio)
+        feed.attach(engine)
+        return engine
+    }
+
+    private func startSound(_ engine: PCMAudioEngine) async {
+        // cleanup() marks the teardown first, and then drops what is here.
+        pcmAudioLock.withLock { if !isTearingDown { _waitingAudio = engine } }
+        await MainActor.run {
+            guard !Task.isCancelled else { return }
+            delegate?.playerWillStartSound(loadID: loadID)
+            joinSound(engine)
+        }
     }
 
     private func startEngine() async -> PCMAudioEngine? {

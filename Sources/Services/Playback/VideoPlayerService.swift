@@ -27,7 +27,8 @@ protocol VideoPlayerServiceDelegate: AnyObject {
     /// The loaded video's whole sound is extracted; nil if it has none that
     /// can be read. `hasSound`: more than an empty audio track.
     func playerDidPrepareSound(_ audioURL: URL?, hasSound: Bool, loadID: Int)
-    /// The sound starts next: the last moment to choose its output.
+    /// The sound starts next: the last moment to choose its output. For a long
+    /// one `playerDidPrepareSound` comes later.
     @MainActor func playerWillStartSound(loadID: Int)
 }
 

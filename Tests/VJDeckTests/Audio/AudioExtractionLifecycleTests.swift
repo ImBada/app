@@ -97,6 +97,29 @@ final class AudioExtractionLifecycleTests: XCTestCase {
         XCTAssertThrowsError(try read(wav([0.25], channels: 2)))
     }
 
+    /// What was given out stays as it was while more is decoded, also past the length expected.
+    func testTheDecodedPartIsGivenOutAsItGrows() throws {
+        let samples = (0..<300_000).map { Float($0 % 1_000) / 1_000 - ($0 == 200_001 ? 3 : 0) }
+        for channels in [1, 2] {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try Data(wav(samples, channels: UInt8(channels), rf64: true)).write(to: file)
+            var parts: [(DeckPCM, Float)] = []
+            let whole = try FFmpegDecoder.readWAVSamplesForTesting(from: FileHandle(forReadingFrom: file)) { parts.append(($0, $1)) }
+            let left = stride(from: 0, to: samples.count, by: channels).map { samples[$0] }
+            let right = stride(from: channels - 1, to: samples.count, by: channels).map { samples[$0] }
+            XCTAssertEqual(whole.left, left)
+            XCTAssertEqual(whole.right, right)
+            XCTAssertGreaterThan(parts.count, 3)
+            XCTAssertEqual(parts.last?.0.count, whole.count)
+            for (part, peak) in parts {
+                XCTAssertEqual(part.left, Array(left[..<part.count]))
+                XCTAssertEqual(part.right, Array(right[..<part.count]))
+                XCTAssertEqual(peak, samples[..<(part.count * channels)].map(abs).max())
+            }
+        }
+    }
+
     func testStreamingWAVParserRejectsTruncationAndIncompleteSamples() throws {
         XCTAssertThrowsError(try read([UInt8]("RIFF".utf8)))
         let complete = wav([0.25, -0.5])

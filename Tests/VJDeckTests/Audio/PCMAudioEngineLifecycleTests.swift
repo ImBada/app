@@ -940,7 +940,7 @@ final class PCMAudioEngineLifecycleTests: XCTestCase {
         DispatchQueue.global(qos: .userInitiated).async {
             box.engine?.load(
                 samples: samples,
-                originalPeak: samples.peak,
+                originalPeak: (samples.left + samples.right).map(abs).max() ?? 0,
                 normalizeAudio: normalizeAudio,
                 outputDevice: outputDevice
             )

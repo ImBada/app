@@ -2,37 +2,92 @@ import Accelerate
 import Foundation
 import AVFoundation
 
-/// Immutable 44.1 kHz planes. A mono source shares one array across both outputs.
+/// Room for a whole track's planes, filled from the front while it is decoded. Frames given out in a
+/// `DeckPCM` are not written again, so it can be read while the decoder writes on behind it. Room
+/// that is never written takes no memory.
+final class PCMBuffer: @unchecked Sendable {
+    let left: UnsafeMutablePointer<Float>
+    /// `left` for mono.
+    let right: UnsafeMutablePointer<Float>
+    let isMono: Bool
+    let capacity: Int
+
+    init(capacity: Int, isMono: Bool) {
+        self.capacity = capacity
+        self.isMono = isMono
+        left = .allocate(capacity: capacity)
+        right = isMono ? left : .allocate(capacity: capacity)
+    }
+
+    deinit {
+        left.deallocate()
+        if !isMono { right.deallocate() }
+    }
+}
+
+/// Immutable 44.1 kHz planes. A mono source shares one plane across both outputs.
 struct DeckPCM: Sendable {
-    let left: [Float]
-    let right: [Float]
+    private enum Storage {
+        case arrays(left: [Float], right: [Float])
+        case buffer(PCMBuffer)
+    }
+
+    private let storage: Storage
+    let count: Int
     let isMono: Bool
 
     init(left: [Float], right: [Float]) {
         precondition(left.count == right.count)
-        self.left = left
-        self.right = right
+        storage = .arrays(left: left, right: right)
+        count = left.count
         isMono = false
     }
 
     init(mono: [Float]) {
-        left = mono
-        right = mono
+        storage = .arrays(left: mono, right: mono)
+        count = mono.count
         isMono = true
     }
 
-    var count: Int { left.count }
+    /// The first `count` frames of `buffer`.
+    init(_ buffer: PCMBuffer, count: Int) {
+        precondition(count <= buffer.capacity)
+        storage = .buffer(buffer)
+        self.count = count
+        isMono = buffer.isMono
+    }
 
-    var peak: Float {
-        guard count > 0 else { return 0 }
-        let first = vDSP.maximumMagnitude(left)
-        return isMono ? first : max(first, vDSP.maximumMagnitude(right))
+    func sharesBuffer(with other: DeckPCM) -> Bool {
+        guard case .buffer(let buffer) = storage, case .buffer(let otherBuffer) = other.storage else { return false }
+        return buffer === otherBuffer
+    }
+
+    /// Copies a decoded plane.
+    var left: [Float] {
+        switch storage {
+        case .arrays(let left, _): left
+        case .buffer(let buffer): Array(UnsafeBufferPointer(start: buffer.left, count: count))
+        }
+    }
+
+    /// Copies a decoded plane.
+    var right: [Float] {
+        switch storage {
+        case .arrays(_, let right): right
+        case .buffer(let buffer): Array(UnsafeBufferPointer(start: buffer.right, count: count))
+        }
     }
 
     @inline(__always)
     func withPlanes(_ body: (Planes) -> Void) {
-        left.withUnsafeBufferPointer { l in
-            right.withUnsafeBufferPointer { r in body((l, r)) }
+        switch storage {
+        case .arrays(let left, let right):
+            left.withUnsafeBufferPointer { l in
+                right.withUnsafeBufferPointer { r in body((l, r)) }
+            }
+        case .buffer(let buffer):
+            body((UnsafeBufferPointer(start: buffer.left, count: count),
+                  UnsafeBufferPointer(start: buffer.right, count: count)))
         }
     }
 
