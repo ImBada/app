@@ -41,9 +41,8 @@ final class MiniDeckController {
             .removeDuplicates()
             .sink { [weak self] state in self?.midi.updateFeedback(action: .playPause, isOn: state == .playing) }
             .store(in: &subscriptions)
-        // A deck reads a file's saved markers and playback range with its waveform; a mini deck
-        // has none, so it reads them here. Without them its marker and range edits, saved per
-        // file, would wipe the deck's.
+        // A deck reads a file's saved markers with its waveform; a mini deck has none, so it reads
+        // them here. Without them its marker edits, saved per file, would wipe the deck's.
         player.$loadedVideoURL
             .removeDuplicates()
             .sink { [weak self] url in if url != nil { self?.restoreSavedMarkers() } }
@@ -152,28 +151,18 @@ final class MiniDeckController {
         if !sound.isSame(as: player.shownSound) { player.shownSound = sound }
     }
 
-    /// Reads the loaded file's saved markers and playback range off the main thread and shows them.
+    /// Reads the loaded file's saved markers off the main thread and shows them.
     private func restoreSavedMarkers() {
         savedMarkersTask?.cancel()
         guard let source = player.markerSourceURL else { return }
         savedMarkersTask = Task { [weak self] in
-            let saved = await Task.detached(priority: .userInitiated) { () -> SavedMarkers in
+            let markers = await Task.detached(priority: .userInitiated) {
                 let cached = WaveformCache.loadIncludingPendingMetadata(for: source)
-                if let entry = cached.entry {
-                    return SavedMarkers(markers: entry.markers, playbackRange: entry.playbackRange)
-                }
-                return SavedMarkers(markers: cached.pending.markers ?? [],
-                                    playbackRange: cached.pending.hasPlaybackRange ? cached.pending.playbackRange : nil)
+                return cached.entry?.markers ?? cached.pending.markers ?? []
             }.value
             guard let self, !Task.isCancelled, self.player.markerSourceURL == source else { return }
-            self.player.restoreMarkers(saved.markers)
-            self.player.restorePlaybackRange(saved.playbackRange)
+            self.player.restoreMarkers(markers)
         }
-    }
-
-    private struct SavedMarkers: Sendable {
-        let markers: [Double]
-        let playbackRange: PlaybackRange?
     }
 
     // MARK: Layer
