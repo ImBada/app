@@ -369,6 +369,14 @@ final class FXProcessor {
         historyVersion = chain.version
     }
 
+    /// Forgets Feedback trails and stored frames, keeping their storage: what the effects run on
+    /// has nothing to do with the frames before.
+    func forgetHistory() {
+        spareHistories += histories.values.map(\.texture)
+        histories.removeAll()
+        for ring in frameRings.values { ring.count = 0 }
+    }
+
     /// targetTimestamp is when the frame shows, in `CACurrentMediaTime` seconds:
     /// the view's vsync plus its `PresentationLatency` lead. On resource
     /// failure return the original input. A gap in Feedback starts fresh.

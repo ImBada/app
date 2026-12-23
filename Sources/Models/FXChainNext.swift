@@ -30,5 +30,6 @@ struct FXChainTurn: Sendable {
     /// Both chains together, for what must be ready for either.
     var sourceDecks: UInt64 { chain.sourceDecks | (next?.chain.sourceDecks ?? 0) }
     var producesAlpha: Bool { chain.producesAlpha || next?.chain.producesAlpha == true }
+    var drawsAlone: Bool { chain.drawsAlone || next?.chain.drawsAlone == true }
     var isEmpty: Bool { chain.steps.isEmpty && next?.chain.steps.isEmpty != false }
 }

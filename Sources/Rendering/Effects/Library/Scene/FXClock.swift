@@ -13,7 +13,7 @@ extension FXDefinition {
             FXParameter(id: "color", kind: .color(default: SIMD4(1, 1, 1, 1)), label: "Color", takesAlpha: true),
             FXParameter(id: "glow", kind: .slider(range: 0...1, default: 0.5), label: "Glow", format: .percent),
             FXParameter(id: "dim", kind: .slider(range: 0...1, default: 0), label: "Background dim", format: .percent)
-        ], fragment: "fxClock", animated: true, timeOfDay: true,
+        ], fragment: "fxClock", drawsAlone: true, animated: true, timeOfDay: true,
         // A frame a second, from 10:09:58 (FXPreviewsTests).
         previewLoop: FXPreviewLoop(frames: 4, duration: 4),
         glyphLookup: FXGlyphLookup(characters: FXClockShapes.characters, font: "font") {

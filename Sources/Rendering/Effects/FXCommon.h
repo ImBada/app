@@ -108,7 +108,10 @@ inline float fxLuma(float3 rgb) {
 // font reads their sheet at 3 instead (FXDefinition.glyphLookup).
 // Only the final fragment calls this helper. Fold wet alpha into the blend
 // equations so only dry RGB needs unpremultiplication, even for a keyer.
+// What an effect draws beyond the picture's own coverage, such as Title on an
+// empty deck, has nothing to blend with there and keeps its color.
 inline float4 fxBlend(float4 dry, float4 wet, constant FXUniforms &u) {
+    float3 plain = wet.rgb;
     switch (u.blendMode) {
         case 1: wet.rgb = min(wet.rgb + fxStraight(dry) * wet.a, float3(wet.a)); break;
         case 2: wet.rgb *= fxStraight(dry); break;
@@ -118,6 +121,7 @@ inline float4 fxBlend(float4 dry, float4 wet, constant FXUniforms &u) {
             wet.rgb = blendColor(int(u.blendMode), saturate(fxStraight(dry)), saturate(fxStraight(wet))) * wet.a;
             break;
     }
+    if (u.blendMode != 0 && wet.a > dry.a) wet.rgb = mix(plain, wet.rgb, dry.a / wet.a);
     return mix(dry, wet, u.mix);
 }
 

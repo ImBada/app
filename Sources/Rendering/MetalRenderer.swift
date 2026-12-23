@@ -431,6 +431,24 @@ final class MetalRenderer {
         return rpd
     }
 
+    /// A transparent texture, for the one frame that clears a Syphon output.
+    func makeClearTexture(width: Int, height: Int, into buffer: MTLCommandBuffer) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+        )
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = .private
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = device.makeTexture(descriptor: descriptor)
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        guard let texture = pass.colorAttachments[0].texture,
+              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        encoder.endEncoding()
+        return texture
+    }
+
     func clearDrawable(_ drawable: CAMetalDrawable) {
         let rpd = Self.renderPassDescriptor(for: drawable)
         guard let commandBuffer = commandQueue.makeCommandBuffer(),

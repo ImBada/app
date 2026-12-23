@@ -174,8 +174,8 @@ final class MasterLayerCompositor {
         }
 
         let abVisible = stack.isABMixerEffectivelyVisible
-        let showA = abVisible && (crossfade < 1 || frameB?.fxOutput?.producesAlpha == true)
-        let showB = abVisible && (crossfade > 0 || frameA?.fxOutput?.producesAlpha == true)
+        let showA = abVisible && (crossfade < 1 || frameB?.mayShowWhatIsBehind == true)
+        let showB = abVisible && (crossfade > 0 || frameA?.mayShowWhatIsBehind == true)
         let activeA = showA ? frameA : nil
         let activeB = showB ? frameB : nil
 

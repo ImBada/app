@@ -405,6 +405,8 @@ struct FXChain: Codable, Sendable {
     /// the microphone, takes a moment to open, so it is there before the effect turns on.
     private(set) var listensForSound = false
     private(set) var producesAlpha = false
+    /// Some running step draws without a picture (`FXDefinition.drawsAlone`).
+    private(set) var drawsAlone = false
     /// Effects that keep a previous frame, enabled or not. Bypass keeps their
     /// storage for the next frame they run. Removal frees it.
     private(set) var historyCount = 0
@@ -474,6 +476,7 @@ struct FXChain: Codable, Sendable {
         hearsSound = false
         listensForSound = effects.contains(where: \.listensForSound)
         producesAlpha = false
+        drawsAlone = false
         mipmappedTextures = effects.contains { $0.definition.mipmappedInputWhen != nil }
         usesPyramid = effects.contains { $0.definition.pyramidTexelWhen != nil }
         scratchDivisors = Set(effects.compactMap { $0.definition.scratchDivisor }).sorted()
@@ -547,6 +550,7 @@ struct FXChain: Codable, Sendable {
                 || (hears ? automations.contains { !$0.motion.hearsSound } : !automations.isEmpty)
             let stepAlpha = samples.contains { definition.producesAlpha(for: $0) }
             producesAlpha = producesAlpha || stepAlpha
+            drawsAlone = drawsAlone || definition.drawsAlone
             if definition.needsPreviousFrame { historySignature.historyIDs.append(effect.id) }
             if definition.frames != nil { historySignature.frameStepIDs.append(effect.id) }
             let clockID = definition.timeFromAppearance && cycleBeats == nil ? effect.id : nil

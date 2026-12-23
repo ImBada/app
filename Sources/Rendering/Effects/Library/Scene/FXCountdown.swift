@@ -18,7 +18,7 @@ extension FXDefinition {
             FXParameter(id: "color", kind: .color(default: SIMD4(1, 74 / 255, 28 / 255, 1)), label: "Color"),
             FXParameter(id: "celebration", kind: .toggle(default: true), label: "Celebration"),
             FXParameter(id: "dim", kind: .slider(range: 0...1, default: 0), label: "Background dim", format: .percent)
-        ], scratchFragments: ["fxCountdownSoft"], fragment: "fxCountdown", animated: true, timeFromAppearance: true,
+        ], scratchFragments: ["fxCountdownSoft"], fragment: "fxCountdown", drawsAlone: true, animated: true, timeFromAppearance: true,
         // The preview shows the last three numbers (FXPreviewsTests), then the text.
         previewLoop: FXPreviewLoop(frames: 48, duration: 4),
         textLookup: FXTextLookup(parameter: "text", font: "font") {

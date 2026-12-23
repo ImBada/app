@@ -888,6 +888,26 @@ final class CueStageTests: XCTestCase {
         XCTAssertTrue(isSeen())
     }
 
+    /// Effects that need no picture leave the other deck in sight around what they draw.
+    func testADeckBehindAnEmptyDecksEffectsIsNotOpenedAhead() async throws {
+        let deckA = openDeck(1)
+        _ = openDeck(2)
+        master.setDeckA(1)
+        master.setDeckB(2)
+        master.crossfade = 0
+        master.activate()
+        let files = try await follow([try media("core-long-silent.mp4"), try media("core-red-silent.mp4")])
+        let play = cue(.deck(2), .play) { $0.file = files[0] }
+        func isSeen() -> Bool { stage.problem(for: play, after: [], isNear: true) != nil }
+        effects.set(FXChain([FXInstance(.invert)]), for: .deck(1))
+        XCTAssertFalse(isSeen())
+        effects.set(FXChain([FXInstance(.title)]), for: .deck(1))
+        XCTAssertTrue(isSeen())
+        // Its own picture covers the deck behind.
+        try await load(try media("core-red-silent.mp4"), on: deckA)
+        XCTAssertFalse(isSeen())
+    }
+
     /// So will one that an effect shows only after a cue.
     func testADeckAnEffectWillShowIsNotOpenedAhead() async throws {
         _ = openDeck(1)

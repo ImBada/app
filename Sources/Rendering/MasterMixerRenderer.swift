@@ -323,9 +323,9 @@ final class MasterMixerRenderer {
             pictures = encodedPictures
         } else {
             layerCompositor.clearAllResources()
-            // Only a visible keyer can reveal the deck past a fader endpoint.
-            let showA = opacity > 0 && (crossfade < 1 || frameB?.fxOutput?.producesAlpha == true)
-            let showB = opacity > 0 && (crossfade > 0 || frameA?.fxOutput?.producesAlpha == true)
+            // Only a deck with gaps can reveal the one past a fader endpoint.
+            let showA = opacity > 0 && (crossfade < 1 || frameB?.mayShowWhatIsBehind == true)
+            let showB = opacity > 0 && (crossfade > 0 || frameA?.mayShowWhatIsBehind == true)
             let frameA = showA ? frameA : nil
             let frameB = showB ? frameB : nil
             let (fxA, fxB, abPictures) = DeckFXOutput.encode(frameA, frameB, reading: reads, at: targetTimestamp,
@@ -815,6 +815,8 @@ final class MasterMixerRenderer {
 
     /// Both draws share one attachment and encoder. Only a keyed foreground
     /// uses source-over, so incidental alpha on ordinary inputs stays ignored.
+    /// Gaps in two keyed layers are opaque black. A keyed layer drawn without
+    /// a background keeps its own.
     /// False when the pass could not be encoded.
     @discardableResult
     private func render(
@@ -826,14 +828,15 @@ final class MasterMixerRenderer {
         pass: EncoderPass = .composite
     ) -> Bool {
         let rpd = Self.renderPassDescriptor(for: target)
-        if (background ?? layer).keyed {
+        if background == nil && layer.keyed {
             rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         }
         guard let encoder = makeRenderEncoderLocked(pass, commandBuffer: commandBuffer, descriptor: rpd) else {
             return false
         }
         if let background {
-            encodeRender(encoder, layer: background, size: size, pipeline: bgraPipelineState)
+            encodeRender(encoder, layer: background, size: size,
+                         pipeline: background.keyed ? overPipelineState : bgraPipelineState)
         }
         encodeRender(encoder, layer: layer, size: size,
                      pipeline: background == nil ? bgraPipelineState : overPipelineState)

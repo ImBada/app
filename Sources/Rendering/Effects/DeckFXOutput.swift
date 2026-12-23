@@ -6,6 +6,10 @@ import Synchronization
 /// One producer per deck, shared by its display link, both Master views and
 /// the effects of decks that read its picture (Displace).
 /// The lock protects the value snapshot, Metal resources and last encoded frame.
+///
+/// A deck without a picture draws a chain that needs none (`FXChain.drawsAlone`), such as Title, on
+/// a transparent canvas of Master's size. The result keeps that alpha for every view, in the one
+/// lane: `AlphaLane` is for pictures, which the deck's own view shows opaque.
 final class DeckFXOutput: @unchecked Sendable {
     typealias Frame = MediaFrameSnapshot
 
@@ -75,6 +79,10 @@ final class DeckFXOutput: @unchecked Sendable {
     private let keyed = Atomic<Bool>(false)
     var producesAlpha: Bool { keyed.load(ordering: .relaxed) }
 
+    /// `FXChain.drawsAlone`, of the chain set or the one waiting: an empty deck has something to show.
+    private let alone = Atomic<Bool>(false)
+    var drawsAlone: Bool { alone.load(ordering: .relaxed) }
+
     /// `FXChain.drawsForEachView`, for the deck's own view to pick its time
     /// without a lock.
     private let perView = Atomic<Bool>(false)
@@ -83,7 +91,8 @@ final class DeckFXOutput: @unchecked Sendable {
     /// The Master frame the chain's input covers, as `width << 32 | height`.
     /// A larger source shrinks to it first: effects scale with the frame, so
     /// only sharpness that Master would not show is lost. 0 keeps the source
-    /// size, and so does a chain that can zoom in (`FXChain.magnifies`).
+    /// size, and so does a chain that can zoom in (`FXChain.magnifies`). An empty deck's canvas
+    /// always has this size, and there is none at 0.
     private let coverSize = Atomic<UInt64>(0)
     /// While the deck's Syphon output has a receiver, the chain runs at the
     /// source size, which that output sends.
@@ -131,6 +140,8 @@ final class DeckFXOutput: @unchecked Sendable {
     private var stillID: MediaRenderSourceID?
     private var lastTime: TimeInterval = 0
     private var result: Result?
+    /// The last frame drawn was an empty deck's canvas.
+    private var showsCanvas = false
     /// The chain version `result` was drawn with.
     private var resultVersion: UInt64?
     /// The input size limit `result` was drawn with, as `sizeLimit`.
@@ -219,6 +230,8 @@ final class DeckFXOutput: @unchecked Sendable {
         processor = FXProcessor(loader: pipelineLoader, audio: audio)
         conversionPass.colorAttachments[0].loadAction = .dontCare
         conversionPass.colorAttachments[0].storeAction = .store
+        // For an empty deck's canvas, the one pass that clears.
+        conversionPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         // A deck restored at launch may draw no frame until an effect turns on.
         pipelineLoader.whenFinished { [weak self] in
             guard let self else { return }
@@ -245,12 +258,20 @@ final class DeckFXOutput: @unchecked Sendable {
     /// one with its aspect that still covers the limit, so Master's Fill mode
     /// draws it at no less than one texel per pixel. A smaller source keeps its size.
     static func inputSize(width: Int, height: Int, limit: UInt64) -> (width: Int, height: Int) {
-        let coverWidth = Int(limit >> 32), coverHeight = Int(limit & 0xffff_ffff)
+        let (coverWidth, coverHeight) = canvasSize(limit)
         guard limit != 0, width > 0, height > 0 else { return (width, height) }
         let scale = max(Double(coverWidth) / Double(width), Double(coverHeight) / Double(height))
         guard scale < 1 else { return (width, height) }
         return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
     }
+
+    /// An empty deck's canvas is all of `coverSize`.
+    private static func canvasSize(_ cover: UInt64) -> (width: Int, height: Int) {
+        (Int(cover >> 32), Int(cover & 0xffff_ffff))
+    }
+
+    /// The chain draws when the deck has no picture.
+    private var drawsCanvasLocked: Bool { chain.drawsAlone && coverSize.load(ordering: .relaxed) != 0 }
 
     #if VJDECK_TESTING
     /// Edits that waited for the lock.
@@ -292,6 +313,7 @@ final class DeckFXOutput: @unchecked Sendable {
     func setChain(_ snapshot: FXChain, next: FXChainNext? = nil) {
         let turn = FXChainTurn(snapshot, next: next)
         keyed.store(turn.producesAlpha, ordering: .relaxed)
+        alone.store(turn.drawsAlone, ordering: .relaxed)
         perView.store(snapshot.drawsForEachView, ordering: .relaxed)
         readDecks.store(turn.sourceDecks, ordering: .relaxed)
         let texts = snapshot.texts + (next?.chain.texts ?? [])
@@ -416,6 +438,14 @@ final class DeckFXOutput: @unchecked Sendable {
         result = nil
         pixels = nil
         flushTexturesLocked()
+    }
+
+    /// An empty deck that goes on drawing: `forgetFrameLocked`, and what the effects kept of the
+    /// picture.
+    private func forgetPictureLocked() {
+        forgetFrameLocked()
+        processor.forgetHistory()
+        alphaLane?.processor.forgetHistory()
     }
 
     /// Also when one file follows another, without an empty frame between them: a still or a
@@ -690,9 +720,10 @@ final class DeckFXOutput: @unchecked Sendable {
                 return output.result
             default: break
             }
-            // An empty deck reads nothing, and leaves no frame for a loop to
-            // read: the picture it had before it emptied is gone.
-            guard let frame = frames[id], frame.pixelBuffer != nil || frame.syphonTexture != nil else {
+            // An empty deck that draws nothing reads nothing, and leaves no
+            // frame for a loop to read: the picture it had before it emptied
+            // is gone.
+            guard let frame = frames[id], frame.hasPicture || output.drawsCanvasLocked else {
                 output.forgetFrameLocked()
                 progress[id] = .drawn(nil, forReaders: true)
                 return nil
@@ -760,11 +791,14 @@ final class DeckFXOutput: @unchecked Sendable {
         // Callers applied the pending edit before reading the decks the chain
         // reads. One arriving since waits for the next frame, with its decks.
         if let alphaLane, time - alphaLane.lastUsed > FXProcessor.idleRelease { self.alphaLane = nil }
-        guard frame.pixelBuffer != nil || frame.syphonTexture != nil else {
+        let isCanvas = !frame.hasPicture
+        if chain.steps.isEmpty || (isCanvas && !drawsCanvasLocked), let next = turn.next?.chain {
+            prepareLocked(next, for: frame, at: time)
+        }
+        guard !isCanvas || drawsCanvasLocked else {
             forgetFrameLocked()
             return nil
         }
-        if chain.steps.isEmpty, let next = turn.next?.chain { prepareLocked(next, for: frame, at: time) }
         // Readers get the plain picture of a deck without effects.
         guard !chain.steps.isEmpty || forReaders, chain.steps.isEmpty || processor.isReady else { return nil }
         // Each view brings the frame due when it shows (`copyDeckFrame`), at
@@ -777,7 +811,12 @@ final class DeckFXOutput: @unchecked Sendable {
         // early, by up to how much further ahead the other view asks (8.3 ms
         // for a 60 Hz output beside a 120 Hz deck screen). Other chains draw
         // each view its own frame.
-        let limit = chain.magnifies ? 0 : sizeLimit
+        if isCanvas != showsCanvas {
+            showsCanvas = isCanvas
+            // The picture is gone at once, from trails and echoes too.
+            if isCanvas { forgetPictureLocked() }
+        }
+        let limit = isCanvas ? coverSize.load(ordering: .relaxed) : chain.magnifies ? 0 : sizeLimit
         if let result, time < lastTime, chain.keepsHistory,
            resultVersion == chain.version, limit == resultLimit {
             return reuseLocked(result, at: time)
@@ -822,7 +861,8 @@ final class DeckFXOutput: @unchecked Sendable {
                 }
             }
         } else {
-            return nil
+            guard let canvas = clearCanvas(limit, at: time, into: buffer) else { return nil }
+            input = canvas
         }
         // After an idle release, the effects' textures are made on other
         // threads, and the deck shows its frames plain until they are ready.
@@ -832,7 +872,7 @@ final class DeckFXOutput: @unchecked Sendable {
         guard processor.prepareTextures(width: input.width, height: input.height, chain: chain) else {
             guard forReaders else { return nil }
             revision &+= 1
-            return Result(texture: input, revision: revision, producesAlpha: false)
+            return Result(texture: input, revision: revision, producesAlpha: isCanvas)
         }
 
         if savePreviousForLoop, let previous = result {
@@ -842,7 +882,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let texture = processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer,
                                         sources: pictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own)
         revision &+= 1
-        result = Result(texture: texture, revision: revision, producesAlpha: processor.producedAlpha)
+        result = Result(texture: texture, revision: revision, producesAlpha: isCanvas || processor.producedAlpha)
         resultVersion = chain.version
         resultLimit = limit
         pixels = frame.pixelBuffer
@@ -868,7 +908,7 @@ final class DeckFXOutput: @unchecked Sendable {
     }
 
     /// Makes what an idle release took again for `next`, which waits for a beat to take over
-    /// from no effects at all, so that they start on it.
+    /// from no effects at all, or from none that an empty deck draws, so that they start on it.
     private func prepareLocked(_ next: FXChain, for frame: Frame, at time: TimeInterval) {
         guard !next.steps.isEmpty else { return }
         let source: (width: Int, height: Int)
@@ -879,9 +919,12 @@ final class DeckFXOutput: @unchecked Sendable {
             source = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
             converts = YUVPlanes.canHold(pixels)
         } else {
-            return
+            guard next.drawsAlone else { return }
+            source = Self.canvasSize(coverSize.load(ordering: .relaxed))
+            guard source.width > 0, source.height > 0 else { return }
         }
-        let size = Self.inputSize(width: source.width, height: source.height, limit: next.magnifies ? 0 : sizeLimit)
+        let size = Self.inputSize(width: source.width, height: source.height,
+                                  limit: next.magnifies || !frame.hasPicture ? 0 : sizeLimit)
         processor.prepareTextures(forNext: next, width: size.width, height: size.height, at: time)
         guard conversionReleased, converts || size != source else { return }
         conversionUsed = max(conversionUsed, time)
@@ -945,6 +988,7 @@ final class DeckFXOutput: @unchecked Sendable {
                                    into buffer: MTLCommandBuffer) -> Result? {
         guard frame.pixelBuffer != nil || frame.syphonTexture != nil else { return nil }
         guard !chain.steps.isEmpty, processor.isReady else { return nil }
+        showsCanvas = false
         let lane: AlphaLane
         if let alphaLane {
             lane = alphaLane
@@ -1086,26 +1130,8 @@ final class DeckFXOutput: @unchecked Sendable {
     private func convert(_ source: MTLTexture, planes: YUVPlanes? = nil, flipped: Bool = false, limit: UInt64,
                          at time: TimeInterval, into buffer: MTLCommandBuffer) -> MTLTexture? {
         let (width, height) = Self.inputSize(width: source.width, height: source.height, limit: limit)
-        conversionUsed = max(conversionUsed, time)
-        // Kept for decks that read this one, it is released once they stop.
-        if chain.steps.isEmpty { scheduleReleaseLocked(after: FXProcessor.idleRelease) }
-        if conversion?.width != width || conversion?.height != height {
-            if conversionReleased {
-                // The effects' textures, for an input of this size, are made
-                // alongside. Until they are ready the deck and its readers
-                // get no picture, which only happens after 30 s unused: the
-                // read comes in 1–4 frames late, like an effect added back.
-                processor.prepareTextures(width: width, height: height, chain: chain)
-                guard takePreparedConversion(width: width, height: height, mipmapped: chain.mipmappedTextures) else {
-                    return nil
-                }
-            } else {
-                setConversion(width: width, height: height, mipmapped: chain.mipmappedTextures)
-            }
-        }
-        guard let conversion, let encoder = buffer.makeRenderCommandEncoder(descriptor: conversionPass) else {
-            return nil
-        }
+        guard makeConversion(width: width, height: height, at: time), let conversion,
+              let encoder = conversionEncoder(clearing: false, into: buffer) else { return nil }
         // Fill: a rounded size can differ from the source aspect by a
         // fraction of a texel, and the pass leaves uncovered texels undefined.
         let size = CGSize(width: width, height: height)
@@ -1118,6 +1144,42 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         encoder.endEncoding()
         return conversion
+    }
+
+    /// An empty deck's input: `conversion`, transparent.
+    private func clearCanvas(_ cover: UInt64, at time: TimeInterval, into buffer: MTLCommandBuffer) -> MTLTexture? {
+        let (width, height) = Self.canvasSize(cover)
+        guard makeConversion(width: width, height: height, at: time), let conversion,
+              let encoder = conversionEncoder(clearing: true, into: buffer) else { return nil }
+        encoder.endEncoding()
+        return conversion
+    }
+
+    private func conversionEncoder(clearing: Bool, into buffer: MTLCommandBuffer) -> MTLRenderCommandEncoder? {
+        conversionPass.colorAttachments[0].loadAction = clearing ? .clear : .dontCare
+        return buffer.makeRenderCommandEncoder(descriptor: conversionPass)
+    }
+
+    /// Makes `conversion` this size. False while it is not ready.
+    private func makeConversion(width: Int, height: Int, at time: TimeInterval) -> Bool {
+        conversionUsed = max(conversionUsed, time)
+        // Kept for decks that read this one, it is released once they stop.
+        if chain.steps.isEmpty { scheduleReleaseLocked(after: FXProcessor.idleRelease) }
+        if conversion?.width != width || conversion?.height != height {
+            if conversionReleased {
+                // The effects' textures, for an input of this size, are made
+                // alongside. Until they are ready the deck and its readers
+                // get no picture, which only happens after 30 s unused: the
+                // read comes in 1–4 frames late, like an effect added back.
+                processor.prepareTextures(width: width, height: height, chain: chain)
+                guard takePreparedConversion(width: width, height: height, mipmapped: chain.mipmappedTextures) else {
+                    return false
+                }
+            } else {
+                setConversion(width: width, height: height, mipmapped: chain.mipmappedTextures)
+            }
+        }
+        return conversion != nil
     }
 
     private static func conversionDescriptor(width: Int, height: Int, mipmapped: Bool) -> MTLTextureDescriptor {

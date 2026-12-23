@@ -11,6 +11,16 @@ struct MediaFrameSnapshot {
     var syphonFrameID: UInt64 = 0
     var fxOutput: DeckFXOutput?
 
+    /// False for an empty deck.
+    var hasPicture: Bool { pixelBuffer != nil || syphonTexture != nil }
+
+    /// Its effects may leave gaps that show what is behind the deck: a keyer, or any chain that
+    /// draws on an empty deck. Known before drawing, without a lock.
+    var mayShowWhatIsBehind: Bool {
+        guard let fxOutput else { return false }
+        return fxOutput.producesAlpha || (!hasPicture && fxOutput.drawsAlone)
+    }
+
     // Still canvases downstream must refresh when FX changes the pixels
     // without a new still, including on each animated tick.
     func sourceID(for result: DeckFXOutput.Result?) -> MediaRenderSourceID? {

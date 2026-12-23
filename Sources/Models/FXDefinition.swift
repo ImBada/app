@@ -235,6 +235,10 @@ struct FXDefinition: Sendable {
     var scratchFragments: [String] = []
     var divisor = 2
     let fragment: String
+    /// Draws something of its own even where there is no picture. A chain with such a step running
+    /// draws on an empty deck too, on a transparent canvas (`DeckFXOutput`). The others leave one
+    /// as it is (EmptyDeckFXTests).
+    var drawsAlone = false
     var needsPreviousFrame = false
     /// Effects that read more than one past input, such as Echo.
     var frames: FXFrameHistory? = nil
