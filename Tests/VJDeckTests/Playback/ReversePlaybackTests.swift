@@ -13,12 +13,21 @@ final class ReversePlaybackTests: XCTestCase {
             get { lock.withLock { _shown } }
             set { lock.withLock { _shown = newValue } }
         }
+        #if DEBUG
+        private var _decoded: [Double] = []
+        /// The positions of the pictures that came from the decode thread, not from the cache.
+        var decoded: [Double] {
+            get { lock.withLock { _decoded } }
+            set { lock.withLock { _decoded = newValue } }
+        }
+        #endif
 
         func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, saved: SavedMedia?, loadID: Int) {}
         func playerDidUpdateTime(_ time: CMTime, loadID: Int) {}
         func playerDidChangeState(_ state: PlaybackState, loadID: Int) {}
         #if DEBUG
         func playerDidOutputPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime, source: VideoFrameSource, loadID: Int) {
+            if source == .playbackQueue { lock.withLock { _decoded.append(time.seconds) } }
             show(pixelBuffer, at: time)
         }
         #else
@@ -135,6 +144,52 @@ final class ReversePlaybackTests: XCTestCase {
         XCTAssertFalse(service.hasDisplayLinkForTesting)
     }
 
+    /// The mapped nudges can be held together: the fast one wins, and the slow one is back once it is let go.
+    func testTheFastNudgeTakesOverFromTheSlowOne() async throws {
+        try await load("core-long-silent.mp4")
+        for returnsToSlow in [false, true] {
+            service.seek(to: CMTime(value: 3, timescale: 1))
+            delegate.shown = []
+            service.startScrub(rate: -1)
+            try await waitUntil("back") { (self.delegate.shown.last?.seconds ?? 3) < 2.8 }
+            let turned = try XCTUnwrap(delegate.shown.last).seconds
+            service.startScrub(rate: 1.2)
+            XCTAssertEqual(service.state, .playing)
+            try await waitUntil("forwards") { self.delegate.shown.last.map { $0.seconds > turned + 0.2 } == true }
+            if returnsToSlow {
+                let turned = try XCTUnwrap(delegate.shown.last).seconds
+                service.startScrub(rate: -1)
+                try await waitUntil("back again") { self.delegate.shown.last.map { $0.seconds < turned - 0.2 } == true }
+            }
+            service.stopScrub()
+            XCTAssertEqual(service.state, .paused)
+            XCTAssertFalse(service.hasDisplayLinkForTesting)
+
+            service.play()
+            XCTAssertEqual(service.state, .playing, "returned to slow: \(returnsToSlow)")
+            service.pause()
+        }
+    }
+
+    #if DEBUG
+    /// The slow nudge goes back past where the fast one last started; decoding must follow there.
+    func testTheFastNudgeDecodesFromWhereTheSlowOneGotTo() async throws {
+        try await load("core-long-silent.mp4")
+        service.seek(to: CMTime(value: 4, timescale: 1))
+        service.startScrub(rate: -1)
+        try await waitUntil("back") { (self.delegate.shown.last?.seconds ?? 4) < 3.8 }
+        service.startScrub(rate: 1.2)
+        try await waitUntil("forwards") { !self.delegate.decoded.isEmpty }
+        service.startScrub(rate: -2.5)
+        try await waitUntil("back again") { (self.delegate.shown.last?.seconds ?? 4) < 2.5 }
+        delegate.decoded = []
+        service.startScrub(rate: 1.2)
+        try await waitUntil("forwards again") { !self.delegate.decoded.isEmpty }
+        XCTAssertLessThan(try XCTUnwrap(delegate.decoded.first), 3.5)
+        service.stopScrub()
+    }
+    #endif
+
     /// The sound sets the position; the picture must be the one there.
     func testThePictureFollowsTheSoundBackwards() async throws {
         let url = TestPaths.fixture("core-long-gop-audio.mp4")
@@ -153,11 +208,7 @@ final class ReversePlaybackTests: XCTestCase {
             service.startScrub(rate: rate)
             try await Task.sleep(for: .milliseconds(rate == -2.5 ? 600 : 1500))
             let shown = delegate.shown
-            delegate.shown = []
-            service.stopScrub()
-            // However far the pictures had got, the one at the position stays.
-            let released = try XCTUnwrap(delegate.shown.last)
-            XCTAssertEqual(Double(released.gray - 20) / 60, released.seconds, accuracy: 0.1)
+            try checkTheReleasedPicture()
 
             XCTAssertGreaterThan(shown.count, 10)
             let furthest = shown.map { abs(Double($0.gray - 20) / 60 - $0.seconds) }.max() ?? 0
@@ -167,6 +218,15 @@ final class ReversePlaybackTests: XCTestCase {
                 XCTAssertLessThan(try XCTUnwrap(shown.last).seconds, 1.2, "went through more than one round")
             }
         }
+
+        // The same after the fast nudge took over for a moment.
+        service.seek(to: CMTime(value: 2, timescale: 1))
+        for rate in [-1, 1.2, -1] as [Float] {
+            delegate.shown = []
+            service.startScrub(rate: rate)
+            try await waitUntil("on at \(rate)") { self.delegate.shown.count > 10 }
+        }
+        try checkTheReleasedPicture()
 
         // The sound gets to the in point during the first round, which ends 60 frames back.
         service.setPlaybackRange(PlaybackRange(start: 0.4, end: 1))
@@ -178,6 +238,22 @@ final class ReversePlaybackTests: XCTestCase {
         let last = try XCTUnwrap(delegate.shown.last)
         XCTAssertEqual(last.seconds, 1, accuracy: 0.001)
         XCTAssertEqual(Double(last.gray - 20), 60, accuracy: 2)
+    }
+
+    /// However far the pictures had got, the one at the position stays.
+    private func checkTheReleasedPicture() throws {
+        delegate.shown = []
+        service.stopScrub()
+        let released = try XCTUnwrap(delegate.shown.last)
+        XCTAssertEqual(Double(released.gray - 20) / 60, released.seconds, accuracy: 0.1)
+    }
+
+    private func waitUntil(_ what: String, _ isTrue: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !isTrue() {
+            guard ContinuousClock.now < deadline else { return XCTFail("Did not go \(what): \(delegate.shown)") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     private func load(_ name: String) async throws {
