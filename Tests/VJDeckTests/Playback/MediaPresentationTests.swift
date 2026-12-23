@@ -97,7 +97,7 @@ final class MediaPresentationTests: XCTestCase {
         // filter colour differently (the Syphon path interpolates it at source
         // size first), which shifts only edge pixels of the downscaled preview.
         let frame = try makeQuadrantNV12(width: 16, height: 8, luma: [180, 120, 90, 64], cb: 110, cr: 150)
-        let planes = try XCTUnwrap(renderer.texturesNV12(from: frame))
+        let planes = try XCTUnwrap(renderer.yuvPlanes(from: frame))
         // Taller than the 2:1 frame, so the fit leaves bars above and below.
         let size = CGSize(width: 24, height: 20)
 

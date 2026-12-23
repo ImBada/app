@@ -807,8 +807,8 @@ final class DeckFXOutput: @unchecked Sendable {
             guard let upright = convert(texture, flipped: true, limit: limit, at: time, into: buffer) else { return nil }
             input = upright
         } else if let pixels = frame.pixelBuffer {
-            if MetalRenderer.isNV12(pixels) {
-                guard let planes = renderer.texturesNV12(from: pixels, cache: textureCache),
+            if YUVPlanes.canHold(pixels) {
+                guard let planes = renderer.yuvPlanes(from: pixels, cache: textureCache),
                       let bgra = convert(planes.y, planes: planes, limit: limit, at: time, into: buffer) else { return nil }
                 input = bgra
             } else {
@@ -877,7 +877,7 @@ final class DeckFXOutput: @unchecked Sendable {
             source = (texture.width, texture.height)
         } else if let pixels = frame.pixelBuffer {
             source = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
-            converts = MetalRenderer.isNV12(pixels)
+            converts = YUVPlanes.canHold(pixels)
         } else {
             return
         }
@@ -893,7 +893,7 @@ final class DeckFXOutput: @unchecked Sendable {
     static func keepsAlpha(_ frame: Frame) -> Bool {
         if frame.syphonTexture != nil { return true }
         guard frame.renderState.isStillImage, let pixels = frame.pixelBuffer else { return false }
-        return !MetalRenderer.isNV12(pixels)
+        return !YUVPlanes.canHold(pixels)
     }
 
     private func usesAlphaLaneLocked(for frame: Frame, preservingAlpha: Bool) -> Bool {

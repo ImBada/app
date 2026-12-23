@@ -1,3 +1,4 @@
+import CoreVideo
 import Metal
 import QuartzCore
 import XCTest
@@ -142,16 +143,27 @@ final class DrawableSourceTests: XCTestCase {
             buffer.waitUntilCompleted()
             return Array(UnsafeRawBufferPointer(start: copy.contents(), count: length))
         }
-        let y = try plane(.r8Unorm, 4, 4, (0..<16).map { UInt8(40 + $0 * 10) })
-        let uv = try plane(.rg8Unorm, 2, 2, [90, 160, 120, 130, 200, 60, 128, 128])
+        var created: CVPixelBuffer?
+        let attributes: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+                                           kCVPixelBufferMetalCompatibilityKey: true]
+        CVPixelBufferCreate(nil, 4, 4, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, attributes as CFDictionary, &created)
+        let frame = try XCTUnwrap(created)
+        CVPixelBufferLockBaseAddress(frame, [])
+        for (plane, bytes) in [(0..<16).map { UInt8(40 + $0 * 10) }, [90, 160, 120, 130, 200, 60, 128, 128]].enumerated() {
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(frame, plane))
+            for row in 0..<bytes.count / 4 {
+                memcpy(base + row * CVPixelBufferGetBytesPerRowOfPlane(frame, plane), Array(bytes[row * 4..<row * 4 + 4]), 4)
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(frame, [])
+        let planes = try XCTUnwrap(renderer.yuvPlanes(from: frame))
         let still = try plane(.bgra8Unorm, 4, 4, (0..<64).map { UInt8($0 * 3) })
         let source = MediaRenderSourceID(owner: ObjectIdentifier(self), loadID: 1, revision: 0)
 
         var results: [[[UInt8]]] = []
         for drawable in [try XCTUnwrap(layer.nextDrawable()), nil] {
             let (yuvBuffer, yuv) = try XCTUnwrap(renderer.renderYUVAndGetTexture(
-                planes: YUVPlanes(y: y, uv: uv, format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
-                toDrawable: drawable, viewSize: layer.drawableSize))
+                planes: planes, toDrawable: drawable, viewSize: layer.drawableSize))
             yuvBuffer.commit()
             renderer.releaseStillImageResources()
             let next = drawable == nil ? nil : try XCTUnwrap(layer.nextDrawable())

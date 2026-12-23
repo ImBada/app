@@ -141,7 +141,7 @@ final class MetalRenderer {
         opaqueBGRADesc.fragmentFunction = opaqueBGRAFragment
         opaqueBGRADesc.colorAttachments[0].pixelFormat = .bgra8Unorm
 
-        // YUV pipeline (VideoToolbox NV12 output)
+        // YUV pipeline (VideoToolbox output)
         let yuvDesc = MTLRenderPipelineDescriptor()
         yuvDesc.vertexFunction = vertexFunction
         yuvDesc.fragmentFunction = yuvFragment
@@ -244,48 +244,9 @@ final class MetalRenderer {
         return view
     }
 
-    /// Create Y + UV textures from an 8-bit NV12 or 10-bit p010 pixel buffer
-    /// (VideoToolbox HW output). 10-bit samples are stored in the high bits of
-    /// 16-bit components; sampling via `.r16Unorm`/`.rg16Unorm` yields
-    /// normalized floats, which `YUVPlanes.levels` makes the same as in the 8-bit case.
-    func texturesNV12(from pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache? = nil) -> YUVPlanes? {
-        guard let cache = cache ?? textureCache else { return nil }
-
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
-        let isTenBit = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-        let yPixelFmt: MTLPixelFormat = isTenBit ? .r16Unorm : .r8Unorm
-        let uvPixelFmt: MTLPixelFormat = isTenBit ? .rg16Unorm : .rg8Unorm
-
-        // Plane 0: Y (full resolution)
-        var yTexRef: CVMetalTexture?
-        let yStatus = CVMetalTextureCacheCreateTextureFromImage(
-            nil, cache, pixelBuffer, nil,
-            yPixelFmt, width, height, 0, &yTexRef
-        )
-        guard yStatus == kCVReturnSuccess, let yRef = yTexRef,
-              let yTex = CVMetalTextureGetTexture(yRef) else { return nil }
-
-        // Plane 1: UV (half resolution)
-        var uvTexRef: CVMetalTexture?
-        let uvStatus = CVMetalTextureCacheCreateTextureFromImage(
-            nil, cache, pixelBuffer, nil,
-            uvPixelFmt, width / 2, height / 2, 1, &uvTexRef
-        )
-        guard uvStatus == kCVReturnSuccess, let uvRef = uvTexRef,
-              let uvTex = CVMetalTextureGetTexture(uvRef) else { return nil }
-
-        return YUVPlanes(y: yTex, uv: uvTex, format: fmt)
-    }
-
-    static func isNV12(_ pixelBuffer: CVPixelBuffer) -> Bool {
-        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
-        return fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+    /// The planes of a frame `YUVPlanes` can hold, as VideoToolbox decodes them.
+    func yuvPlanes(from pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache? = nil) -> YUVPlanes? {
+        (cache ?? textureCache).flatMap { YUVPlanes(pixelBuffer, cache: $0) }
     }
 
     /// Calculates a proportional presentation scale. Fill expands the shorter

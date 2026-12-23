@@ -2707,7 +2707,7 @@ final class PlayerViewModel: ObservableObject {
                                    drawables: DrawableSource = DrawableSource(),
                                    latency: PresentationLatency? = nil, stats: FrameStats? = nil) -> Bool {
         // Publish only while something receives this deck's Syphon output.
-        // Without a receiver, the copy and (for NV12) the full-size BGRA
+        // Without a receiver, the copy and (for YUV) the full-size BGRA
         // frame it needs are wasted work.
         let syphonService = self.syphonService
         let syphon = syphonService?.hasClients == true ? syphonService : nil
@@ -2775,10 +2775,10 @@ final class PlayerViewModel: ObservableObject {
             return inWindow
         }
 
-        // NV12 path (VideoToolbox HW decoded). Syphon needs the frame as
+        // YUV path (VideoToolbox HW decoded). Syphon needs the frame as
         // full-size BGRA; the preview alone can draw the YUV planes directly.
-        if MetalRenderer.isNV12(pixelBuffer),
-           let planes = renderer.texturesNV12(from: pixelBuffer) {
+        if YUVPlanes.canHold(pixelBuffer),
+           let planes = renderer.yuvPlanes(from: pixelBuffer) {
             guard let syphon else {
                 if let drawable, let commandBuffer = renderer.renderYUV(
                     planes: planes, toDrawable: drawable, viewSize: size
