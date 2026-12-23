@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The mini deck's title row: its number, what is loaded (which also drags the window), its
-/// Master Layers blend mode, then eject, open and the close button.
+/// The mini deck's title row: its number, Play on Load, what is loaded (which also drags the
+/// window), its Master Layers blend mode, then eject, open and the close button.
 final class MiniDeckTitleRowView: DeckModelView {
     static let height: CGFloat = 22
     private static let spacing: CGFloat = 6
@@ -13,6 +13,7 @@ final class MiniDeckTitleRowView: DeckModelView {
     private var windowDrag = WindowHeaderDrag()
 
     let numberBadge = MiniDeckNumberBadge()
+    let playOnLoadButton: DeckPlayOnLoadButton
     let titleLabel = DeckWindowDragLabel()
     /// Master Output's blend mode pill, for the mini deck's layer.
     let blendPill: NSHostingView<MiniDeckBlendPill>
@@ -25,6 +26,7 @@ final class MiniDeckTitleRowView: DeckModelView {
         self.master = master
         // It watches `master` but reads and changes the layer through the deck.
         assert(deck.master === master, "set the deck's master before making its views")
+        playOnLoadButton = DeckPlayOnLoadButton(player: deck.player, pointSize: 11, size: NSSize(width: 20, height: 20))
         blendPill = NSHostingView(rootView: MiniDeckBlendPill(selection: .normal, isEnabled: false) { [weak deck] mode in
             deck?.setLayerBlendMode(mode)
         })
@@ -41,7 +43,7 @@ final class MiniDeckTitleRowView: DeckModelView {
         closeButton.button.target = self
         closeButton.button.action = #selector(closeWindow)
 
-        for view in [numberBadge, titleLabel, blendPill, ejectButton, openButton, closeButton] as [NSView] {
+        for view in [numberBadge, playOnLoadButton, titleLabel, blendPill, ejectButton, openButton, closeButton] as [NSView] {
             addSubview(view)
         }
 
@@ -112,7 +114,11 @@ final class MiniDeckTitleRowView: DeckModelView {
         let badgeSize = numberBadge.fittingSize
         numberBadge.frame = NSRect(x: 0, y: ((height - badgeSize.height) / 2).rounded(),
                                    width: badgeSize.width, height: badgeSize.height)
-        let titleX = badgeSize.width + Self.spacing
+        let button = playOnLoadButton.size
+        let buttonX = badgeSize.width + DeckPlayOnLoadButton.titleGap
+        playOnLoadButton.setFrame(shape: NSRect(x: buttonX, y: ((height - button.height) / 2).rounded(),
+                                                width: button.width, height: button.height))
+        let titleX = buttonX + button.width + DeckPlayOnLoadButton.titleGap
         let available = max(0, x - titleX - Self.spacing)
         let size = titleLabel.textSize
         placeLabel(titleLabel, textRect: NSRect(x: titleX, y: (height - size.height) / 2,

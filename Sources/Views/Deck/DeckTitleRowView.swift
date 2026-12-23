@@ -1,9 +1,9 @@
 import AppKit
 import Combine
 
-/// The deck's title row, where media comes in: what is loaded, which also drags the window, then
-/// eject, the input menu, Web Browser, More and the close button at the trailing edge. Effects
-/// sit with the video controls (`DeckControlsRowView`), and in More.
+/// The deck's title row, where media comes in: Play on Load, what is loaded, which also drags the
+/// window, then eject, the input menu, Web Browser, More and the close button at the trailing edge.
+/// Effects sit with the video controls (`DeckControlsRowView`), and in More.
 final class DeckTitleRowView: DeckModelView {
     static let height: CGFloat = 26
     private static let spacing: CGFloat = 6
@@ -35,6 +35,7 @@ final class DeckTitleRowView: DeckModelView {
         didSet { if isURLImportPresented != oldValue { setNeedsReconcile() } }
     }
 
+    let playOnLoadButton: DeckPlayOnLoadButton
     let titleLabel = DeckWindowDragLabel()
     let ejectButton = DeckEjectButton()
     let inputButton: DeckInputMenuButton
@@ -46,6 +47,7 @@ final class DeckTitleRowView: DeckModelView {
         self.player = player
         self.updater = updater
         inputButton = DeckInputMenuButton(player: player)
+        playOnLoadButton = DeckPlayOnLoadButton(player: player, pointSize: 12, size: NSSize(width: 20, height: 22))
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: Self.height))
 
         ejectButton.onPress = { [weak player] in
@@ -62,7 +64,7 @@ final class DeckTitleRowView: DeckModelView {
         closeButton.button.target = self
         closeButton.button.action = #selector(closeWindow)
 
-        for view in [titleLabel, ejectButton, inputButton, webBrowserButton, moreButton, closeButton] as [NSView] {
+        for view in [playOnLoadButton, titleLabel, ejectButton, inputButton, webBrowserButton, moreButton, closeButton] as [NSView] {
             addSubview(view)
         }
 
@@ -139,10 +141,14 @@ final class DeckTitleRowView: DeckModelView {
         x -= Self.spacing
 
         // The title takes what is left after a spacer, truncating in the middle.
-        let available = max(0, x - 8 - Self.spacing)
+        let button = playOnLoadButton.size
+        playOnLoadButton.setFrame(shape: NSRect(x: 0, y: ((height - button.height) / 2).rounded(),
+                                                width: button.width, height: button.height))
+        let titleX = button.width + DeckPlayOnLoadButton.titleGap
+        let available = max(0, x - titleX - 8 - Self.spacing)
         let size = titleLabel.textSize
         let width = min(size.width, available)
-        placeLabel(titleLabel, textRect: NSRect(x: 0, y: (height - size.height) / 2, width: width, height: size.height))
+        placeLabel(titleLabel, textRect: NSRect(x: titleX, y: (height - size.height) / 2, width: width, height: size.height))
     }
 }
 
@@ -201,6 +207,29 @@ final class DeckWindowDragLabel: NSTextField {
 }
 
 // MARK: - Buttons
+
+/// Play on Load, before the title: while it is on, a video opened on the deck plays right away.
+/// It can't be mapped, so it is a borderless toolbar button: dim while off, cyan while on.
+final class DeckPlayOnLoadButton: ToolbarControlButton {
+    /// From the button to the title after it.
+    static let titleGap: CGFloat = 4
+    private var subscription: AnyCancellable?
+
+    init(player: PlayerViewModel, pointSize: CGFloat, size: NSSize) {
+        super.init(symbol: "bolt.fill", pointSize: pointSize, weight: .medium, size: size)
+        restingTint = .white.withAlphaComponent(0.4)
+        cornerRadius = 5
+        onPress = { [weak player] in player?.togglePlaysOnLoad() }
+        // `$playsOnLoad` sends the new value, so no next-turn read.
+        subscription = player.$playsOnLoad.sink { [weak self] isOn in
+            self?.isActive = isOn
+            self?.toolTip = isOn ? "Play on Load is on: videos play as soon as they open"
+                : "Play on Load: play videos as soon as they open"
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
 
 /// Ejects what the deck holds: a file, a Syphon input or a Web Browser tab.
 final class DeckEjectButton: ToolbarControlButton {

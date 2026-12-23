@@ -315,7 +315,8 @@ final class CueStage: CueStaging {
         let holdsPicture = !master.isActive || (master.masterOpacity > 0 && isSeen(number))
         // Its length is known already. Reading it again would leave that picture up meanwhile.
         let checksLength = files.infos[file]?.asksBeforeOpening ?? true
-        guard player.loadVideo(url: url, holdsPicture: holdsPicture, checksLength: checksLength) else {
+        guard player.loadVideo(url: url, holdsPicture: holdsPicture, checksLength: checksLength,
+                               allowsPlayOnLoad: false) else {
             openings[number] = nil
             return false
         }

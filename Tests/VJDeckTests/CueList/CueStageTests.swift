@@ -55,7 +55,7 @@ final class CueStageTests: XCTestCase {
     }
 
     private func openDeck(_ number: Int) -> PlayerViewModel {
-        let player = PlayerViewModel()
+        let player = PlayerViewModel(defaults: defaults)
         players.append(player)
         if MiniDeckNumbers.isMini(number) {
             MiniDeckRegistry.shared.register(number, player: player)
@@ -595,6 +595,24 @@ final class CueStageTests: XCTestCase {
         try await waitUntil("the sound") { player.earlyAudioURL != nil && controller.waveform.waveformData != nil }
         XCTAssertEqual(player.playbackRange?.start, 0.4)
         XCTAssertEqual(player.hotCues[0], 0.5)
+    }
+
+    /// Play on Load is for files opened by hand: a Load cue, or a file opened ahead, waits.
+    func testCuesDoNotPlayOnLoad() async throws {
+        let (first, second) = (try media("core-red-silent.mp4"), try media("core-blue-silent.mp4"))
+        let files = try await follow([first, second])
+        let player = openDeck(1)
+        player.togglePlaysOnLoad()
+        XCTAssertEqual(stage.run([cue(.deck(1), .load) { $0.file = files[0] }], at: start), [])
+        try await waitUntil("loaded") { self.isSame(player, first) && player.audioProcessing == .ready }
+        XCTAssertEqual(player.playbackState, .paused)
+        // Once the Load cue is done with the deck.
+        try await waitUntil("opens ahead") { self.stage.loadAhead(self.cue(.deck(1), .play) { $0.file = files[1] }, after: []) }
+        try await waitUntil("opened ahead") { self.isSame(player, second) && player.audioProcessing == .ready }
+        XCTAssertEqual(player.playbackState, .paused)
+        // By hand again.
+        XCTAssertTrue(player.loadVideo(url: first))
+        try await waitUntil("plays") { self.isSame(player, first) && player.playbackState == .playing }
     }
 
     /// Load and a Hot Cue at one time: the hot cue of the new file.

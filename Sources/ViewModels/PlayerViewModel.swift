@@ -81,6 +81,8 @@ final class PlayerViewModel: ObservableObject {
     /// A file is on its way here, and may leave the picture of the one before until it is there.
     @Published private(set) var isOpeningFile = false
     @Published private(set) var isMediaLoadLocked = false
+    /// Play on Load: a video opened here plays as soon as it can. Kept for the deck's number.
+    @Published private(set) var playsOnLoad = false
     @Published private(set) var isMediaChangeBlockedNoticeVisible = false
     @Published private(set) var isStillImage: Bool = false
     @Published private(set) var isPDF: Bool = false
@@ -164,6 +166,9 @@ final class PlayerViewModel: ObservableObject {
     private var preflightPlaylistLoad: PlaylistLoadContext?
     private var loadedPlaylistItemID: UUID?
     private var nextLoadID: Int = 0
+    /// The load Play on Load may start, which no cue's is.
+    private var loadIDToPlay: Int?
+    private let defaults: UserDefaults
     /// The load generation the user currently expects. Used to reject stale
     /// delegate callbacks from a cancelled/superseded load across actors and
     /// render threads.
@@ -293,8 +298,9 @@ final class PlayerViewModel: ObservableObject {
     /// server as "<base> M1"…, outside the decks' numbers 1–4. A deck's player takes `deckNumber`
     /// when it is free, else the lowest free deck number.
     init(webVideoDownloadService: WebVideoDownloadService = WebVideoDownloadService(), miniDeckNumber: Int? = nil,
-         deckNumber: Int? = nil) {
+         deckNumber: Int? = nil, defaults: UserDefaults = .standard) {
         self.webVideoDownloadService = webVideoDownloadService
+        self.defaults = defaults
         let renderer = MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue)
         self.renderer = renderer
         let deckFX = renderer.map { [fxAudio] in DeckFXOutput(renderer: $0, audio: fxAudio) }
@@ -312,6 +318,7 @@ final class PlayerViewModel: ObservableObject {
         } else if let miniDeckNumber {
             self.syphonInstanceNumber = miniDeckNumber
         }
+        playsOnLoad = Self.numbersPlayingOnLoad(in: defaults).contains(syphonInstanceNumber)
         playerService.delegate = self
         deckFX?.frameSource = { [weak self] time in self?.copySourceFrame(at: time) }
         mediaLoadPreflightObserver = mediaLoadPreflight.objectWillChange
@@ -650,6 +657,21 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
+    private static let playsOnLoadKey = "decksPlayingOnLoad"
+
+    /// The numbers of the decks and mini decks with Play on Load on.
+    private static func numbersPlayingOnLoad(in defaults: UserDefaults) -> Set<Int> {
+        Set(defaults.array(forKey: playsOnLoadKey) as? [Int] ?? [])
+    }
+
+    /// Changes what the next video does, or the one being opened; one already here goes on as it is.
+    func togglePlaysOnLoad() {
+        playsOnLoad.toggle()
+        var numbers = Self.numbersPlayingOnLoad(in: defaults)
+        if playsOnLoad { numbers.insert(syphonInstanceNumber) } else { numbers.remove(syphonInstanceNumber) }
+        defaults.set(numbers.sorted(), forKey: Self.playsOnLoadKey)
+    }
+
     var isMediaChangeBlocked: Bool {
         isMediaLoadLocked && playbackState == .playing
     }
@@ -741,19 +763,21 @@ final class PlayerViewModel: ObservableObject {
     /// `holdsPicture`: false for a deck nobody sees, whose old picture must not come up if it is
     /// shown before the file is there. `checksLength`: false for a file whose length is known not to
     /// need a confirmation; it opens before this returns, instead of once its length was read.
+    /// `allowsPlayOnLoad`: false for a cue, which says itself whether the file plays.
     @discardableResult
     func loadVideo(
         url: URL,
         displayTitle: String? = nil,
         playlistItemID: UUID? = nil,
         holdsPicture: Bool = true,
-        checksLength: Bool = true
+        checksLength: Bool = true,
+        allowsPlayOnLoad: Bool = true
     ) -> Bool {
         guard permitMediaChangeOrPresentNotice() else { return false }
         cancelWebVideoLoad()
         pendingLoadRequestID = nil
         prepareVideoLoad(url: url, displayTitle: displayTitle, playlistItemID: playlistItemID, holdsPicture: holdsPicture,
-                         checksLength: checksLength)
+                         checksLength: checksLength, allowsPlayOnLoad: allowsPlayOnLoad)
         return true
     }
 
@@ -913,7 +937,8 @@ final class PlayerViewModel: ObservableObject {
         webSourceURL: URL? = nil,
         playlistItemID: UUID? = nil,
         holdsPicture: Bool = true,
-        checksLength: Bool = true
+        checksLength: Bool = true,
+        allowsPlayOnLoad: Bool = true
     ) {
         mediaLoadPreflight.cancel()
         // Keep cached web media alive while the confirmation is pending.
@@ -934,7 +959,8 @@ final class PlayerViewModel: ObservableObject {
                 displayTitle: self.pendingPlaylistLoad?.displayTitle ?? displayTitle,
                 preacquiredCacheLease: lease,
                 webSourceURL: webSourceURL,
-                holdsPicture: holdsPicture
+                holdsPicture: holdsPicture,
+                allowsPlayOnLoad: allowsPlayOnLoad
             )
         }
         if !checksLength || MediaFileSupport.kind(for: url).isStillVisual {
@@ -957,7 +983,8 @@ final class PlayerViewModel: ObservableObject {
         displayTitle: String?,
         preacquiredCacheLease: WebVideoCacheLease? = nil,
         webSourceURL: URL? = nil,
-        holdsPicture: Bool
+        holdsPicture: Bool,
+        allowsPlayOnLoad: Bool
     ) {
         let loadCacheLease = preacquiredCacheLease
             ?? WebVideoCache.shared.acquireLease(for: url)
@@ -972,6 +999,7 @@ final class PlayerViewModel: ObservableObject {
         let previousTask = loadTask
         previousTask?.cancel()
         let loadID = beginExpectedLoad()
+        loadIDToPlay = allowsPlayOnLoad ? loadID : nil
         // The deck, Master and Syphon keep the picture until the file has one.
         resetVideoState(holdsPicture: holdsPicture)
         isOpeningFile = true
@@ -2847,6 +2875,8 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
             self.loadedVideoURL = item.url
             if !item.isStillImage { self.applySettingsToLoadedVideo() }
             if let saved { self.restore(saved) }
+            // Last, from the in point just put back. A still image's play would turn it.
+            if self.playsOnLoad, self.loadIDToPlay == loadID, !item.isStillImage { self.playInternal() }
         }
     }
 

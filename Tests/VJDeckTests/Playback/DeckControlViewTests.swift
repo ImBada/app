@@ -774,6 +774,30 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertTrue(close.responds(to: NSSelectorFromString("_mouseInGroup:")))
     }
 
+    func testPlayOnLoadButtonSitsBeforeTheTitleAndShowsItsState() throws {
+        let suite = "DeckControlViewTests.playOnLoad"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let player = PlayerViewModel(defaults: defaults)
+        players.append(player)
+        let row = DeckTitleRowView(player: player, servers: Just([]).eraseToAnyPublisher(), updater: .shared)
+        row.frame = NSRect(x: 0, y: 0, width: 300, height: DeckTitleRowView.height)
+        row.layoutSubtreeIfNeeded()
+        let button = row.playOnLoadButton
+        XCTAssertEqual(shape(button).minX, 0)
+        XCTAssertLessThanOrEqual(shape(button).maxX, shape(row.titleLabel).minX)
+        XCTAssertEqual(button.borderWidth, 0, "It can't be mapped")
+        XCTAssertEqual(button.contentTintColor, .white.withAlphaComponent(0.4))
+        XCTAssertEqual(button.fillColor, .clear)
+        button.performClick(nil)
+        XCTAssertTrue(player.playsOnLoad)
+        XCTAssertTrue(button.isActive)
+        XCTAssertEqual(button.contentTintColor, .systemCyan)
+        button.performClick(nil)
+        XCTAssertFalse(player.playsOnLoad)
+        XCTAssertFalse(button.isActive)
+    }
+
     func testTitleRowNamesTheInputAndEjectsOnlyWhatIsLoaded() async throws {
         let player = makePlayer()
         let servers = CurrentValueSubject<[SyphonServerInfo], Never>([])

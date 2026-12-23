@@ -138,6 +138,107 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         XCTAssertEqual(model.playbackState, .paused)
     }
 
+    // MARK: Play on Load
+
+    /// Empty defaults of its own, removed after the test.
+    private func makeDefaults() throws -> UserDefaults {
+        let suite = "PlayerViewModelLifecycleTests.\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        return try XCTUnwrap(UserDefaults(suiteName: suite))
+    }
+
+    @MainActor
+    func testPlayOnLoadPlaysTheNextVideoAndLeavesTheOneThere() async throws {
+        let model = PlayerViewModel(defaults: try makeDefaults())
+        defer { model.cleanup() }
+        let red = fixture("core-red-silent.mp4"), blue = fixture("core-blue-silent.mp4")
+        XCTAssertFalse(model.playsOnLoad)
+        XCTAssertTrue(model.loadVideo(url: red))
+        try await waitUntil { model.audioProcessing == .ready }
+        XCTAssertEqual(model.playbackState, .paused)
+
+        model.togglePlaysOnLoad()
+        XCTAssertEqual(model.playbackState, .paused, "Only the next video plays")
+        XCTAssertTrue(model.loadVideo(url: blue))
+        try await waitUntil { model.loadedVideoURL == blue && model.playbackState == .playing }
+        try await waitUntil { model.currentTimeSeconds > 0 }
+
+        model.togglePlaysOnLoad()
+        XCTAssertEqual(model.playbackState, .playing, "The one playing goes on")
+        XCTAssertTrue(model.loadVideo(url: red))
+        try await waitUntil { model.loadedVideoURL == red && model.audioProcessing == .ready }
+        XCTAssertEqual(model.playbackState, .paused)
+    }
+
+    /// A dropped file, whose URL comes later, plays as one opened at once does.
+    @MainActor
+    func testPlayOnLoadPlaysAReservedLoad() async throws {
+        let model = PlayerViewModel(defaults: try makeDefaults())
+        defer { model.cleanup() }
+        model.togglePlaysOnLoad()
+        let request = try XCTUnwrap(model.beginPendingLoad())
+        XCTAssertTrue(model.loadVideo(url: fixture("core-red-silent.mp4"), resolving: request))
+        try await waitUntil { model.playbackState == .playing }
+    }
+
+    @MainActor
+    func testPlayOnLoadStartsAtTheInPoint() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("play-on-load-\(UUID().uuidString).mp4")
+        try FileManager.default.copyItem(at: fixture("core-long-silent.mp4"), to: source)
+        defer {
+            let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("VJDeck/waveforms", isDirectory: true)
+            for suffix in [".json", ".metadata.json"] {
+                try? FileManager.default.removeItem(at: cache.appendingPathComponent(WaveformCache.hotCueSourceIdentifier(for: source) + suffix))
+            }
+            try? FileManager.default.removeItem(at: source)
+        }
+        WaveformCache.savePlaybackRange(try XCTUnwrap(PlaybackRange(start: 0.5, end: 0.9)), for: source)
+        let model = PlayerViewModel(defaults: try makeDefaults())
+        defer { model.cleanup() }
+        model.togglePlaysOnLoad()
+        XCTAssertTrue(model.loadVideo(url: source))
+        try await waitUntil { model.playbackState == .playing && model.currentTimeSeconds > 0 }
+        XCTAssertGreaterThanOrEqual(model.currentTimeSeconds, model.durationSeconds * 0.5 - 0.01)
+        XCTAssertLessThan(model.currentTimeSeconds, model.durationSeconds * 0.9)
+    }
+
+    /// Playing a still image turns it.
+    @MainActor
+    func testPlayOnLoadLeavesAStillImageStill() async throws {
+        let image = FileManager.default.temporaryDirectory.appendingPathComponent("play-on-load-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: image) }
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: image)
+        let model = PlayerViewModel(defaults: try makeDefaults())
+        defer { model.cleanup() }
+        model.togglePlaysOnLoad()
+        XCTAssertTrue(model.loadVideo(url: image))
+        try await waitUntil { model.isStillImage && model.isVideoLoaded }
+        XCTAssertEqual(model.playbackState, .paused)
+    }
+
+    /// Each deck and mini deck keeps its own, by number.
+    @MainActor
+    func testPlayOnLoadIsKeptForTheDecksNumber() throws {
+        let defaults = try makeDefaults()
+        func isOn(_ miniDeck: Int) -> Bool {
+            let model = PlayerViewModel(miniDeckNumber: miniDeck, defaults: defaults)
+            defer { model.cleanup() }
+            return model.playsOnLoad
+        }
+        for _ in 0..<2 {
+            let model = PlayerViewModel(miniDeckNumber: 107, defaults: defaults)
+            defer { model.cleanup() }
+            let wasOn = model.playsOnLoad
+            model.togglePlaysOnLoad()
+            XCTAssertEqual(isOn(107), !wasOn)
+            XCTAssertFalse(isOn(108))
+        }
+    }
+
     @MainActor
     func testAutoSyncNeedsLoadedMedia() async throws {
         let model = PlayerViewModel()
