@@ -272,6 +272,29 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(processor.encoderCount, 8)
     }
 
+    /// The modes shared with the Master layers, each over and under black and white too.
+    func testSharedBlendModesMatchTheirFormulas() throws {
+        // A Duotone of one color twice is that color everywhere.
+        func paint(_ bgra: [UInt8], _ mode: FXBlendMode, mix: Float = 1) -> FXInstance {
+            let color = SIMD4(Float(bgra[2]), Float(bgra[1]), Float(bgra[0]), 255) / 255
+            return FXInstance(.duotone, mix: mix, blendMode: mode,
+                              parameters: ["shadows": .color(color), "highlights": .color(color)])
+        }
+        for expected in SharedBlendExpectation.all {
+            let mode = try XCTUnwrap(FXBlendMode(rawValue: UInt32(expected.mode.rawValue)))
+            XCTAssertEqual(mode.title, expected.mode.title, "both lists number the modes alike")
+            for (base, top, result) in expected.cases {
+                try check(texture(pixel: base), [paint(top, mode)], expected: result)
+            }
+        }
+        // Mix fades the blended color in, and coverage stays the input's.
+        try check(texture(pixel: [32, 96, 192, 255]), [paint([192, 96, 224, 255], .difference, mix: 0.5)],
+                  expected: [96, 48, 112, 255])
+        try check(texture(pixel: [16, 48, 96, 128]), [paint([192, 96, 224, 255], .difference)],
+                  expected: [80, 0, 16, 128])
+        try check(texture(pixel: [0, 0, 0, 0]), [paint([255, 255, 255, 255], .divide)], expected: [0, 0, 0, 0])
+    }
+
     func testSharedPipelinesAndPingPongReuseUntilResize() throws {
         let library = try FXPipelines.shared(device: device)
         XCTAssertTrue(try FXPipelines.shared(device: device) === library)
@@ -1409,7 +1432,7 @@ final class FXProcessorTests: XCTestCase {
         let input = try customTexture(width: 640, height: 360) { x, y in
             (x / 5 + y / 5) % 2 == 0 ? [30, 60, 90, 255] : [120, 90, 60, 255]
         }
-        for mode in [FXBlendMode.add, .multiply, .screen] {
+        for mode in FXBlendMode.allCases where mode != .normal && mode != .colorBurn && mode != .divide {
             let zero = try readAllPixels(run(input, [FXInstance(.blur, blendMode: mode, parameters: ["radius": .slider(0)])]))
             let tiny = try readAllPixels(run(input, [FXInstance(.blur, blendMode: mode, parameters: ["radius": .slider(0.0001)])]))
             XCTAssertLessThanOrEqual(largestDifference(zero, tiny), 1, "\(mode)")
@@ -1870,6 +1893,43 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(center60.x, 48 + 10 * 1.82, accuracy: 2)
         XCTAssertEqual(center60.y, 48 + 16 * 1.82, accuracy: 2)
         XCTAssertLessThan(((center60 - center120) * (center60 - center120)).sum().squareRoot(), 1)
+    }
+
+    /// Under the modes that would cancel a trail read back blended, the trail builds up as under
+    /// Normal and is blended once for show: a still picture does not flicker, and Difference shows
+    /// the trail. (Subtract is black by its formula: the effect never darkens its input.)
+    func testFeedbackBlendsItsTrailWithoutFeedingTheBlendBack() throws {
+        let still = try customTexture(width: 32, height: 32) { x, _ in x < 16 ? [60, 60, 60, 255] : [180, 180, 180, 255] }
+        let black = try texture(width: 32, height: 32, pixel: [0, 0, 0, 255])
+        let dot = try customTexture(width: 32, height: 32) { x, y in
+            (14..<18).contains(x) && (14..<18).contains(y) ? [200, 200, 200, 255] : [0, 0, 0, 255]
+        }
+        let settings: [String: FXValue] = ["amount": .slider(0.9), "zoom": .slider(0)]
+        for mode in FXBlendMode.allCases where mode.blendsAfterHistory {
+            let effect = FXInstance(.feedback, blendMode: mode, parameters: settings)
+            processor = FXProcessor(device: device)
+            let frame = try feedbackFrames(effect, first: still, rest: still, count: 20)
+            processor = FXProcessor(device: device)
+            let next = try feedbackFrames(effect, first: still, rest: still, count: 21)
+            XCTAssertLessThanOrEqual(largestDifference(frame, next), 1, "\(mode.title) holds still")
+        }
+        // Over black, the difference is the trail itself, as Normal shows it. Mix scales only what shows.
+        func trail(_ mode: FXBlendMode, mix: Float = 1) throws -> [UInt8] {
+            processor = FXProcessor(device: device)
+            return try feedbackFrames(FXInstance(.feedback, mix: mix, blendMode: mode, parameters: settings),
+                                      first: dot, rest: black, count: 6)
+        }
+        let normal = try trail(.normal)
+        XCTAssertGreaterThan(normal[(16 * 32 + 16) * 4], 100)
+        XCTAssertEqual(try trail(.difference), normal)
+        let half = try trail(.difference, mix: 0.5)
+        XCTAssertEqual(Int(half[(16 * 32 + 16) * 4]), Int(normal[(16 * 32 + 16) * 4]) / 2, accuracy: 1)
+        // The history, the pair and nothing more; a step after it reads the blended picture.
+        XCTAssertEqual(processor.textureCount, 3)
+        processor = FXProcessor(device: device)
+        let inverted = try readAllPixels(run(still, [FXInstance(.feedback, blendMode: .difference, parameters: settings),
+                                                     FXInstance(.invert)]))
+        XCTAssertEqual(Array(inverted[0..<4]), [255, 255, 255, 255], "a first frame has no trail to differ")
     }
 
     func testFeedbackStartsWithoutATrailAfterBypassAndFreesItsTextureOnRemoval() throws {

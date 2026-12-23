@@ -6,15 +6,30 @@ enum MasterLayerBlendMode: Int32, CaseIterable, Identifiable, Codable, Sendable 
     case add = 1
     case screen = 2
     case multiply = 3
+    // Numbered as in FXBlendMode: both shaders share these (BlendModes.h).
+    case colorBurn = 4
+    case softLight = 5
+    case hardLight = 6
+    case difference = 7
+    case exclusion = 8
+    case subtract = 9
+    case divide = 10
 
     var id: Int32 { rawValue }
 
     var title: String {
         switch self {
-        case .normal:   return "Normal"
-        case .add:      return "Add"
-        case .screen:   return "Screen"
-        case .multiply: return "Multiply"
+        case .normal:     return "Normal"
+        case .add:        return "Add"
+        case .screen:     return "Screen"
+        case .multiply:   return "Multiply"
+        case .colorBurn:  return "Color Burn"
+        case .softLight:  return "Soft Light"
+        case .hardLight:  return "Hard Light"
+        case .difference: return "Difference"
+        case .exclusion:  return "Exclusion"
+        case .subtract:   return "Subtract"
+        case .divide:     return "Divide"
         }
     }
 }

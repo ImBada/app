@@ -16,6 +16,15 @@ fragment float4 fxCopy(FXVertex in [[stage_in]],
     return input.read(uint2(in.position.xy));
 }
 
+// Blends a Feedback step's output (texture 0) over its input (texture 1) when
+// its history keeps the output unblended (FXBlendMode.blendsAfterHistory).
+fragment float4 fxBlendOver(FXVertex in [[stage_in]],
+                            texture2d<float> wet [[texture(0)]],
+                            texture2d<float> dry [[texture(1)]],
+                            constant FXUniforms &u [[buffer(0)]]) {
+    return fxBlend(dry.sample(fxSampler, in.uv), wet.sample(fxSampler, in.uv), u);
+}
+
 // Halves pyramid level u.level into the next with a [1 3 3 1] / 8 filter on
 // each axis: four bilinear taps, each three quarters of a source texel from
 // the output center. Unlike a 2×2 box, it keeps the centroid of a feature

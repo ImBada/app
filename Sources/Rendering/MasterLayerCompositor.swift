@@ -309,9 +309,9 @@ final class MasterLayerCompositor {
     /// children straight onto the parent's canvas gives the same picture
     /// only when the group itself is Normal, opaque and Transparent, and
     /// every child it shows is Normal: source-over is associative, and a
-    /// child's opacity or Black alpha mode changes only that child. Add,
-    /// Screen or Multiply would see the parent's layers instead of the
-    /// group's, so any such child keeps the group isolated.
+    /// child's opacity or Black alpha mode changes only that child. Any
+    /// other mode would see the parent's layers instead of the group's, so
+    /// such a child keeps the group isolated.
     static func passesThrough(_ group: MasterGroupLayer) -> Bool {
         guard group.blendMode == .normal, group.opacity >= 1, group.alphaMode == .transparent else { return false }
         return group.children.allSatisfy { child in

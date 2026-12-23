@@ -1,13 +1,22 @@
 import AppKit
 
 extension FXBlendMode: CaseIterable {
-    static let allCases: [FXBlendMode] = [.normal, .add, .multiply, .screen]
+    static let allCases: [FXBlendMode] = [
+        .normal, .add, .multiply, .screen, .colorBurn, .softLight, .hardLight, .difference, .exclusion, .subtract, .divide
+    ]
     var title: String {
         switch self {
         case .normal: return "Normal"
         case .add: return "Add"
         case .multiply: return "Multiply"
         case .screen: return "Screen"
+        case .colorBurn: return "Color Burn"
+        case .softLight: return "Soft Light"
+        case .hardLight: return "Hard Light"
+        case .difference: return "Difference"
+        case .exclusion: return "Exclusion"
+        case .subtract: return "Subtract"
+        case .divide: return "Divide"
         }
     }
 }
@@ -81,6 +90,8 @@ final class FXRowView: NSView {
     private let model: EffectsViewModel
     private let title: FXDragTitle
     var titleText: String { title.title.stringValue }
+    /// The room the name has, and the room it takes.
+    var titleWidths: (room: CGFloat, text: CGFloat) { (title.title.frame.width, title.title.textSize.width) }
     /// In input mapping mode: On/Off and Mix.
     private(set) var markers: [FXMappingMarker] = []
     /// In automation mode: On/Off and Mix.
@@ -290,9 +301,12 @@ final class FXRowView: NSView {
         model.update(id) { $0.blendMode = mode }
     }
 
+    /// As wide as the longest mode.
+    private static let blendWidth: CGFloat = 78
+
     /// The width Mix takes: its least, growing with the window once the name has room.
     private static func mixWidth(rowWidth: CGFloat) -> CGFloat {
-        min(220, max(120, rowWidth - FXLook.indent - 160 - 140))
+        min(220, max(120, rowWidth - FXLook.indent - 160 - 152))
     }
 
     override func layout() {
@@ -301,7 +315,7 @@ final class FXRowView: NSView {
         let controlHeight = FXLook.controlHeight
         let y = (FXLook.rowHeight - controlHeight) / 2
         remove.frame = NSRect(x: width - FXLook.padding - 18, y: y, width: 18, height: 18)
-        blend.frame = NSRect(x: remove.frame.minX - 6 - 66, y: y, width: 66, height: controlHeight)
+        blend.frame = NSRect(x: remove.frame.minX - 6 - Self.blendWidth, y: y, width: Self.blendWidth, height: controlHeight)
         let mixWidth = Self.mixWidth(rowWidth: width)
         mix.frame = NSRect(x: blend.frame.minX - 8 - mixWidth, y: y, width: mixWidth, height: controlHeight)
         enabled.frame = NSRect(x: mix.frame.minX - 8 - 30, y: y, width: 30, height: controlHeight)

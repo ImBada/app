@@ -3,6 +3,12 @@ import Synchronization
 
 enum FXBlendMode: UInt32, Codable, Sendable {
     case normal = 0, add = 1, multiply = 2, screen = 3
+    // Numbered as in MasterLayerBlendMode: both shaders share these (BlendModes.h).
+    case colorBurn = 4, softLight = 5, hardLight = 6, difference = 7, exclusion = 8, subtract = 9, divide = 10
+
+    /// Whether a Feedback step blends its trail only for show. With these modes, a trail read back
+    /// blended would cancel itself out: Difference turns black, and Divide flips every frame.
+    var blendsAfterHistory: Bool { rawValue >= Self.colorBurn.rawValue }
 }
 
 struct FXInstance: Identifiable, Codable, Sendable {

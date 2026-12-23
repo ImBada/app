@@ -548,11 +548,17 @@ final class FXProcessor {
             }
 
             let target = targets[index]
+            // The history keeps the unblended output, which is blended for show after that.
+            let blendsAfter = step.historyID != nil
+                && FXBlendMode(rawValue: uniforms.blendMode)?.blendsAfterHistory == true
+            let (mix, blendMode) = (uniforms.mix, uniforms.blendMode)
+            if blendsAfter { (uniforms.mix, uniforms.blendMode) = (1, FXBlendMode.normal.rawValue) }
             guard encode(program.final, from: current, to: target,
                          original: program.scratch.isEmpty ? nil : source, previous: feedback,
                          lookup: program.lookup, frames: frames, picture: picture, text: text,
                          uniforms: &uniforms, commandBuffer: commandBuffer)
             else { return input }
+            var output = target
             if let id = step.historyID {
                 // Save this step before downstream effects run. Its previous
                 // texture can immediately rejoin the writable pair, without a blit.
@@ -563,8 +569,15 @@ final class FXProcessor {
                 full = targets
                 histories[id] = History(texture: target, time: max(history?.time ?? targetTimestamp, targetTimestamp),
                                         run: run?.first)
+                if blendsAfter {
+                    // The previous texture has been read, so it takes the blended output.
+                    (uniforms.mix, uniforms.blendMode) = (mix, blendMode)
+                    guard encode(pipelines.blendOver, from: target, to: spare, original: source, previous: nil,
+                                 uniforms: &uniforms, commandBuffer: commandBuffer) else { return input }
+                    output = spare
+                }
             }
-            source = target
+            source = output
             index += 1
             alpha = alpha || step.producesAlpha
                 || (restingAlpha && (step.historyID != nil || step.frames != nil))

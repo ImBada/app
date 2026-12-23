@@ -14,7 +14,7 @@ final class EffectsWindowController: NSWindowController, RestorableWindowControl
         save: { [weak self] in self?.saveState() }
     )
     /// Narrow enough to sit beside a deck; each effect still fits on one line.
-    static let minimumContentSize = NSSize(width: 400, height: 200)
+    static let minimumContentSize = NSSize(width: 412, height: 200)
 
     init(engine: FXMappingEngine) {
         model = EffectsViewModel(engine: engine)
