@@ -36,3 +36,16 @@ ffmpeg -nostdin -f lavfi -i color=c=green:s=32x32:r=8:d=1 \
   -f lavfi -i anullsrc=r=44100:cl=stereo \
   -c:v mpeg4 -q:v 2 -c:a aac -b:a 64k -shortest core-green-silent-track.mp4
 ```
+
+`core-long-gop.mp4` has 200 frames after a single keyframe, and B-frames;
+`core-long-gop-audio.mp4` has 150, and 2.5 seconds of sound. Frame n is the gray
+20 + n. They are for reverse playback, which decodes from the keyframe before
+the position.
+
+```sh
+ffmpeg -nostdin -f lavfi -i "nullsrc=s=64x48:r=240,format=yuv420p,geq=lum='20+N':cb=128:cr=128" -frames:v 200 \
+  -c:v libx264 -g 600 -keyint_min 600 -sc_threshold 0 -crf 12 -an core-long-gop.mp4
+ffmpeg -nostdin -f lavfi -i "nullsrc=s=64x48:r=60,format=yuv420p,geq=lum='20+N':cb=128:cr=128" \
+  -f lavfi -i sine=frequency=440:sample_rate=44100:duration=2.5 -frames:v 150 \
+  -c:v libx264 -g 600 -keyint_min 600 -sc_threshold 0 -crf 12 -c:a aac -b:a 64k core-long-gop-audio.mp4
+```
