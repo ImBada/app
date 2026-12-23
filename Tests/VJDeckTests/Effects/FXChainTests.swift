@@ -159,7 +159,7 @@ final class FXChainTests: XCTestCase {
     func testKnownEffectsKeepWhatThisBuildCannotReadWhenSaved() throws {
         let record = """
             {"id": "6C1F7E7A-0C61-4F43-9F2B-4A3C1A1B2C3D", "kindID": "rgb-shift", "enabled": true, "mix": 0.5,
-             "blendMode": 7, "solo": {"group": 2},
+             "blendMode": 99, "solo": {"group": 2},
              "parameters": {"distance": {"slider": {"_0": 0.02}}, "angle": {"curve": [0.25, 0.75]},
                             "spread": {"slider": {"_0": 0.3}}}}
             """
@@ -429,7 +429,7 @@ final class FXChainTests: XCTestCase {
     func testIdentitySettingsSkipOnlyUnderNormalBlend() {
         let zero: [String: FXValue] = ["radius": .slider(0)]
         XCTAssertTrue(FXChain([FXInstance(.blur, parameters: zero)]).steps.isEmpty)
-        for mode in [FXBlendMode.add, .multiply, .screen] {
+        for mode in FXBlendMode.allCases where mode != .normal {
             XCTAssertEqual(FXChain([FXInstance(.blur, blendMode: mode, parameters: zero)]).steps.count, 1, "\(mode)")
         }
     }

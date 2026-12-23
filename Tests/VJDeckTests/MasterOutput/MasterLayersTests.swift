@@ -484,6 +484,38 @@ final class MasterLayersTests: XCTestCase {
         XCTAssertLessThan(onABTop[1], 10)     // Not green
     }
 
+    /// The modes shared with the effects, over the layer below.
+    func testSharedLayerBlendModesMatchTheirFormulas() throws {
+        let renderer = try renderer()
+        let session = renderer.activate()
+        defer { renderer.deactivate(renderSessionID: session) }
+        var stack = MasterLayerStack(isEnabled: true)
+        _ = stack.update(id: stack.nodes[0].id) { $0.enabled = false }
+        let topID = stack.addRegularLayer(name: "Top", source: .deck(4))
+        let baseID = stack.addRegularLayer(name: "Base", source: .deck(3))
+        XCTAssertTrue(stack.move(id: topID, destination: .before(baseID)))
+        func check(_ base: [UInt8], _ top: [UInt8], _ expected: [UInt8], _ message: String) throws {
+            let pixel = try renderPixel(renderer, session: session, a: nil, b: nil, layerStack: stack, layerTextures: [
+                3: solidTexture(base, on: renderer.device), 4: solidTexture(top, on: renderer.device)
+            ])
+            assertPixel(pixel, expected, message)
+        }
+        XCTAssertEqual(SharedBlendExpectation.all.map(\.mode), MasterLayerBlendMode.allCases.filter { $0.rawValue >= 4 })
+        for expected in SharedBlendExpectation.all {
+            _ = stack.update(id: topID) { $0.blendMode = expected.mode }
+            for (base, top, result) in expected.cases {
+                try check(base, top, result, "\(expected.mode) \(top) over \(base)")
+            }
+        }
+        // Opacity fades the blended color in.
+        _ = stack.update(id: topID) { $0.blendMode = .difference; $0.opacity = 0.5 }
+        try check([32, 96, 192, 255], [192, 96, 224, 255], [96, 48, 112, 255], "half opacity")
+        // With nothing below, the layer shows as it is.
+        _ = stack.update(id: topID) { $0.opacity = 1 }
+        _ = stack.update(id: baseID) { $0.enabled = false }
+        try check([32, 96, 192, 255], [192, 96, 224, 255], [192, 96, 224, 255], "nothing below")
+    }
+
     func testMetalLayerBlendModesOpacityAndNestedGroups() throws {
         let renderer = try renderer()
         let session = renderer.activate()
@@ -600,7 +632,7 @@ final class MasterLayersTests: XCTestCase {
 
     @MainActor
     func testLayerRowNameHasFullUnclippedWidth() {
-        let rowView = MasterLayerRowView(frame: NSRect(x: 0, y: 0, width: 310, height: MasterLayerRowView.rowHeight))
+        let rowView = MasterLayerRowView(frame: NSRect(x: 0, y: 0, width: LayersWindowController.minimumContentSize.width, height: MasterLayerRowView.rowHeight))
         let abRow = MasterLayerRow(
             node: .abMixer(MasterABLayer()),
             depth: 0,
@@ -898,10 +930,10 @@ final class MasterLayersTests: XCTestCase {
         XCTAssertEqual(button.contentTintColor, .white.withAlphaComponent(0.35))
     }
 
-    /// L3: at the 310pt minimum width, rows nested 3–8 levels deep with long names keep every
+    /// L3: at the 324pt minimum width, rows nested 3–8 levels deep with long names keep every
     /// identity part (icons, name, rename box, badges) clear of the VIS button, editing or not.
     @MainActor
-    func testDeepNestedRowsNeverOverlapVisibilityColumnAt310pt() {
+    func testDeepNestedRowsNeverOverlapVisibilityColumnAtMinimumWidth() {
         let width = LayersWindowController.minimumContentSize.width
         let longName = String(repeating: "Very Long Layer Name ", count: 6)
         let group = MasterGroupLayer(

@@ -1,4 +1,5 @@
 #include <metal_stdlib>
+#include "BlendModes.h"
 using namespace metal;
 
 struct VertexOut {
@@ -146,7 +147,8 @@ fragment float4 masterKeyedAddition(VertexOut in [[stage_in]],
 
 // MARK: - Master Layer Compositing
 // Composites premultiplied foreground `srcTexture` over premultiplied `dstTexture`
-// with layer opacity, blend mode (0=Normal, 1=Add, 2=Screen, 3=Multiply),
+// with layer opacity, blend mode (0=Normal, 1=Add, 2=Screen, 3=Multiply,
+// 4 and up in BlendModes.h),
 // and alpha mode (0=Transparent, 1=Black).
 fragment float4 masterLayerCompositeFragment(VertexOut in [[stage_in]],
                                              texture2d<float> dstTexture [[texture(0)]],
@@ -178,8 +180,11 @@ fragment float4 masterLayerCompositeFragment(VertexOut in [[stage_in]],
         case 3: // Multiply
             blended = dc * sc;
             break;
-        default: // Normal
+        case 0: // Normal
             blended = sc;
+            break;
+        default:
+            blended = blendColor(blendMode, saturate(dc), saturate(sc));
             break;
     }
 

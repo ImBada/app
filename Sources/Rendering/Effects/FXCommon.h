@@ -1,5 +1,6 @@
 #pragma once
 #include "FXShaderTypes.h"
+#include "../BlendModes.h"
 using namespace metal;
 
 struct FXVertex {
@@ -111,6 +112,10 @@ inline float4 fxBlend(float4 dry, float4 wet, constant FXUniforms &u) {
         case 1: wet.rgb = min(wet.rgb + fxStraight(dry) * wet.a, float3(wet.a)); break;
         case 2: wet.rgb *= fxStraight(dry); break;
         case 3: wet.rgb += fxStraight(dry) * (wet.a - wet.rgb); break;
+        case 0: break;
+        default: // The shared modes do not fold: they need straight wet RGB too.
+            wet.rgb = blendColor(int(u.blendMode), saturate(fxStraight(dry)), saturate(fxStraight(wet))) * wet.a;
+            break;
     }
     return mix(dry, wet, u.mix);
 }

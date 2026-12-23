@@ -52,13 +52,24 @@ final class FXPopUpCell: NSPopUpButtonCell {
         movingTitle ?? (pullsDown ? (numberOfItems > 0 ? itemTitle(at: 0) : "") : (titleOfSelectedItem ?? ""))
     }
 
+    private static func arrowRect(in cellFrame: NSRect) -> NSRect {
+        NSRect(x: cellFrame.maxX - 15, y: cellFrame.minY, width: 10, height: cellFrame.height)
+    }
+
+    /// Where the title goes; one that is wider ends in an ellipsis.
+    func titleTextRect(in cellFrame: NSRect) -> NSRect {
+        let height = ceil(titleFont.ascender - titleFont.descender)
+        let inset = min(8, cellFrame.height / 2.5)
+        return NSRect(x: cellFrame.minX + inset, y: cellFrame.midY - height / 2,
+                      width: max(0, Self.arrowRect(in: cellFrame).minX - 3 - cellFrame.minX - inset), height: height)
+    }
+
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
         let alpha: CGFloat = isEnabled ? 1 : 0.5
         let fill = NSColor.white.withAlphaComponent((isHighlighted ? 0.12 : 0.06) * alpha)
         fill.setFill()
         NSBezierPath(roundedRect: cellFrame, xRadius: radius, yRadius: radius).fill()
-        let arrowWidth: CGFloat = 10
-        let arrow = NSRect(x: cellFrame.maxX - 5 - arrowWidth, y: cellFrame.minY, width: arrowWidth, height: cellFrame.height)
+        let arrow = Self.arrowRect(in: cellFrame)
         let scale = controlView.window?.backingScaleFactor ?? 2
         MainActor.assumeIsolated {
             SymbolImageCache.draw(pullsDown ? "chevron.down" : "chevron.up.chevron.down",
@@ -71,11 +82,7 @@ final class FXPopUpCell: NSPopUpButtonCell {
             .font: titleFont, .foregroundColor: titleColor.withAlphaComponent(titleColor.alphaComponent * alpha),
             .paragraphStyle: style,
         ]
-        let height = ceil(titleFont.ascender - titleFont.descender)
-        let inset = min(8, cellFrame.height / 2.5)
-        let rect = NSRect(x: cellFrame.minX + inset, y: cellFrame.midY - height / 2,
-                          width: max(0, arrow.minX - 3 - cellFrame.minX - inset), height: height)
-        (shownTitle as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+        (shownTitle as NSString).draw(with: titleTextRect(in: cellFrame), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
                                       attributes: attributes)
     }
 }

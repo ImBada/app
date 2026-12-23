@@ -19,7 +19,7 @@ struct MasterLayerRowDisplayState: Equatable {
 final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
     static let rowHeight: CGFloat = 28
     static let indentStep: CGFloat = 14
-    /// Deeper rows indent no further, so the name keeps room before the VIS column at the 310pt minimum width.
+    /// Deeper rows indent no further, so the name keeps room before the VIS column at the 324pt minimum width.
     static let maxIndentDepth = 4
     /// Narrowest name worth showing; trailing accessories drop out before the name shrinks below it.
     static let minimumNameWidth: CGFloat = 24
@@ -27,7 +27,8 @@ final class MasterLayerRowView: NSTableCellView, NSTextFieldDelegate {
     static let controlsGap: CGFloat = 4
     static let onOffWidth: CGFloat = 20
     static let sliderWidth: CGFloat = 44
-    static let blendWidth: CGFloat = 62
+    /// As wide as the longest mode.
+    static let blendWidth: CGFloat = 76
     static let alphaWidth: CGFloat = 20
     static let trailingPadding: CGFloat = 6
 

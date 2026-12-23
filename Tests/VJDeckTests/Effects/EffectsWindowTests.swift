@@ -294,16 +294,38 @@ final class EffectsWindowTests: XCTestCase {
         view.setFrameSize(NSSize(width: minimum.width, height: 300))
         model.add(.kaleidoscope)
         model.add(.glow)
-        model.add(.invert)
+        model.add(.kaleidoscope)
         view.layoutSubtreeIfNeeded()
         XCTAssertEqual(view.rows.map(\.isStriped), [false, true, false], "every other row is shaded")
+        XCTAssertTrue(view.rows.contains { $0.titleText == "Kaleidoscope 2" })
         for row in view.rows {
             XCTAssertEqual(row.frame.width, minimum.width)
             let line = [row.disclosure.frame, row.enabled.frame, row.mix.frame, row.blend.frame]
             for (left, right) in zip(line, line.dropFirst()) { XCTAssertLessThanOrEqual(left.maxX, right.minX) }
             XCTAssertTrue(line.allSatisfy { $0.minY >= 0 && $0.maxY <= FXLook.rowHeight })
             XCTAssertLessThanOrEqual(row.blend.frame.maxX, minimum.width - FXLook.padding)
-            XCTAssertGreaterThanOrEqual(row.enabled.frame.minX - FXLook.indent, 90, "room for “Kaleidoscope”")
+            row.layoutSubtreeIfNeeded()
+            row.subviews.forEach { $0.layoutSubtreeIfNeeded() }
+            XCTAssertGreaterThanOrEqual(row.titleWidths.room, row.titleWidths.text, "room for “\(row.titleText)”")
+        }
+    }
+
+    /// Every blend mode's name fits its pop-up, in an effect's row and a layer's.
+    func testBlendModeNamesAreNotCutOff() throws {
+        let view = EffectsWindowView(model: EffectsViewModel(master: MasterOutputViewModel()))
+        view.setFrameSize(NSSize(width: EffectsWindowController.minimumContentSize.width, height: 300))
+        view.model.add(.invert)
+        view.layoutSubtreeIfNeeded()
+        let layer = MasterLayerRowView(frame: NSRect(x: 0, y: 0, width: LayersWindowController.minimumContentSize.width,
+                                                     height: MasterLayerRowView.rowHeight))
+        layer.layoutSubtreeIfNeeded()
+        for popup in [try XCTUnwrap(view.rows.first).blend, layer.blendPopup] {
+            let cell = try XCTUnwrap(popup.effectsCell)
+            XCTAssertEqual(popup.itemTitles.count, 11)
+            for title in popup.itemTitles {
+                let needed = (title as NSString).size(withAttributes: [.font: cell.titleFont]).width
+                XCTAssertGreaterThanOrEqual(cell.titleTextRect(in: popup.bounds).width, needed, title)
+            }
         }
     }
 

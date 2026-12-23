@@ -107,6 +107,8 @@ final class FXPipelines {
     let programs: [String: Program]
     /// Draws the external input into a mipmapped texture before mip generation.
     let copy: MTLRenderPipelineState
+    /// Blends a step's output over its input, once the unblended output is history.
+    let blendOver: MTLRenderPipelineState
     /// Builds each pyramid level from the one above.
     let reduce: MTLRenderPipelineState
     /// Stores a step input into a slice of its frame ring.
@@ -164,6 +166,7 @@ final class FXPipelines {
         }
         self.programs = programs
         self.copy = try pipeline("fxCopy")
+        self.blendOver = try pipeline("fxBlendOver")
         self.reduce = try pipeline("fxPyramidReduce")
         self.frameCapture = try pipeline("fxFrameCapture")
         self.frameCopy = try pipeline("fxFrameCopy")

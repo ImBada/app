@@ -6,7 +6,7 @@ final class LayersWindowController: NSObject, NSWindowDelegate, RestorableWindow
     nonisolated static let windowTitle = "Layers"
     nonisolated static let stateKey = "masterLayersWindowState"
     nonisolated static let lastFrameKey = "masterLayersLastWindowFrame"
-    static let minimumContentSize = NSSize(width: 310, height: 180)
+    static let minimumContentSize = NSSize(width: 324, height: 180)
 
     let viewModel: MasterOutputViewModel
     let maxDecks: Int

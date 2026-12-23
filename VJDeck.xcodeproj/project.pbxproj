@@ -363,6 +363,7 @@
 		7301EBABF64A7E57B7A1DE34 /* AudioDeviceSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 714EC35822B60301B2ED39A9 /* AudioDeviceSelection.swift */; };
 		7348319BAC1877ECF28720DD /* SegmentedPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E8EE774FEECD78D24B27990 /* SegmentedPicker.swift */; };
 		73B581841AD94B1C690E0834 /* WebBrowserCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58B8FC312C5663261B909E14 /* WebBrowserCommand.swift */; };
+		73F08A624F4C1322F4FC3353 /* SharedBlendExpectation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51C1F0FCCF4A0123091CEF41 /* SharedBlendExpectation.swift */; };
 		740EF5E7D9CF959B03D5E634 /* AppNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = D19959F998F4D223D288276C /* AppNotifications.swift */; };
 		7415B83931357EC26066700E /* AppUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65A465DD0124A182E5F2C799 /* AppUpdater.swift */; };
 		7418625688EE3F426C828E00 /* CueList.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9092E9B4944563D079CF978 /* CueList.swift */; };
@@ -1100,6 +1101,7 @@
 		4FD93A69D35F508829C56C50 /* MiniDeckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniDeckTests.swift; sourceTree = "<group>"; };
 		50282952F3A525AC4C14FD7F /* core-green-silent-track.mp4 */ = {isa = PBXFileReference; path = "core-green-silent-track.mp4"; sourceTree = "<group>"; };
 		50E1963216EEA0E17C377C62 /* WebBrowserFaviconStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserFaviconStore.swift; sourceTree = "<group>"; };
+		51C1F0FCCF4A0123091CEF41 /* SharedBlendExpectation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedBlendExpectation.swift; sourceTree = "<group>"; };
 		51EA20F30C0A26FE93862A93 /* DeckMIDIHoldState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckMIDIHoldState.swift; sourceTree = "<group>"; };
 		521637F350F9377D69D4B0B9 /* VJDeckCEFMirrorClient.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = VJDeckCEFMirrorClient.mm; sourceTree = "<group>"; };
 		524487E9FA31A3B693D9A974 /* FXLibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXLibraryTests.swift; sourceTree = "<group>"; };
@@ -1194,6 +1196,7 @@
 		7D8EDEF6EDF053042EA72F56 /* WaveformDetailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaveformDetailTests.swift; sourceTree = "<group>"; };
 		7D8EE8DC590831E70B86FA93 /* WebBrowserWaveformTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserWaveformTests.swift; sourceTree = "<group>"; };
 		7D9FCA7375B4758CD09FE5F5 /* ShazamSignatureIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShazamSignatureIntegrationTests.swift; sourceTree = "<group>"; };
+		7E247EC1F34F7ED603439601 /* BlendModes.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BlendModes.h; sourceTree = "<group>"; };
 		7F3B611FDB220578EEC1E0E6 /* VJDeck.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VJDeck.entitlements; sourceTree = "<group>"; };
 		8019CE5CF40F8DE57285522E /* WebBrowserBookmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserBookmark.swift; sourceTree = "<group>"; };
 		8044F0BEA99858BFA848A499 /* MasterOutputLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasterOutputLifecycleTests.swift; sourceTree = "<group>"; };
@@ -1502,6 +1505,7 @@
 			isa = PBXGroup;
 			children = (
 				4638FC9EB1BEC8B136BAEBF7 /* FakeAudioDevices.swift */,
+				51C1F0FCCF4A0123091CEF41 /* SharedBlendExpectation.swift */,
 				0861CCB1DCCAEB84BB433750 /* TestPaths.swift */,
 				E30083D7184B1C82F751C03D /* VJDeckRaisingAudioEngine.h */,
 				5B2AD1FB5185E64AF3CEB954 /* VJDeckRaisingAudioEngine.m */,
@@ -1786,6 +1790,7 @@
 			isa = PBXGroup;
 			children = (
 				D54FC5D7595970F7E869814D /* AppDisplayLinkDriver.swift */,
+				7E247EC1F34F7ED603439601 /* BlendModes.h */,
 				6546F2ADD154D710CD3F56ED /* DrawableSource.swift */,
 				E98BA36A4D7A2A835D7B4208 /* FrameStats.swift */,
 				D1F4231CB33F0FD9AE354A7E /* MasterLayerCompositor.swift */,
@@ -3638,6 +3643,7 @@
 				568E0B42153F82DEA9A2B7AB /* RealPlayerLifecycleTests.swift in Sources */,
 				8B98CDFB23B7627A5972F16B /* SQLiteDatabase.swift in Sources */,
 				7348319BAC1877ECF28720DD /* SegmentedPicker.swift in Sources */,
+				73F08A624F4C1322F4FC3353 /* SharedBlendExpectation.swift in Sources */,
 				E88D3E5E44F4FB3B9C6406D8 /* SharedMicCaptureBackend.swift in Sources */,
 				4F8DE50854AB9EBAAF3583D7 /* SharedMicCaptureBackendTests.swift in Sources */,
 				BBED36A73551698133D5256D /* ShazamQueryErrorTrackerTests.swift in Sources */,
