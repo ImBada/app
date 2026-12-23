@@ -35,6 +35,34 @@ final class TimelinePreviewTests: XCTestCase {
         for time in [0.75, 2.5, 4.5] { XCTAssertNil(picture(near: time), "at \(time)") }
     }
 
+    /// Another budget while a slow disk holds up the thread: nobody waits for it, and the new
+    /// thread takes over once it ends.
+    func testStartsAgainOnceAThreadHeldUpByItsFileEnds() async throws {
+        let pipe = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        XCTAssertEqual(mkfifo(pipe.path, 0o600), 0)
+        defer { try? FileManager.default.removeItem(at: pipe) }
+        preview.configure(width: 32, height: 32, durationSec: 6)
+        preview.start(url: pipe)
+        // Opens once the thread is reading, which then waits for what is written.
+        var writer = open(pipe.path, O_WRONLY | O_NONBLOCK)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while writer < 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+            writer = open(pipe.path, O_WRONLY | O_NONBLOCK)
+        }
+        XCTAssertGreaterThanOrEqual(writer, 0)
+
+        let asked = ContinuousClock.now
+        preview.start(url: longClip)
+        preview.start(url: longClip)
+        XCTAssertLessThan(ContinuousClock.now - asked, .milliseconds(300))
+        XCTAssertTrue(preview.isDecodingForTesting)
+        XCTAssertEqual(preview.pictureCountForTesting, 0)
+
+        close(writer)
+        try await waitForPictures(48)
+    }
+
     func testDoesNotStartWhileClosed() {
         preview.configure(width: 32, height: 32, durationSec: 6)
         preview.isClosed = true
