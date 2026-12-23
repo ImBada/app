@@ -13,6 +13,9 @@ struct FXParameter: Sendable {
         /// One line. Its slot stays zero: the effect draws it from a texture
         /// (`FXDefinition.textLookup`). Not mappable, and no automation moves it.
         case text(default: String)
+        /// A time of day, in seconds after midnight. Its value is a text (`timeText(_:)`). Not
+        /// mappable, and no automation moves it.
+        case time(default: Int)
     }
 
     enum ValueFormat: Sendable {
@@ -80,7 +83,36 @@ struct FXParameter: Sendable {
             return SIMD4(point.x, point.y, 0, 0)
         case .text:
             return .zero
+        case let .time(fallback):
+            var seconds = fallback
+            if case let .text(v) = value { seconds = Self.time(v) ?? fallback }
+            return SIMD4(Float(seconds), 0, 0, 0)
         }
+    }
+
+    /// A typed time of day, in seconds after midnight: hours, minutes and seconds with `:`, `.`,
+    /// `,` or a space between, or only digits. What is left out is 0, so "18" is 18:00:00 and "1830"
+    /// is 18:30:00. "24:00" is midnight. Nil when it is no time.
+    static func time(_ text: String) -> Int? {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty, text.allSatisfy({ $0.isASCII && ($0.isNumber || ":., ".contains($0)) }) else { return nil }
+        var fields = text.split(omittingEmptySubsequences: false) { !$0.isNumber }.map(String.init)
+        if fields.count == 1, text.count > 2 {
+            guard text.count <= 6 else { return nil }
+            // "930" is 09:30.
+            let digits = Array(text.count % 2 == 0 ? text : "0" + text)
+            fields = stride(from: 0, to: digits.count, by: 2).map { String(digits[$0...$0 + 1]) }
+        }
+        let values = fields.compactMap { (1...2).contains($0.count) ? Int($0) : nil }
+        guard (1...3).contains(fields.count), values.count == fields.count else { return nil }
+        let all = values + Array(repeating: 0, count: 3 - values.count)
+        guard all[1] < 60, all[2] < 60, all[0] < 24 || all == [24, 0, 0] else { return nil }
+        return (all[0] * 3600 + all[1] * 60 + all[2]) % 86_400
+    }
+
+    /// "HH:MM:SS".
+    static func timeText(_ seconds: Int) -> String {
+        [seconds / 3600, seconds / 60 % 60, seconds % 60].map { $0 < 10 ? "0\($0)" : "\($0)" }.joined(separator: ":")
     }
 
     /// The longest text an effect takes.
