@@ -805,17 +805,25 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         } else if rate >= 0 && isReversing {
             // Exiting reverse mode — resync audio to current visual position
             guard stopDecodeThread() else { return }
+            // A paused deck stops here: going on forwards, as from the slow
+            // nudge to the fast one, is up to `play`.
+            let isPlaying = state == .playing
+            if !isPlaying {
+                pcmAudio?.pause()
+                stopDisplayLink()
+            }
             isReversing = false
             reverseFrameQueue.flush()
             let currentPos = reverseCurrentPTS
             clock.restart(at: currentPos, rate: rate)
 
             frameQueue.flush()
+            decodeSkipPTS = currentPos
             seekLibav(to: currentPos)
             pcmAudio?.seek(to: currentPos)
             pcmAudio?.setRate(rate)
 
-            if rate > 0 {
+            if rate > 0, isPlaying {
                 pcmAudio?.play()
                 startDecodeThread()
             }
@@ -2565,13 +2573,13 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     func stopReverse() {
         guard !isTearingDown else { return }
         guard stopDecodeThread() else { return }
-        // Reverse ran it on a paused deck, where `pause` does nothing.
-        if state != .playing { stopDisplayLink() }
+        // `pause` follows, but does nothing on a deck that was paused before.
+        stopDisplayLink()
         isReversing = false
         reverseFrameQueue.flush()
         // The sound may have moved on before its picture was decoded. Without
         // sound the picture shown is the one at the position.
-        if state != .playing, let audio = pcmAudio {
+        if let audio = pcmAudio {
             let position = audio.currentTime
             outputBidirectionalPlaybackFallback(near: position, at: CMTimeMakeWithSeconds(position, preferredTimescale: 600))
         }
