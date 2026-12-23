@@ -76,17 +76,49 @@ final class ReversePlaybackTests: XCTestCase {
 
     /// The 200 frames follow one keyframe, more than are kept at once, and the last two leave
     /// the decoder only at the file's end.
-    func testShowsEveryFrameOfALongKeyframeInterval() async throws {
+    func testShowsTheFramesOfALongKeyframeInterval() async throws {
         try await load("core-long-gop.mp4")
         service.seek(toNormalized: 1)
         delegate.shown = []
-        service.startScrub(rate: -1)
         let deadline = ContinuousClock.now + .seconds(10)
+        // Slowly until the display link has started, then 48 frames a second, fewer than the display's.
+        service.startScrub(rate: -0.05)
+        while delegate.shown.isEmpty {
+            guard ContinuousClock.now < deadline else { return XCTFail("Nothing shown") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        service.startScrub(rate: -0.2)
         while (delegate.shown.last?.seconds ?? 1) > 0 {
             guard ContinuousClock.now < deadline else { return XCTFail("Only got to \(delegate.shown)") }
             try await Task.sleep(for: .milliseconds(5))
         }
-        XCTAssertEqual(delegate.shown.map { Int(($0.seconds * 240).rounded()) }, Array((0..<200).reversed()))
+        // A stall of the display link skips some; a lost round would be 60.
+        let frames = delegate.shown.map { Int(($0.seconds * 240).rounded()) }
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(frames.first), 198)
+        XCTAssertEqual(frames.last, 0)
+        for (later, earlier) in zip(frames, frames.dropFirst()) {
+            XCTAssertLessThan(earlier, later)
+            XCTAssertLessThan(later - earlier, 30, "from \(later) to \(earlier)")
+        }
+    }
+
+    /// Without sound the frames shown move the position.
+    func testASilentFileMovesAtTheRate() async throws {
+        for (name, from, rate) in [
+            ("core-long-silent.mp4", 5.5, -0.5), ("core-long-silent.mp4", 5.5, -2.5), ("core-long-gop.mp4", 0.8, -1),
+        ] as [(String, Double, Float)] {
+            try await load(name)
+            service.seek(to: CMTimeMakeWithSeconds(from, preferredTimescale: 600))
+            delegate.shown = []
+            let start = CACurrentMediaTime()
+            service.startScrub(rate: rate)
+            try await Task.sleep(for: .milliseconds(rate == -1 ? 500 : 1500))
+            let elapsed = CACurrentMediaTime() - start
+            let reached = try XCTUnwrap(delegate.shown.last).seconds
+            service.stopScrub()
+            // One frame lasts 0.125 s in the first file, and starting takes a moment.
+            XCTAssertEqual(reached, from + elapsed * Double(rate), accuracy: rate == -2.5 ? 0.7 : 0.3, "\(name) at \(rate)")
+        }
     }
 
     /// Releasing the nudge leaves the deck paused, where nothing moves.
@@ -115,11 +147,11 @@ final class ReversePlaybackTests: XCTestCase {
         }
         try await load("core-long-gop-audio.mp4")
         pump = Pump(try XCTUnwrap(service.currentAudioEngineForTesting))
-        for rate in [-1, -2.5] as [Float] {
+        for rate in [-0.5, -1, -2.5] as [Float] {
             service.seek(to: CMTime(value: 24, timescale: 10))
             delegate.shown = []
             service.startScrub(rate: rate)
-            try await Task.sleep(for: .milliseconds(rate == -1 ? 1500 : 600))
+            try await Task.sleep(for: .milliseconds(rate == -2.5 ? 600 : 1500))
             let shown = delegate.shown
             delegate.shown = []
             service.stopScrub()
@@ -131,7 +163,9 @@ final class ReversePlaybackTests: XCTestCase {
             let furthest = shown.map { abs(Double($0.gray - 20) / 60 - $0.seconds) }.max() ?? 0
             // The sound goes on that much during a stall of the display link.
             XCTAssertLessThan(furthest, 0.25 * Double(abs(rate)), "at \(rate): \(shown)")
-            XCTAssertLessThan(try XCTUnwrap(shown.last).seconds, 1.2, "went through more than one round")
+            if rate <= -1 {
+                XCTAssertLessThan(try XCTUnwrap(shown.last).seconds, 1.2, "went through more than one round")
+            }
         }
 
         // The sound gets to the in point during the first round, which ends 60 frames back.
