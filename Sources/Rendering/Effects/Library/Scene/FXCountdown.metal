@@ -5,6 +5,7 @@ struct FXCountdownParameters {
     FX_SLOT float length;
     FX_SLOT float bigFrom;
     FX_SLOT float text;
+    FX_SLOT float font;
     FX_SLOT float4 color;
     FX_SLOT float celebration;
     FX_SLOT float dim;

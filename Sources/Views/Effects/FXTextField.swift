@@ -15,6 +15,9 @@ final class FXTextField: NSView, NSTextFieldDelegate {
     /// that is not valid. It then goes out only when the editing ends, and one that is not valid
     /// brings back the text from before.
     var accept: ((String) -> String?)?
+    /// Option-Return starts a new line, which the field shows as a sign to stay on one line.
+    private let takesLineBreaks: Bool
+    static let lineBreak = "⏎"
     private let willEdit: () -> Void
     private let changed: (String) -> Void
     /// Sees clicks on the window's other controls, which leave the focus where it is.
@@ -27,8 +30,9 @@ final class FXTextField: NSView, NSTextFieldDelegate {
     private var willSend = false
 
     /// `willEdit` runs before the field takes the keyboard.
-    init(text: String, willEdit: @escaping () -> Void = {}, changed: @escaping (String) -> Void) {
+    init(text: String, takesLineBreaks: Bool = false, willEdit: @escaping () -> Void = {}, changed: @escaping (String) -> Void) {
         self.text = text
+        self.takesLineBreaks = takesLineBreaks
         self.willEdit = willEdit
         self.changed = changed
         super.init(frame: .zero)
@@ -36,8 +40,8 @@ final class FXTextField: NSView, NSTextFieldDelegate {
         layer?.cornerRadius = 4
         layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
         layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.5).cgColor
-        toolTip = "Click to type a text"
-        textField.stringValue = text
+        toolTip = "Click to type a text" + (takesLineBreaks ? ". Option-Return starts a new line." : "")
+        textField.stringValue = shown(text)
         textField.font = .systemFont(ofSize: 11, weight: .medium)
         textField.textColor = .white.withAlphaComponent(0.88)
         textField.placeholderString = "No text"
@@ -76,7 +80,12 @@ final class FXTextField: NSView, NSTextFieldDelegate {
         self.text = text
         initialText = text
         // Also what is being typed.
-        textField.stringValue = text
+        textField.stringValue = shown(text)
+    }
+
+    private func shown(_ text: String) -> String {
+        guard takesLineBreaks else { return text }
+        return text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: Self.lineBreak)
     }
 
     // MARK: Editing
@@ -136,7 +145,7 @@ final class FXTextField: NSView, NSTextFieldDelegate {
             window?.makeFirstResponder(nil)
         }
         textField.refusesFirstResponder = true
-        textField.stringValue = text
+        textField.stringValue = shown(text)
     }
 
     /// Not at once: composed letters are settled by deleting them and typing them again. Sending
@@ -153,6 +162,7 @@ final class FXTextField: NSView, NSTextFieldDelegate {
 
     private func send(_ typed: String) {
         var text = String(typed.prefix(FXParameter.maxTextLength))
+        if takesLineBreaks { text = text.replacingOccurrences(of: Self.lineBreak, with: "\n") }
         if let accept {
             guard let accepted = accept(text) else { return }
             text = accepted
@@ -176,7 +186,7 @@ final class FXTextField: NSView, NSTextFieldDelegate {
     private func loseFocus() {
         guard isEditing else { return }
         // Not sent yet, it would undo the reset that took the row away.
-        if accept != nil { textField.currentEditor()?.string = text }
+        if accept != nil { textField.currentEditor()?.string = shown(text) }
         endEditing()
     }
 
@@ -186,8 +196,12 @@ final class FXTextField: NSView, NSTextFieldDelegate {
              #selector(NSResponder.insertBacktab(_:)):
             endEditing()
             return true
+        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), #selector(NSResponder.insertLineBreak(_:)):
+            guard takesLineBreaks else { return false }
+            textView.insertText(Self.lineBreak, replacementRange: textView.selectedRange())
+            return true
         case #selector(NSResponder.cancelOperation(_:)):
-            textView.string = initialText
+            textView.string = shown(initialText)
             endEditing()
             return true
         default:

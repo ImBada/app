@@ -307,12 +307,12 @@ final class FXChainTests: XCTestCase {
 
         let plain = FXInstance(.countdown)
         var other = plain
-        XCTAssertEqual(FXChain([plain]).steps[0].text?.string, "HAPPY NEW YEAR")
+        XCTAssertEqual(FXChain([plain]).steps[0].text?.content.string, "HAPPY NEW YEAR")
         other.parameters["text"] = .text("HAPPY NEW YEAR")
         XCTAssertTrue(plain.hasSameContent(as: other), "an override equal to the default")
         other.parameters["text"] = .text("2027")
         XCTAssertFalse(plain.hasSameContent(as: other))
-        XCTAssertEqual(FXChain([other]).steps[0].text?.string, "2027")
+        XCTAssertEqual(FXChain([other]).steps[0].text?.content.string, "2027")
         XCTAssertEqual(FXChain([other]).steps[0].text?.id, other.id)
         XCTAssertNil(FXChain([FXInstance(.invert)]).steps[0].text)
     }

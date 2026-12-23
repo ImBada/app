@@ -57,6 +57,9 @@ final class FXLibraryTests: XCTestCase {
         for definition in FXDefinition.all {
             let texts = definition.parameters.filter { $0.text(nil) != nil }.map(\.id)
             XCTAssertEqual(texts, definition.textLookup.map { [$0.parameter] } ?? [], definition.id)
+            let fonts = definition.parameters.filter { $0.font(nil) != nil }.map(\.id)
+            XCTAssertEqual(fonts, (definition.textLookup?.font ?? definition.glyphLookup?.font).map { [$0] } ?? [], definition.id)
+            if let text = definition.textLookup, let glyphs = definition.glyphLookup { XCTAssertEqual(text.font, glyphs.font, definition.id) }
         }
     }
 
@@ -83,7 +86,7 @@ final class FXLibraryTests: XCTestCase {
     private static func dataType(_ kind: FXParameter.Kind) -> MTLDataType {
         switch kind {
         // A text leaves its slot unused.
-        case .slider, .toggle, .dropdown, .text, .time: return .float
+        case .slider, .toggle, .dropdown, .text, .time, .font: return .float
         case .point: return .float2
         case .color: return .float4
         }

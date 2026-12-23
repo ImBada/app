@@ -1,6 +1,6 @@
 #pragma once
 #include "FXGlyphs.h"
-#include "FXRandom.h"
+#include "FXLamp.h"
 
 // The face Clock and Time Left share: a time in one line of digits that light the
 // picture around them. Digits and letters come from FXClockShapes.sheet.
@@ -19,9 +19,9 @@ inline int clockThousandths(FXTime time) {
     return min(int(time.fraction * 1000), 999);
 }
 
-// Two round dots.
-inline float clockColon(float2 p) {
-    return length(float2(p.x, abs(p.y) - 0.24f)) - 0.115f;
+// Two round dots. `weight` is how thick the font's strokes are (FXCountdownShapes.glyphs).
+inline float clockColon(float2 p, float weight) {
+    return length(float2(p.x, abs(p.y) - 0.24f)) - 0.115f * weight;
 }
 
 // The time, set in one line.
@@ -59,7 +59,10 @@ struct FXClockShape {
 
 // `p` is from the line's center. `colon` is how lit the colons are.
 inline FXClockShape clockShape(texture2d<float> sheet, FXClockLine line, float2 p, float colon) {
-    float digit = fxGlyphAdvance(sheet, 0);
+    FXClockShape shape;
+    float digit = fxGlyphAdvance(sheet, 0), weight = fxGlyphAdvance(sheet, 13);
+    // The font is still being read.
+    if (digit <= 0) return shape;
     float a = fxGlyphAdvance(sheet, line.letter) * clockLetterSize, m = fxGlyphAdvance(sheet, 12) * clockLetterSize;
     bool one_digit = !line.leading_zero && line.fields[0] < 10;
     float width = digit * float(2 * line.field_count - (one_digit ? 1 : 0)) + clockColonAdvance * float(line.field_count - 1);
@@ -68,16 +71,15 @@ inline FXClockShape clockShape(texture2d<float> sheet, FXClockLine line, float2 
     if (line.sign_room) width += clockMinusAdvance;
     if (line.letter > 0) width += clockLetterGap + a + m;
 
-    FXClockShape shape;
     float x = -0.5f * width;
     if (line.sign_room) {
-        float2 q = abs(p - float2(x + 0.5f * clockMinusAdvance - 0.05f, 0)) - float2(0.25f, 0.095f);
+        float2 q = abs(p - float2(x + 0.5f * clockMinusAdvance - 0.05f, 0)) - float2(0.25f, 0.095f * weight);
         if (line.minus) shape.add(length(max(q, 0.0f)) + min(max(q.x, q.y), 0.0f), shape.digits, 1);
         x += clockMinusAdvance;
     }
     for (int i = 0; i < line.field_count; i++) {
         if (i > 0) {
-            shape.add(clockColon(p - float2(x + 0.5f * clockColonAdvance, 0)), shape.colons, colon);
+            shape.add(clockColon(p - float2(x + 0.5f * clockColonAdvance, 0), weight), shape.colons, colon);
             x += clockColonAdvance;
         }
         if (i > 0 || !one_digit) {
@@ -90,7 +92,7 @@ inline FXClockShape clockShape(texture2d<float> sheet, FXClockLine line, float2 
     if (line.decimals > 0) {
         // Smaller, on the digits' baseline.
         float y = 0.5f * (clockMillisecondSize - 1);
-        shape.add(length(p - float2(x + 0.5f * clockPointAdvance, -0.42f)) - 0.08f, shape.colons, 1);
+        shape.add(length(p - float2(x + 0.5f * clockPointAdvance, -0.5f + 0.08f * weight)) - 0.08f * weight, shape.colons, 1);
         x += clockPointAdvance;
         for (int place = line.decimals == 3 ? 100 : line.decimals == 2 ? 10 : 1; place > 0; place /= 10) {
             float2 q = (p - float2(x + 0.5f * small_digit, y)) / clockMillisecondSize;
@@ -111,7 +113,7 @@ inline FXClockShape clockShape(texture2d<float> sheet, FXClockLine line, float2 
 
 // The line over the picture, centered on `center` with digits `size` tall, blended.
 inline float4 clockDraw(FXVertex in, texture2d<float> input, texture2d<float> sheet, constant FXUniforms &u,
-                        FXClockLine line, float colon, float2 center, float size, float3 color, float glow, float dim) {
+                        FXClockLine line, float colon, float2 center, float size, float4 color, float glow, float dim) {
     float4 dry = input.sample(fxSampler, in.uv, level(0));
     // The height of the largest 16:9 frame that fits this one, so the time stays in view in a
     // narrower frame.
@@ -121,19 +123,6 @@ inline float4 clockDraw(FXVertex in, texture2d<float> input, texture2d<float> sh
     FXClockShape shape = clockShape(sheet, line, p, colon);
     float cover = max(smoothstep(pixel, -pixel, shape.digits), smoothstep(pixel, -pixel, shape.colons) * colon);
 
-    // The digits are a lamp: they light the picture, and the haze in front of it. A bright
-    // picture gets a shadow instead, or white digits would be lost in it.
-    float x = shape.reach();
-    float near = 1 / (1 + 90 * x * x), wide = 1 / (1 + pow(3.2f * x, 1.8f));
-    float3 c = dry.rgb * (1 - dim);
-    float bright = smoothstep(0.25f, 0.85f, fxLuma(c));
-    c *= 1 - glow * mix(0.35f, 0.75f, bright) * wide;
-    float light = glow * (1 - bright);
-    c += c * color * wide * light * 1.4f + color * (0.42f * near + 0.16f * wide) * light;
-    // Hides the steps of a wide glow on a dark picture.
-    uint at = uint(in.position.x) + (uint(in.position.y) << 16);
-    c += (fxRandom(fxHash(at)) - 0.5f) / 255.0f * wide * glow;
-    c = saturate(mix(c, color, cover));
-    // Its own light covers what is behind it where the picture has gaps.
-    return fxBlend(dry, float4(c, max(max(dry.a, cover), max3(c.r, c.g, c.b))), u);
+    // A clear color draws nothing.
+    return fxLamp(in, dry, u, float4(color.rgb, 1) * color.a * cover, shape.reach(), color.rgb, glow * color.a, dim);
 }

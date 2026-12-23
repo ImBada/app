@@ -38,7 +38,7 @@ final class FXProcessorTests: XCTestCase {
         XCTAssertEqual(edge.fraction, 0)
         XCTAssertEqual(FXProcessor.shaderTime(epoch - 1, since: epoch).seconds, 0)
         XCTAssertEqual(FXProcessor.shaderTime(epoch - 1, since: epoch).fraction, 0)
-        XCTAssertEqual(MemoryLayout<FXUniforms>.stride, 176)
+        XCTAssertEqual(MemoryLayout<FXUniforms>.stride, 192)
     }
 
     func testEmptyAndDisabledChainsReturnInputWithoutEncoding() throws {

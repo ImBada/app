@@ -186,6 +186,9 @@ final class FXProcessor {
     /// dark cell of its pattern does not, though its chain does, unless a later step still shows
     /// earlier frames, which it may have keyed.
     private(set) var producedAlpha = false
+    /// Whether the last `process` drew another text, or none, in place of one still being made
+    /// (`FXTextTexture`). Its result must not be kept for a picture that stands still.
+    private(set) var isAwaitingText = false
     /// Set when the textures were released. The GPU maps a new texture's
     /// memory on its first use, which takes several milliseconds for a 4K
     /// chain, so the next ones come from `prepared`, made and written once
@@ -193,8 +196,11 @@ final class FXProcessor {
     /// meanwhile. The first textures and those for a new size are made in
     /// `process` as before.
     private var released = false
-    /// The texts of running steps, by instance ID.
-    private var texts: [UUID: FXTextTexture] = [:]
+    /// Shared like `clocks`.
+    private let texts: FXTexts
+    #if VJDECK_TESTING
+    private let sharesTexts: Bool
+    #endif
     private var prepared: (layout: Layout, textures: FXTexturePreparation)?
 
     /// The full-size textures, the pyramid, the scratch pairs and the Feedback
@@ -284,14 +290,16 @@ final class FXProcessor {
         if let pyramid { textures += [pyramid.first, pyramid.second] }
         textures += scratch.values.flatMap { [$0.first, $0.second] }
         textures += histories.values.map(\.texture) + spareHistories + frameRings.values.map(\.texture)
-        textures += texts.values.compactMap(\.owned)
+        if !sharesTexts { textures += texts.owned }
         if case .ready(let ready) = prepared?.textures.state { textures += ready }
         return textures.reduce(0) { $0 + $1.allocatedSize }
     }
 
+    var textCount: Int { texts.count }
+
     /// Waits for the texts being made. The next frame uses them.
     func waitForTexts() {
-        texts.values.forEach { $0.wait() }
+        texts.wait()
     }
 
     /// Waits for the textures being prepared. The next frame uses them.
@@ -314,12 +322,16 @@ final class FXProcessor {
     }
 
     /// With `other`, both processors share when each Strobe-like step
-    /// appeared (`Clocks`), and the sound. Both must then be called under one
+    /// appeared (`Clocks`), their texts, and the sound. Both must then be called under one
     /// lock, with the same chain edits. Without `audio` controls hear silence.
     init(loader: FXPipelines.Loader, sharingClocksWith other: FXProcessor? = nil, audio: FXAudioListener? = nil) {
         self.loader = loader
         self.audio = audio ?? other?.audio
         clocks = other?.clocks ?? Clocks()
+        texts = other?.texts ?? FXTexts(device: loader.device)
+        #if VJDECK_TESTING
+        sharesTexts = other != nil
+        #endif
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
     }
@@ -353,7 +365,7 @@ final class FXProcessor {
         for id in frameRings.keys where !chain.frameIDs.contains(id) { frameRings.removeValue(forKey: id) }
         for id in pendingRings.keys where !chain.frameIDs.contains(id) { pendingRings.removeValue(forKey: id) }
         for (id, ring) in frameRings where !chain.steps.contains(where: { $0.frames?.id == id }) { ring.count = 0 }
-        for id in texts.keys where !chain.steps.contains(where: { $0.text?.id == id }) { texts.removeValue(forKey: id) }
+        texts.hold(chain, pipelines: readyPipelines())
         historyVersion = chain.version
     }
 
@@ -369,6 +381,7 @@ final class FXProcessor {
                  commandBuffer: MTLCommandBuffer, sources: [Int: MTLTexture] = [:],
                  ownDeck: Int? = nil) -> MTLTexture {
         producedAlpha = false
+        isAwaitingText = false
         prepareHistory(for: chain)
         guard !chain.steps.isEmpty else {
             releaseIdleTextures(at: targetTimestamp)
@@ -441,7 +454,9 @@ final class FXProcessor {
                             pipelines: pipelines, commandBuffer: commandBuffer) else { return input }
                 frames = ring.texture
             }
-            let text = program.text.map { texture(of: step.text, for: $0) }
+            var text: MTLTexture?, lookup = program.lookup
+            if let program = program.text, let wanted = step.text { text = current(texts.text(wanted, for: program)) }
+            if let program = program.glyphs, let wanted = step.glyphs { lookup = current(texts.glyphs(wanted, for: program)) }
             uniforms.time = if let cycle = step.cycleBeats, let beat { Self.shaderTime(cycles: beat.beats / cycle) } else { time }
             uniforms.resolution = resolution
             uniforms.aspect = aspect
@@ -532,7 +547,7 @@ final class FXProcessor {
                     let target = pair[slot]
                     let targetLevel = pyramidStep && passIndex > 0 ? level : 0
                     guard encode(state, from: current, to: target, level: targetLevel, original: source,
-                                 previous: feedback, lookup: program.lookup, frames: frames,
+                                 previous: feedback, lookup: lookup, frames: frames,
                                  text: text, uniforms: &uniforms, commandBuffer: commandBuffer)
                     else { return input }
                     current = target
@@ -560,7 +575,7 @@ final class FXProcessor {
             if blendsAfter { (uniforms.mix, uniforms.blendMode) = (1, FXBlendMode.normal.rawValue) }
             guard encode(program.final, from: current, to: target,
                          original: program.scratch.isEmpty ? nil : source, previous: feedback,
-                         lookup: program.lookup, frames: frames, picture: picture, text: text,
+                         lookup: lookup, frames: frames, picture: picture, text: text,
                          uniforms: &uniforms, commandBuffer: commandBuffer)
             else { return input }
             var output = target
@@ -617,12 +632,10 @@ final class FXProcessor {
                      commandBuffer: commandBuffer)
     }
 
-    /// The step's text, or for now what `FXTextTexture` shows in its place.
-    private func texture(of text: FXChain.Step.Text?, for program: FXPipelines.Program.Text) -> MTLTexture {
-        guard let text else { return program.texture }
-        let made = texts[text.id] ?? FXTextTexture(device: loader.device, program: program)
-        texts[text.id] = made
-        return made.texture(of: text.string)
+    /// Notes when another text stands in for one still being made.
+    private func current(_ made: (texture: MTLTexture, isCurrent: Bool)) -> MTLTexture {
+        if !made.isCurrent { isAwaitingText = true }
+        return made.texture
     }
 
     /// The BPM Clock's count and BPM heard when the frame shows. A followed deck can only be read
@@ -643,7 +656,7 @@ final class FXProcessor {
         lastActive = max(lastActive, time)
     }
 
-    /// Releases every texture once no step has run for `idleRelease`
+    /// Releases every texture but the texts (`FXTexts`) once no step has run for `idleRelease`
     /// seconds before `time`, Feedback trails and stored frames included.
     /// Otherwise returns how long until then, or nil when nothing is held.
     /// `process` calls it for a chain without steps, a deck under its lock
@@ -652,7 +665,7 @@ final class FXProcessor {
     @discardableResult
     func releaseIdleTextures(at time: TimeInterval) -> TimeInterval? {
         guard full != nil || pyramid != nil || !scratch.isEmpty || !histories.isEmpty || !spareHistories.isEmpty
-                || !frameRings.isEmpty || !pendingRings.isEmpty || !texts.isEmpty || prepared != nil else { return nil }
+                || !frameRings.isEmpty || !pendingRings.isEmpty || prepared != nil else { return nil }
         let wait = lastActive + Self.idleRelease - time
         guard wait <= 0 else { return wait }
         // Metal frees them once the GPU work that uses them completes. The
@@ -665,7 +678,6 @@ final class FXProcessor {
         spareHistories.removeAll()
         frameRings.removeAll()
         pendingRings.removeAll()
-        texts.removeAll()
         prepared = nil
         released = true
         return nil
@@ -711,6 +723,12 @@ final class FXProcessor {
         prepared = (layout, FXTexturePreparation(layout.descriptors, device: loader.device, group: preparations,
                                                  fails: fails))
         return false
+    }
+
+    /// Makes the texts of the chain that waits to take over on a beat (#243), if any, so they show
+    /// on it. The owner calls this for each frame and edit, whatever runs now, after `prepareHistory`.
+    func prepareTexts(forNext next: FXChain?) {
+        texts.expect(next, pipelines: readyPipelines())
     }
 
     /// For a chain without steps whose `next` waits to take over on a beat (#243): what an idle

@@ -16,6 +16,10 @@ struct FXParameter: Sendable {
         /// A time of day, in seconds after midnight. Its value is a text (`timeText(_:)`). Not
         /// mappable, and no automation moves it.
         case time(default: Int)
+        /// The font of the effect's text or numbers (`FXTextLookup.font`, `FXGlyphLookup.font`), a PostScript name or one of
+        /// `FXFont.systemStyles`. Its value is a text, and its slot stays zero. Not mappable, and
+        /// no automation moves it.
+        case font(default: String)
     }
 
     enum ValueFormat: Sendable {
@@ -57,6 +61,10 @@ struct FXParameter: Sendable {
     var automatable = true
     /// Set for a time that can be set in beats instead (`FXBeatSnap`).
     var beats: FXBeatChoices? = nil
+    /// For a text whose effect starts a new line where one is typed (Option-Return).
+    var takesLineBreaks = false
+    /// For a color whose effect draws it as clear as it is. The others ignore its alpha.
+    var takesAlpha = false
     var displayName: String { label ?? id.capitalized }
 
     // Resolve missing or incompatible preset values on edit, off the render thread.
@@ -81,7 +89,7 @@ struct FXParameter: Sendable {
             var point = fallback
             if case let .point(v) = value { point = v }
             return SIMD4(point.x, point.y, 0, 0)
-        case .text:
+        case .text, .font:
             return .zero
         case let .time(fallback):
             var seconds = fallback
@@ -124,6 +132,13 @@ struct FXParameter: Sendable {
         guard case let .text(text) = value else { return fallback }
         return String(text.prefix(Self.maxTextLength))
     }
+
+    /// A font's value, resolved like `uniform(_:)`. Nil for other kinds. The Mac may lack it.
+    func font(_ value: FXValue?) -> String? {
+        guard case let .font(fallback) = kind else { return nil }
+        guard case let .text(name) = value else { return fallback }
+        return name
+    }
 }
 
 enum FXValue: Codable, Equatable, Sendable {
@@ -160,6 +175,13 @@ struct FXParameterValues: Sendable {
         let slot = self[id]
         return SIMD2(slot.x, slot.y)
     }
+}
+
+/// What an effect writes (`FXDefinition.textLookup`).
+struct FXText: Equatable, Sendable {
+    var string: String
+    /// Empty for an effect without a font parameter.
+    var font = ""
 }
 
 /// How the picker shows an animated effect: `frames` drawn over `duration`
@@ -267,6 +289,26 @@ struct FXDefinition: Sendable {
     var lookup: FXLookup? = nil
     /// A texture of the effect's text, which its fragments read at index 6.
     var textLookup: FXTextLookup? = nil
+    /// A sheet of characters in a font the user picks, for effects that show numbers. Their
+    /// fragments read it at index 3, in place of `lookup`.
+    var glyphLookup: FXGlyphLookup? = nil
+
+    /// The text it draws with these values, for effects with a `textLookup`.
+    func text(_ values: [String: FXValue]) -> FXText? {
+        guard let textLookup,
+              let parameter = parameters.first(where: { $0.id == textLookup.parameter }),
+              let string = parameter.text(values[parameter.id]) else { return nil }
+        let font = parameters.first { $0.id == textLookup.font }.flatMap { $0.font(values[$0.id]) }
+        return FXText(string: string, font: font ?? "")
+    }
+
+    /// The characters of its `glyphLookup`, in the font these values choose.
+    func glyphs(_ values: [String: FXValue]) -> FXText? {
+        guard let glyphLookup, let parameter = parameters.first(where: { $0.id == glyphLookup.font }),
+              let font = parameter.font(values[parameter.id]) else { return nil }
+        return FXText(string: glyphLookup.characters, font: font)
+    }
+
     /// For effects that read another deck's picture (Displace): the deck
     /// number, 1–4, for the resolved values. The final fragment gets that
     /// deck's latest output at texture 5, upright BGRA at its own size, which

@@ -163,7 +163,7 @@ struct FXMappingTarget: Hashable, Comparable, Sendable {
             case .slider(let range, _): return .range(range, whole: parameter.format.isWhole)
             case .toggle: return .onOff
             case .dropdown(let options, _): return .choice(options)
-            case .color, .point, .text, .time: return nil
+            case .color, .point, .text, .time, .font: return nil
             }
         case .axis(let id, _):
             guard case .point = definition.parameters.first(where: { $0.id == id })?.kind else { return nil }
@@ -403,7 +403,7 @@ extension FXInstance {
             guard let parameter = definition.parameters.first(where: { $0.id == id }) else { return nil }
             switch parameter.kind {
             case .slider, .toggle, .dropdown: return parameter.uniform(parameters[id]).x
-            case .color, .point, .text, .time: return nil
+            case .color, .point, .text, .time, .font: return nil
             }
         case .axis(let id, let axis):
             guard let parameter = definition.parameters.first(where: { $0.id == id }),
@@ -431,7 +431,7 @@ extension FXInstance {
                 let index = Int(value)
                 guard options.indices.contains(index) else { return }
                 parameters[id] = .dropdown(options[index])
-            case .color, .point, .text, .time:
+            case .color, .point, .text, .time, .font:
                 return
             }
         case .axis(let id, let axis):

@@ -1,6 +1,7 @@
 #include "../../FXClockFace.h"
 
 struct FXClockParameters {
+    FX_SLOT float font;
     FX_SLOT float2 center;
     FX_SLOT float size;
     FX_SLOT float format;
@@ -36,6 +37,6 @@ fragment float4 fxClock(FXVertex in [[stage_in]],
     // Without seconds the colon fades out and in once a second, so the clock still looks alive.
     float t = u.time.fraction;
     float colon = params.seconds > 0.5f ? 1 : 1 - 0.8f * smoothstep(0.45f, 0.6f, t) * (1 - smoothstep(0.88f, 1.0f, t));
-    return clockDraw(in, input, sheet, u, clockLine(u.time, params), colon, params.center, params.size, params.color.rgb,
+    return clockDraw(in, input, sheet, u, clockLine(u.time, params), colon, params.center, params.size, params.color,
                      params.glow, params.dim);
 }

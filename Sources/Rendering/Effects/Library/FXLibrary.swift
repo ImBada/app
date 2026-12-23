@@ -5,7 +5,7 @@
 ///    as `static let <name> = FXDefinition(...)`, and `FX<Name>.metal` holds its fragment
 ///    functions (the final one, and any scratch passes). Parameter IDs are camelCase and
 ///    never change: saved chains, presets and mappings keep values by ID. An effect has
-///    at most `FX_PARAMETER_COUNT` (8) parameters. An `animated` one also sets
+///    at most `FX_PARAMETER_COUNT` (9) parameters. An `animated` one also sets
 ///    `previewLoop`, the picker's loop of it.
 /// 2. The fragments read the parameters from `constant FX<Name>Parameters &params [[buffer(1)]]`,
 ///    one `FX_SLOT` field per parameter, in order, named by its ID (FXCommon.h). Conditions
@@ -33,7 +33,7 @@ extension FXDefinition {
         // Glitch · Motion
         .rgbShift, .glitch, .timeGlitch, .vhs, .feedback, .echo, .strobe,
         // Scene
-        .countdown, .clock, .timeLeft,
+        .countdown, .clock, .timeLeft, .title,
     ]
 
     static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })

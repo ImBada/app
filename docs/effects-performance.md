@@ -301,6 +301,17 @@ slower GPU clock: 1.20 ms at 1080p and 2.02 ms at 4K, against 0.28 and 0.57 for
 Invert and 0.82 and 1.33 for Glow. In the second: 0.06 ms at both sizes,
 against 0.04 and 0.05 for Invert and 0.09 and 0.12 for Glow.
 
+### Added later: Title
+
+Measured on 2026-12-23 at about 22:01 in the same way, with a Release Metal library.
+It draws in one pass that samples its text twice. Medians in the first run:
+0.16 ms at 1080p and 0.96 ms at 4K, against 0.15 and 0.31 for Invert, 0.22 and
+1.12 for Glow and 0.35 and 2.12 for Clock. In the second, on a faster GPU clock:
+0.03 and 0.06 ms, against 0.02 and 0.03 for Invert.
+
+A text or font is set on a background queue. In an optimized build, changing the font took
+11–12 ms for Clock's and Time Left's characters and 28 ms for Countdown's digits and text.
+
 ## Preset switches
 
 Loading a preset replaces the whole chain in one snapshot. The pipelines are

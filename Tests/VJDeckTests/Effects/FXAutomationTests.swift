@@ -98,7 +98,7 @@ final class FXAutomationTests: XCTestCase {
         for definition in FXDefinition.all {
             for parameter in definition.parameters {
                 switch parameter.kind {
-                case .toggle, .dropdown, .color, .text, .time:
+                case .toggle, .dropdown, .color, .text, .time, .font:
                     XCTAssertFalse(definition.canAutomate(.parameter(parameter.id)), "\(definition.id).\(parameter.id)")
                 case .slider, .point:
                     break
