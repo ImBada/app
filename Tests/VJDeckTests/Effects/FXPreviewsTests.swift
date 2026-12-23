@@ -197,7 +197,7 @@ private final class FXPreviewRenderer {
         let loader = FXPipelines.loader(device: device)
         _ = try loader.wait()
         let processor = FXProcessor(loader: loader)
-        // Clock starts at 10:09:58, a quarter into the second so that rounding never shows another.
+        // Clock and Time Left start at 10:09:58, a quarter into the second so that rounding never shows another.
         processor.timeOfDay = { [start = FXProcessor.timeEpoch + Self.time] in 36_598.25 + $0 - start }
         let buffer = try XCTUnwrap(queue.makeCommandBuffer())
         let source = try XCTUnwrap(makeTexture(storage: .private, usage: [.shaderRead, .shaderWrite, .renderTarget]))
@@ -308,6 +308,9 @@ private final class FXPreviewRenderer {
         case FXDefinition.countdown.id:
             // Its last three numbers, then the text.
             return (FXInstance(definition, parameters: ["length": .slider(3)]), 1)
+        case FXDefinition.timeLeft.id:
+            // An hour and a second left at 10:09:58, so most digits change.
+            return (FXInstance(definition, parameters: ["until": .text("11:09:59"), "minus": .toggle(true)]), 1)
         default:
             return (FXInstance(definition), 1)
         }

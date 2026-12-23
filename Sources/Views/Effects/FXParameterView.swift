@@ -436,6 +436,8 @@ final class FXParameterView: NSView {
         change = send
         label = NSTextField(labelWithString: parameter.displayName)
         let value = parameter.uniform(effect.parameters[key])
+        // A control waiting for its input in mapping mode would learn the first key typed.
+        let willType = { model.engine.midi.store.clearPendingTargets() }
         switch parameter.kind {
         case .slider(let range, _):
             control = FXSlider(range: range, value: value.x, format: parameter.format) { send(.slider($0)) }
@@ -465,10 +467,15 @@ final class FXParameterView: NSView {
                 send(.point($0))
             }
         case .text:
-            control = FXTextField(text: parameter.text(effect.parameters[key]) ?? "", willEdit: {
-                // A control waiting for its input in mapping mode would learn the first key typed.
-                model.engine.midi.store.clearPendingTargets()
-            }, changed: { send(.text($0)) })
+            control = FXTextField(text: parameter.text(effect.parameters[key]) ?? "", willEdit: willType,
+                                  changed: { send(.text($0)) })
+        case .time:
+            let field = FXTextField(text: FXParameter.timeText(Int(value.x)), willEdit: willType,
+                                    changed: { send(.text($0)) })
+            field.accept = { FXParameter.time($0).map(FXParameter.timeText) }
+            field.textField.placeholderString = "HH:MM:SS"
+            field.toolTip = "Click to type a time of day, such as 18:30 or 23:59:50"
+            control = field
         }
         super.init(frame: .zero)
         if let control = control as? NSControl { control.target = self }
@@ -506,7 +513,7 @@ final class FXParameterView: NSView {
         switch parameter.kind {
         case .slider, .toggle, .dropdown: return [.parameter(parameter.id)]
         case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
-        case .color, .text: return []
+        case .color, .text, .time: return []
         }
     }
 
@@ -546,7 +553,7 @@ final class FXParameterView: NSView {
         case let popup as NSPopUpButton:
             if popup.indexOfSelectedItem != Int(value.x) { popup.selectItem(at: Int(value.x)) }
         case let field as FXTextField:
-            field.show(parameter.text(effect.parameters[parameter.id]) ?? "")
+            field.show(parameter.text(effect.parameters[parameter.id]) ?? FXParameter.timeText(Int(value.x)))
         case let well as NSColorWell:
             let color = Self.color(value)
             if well.color != color {
@@ -566,7 +573,7 @@ final class FXParameterView: NSView {
         if button.state != state { button.state = state }
     }
 
-    /// Covers the control with mapping markers in input mapping mode. Colors and texts are not mappable.
+    /// Covers the control with mapping markers in input mapping mode. Colors, texts and times are not mappable.
     func showMapping(_ midi: MIDIViewModel) {
         guard midi.isMappingMode else {
             markers.forEach { $0.isHidden = true }
@@ -581,7 +588,7 @@ final class FXParameterView: NSView {
                     FXMappingMarker(target: target(.axis(parameter.id, $0)), midi: midi,
                                     label: $0.rawValue.uppercased())
                 }
-            case .color, .text:
+            case .color, .text, .time:
                 return
             }
             markers.forEach(addSubview)

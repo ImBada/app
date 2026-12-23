@@ -113,6 +113,59 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(edited.textField.stringValue, "BYE")
     }
 
+    /// A time of day goes out once it is typed, written out, and only when it is one.
+    func testTimeFieldSendsATimeOnceItIsTyped() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 580), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        let id = model.add(.timeLeft)
+        view.layoutSubtreeIfNeeded()
+        func until() -> FXValue? { model.chain.effects.first?.parameters["until"] }
+        func field() throws -> FXTextField {
+            try XCTUnwrap(view.rows[0].parameters.compactMap { $0.control as? FXTextField }.first)
+        }
+        func type(_ string: String) throws -> NSTextView {
+            let field = try field()
+            field.beginEditing()
+            let editor = try XCTUnwrap(field.textField.currentEditor() as? NSTextView)
+            editor.insertText(string, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+            let finished = expectation(description: "event")
+            DispatchQueue.main.async { finished.fulfill() }
+            wait(for: [finished], timeout: 5)
+            return editor
+        }
+        XCTAssertEqual(try field().textField.stringValue, "00:00:00")
+        let editor = try type("1830")
+        XCTAssertNil(until(), "while typing")
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(until(), .text("18:30:00"))
+        XCTAssertEqual(try field().textField.stringValue, "18:30:00")
+        for (typed, command) in [("25:00", #selector(NSResponder.insertNewline(_:))), ("", #selector(NSResponder.insertTab(_:))),
+                                 ("19:00", #selector(NSResponder.cancelOperation(_:)))] {
+            try type(typed).doCommand(by: command)
+            XCTAssertEqual(until(), .text("18:30:00"), typed)
+            XCTAssertEqual(try field().textField.stringValue, "18:30:00", typed)
+        }
+        // Another window was clicked.
+        _ = try type("2359")
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        XCTAssertEqual(until(), .text("23:59:00"))
+        XCTAssertFalse(try field().isEditing)
+        // A reset rebuilds the row under the field being edited.
+        _ = try type("20:00")
+        model.reset(id, parameter: "until")
+        XCTAssertNil(until())
+        XCTAssertEqual(try field().textField.stringValue, "00:00:00")
+
+        model.update(id) { $0.parameters["until"] = .text("07:15:30") }
+        view.showChainValues()
+        XCTAssertEqual(try field().textField.stringValue, "07:15:30")
+    }
+
     /// The window saves whether it is open and where. At launch it comes back there on the Master
     /// tab, and a user close forgets it.
     func testWindowStateSavesAndRestores() throws {

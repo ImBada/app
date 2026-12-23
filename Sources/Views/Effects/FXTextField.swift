@@ -11,6 +11,10 @@ final class FXTextField: NSView, NSTextFieldDelegate {
     private(set) var text: String
     /// The text when editing began.
     private var initialText = ""
+    /// Set for a text that has to be read, such as a time: how it is written out, or nil for one
+    /// that is not valid. It then goes out only when the editing ends, and one that is not valid
+    /// brings back the text from before.
+    var accept: ((String) -> String?)?
     private let willEdit: () -> Void
     private let changed: (String) -> Void
     /// Sees clicks on the window's other controls, which leave the focus where it is.
@@ -18,6 +22,8 @@ final class FXTextField: NSView, NSTextFieldDelegate {
     /// Sees every change of the typed text, also letters an input method is still composing,
     /// which the text field does not report.
     private var edits: NSObjectProtocol?
+    /// Sees another window being clicked, or this one closing.
+    private var resigns: NSObjectProtocol?
     private var willSend = false
 
     /// `willEdit` runs before the field takes the keyboard.
@@ -97,6 +103,14 @@ final class FXTextField: NSView, NSTextFieldDelegate {
                 MainActor.assumeIsolated { self?.sendAfterThisEvent() }
             }
         }
+        if accept != nil {
+            // What was typed counts, as it does after a click in this window.
+            resigns = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.endEditing() }
+            }
+        }
         clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
             [weak self] event in
             if let self, event.window === self.window,
@@ -113,6 +127,8 @@ final class FXTextField: NSView, NSTextFieldDelegate {
         clicks = nil
         if let edits { NotificationCenter.default.removeObserver(edits) }
         edits = nil
+        if let resigns { NotificationCenter.default.removeObserver(resigns) }
+        resigns = nil
         layer?.borderWidth = 0
         if let editor = textField.currentEditor() {
             // Read first: losing focus empties the window's shared editor.
@@ -131,12 +147,16 @@ final class FXTextField: NSView, NSTextFieldDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             willSend = false
-            if isEditing, let editor = textField.currentEditor() { send(editor.string) }
+            if accept == nil, isEditing, let editor = textField.currentEditor() { send(editor.string) }
         }
     }
 
     private func send(_ typed: String) {
-        let text = String(typed.prefix(FXParameter.maxTextLength))
+        var text = String(typed.prefix(FXParameter.maxTextLength))
+        if let accept {
+            guard let accepted = accept(text) else { return }
+            text = accepted
+        }
         guard text != self.text else { return }
         self.text = text
         changed(text)
@@ -145,11 +165,18 @@ final class FXTextField: NSView, NSTextFieldDelegate {
     /// A row can go while its text is edited, as when a mapped button loads a preset.
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil { endEditing() }
+        if newWindow == nil { loseFocus() }
     }
 
-    /// Focus went elsewhere.
+    /// Focus went elsewhere, also when the row goes: that comes before its window does.
     func controlTextDidEndEditing(_ obj: Notification) {
+        loseFocus()
+    }
+
+    private func loseFocus() {
+        guard isEditing else { return }
+        // Not sent yet, it would undo the reset that took the row away.
+        if accept != nil { textField.currentEditor()?.string = text }
         endEditing()
     }
 
