@@ -72,6 +72,9 @@ final class CueListTableView: NSView, NSViewToolTipOwner {
     private(set) var editedID: UUID?
     private var editor: NSView?
     private var editorHeight: CGFloat = 0
+    /// Around the rows, for the edited one to stay where it shows (`keepInPlace`).
+    private var roomAbove: CGFloat = 0
+    private var roomBelow: CGFloat = 0
     private var hoveredID: UUID? { didSet { if hoveredID != oldValue { needsDisplay = true } } }
     private var isOverStatus = false { didSet { if isOverStatus != oldValue { needsDisplay = true } } }
     private var trackingArea: NSTrackingArea?
@@ -97,9 +100,13 @@ final class CueListTableView: NSView, NSViewToolTipOwner {
         guard rows != self.rows || lineAtEnd != self.lineAtEnd || id != editedID || editorHeight != self.editorHeight else { return }
         self.rows = rows
         self.lineAtEnd = lineAtEnd
+        let isSameEdit = id != nil && id == editedID
+        if !isSameEdit { removeRoom() }
         editedID = id
         self.editor = editor
         self.editorHeight = editorHeight
+        // An editor that lost its problem line would let the list scroll back under the pointer.
+        if isSameEdit, visibleRect.minY > 0 { roomBelow = max(roomBelow, visibleRect.maxY - roomAbove - contentHeight) }
         needsDisplay = true
         place()
     }
@@ -111,7 +118,7 @@ final class CueListTableView: NSView, NSViewToolTipOwner {
     /// As tall as its rows, and at least as what shows of it.
     func place() {
         let shown = enclosingScrollView?.contentSize ?? bounds.size
-        let size = NSSize(width: shown.width, height: max(contentHeight, shown.height))
+        let size = NSSize(width: shown.width, height: max(roomAbove + contentHeight + roomBelow, shown.height))
         if frame.size != size {
             setFrameSize(size)
             needsDisplay = true
@@ -144,7 +151,7 @@ final class CueListTableView: NSView, NSViewToolTipOwner {
 
     func rowRect(_ index: Int) -> NSRect {
         let above = editedID.flatMap(self.index(of:)).map { index > $0 ? editorHeight : 0 } ?? 0
-        return NSRect(x: 0, y: CGFloat(index) * Self.rowHeight + above, width: bounds.width, height: Self.rowHeight)
+        return NSRect(x: 0, y: roomAbove + CGFloat(index) * Self.rowHeight + above, width: bounds.width, height: Self.rowHeight)
     }
 
     private func index(at point: NSPoint) -> Int? { rows.indices.first { rowRect($0).contains(point) } }
@@ -157,6 +164,31 @@ final class CueListTableView: NSView, NSViewToolTipOwner {
         var rect = rowRect(index)
         rect.size.height += editedID == id ? editorHeight : Self.rowHeight
         scrollToVisible(rect)
+    }
+
+    /// Scrolls so that the edited row shows where it did before `change` moved it in the list: the
+    /// pointer stays on the button that was pressed, for another press.
+    func keepInPlace(_ id: UUID, during change: () -> Void) {
+        let before = index(of: id).map { rowRect($0).minY - visibleRect.minY }
+        change()
+        guard let before, editedID == id, let index = index(of: id) else { return }
+        let top = CGFloat(index) * Self.rowHeight
+        roomAbove = max(before - top, 0)
+        let y = roomAbove + top - before
+        roomBelow = max(y + visibleRect.height - roomAbove - contentHeight, 0)
+        needsDisplay = true
+        place()
+        scroll(NSPoint(x: 0, y: y))
+    }
+
+    /// The rows stay where they show, as far as the list scrolls without the room.
+    func removeRoom() {
+        guard roomAbove > 0 || roomBelow > 0 else { return }
+        let y = max(visibleRect.minY - roomAbove, 0)
+        (roomAbove, roomBelow) = (0, 0)
+        needsDisplay = true
+        place()
+        scroll(NSPoint(x: 0, y: y))
     }
 
     /// Lights up cues that just ran.

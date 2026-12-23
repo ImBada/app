@@ -15,6 +15,8 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
 
     /// Changes the cue it shows.
     var onChange: ((inout Cue) -> Void) -> Void = { _ in }
+    /// As `onChange`, for a later button: the editor stays under the pointer for its next press.
+    var onChangeInPlace: ((inout Cue) -> Void) -> Void = { _ in }
     var onDuplicate: () -> Void = {}
     var onDelete: () -> Void = {}
     /// The timecode's frame now, in seconds.
@@ -32,12 +34,16 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
     let timeField = CueTextField(font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular))
     let nameField = CueTextField(font: .systemFont(ofSize: 11))
     let nowButton = CueTextButton("Now")
+    let laterButtons = [CueStepButton("+1s"), CueStepButton("+1m"), CueStepButton("+1h")]
     let targetPopup = NSPopUpButton.effects(pullsDown: false, font: .systemFont(ofSize: 11))
     let actionPopup = NSPopUpButton.effects(pullsDown: false, font: .systemFont(ofSize: 11))
     let valuePopup = NSPopUpButton.effects(pullsDown: false, font: .systemFont(ofSize: 11))
     private let duplicateButton = CueTextButton("Duplicate")
     private let deleteButton = CueTextButton("Delete", hoverColor: NSColor(srgbRed: 1, green: 0.41, blue: 0.38, alpha: 1))
     private let problemLabel = DeckPassiveLabel(font: .systemFont(ofSize: 11), color: CueListLook.problem)
+    /// What a later button is at while it is held. The cue gets it on release: it must not run, or
+    /// open its file, at a time that is only passed on the way.
+    private var heldTime: Double?
     /// What each item of the value popup does.
     private var values: [() -> Void] = []
 
@@ -55,6 +61,11 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
             self.endEditing(self.timeField)
             let time = self.currentTime()
             self.onChange { $0.time = time }
+        }
+        for (button, (seconds, name)) in zip(laterButtons, [(1.0, "second"), (60, "minute"), (3600, "hour")]) {
+            button.toolTip = "One \(name) later; hold to go on"
+            button.onStep = { [weak self] in self?.stepLater(by: seconds) }
+            button.onRelease = { [weak self] in self?.commitHeldTime() }
         }
         duplicateButton.onPress = { [weak self] in
             self?.commit()
@@ -79,8 +90,8 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
             item.representedObject = target
             targetPopup.menu?.addItem(item)
         }
-        for view in labels + [timeField, nowButton, targetPopup, actionPopup, valuePopup, nameField, duplicateButton,
-                              deleteButton, problemLabel] as [NSView] { addSubview(view) }
+        for view in labels + [timeField, nowButton] + laterButtons + [targetPopup, actionPopup, valuePopup, nameField, duplicateButton,
+                                                                      deleteButton, problemLabel] as [NSView] { addSubview(view) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -221,17 +232,41 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// From a time being typed, if it is one. Past midnight it goes on from 00:00.
+    private func stepLater(by seconds: Double) {
+        guard let cue else { return }
+        if heldTime == nil {
+            let typed = timeField.isEditing ? Timecode(text: timeField.text, rate: rate) : nil
+            let name = nameField.isEditing ? nameField.text : cue.name
+            // In place of what is typed; a name being typed counts.
+            endEditing()
+            if name != cue.name { onChangeInPlace { $0.name = name } }
+            heldTime = typed?.seconds ?? cue.time
+        }
+        guard let time = heldTime else { return }
+        // Of the frame shown, as if typed: cues at the same time compare equal.
+        heldTime = Timecode(seconds: Timecode(seconds: time, rate: rate).seconds + seconds, rate: rate).seconds
+        revert(timeField)
+    }
+
+    private func commitHeldTime() {
+        guard let time = heldTime else { return }
+        heldTime = nil
+        onChangeInPlace { $0.time = time }
+    }
+
     // MARK: Typing
 
     private func revert(_ field: CueTextField) {
         guard let cue else { return }
         field.isInvalid = false
-        field.text = field === timeField ? Timecode(seconds: cue.time, rate: rate).text : cue.name
+        field.text = field === timeField ? Timecode(seconds: heldTime ?? cue.time, rate: rate).text : cue.name
     }
 
     /// Takes what is typed. A time that is none stays as it was. False then.
     @discardableResult
     func commit() -> Bool {
+        commitHeldTime()
         guard let cue else { return true }
         if nameField.isEditing, nameField.text != cue.name {
             let name = nameField.text
@@ -245,6 +280,7 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
 
     /// Nothing here has the keys any more.
     func endEditing() {
+        heldTime = nil
         for field in [timeField, nameField] { endEditing(field) }
     }
 
@@ -313,6 +349,11 @@ final class CueEditorView: NSView, NSTextFieldDelegate {
         }
         timeField.frame = NSRect(x: x, y: line(0), width: 92, height: Self.lineHeight)
         nowButton.setFrame(shape: NSRect(x: timeField.frame.maxX + Self.gap, y: line(0), width: nowButton.fittingWidth, height: Self.lineHeight))
+        var laterX = nowButton.frame.maxX + Self.gap
+        for button in laterButtons {
+            button.setFrame(shape: NSRect(x: laterX, y: line(0), width: button.fittingWidth, height: Self.lineHeight))
+            laterX += button.fittingWidth + Self.gap
+        }
 
         // The target and the action as wide as they need; the value has the rest.
         let targetWidth: CGFloat = 70
@@ -389,7 +430,7 @@ final class CueTextField: NSView {
 
 /// A borderless button with words: nothing here can be mapped.
 @MainActor
-final class CueTextButton: RoundedControlButton {
+class CueTextButton: RoundedControlButton {
     private let text: String
     private let textFont: NSFont
     private let color: NSColor
@@ -419,5 +460,58 @@ final class CueTextButton: RoundedControlButton {
     override func hoverDidChange() {
         fillColor = isHovering ? hoverFill : restingFill
         setText(text, font: textFont, color: isHovering ? hoverColor : color)
+    }
+}
+
+/// Steps when pressed, and on and on while held.
+final class CueStepButton: CueTextButton {
+    private static let delay: TimeInterval = 0.4
+    private static let interval: TimeInterval = 0.1
+
+    var onStep: () -> Void = {}
+    /// After the last step.
+    var onRelease: () -> Void = {}
+    private var timer: Timer?
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, timer == nil else { return }
+        isHighlighted = true
+        let timer = Timer(fire: Date(timeIntervalSinceNow: Self.delay), interval: Self.interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // Off the button it waits, held still.
+                guard let self, self.isHighlighted else { return }
+                self.onStep()
+            }
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        onStep()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard timer != nil else { return }
+        isHighlighted = bounds.contains(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseUp(with event: NSEvent) { release() }
+
+    private func release() {
+        guard let timer else { return }
+        timer.invalidate()
+        self.timer = nil
+        isHighlighted = false
+        onRelease()
+        updateHoverFromPointer()
+    }
+
+    // Gone while held, it may not hear the mouse come up.
+    override func viewDidHide() {
+        super.viewDidHide()
+        release()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { release() }
     }
 }
