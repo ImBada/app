@@ -10,6 +10,13 @@ final class DeckTitleRowView: DeckModelView {
     /// How far the close dot sits in from the trailing edge, so it doesn't hug the window's corner.
     private static let closeInset: CGFloat = 3
 
+    /// A tool window More lists by name.
+    struct ToolWindowEntry {
+        let title: String
+        let symbol: String
+        let show: () -> Void
+    }
+
     /// What the row asks the app to do; the deck fills these in.
     struct Actions {
         var toggleURLImport: () -> Void = {}
@@ -22,6 +29,10 @@ final class DeckTitleRowView: DeckModelView {
         var showPlaylist: () -> Void = {}
         var showEffects: () -> Void = {}
         var showMasterOutput: () -> Void = {}
+        var showMasterLayers: () -> Void = {}
+        /// BPM Clock, Timecode and the like, in the Open menu's order.
+        var toolWindows: [ToolWindowEntry] = []
+        var showDashboard: () -> Void = {}
         var showSettings: () -> Void = {}
         var closeWindow: () -> Void = {}
     }
@@ -409,7 +420,8 @@ final class DeckInputMenuButton: ToolbarControlButton {
     }
 }
 
-/// The "⋮" menu: software update, the other windows, and Settings. A red dot marks an update.
+/// The "⋮" menu: software update, everything in the menu bar's Open menu, and Settings. A red dot
+/// marks an update.
 final class DeckMoreMenuButton: ToolbarControlButton {
     var updater: AppUpdater?
     var actions: () -> DeckTitleRowView.Actions = { DeckTitleRowView.Actions() }
@@ -469,17 +481,32 @@ final class DeckMoreMenuButton: ToolbarControlButton {
             menu.addItem(.separator())
         }
         let actions = actions()
+        // Without the ver2 windows the list is short enough to need no headers.
+        func addHeader(_ title: String) {
+            if Ver2Features.isEnabled { menu.addItem(.sectionHeader(title: title)) }
+        }
+        addHeader("Decks")
         menu.addItem(item("New Deck", symbol: "plus.rectangle", perform: actions.newDeck))
         if Ver2Features.isEnabled {
             menu.addItem(item("New Mini Deck", symbol: "plus.rectangle.on.rectangle", perform: actions.newMiniDeck))
         }
+        addHeader("Media")
         menu.addItem(item("Playlist", symbol: "list.bullet", perform: actions.showPlaylist))
+        if WebBrowserFeature.isEnabled {
+            menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowserWindow))
+        }
+        addHeader("Output")
         if Ver2Features.isEnabled {
             menu.addItem(item("Effects", symbol: "slider.horizontal.3", perform: actions.showEffects))
         }
         menu.addItem(item("Master Output", symbol: "tv", perform: actions.showMasterOutput))
-        if WebBrowserFeature.isEnabled {
-            menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowserWindow))
+        if Ver2Features.isEnabled {
+            menu.addItem(item("Layers", symbol: "square.3.layers.3d", perform: actions.showMasterLayers))
+            addHeader("Control")
+            for window in actions.toolWindows {
+                menu.addItem(item(window.title, symbol: window.symbol, perform: window.show))
+            }
+            menu.addItem(item("Dashboard", symbol: "dial.medium", perform: actions.showDashboard))
         }
         menu.addItem(.separator())
         menu.addItem(item("Settings…", symbol: "gearshape", perform: actions.showSettings))

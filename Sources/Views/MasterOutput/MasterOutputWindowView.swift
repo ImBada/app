@@ -383,8 +383,8 @@ final class MasterLayersButton: ToolbarControlButton {
         }
         borderColor = isActive ? activeColor.withAlphaComponent(0.38) : .clear
         toolTip = isActive
-            ? "Master Layers (ON) — Click to open, Option-click to turn off"
-            : "Master Layers (OFF) — Click to open, Option-click to turn on"
+            ? "Layers (ON) — Click to open, Option-click to turn off"
+            : "Layers (OFF) — Click to open, Option-click to turn on"
         needsDisplay = true
     }
 

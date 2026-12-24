@@ -420,7 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         openMenu.addItem(menuItem("Master Output", action: #selector(openMasterOutput), key: "m"))
         if Ver2Features.isEnabled {
-            openMenu.addItem(menuItem("Master Layers", action: #selector(openMasterLayers), key: "l"))
+            openMenu.addItem(menuItem("Layers", action: #selector(openMasterLayers), key: "l"))
         }
         if WebBrowserFeature.isEnabled {
             openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
@@ -478,8 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openMasterLayers() {
-        MasterOutputWindowController.shared.showWindow()
-        LayersWindowController.shared.showWindow()
+        LayersWindowController.showWithMasterOutput()
     }
 
     @objc private func openWebBrowser() {
@@ -533,6 +532,12 @@ extension LayersWindowController {
         onNewDeck: { AppDelegate.openNewDeck() },
         onNewMiniDeck: { MiniDeckWindows.openNew() }
     )
+
+    /// The menus' Layers: it follows Master Output, so that opens first.
+    static func showWithMasterOutput() {
+        MasterOutputWindowController.shared.showWindow()
+        shared.showWindow()
+    }
 }
 
 @MainActor

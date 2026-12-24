@@ -858,6 +858,36 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertEqual(shownTab, 0)
     }
 
+    func testMoreMenuHoldsTheOpenMenusWindowsInSections() throws {
+        let row = DeckTitleRowView(player: makePlayer(), servers: Just([]).eraseToAnyPublisher(), updater: .shared)
+        var opened: [String] = []
+        row.actions.showMasterLayers = { opened.append("Layers") }
+        row.actions.toolWindows = ["BPM Clock", "Timecode"].map { title in
+            .init(title: title, symbol: "timer", show: { opened.append(title) })
+        }
+        row.actions.showDashboard = { opened.append("Dashboard") }
+        let items = row.moreButton.menuForPopUp().items
+        // An update of the app puts its own items first.
+        let titles = items.map(\.title)
+        let listed = Array(titles[(try XCTUnwrap(titles.firstIndex(of: Ver2Features.isEnabled ? "Decks" : "New Deck")))...])
+        let browser = WebBrowserFeature.isEnabled ? ["Web Browser"] : []
+        guard Ver2Features.isEnabled else {
+            XCTAssertEqual(listed, ["New Deck", "Playlist"] + browser + ["Master Output", "", "Settings…"])
+            return
+        }
+        XCTAssertEqual(listed, ["Decks", "New Deck", "New Mini Deck", "Media", "Playlist"] + browser
+            + ["Output", "Effects", "Master Output", "Layers",
+               "Control", "BPM Clock", "Timecode", "Dashboard", "", "Settings…"])
+        XCTAssertEqual(items.filter(\.isSectionHeader).map(\.title), ["Decks", "Media", "Output", "Control"])
+        let windows = ["Layers", "BPM Clock", "Timecode", "Dashboard"]
+        for title in windows {
+            let item = try XCTUnwrap(items.first { $0.title == title })
+            XCTAssertNotNil(item.image, "\(title) has an icon")
+            _ = (item.target as? NSObject)?.perform(item.action)
+        }
+        XCTAssertEqual(opened, windows)
+    }
+
     func testToolbarButtonTakesItsSizeAndTintAndDropsHoverWhenHidden() throws {
         let size = NSSize(width: 22, height: 22)
         let button = ToolbarControlButton(symbol: "minus", pointSize: 10, weight: .medium, size: size)
