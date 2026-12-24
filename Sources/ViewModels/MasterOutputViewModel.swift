@@ -495,6 +495,8 @@ final class MasterOutputViewModel: ObservableObject {
     }
 
     private(set) var fxChain = FXChain()
+    /// Whether an effect is on: the FX button is cyan.
+    @Published private(set) var hasActiveFX = false
     /// The sound its effects react to (#131), set by `FXAudioModel`.
     nonisolated let fxAudio = FXAudioListener()
 
@@ -512,6 +514,8 @@ final class MasterOutputViewModel: ObservableObject {
         fxChainSetCount += 1
         #endif
         fxChain = chain
+        let active = !chain.steps.isEmpty
+        if hasActiveFX != active { hasActiveFX = active }
         updateRenderState { $0.fx = FXChainTurn(chain, next: next) }
         // Past its moment, frames already run the next one.
         let running = if let next, next.moment.hasBegun { next.chain } else { chain }
