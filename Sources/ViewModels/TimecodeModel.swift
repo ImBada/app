@@ -58,6 +58,12 @@ final class TimecodeModel {
             .removeDuplicates()
             .sink { [weak midi] in midi?.updateFeedback(action: .playPause, isOn: $0) }
             .store(in: &subscriptions)
+        midi.onValueRequested = { [weak self] action, _ in
+            guard let self, action == .playPause, self.canControl else { return nil }
+            return self.isRunning ? 1 : 0
+        }
+        $source.sink { [weak midi] _ in midi?.valueChanges.send() }.store(in: &subscriptions)
+        AppControls.shared.add(midi)
     }
 
     /// Only Generated can be paused, restarted and set; the Mac's clock runs as it does.

@@ -10,7 +10,10 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate, RestorableWi
     nonisolated static let windowTitle = "Web Browser"
     nonisolated static let stateKey = "webBrowserWindowState"
 
-    private var window: NSWindow?
+    private var window: NSWindow? {
+        // Its controls are there, or no longer.
+        didSet { midiController.midi.valueChanges.send() }
+    }
     private lazy var stateRecorder = WindowStateRecorder(
         matching: { [weak self] in $0 === self?.window },
         save: { [weak self] in self?.saveWindowState() }

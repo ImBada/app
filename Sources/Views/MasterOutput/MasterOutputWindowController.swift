@@ -10,6 +10,7 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
     let viewModel = MasterOutputViewModel()
     let midiViewModel = MIDIViewModel(deck: 5)
     private var midiFeedbackCancellable: AnyCancellable?
+    private var valueCancellable: AnyCancellable?
     /// Shared by the preview and the fullscreen output, which take turns
     /// rendering so Master runs once per refresh. An output on a slower
     /// display renders its own frames too.
@@ -335,6 +336,10 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
             .sink { [weak self] isOn in
                 self?.midiViewModel.updateFeedback(action: .masterToggle, isOn: isOn)
             }
+
+        midiViewModel.onValueRequested = { [weak viewModel] in viewModel?.value(of: $0, afterWait: $1) }
+        valueCancellable = viewModel.valueChanges.sink { [weak midiViewModel] in midiViewModel?.valueChanges.send() }
+        AppControls.shared.add(midiViewModel)
     }
 
     private func syncMIDIStateFeedback() {

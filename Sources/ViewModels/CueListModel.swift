@@ -92,6 +92,10 @@ final class CueListModel {
                 midi?.updateFeedback(action: .cueArmed, isOn: self.isArmed)
             }
             midi.updateFeedback(action: .cueArmed, isOn: isArmed)
+            midi.onValueRequested = { [weak self] action, _ in
+                action == .cueArmed ? self.map { $0.isArmed ? 1 : 0 } : nil
+            }
+            AppControls.shared.add(midi)
         }
         listDidChange()
         land()

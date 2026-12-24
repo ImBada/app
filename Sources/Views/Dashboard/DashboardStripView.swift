@@ -65,7 +65,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
         linkButton.onPress = { [weak self] in self?.showLinkMenu() }
         rows.onChange = { [weak self] target, from, to in
             guard let self, let id = self.model.linkingControl?.id else { return }
-            self.model.setLink(target, of: id, from: from, to: to, gesture: "\(id) \(target.oscAddress)")
+            self.model.setLink(target, of: id, from: from, to: to, gesture: "\(id) \(target.title)")
         }
         rows.onChangeEnd = { [weak self] in self?.model.endEdit() }
         rows.onReverse = { [weak self] target in
@@ -115,19 +115,20 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
                 .init(choice: .toggle, title: "Toggle", help: "Each press switches between the off and on values"),
                 .init(choice: .hold, title: "Hold", help: "At the on values while held, then back to the values from before"),
             ], selection: control.mode)
-            hintLabel.stringValue = control.links.isEmpty ? "Click a control in Effects, or choose one here" : "or click a control in Effects"
+            hintLabel.stringValue = control.links.isEmpty ? "Choose what it works here, or click a control in Effects"
+                : "or click a control in Effects"
         } else {
             namedID = nil
             hintLabel.stringValue = count > 1 ? "Drag one of them to move them together"
                 : "Click a cell to add a control · Drag to move · Drag over empty cells to select several"
         }
         hintLabel.toolTip = hintLabel.stringValue
-        rows.update(control, value: model.engine.value)
+        rows.update(control, reach: model.reach)
         needsLayout = true
     }
 
     /// The linked controls on the move.
-    func updateValues() { rows.updateValues(model.engine.value) }
+    func updateValues() { rows.updateValues(model.reach) }
 
     // MARK: Name
 
@@ -162,43 +163,70 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: linkButton.bounds.height + 4), in: linkButton)
     }
 
-    /// Every effect control that the selected one can move, by deck, effect and name.
+    /// Everything that the selected control can work, by window: its own controls, then its chain's
+    /// effects and the presets for it. Decks 1–4 are always there, as links wait for them.
     func linkMenu() -> NSMenu? {
         guard let control = model.linkingControl else { return nil }
-        let linked = Set(control.links.map(\.target))
         let menu = NSMenu()
         for scope in FXScope.all {
-            guard let effects = model.engine.chain(for: scope)?.effects, !effects.isEmpty else { continue }
-            let scopeMenu = NSMenu()
-            var counts: [String: Int] = [:]
-            for effect in effects {
-                let number = counts[effect.kindID, default: 0] + 1
-                counts[effect.kindID] = number
-                let targets = effect.definition.mappingTargets(in: scope, number: number).filter(control.kind.canLink)
-                guard let title = targets.first?.effectTitle else { continue }
-                let effectMenu = NSMenu()
-                for target in targets {
-                    let item = DeckClosureMenuItem(title: target.controlTitle) { [weak self] in
-                        self?.model.toggleLink(to: target, of: control.id)
-                    }
-                    item.state = linked.contains(target) ? .on : .off
-                    effectMenu.addItem(item)
+            let chain = model.engine.chain(for: scope)
+            if case .deck(let number) = scope, MiniDeckNumbers.isMini(number), chain == nil { continue }
+            let submenu = NSMenu()
+            addAppControls(of: scope.surface, for: control, to: submenu)
+            let count = submenu.numberOfItems
+            addEffects(chain?.effects ?? [], in: scope, for: control, to: submenu)
+            if chain != nil, control.kind == .button, let presets = model.engine.presets?.presets, !presets.isEmpty {
+                let presetMenu = NSMenu()
+                for preset in presets {
+                    addItem(preset.name, .preset(FXPresetTarget(scope: scope, id: preset.id)), for: control, to: presetMenu)
                 }
-                Self.add(effectMenu, titled: title, to: scopeMenu, isOn: targets.contains(where: linked.contains))
+                Self.add(presetMenu, titled: "Load Preset", to: submenu)
             }
-            Self.add(scopeMenu, titled: scope.title, to: menu, isOn: linked.contains { $0.scope == scope })
+            if count > 0, submenu.numberOfItems > count { submenu.insertItem(.sectionHeader(title: "Effects"), at: count) }
+            Self.add(submenu, titled: scope.title, to: menu)
         }
-        if menu.items.isEmpty {
-            menu.addItem(NSMenuItem(title: "No Effects Yet", action: nil, keyEquivalent: ""))
+        for surface in MappingSurface.all where surface.isAvailable && surface.id != MIDIMappingStore.masterDeck {
+            let submenu = NSMenu()
+            addAppControls(of: surface.id, for: control, to: submenu)
+            Self.add(submenu, titled: String(localized: surface.title), to: menu)
         }
         return menu
     }
 
-    private static func add(_ submenu: NSMenu, titled title: String, to menu: NSMenu, isOn: Bool) {
+    private func addAppControls(of surface: Int, for control: DashboardControl, to menu: NSMenu) {
+        let hotCues = NSMenu()
+        for target in AppControlTarget.all(on: surface) where control.kind.canLink(.app(target)) {
+            addItem(target.action.rawValue, .app(target), for: control, to: target.action.hotCueIndex == nil ? menu : hotCues)
+        }
+        Self.add(hotCues, titled: "Hot Cues", to: menu)
+    }
+
+    private func addEffects(_ effects: [FXInstance], in scope: FXScope, for control: DashboardControl, to menu: NSMenu) {
+        var counts: [String: Int] = [:]
+        for effect in effects {
+            let number = counts[effect.kindID, default: 0] + 1
+            counts[effect.kindID] = number
+            let targets = effect.definition.mappingTargets(in: scope, number: number)
+            let submenu = NSMenu()
+            for target in targets where control.kind.canLink(.effect(target)) {
+                addItem(target.controlTitle, .effect(target), for: control, to: submenu)
+            }
+            Self.add(submenu, titled: targets.first?.effectTitle ?? effect.kindID, to: menu)
+        }
+    }
+
+    private func addItem(_ title: String, _ target: DashboardTarget, for control: DashboardControl, to menu: NSMenu) {
+        let item = DeckClosureMenuItem(title: title) { [weak self] in self?.model.toggleLink(to: target, of: control.id) }
+        item.state = control.links.contains { $0.target == target } ? .on : .off
+        menu.addItem(item)
+    }
+
+    private static func add(_ submenu: NSMenu, titled title: String, to menu: NSMenu) {
+        guard submenu.numberOfItems > 0 else { return }
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.submenu = submenu
         // Some of what is in it is linked.
-        item.state = isOn ? .mixed : .off
+        item.state = submenu.items.contains { $0.state != .off } ? .mixed : .off
         menu.addItem(item)
     }
 
@@ -264,15 +292,15 @@ extension FXDefinition {
 /// The selected control's links, a row each.
 @MainActor
 private final class DashboardLinkRowsView: NSView {
-    var onChange: (FXMappingTarget, _ from: Float?, _ to: Float?) -> Void = { _, _, _ in }
+    var onChange: (DashboardTarget, _ from: Float?, _ to: Float?) -> Void = { _, _, _ in }
     var onChangeEnd: () -> Void = {}
-    var onReverse: (FXMappingTarget) -> Void = { _ in }
-    var onUnlink: (FXMappingTarget) -> Void = { _ in }
+    var onReverse: (DashboardTarget) -> Void = { _ in }
+    var onUnlink: (DashboardTarget) -> Void = { _ in }
     private var rows: [DashboardLinkRow] = []
 
     override var isFlipped: Bool { true }
 
-    func update(_ control: DashboardControl?, value: (FXMappingTarget) -> Float?) {
+    func update(_ control: DashboardControl?, reach: DashboardReach) {
         let links = control?.links ?? []
         if rows.map(\.target) != links.map(\.target) {
             rows.forEach { $0.removeFromSuperview() }
@@ -291,11 +319,11 @@ private final class DashboardLinkRowsView: NSView {
         // A Hold button goes back to the value from before, so it has no off value.
         let hasFrom = !(control?.kind == .button && control?.mode == .hold)
         for (row, link) in zip(rows, links) { row.show(link, hasFrom: hasFrom) }
-        updateValues(value)
+        updateValues(reach)
     }
 
-    func updateValues(_ value: (FXMappingTarget) -> Float?) {
-        for row in rows { row.showNow(value(row.target)) }
+    func updateValues(_ reach: DashboardReach) {
+        for row in rows { row.showNow(reach.value(of: row.target), absence: reach.absence(of: row.target)) }
     }
 
     func place(in size: NSSize) {
@@ -306,29 +334,22 @@ private final class DashboardLinkRowsView: NSView {
     }
 }
 
-/// "Deck 1 · Blur · Radius", the values it goes between, and × to unlink it.
+/// "Deck 1 · Blur · Radius", the values it goes between, or when it is pressed, and × to unlink it.
 @MainActor
 private final class DashboardLinkRow: NSView {
     static let height: CGFloat = 25
     private static let valuesWidth: CGFloat = 104
 
-    let target: FXMappingTarget
+    let target: DashboardTarget
     let range: DashboardLinkRangeView
     let unlinkButton = ToolbarControlButton(symbol: "xmark", pointSize: 9, weight: .medium, size: NSSize(width: 18, height: 18))
     var onReverse: () -> Void = {}
-    private let title: NSTextField
+    private let title = NSTextField(labelWithString: "")
     private let values = DashboardValuesButton()
 
-    init(target: FXMappingTarget) {
+    init(target: DashboardTarget) {
         self.target = target
         range = DashboardLinkRangeView(target: target)
-        let place = NSMutableAttributedString(string: "\(target.scope.title) · \(target.effectTitle) · ", attributes: [
-            .font: NSFont.systemFont(ofSize: 10.5), .foregroundColor: NSColor.white.withAlphaComponent(0.5),
-        ])
-        place.append(NSAttributedString(string: target.controlTitle, attributes: [
-            .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold), .foregroundColor: NSColor.white.withAlphaComponent(0.9),
-        ]))
-        title = NSTextField(labelWithAttributedString: place)
         super.init(frame: .zero)
         title.lineBreakMode = .byTruncatingMiddle
         unlinkButton.toolTip = "Unlink"
@@ -341,21 +362,34 @@ private final class DashboardLinkRow: NSView {
     override var isFlipped: Bool { true }
 
     func show(_ link: DashboardLink, hasFrom: Bool) {
+        let place = NSMutableAttributedString(string: "\(target.groupTitle) · ", attributes: [
+            .font: NSFont.systemFont(ofSize: 10.5), .foregroundColor: NSColor.white.withAlphaComponent(0.5),
+        ])
+        place.append(NSAttributedString(string: target.controlTitle, attributes: [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold), .foregroundColor: NSColor.white.withAlphaComponent(0.9),
+        ]))
+        title.attributedStringValue = place
         range.link = link
         range.hasFrom = hasFrom
+        guard !target.isPress else {
+            range.isHidden = true
+            values.show(target.isHeld ? "While held" : "On each press", help: nil)
+            values.isClickable = false
+            return
+        }
         // Two states need no track: a click on them swaps them.
         range.isHidden = target.role == .onOff
         values.show(hasFrom ? "\(target.text(for: link.from)) → \(target.text(for: link.to))" : target.text(for: link.to),
                     help: hasFrom ? "Click to reverse" : target.role == .onOff ? "Click to switch" : "While held")
-        values.isEnabled = hasFrom || target.role == .onOff
+        values.isClickable = hasFrom || target.role == .onOff
     }
 
-    /// Where the linked control is now; nil while its effect is not in the chain.
-    func showNow(_ value: Float?) {
+    /// Where the linked control is now, and why it is not there.
+    func showNow(_ value: Float?, absence: String?) {
         range.now = value
-        let text = target.title + (value == nil ? "\nNot in the chain now" : "")
+        let text = [target.title, absence].compactMap { $0 }.joined(separator: "\n")
         if title.toolTip != text { title.toolTip = text }
-        title.alphaValue = value == nil ? 0.5 : 1
+        title.alphaValue = absence == nil ? 1 : 0.5
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -379,6 +413,8 @@ private final class DashboardLinkRow: NSView {
 @MainActor
 private final class DashboardValuesButton: RoundedControlButton {
     private var text = ""
+    /// Otherwise it only says something. Not `isEnabled`, which dims the text.
+    var isClickable = true { didSet { if isClickable != oldValue { hoverDidChange() } } }
 
     init() {
         super.init(frame: .zero)
@@ -392,15 +428,19 @@ private final class DashboardValuesButton: RoundedControlButton {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func show(_ text: String, help: String) {
+    func show(_ text: String, help: String?) {
         self.text = text
-        toolTip = "\(text)\n\(help)"
+        toolTip = [text, help].compactMap { $0 }.joined(separator: "\n")
         hoverDidChange()
     }
 
     override func hoverDidChange() {
-        fillColor = isHovering && isEnabled ? .white.withAlphaComponent(0.1) : .clear
-        setText(text, font: .monospacedDigitSystemFont(ofSize: 10, weight: .medium), color: .white.withAlphaComponent(0.82))
+        fillColor = isHovering && isClickable ? .white.withAlphaComponent(0.1) : .clear
+        setText(text, font: .monospacedDigitSystemFont(ofSize: 10, weight: .medium), color: .white.withAlphaComponent(isClickable ? 0.82 : 0.6))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if isClickable { super.mouseDown(with: event) }
     }
 }
 
@@ -408,7 +448,7 @@ private final class DashboardValuesButton: RoundedControlButton {
 /// control is now.
 @MainActor
 final class DashboardLinkRangeView: NSView {
-    let target: FXMappingTarget
+    let target: DashboardTarget
     var link: DashboardLink? { didSet { if link != oldValue { needsDisplay = true } } }
     var hasFrom = true { didSet { if hasFrom != oldValue { needsDisplay = true } } }
     /// Nil while its effect is not there.
@@ -418,7 +458,7 @@ final class DashboardLinkRangeView: NSView {
 
     private var dragsFrom: Bool?
 
-    init(target: FXMappingTarget) {
+    init(target: DashboardTarget) {
         self.target = target
         super.init(frame: .zero)
     }

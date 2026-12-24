@@ -140,6 +140,8 @@ final class BeatClockModel {
             quantizer.$mode
                 .sink { [weak midi] mode in midi?.updateFeedback(action: .clockQuantize, isOn: mode != .off) }
                 .store(in: &subscriptions)
+            midi.onValueRequested = { [quantizer] action, _ in action == .clockQuantize ? (quantizer.isOn ? 1 : 0) : nil }
+            AppControls.shared.add(midi)
         }
         update()
     }

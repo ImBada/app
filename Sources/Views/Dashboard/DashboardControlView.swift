@@ -111,7 +111,7 @@ final class DashboardControlView: NSView {
         let control = model.store.control(control.id) ?? control
         self.control = control
         var look = Look(kind: control.kind, title: control.title)
-        look.isIdle = !control.links.contains { model.engine.value(of: $0.target) != nil }
+        look.isIdle = !control.links.contains { model.reach.isThere($0.target) }
         if control.kind == .button {
             look.isOn = model.isOn(control)
         } else {
@@ -140,7 +140,7 @@ final class DashboardControlView: NSView {
 
     /// The linked control's own value with one link, else how far it is turned.
     private func readout(_ control: DashboardControl, _ value: Float) -> String {
-        if control.links.count == 1, let link = control.links.first, let now = model.engine.value(of: link.target) {
+        if control.links.count == 1, let link = control.links.first, let now = model.reach.value(of: link.target) {
             return link.target.text(for: now)
         }
         return "\(Int((value * 100).rounded()))%"

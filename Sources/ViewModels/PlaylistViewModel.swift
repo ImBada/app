@@ -167,6 +167,7 @@ final class PlaylistViewModel: ObservableObject {
             default: break
             }
         }
+        AppControls.shared.add(midiViewModel)
     }
 
     private func switchSessionPage(from oldID: UUID?) {

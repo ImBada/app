@@ -19,16 +19,17 @@ struct DashboardPlace: Hashable, Sendable {
     }
 }
 
-/// One control that a Dashboard control moves, and between which values. It names the control as
-/// input mappings do, by the effect's kind and number: while the chain has no such effect the link
-/// does nothing, and goes on when one is back.
+/// One thing that a Dashboard control moves or presses, and between which values. It is named as
+/// input mappings name it, an effect by its kind and number: while the chain has no such effect, or
+/// its window is not open, the link does nothing, and goes on when it is back.
 struct DashboardLink: Equatable, Sendable {
-    let target: FXMappingTarget
+    let target: DashboardTarget
     /// The control's value at 0% of a knob or fader, or with a button off: a slider's own value, 0
-    /// or 1 for On/Off and checkboxes, an option's index for a dropdown.
-    var from: Float
+    /// or 1 for On/Off and checkboxes, an option's index for a dropdown. Nothing to what only takes
+    /// a press.
+    var from: Float = 0
     /// At 100%, or with a button on. Below `from`, the control moves the other way.
-    var to: Float
+    var to: Float = 1
 
     /// The control's value with the knob or fader at `position`, 0–1.
     func value(at position: Float) -> Float {
@@ -54,11 +55,8 @@ struct DashboardLink: Equatable, Sendable {
         return min(max((value - from) / (to - from), 0), 1)
     }
 
-    /// Whether two values of the control are the same to the eye. A float that went through the
-    /// chain is not always the one that was set.
-    func isSame(_ lhs: Float, _ rhs: Float) -> Bool {
-        abs(lhs - rhs) <= (target.bounds.map { $0.upperBound - $0.lowerBound } ?? 1) * 0.001
-    }
+    /// Whether two values of the control are the same to the eye.
+    func isSame(_ lhs: Float, _ rhs: Float) -> Bool { abs(lhs - rhs) <= target.tolerance }
 }
 
 /// A knob, fader or button of the Dashboard (#132).
@@ -74,12 +72,12 @@ struct DashboardControl: Identifiable, Equatable, Sendable {
             }
         }
 
-        /// A knob and a fader reach what has a range. On/Off and checkboxes take a button.
-        func canLink(_ target: FXMappingTarget) -> Bool {
+        /// A knob and a fader reach what has a range. On/Off, checkboxes and presses take a button.
+        func canLink(_ target: DashboardTarget) -> Bool {
             switch target.role {
             case .range, .choice: return true
             case .onOff: return self == .button
-            case nil: return false
+            case nil: return self == .button && target.isPress
             }
         }
     }
@@ -105,15 +103,7 @@ struct DashboardControl: Identifiable, Equatable, Sendable {
     }
 
     var title: String { name.isEmpty ? defaultTitle : name }
-    /// "Radius", or for On/Off and Mix, which every effect has, "Blur" and "Blur Mix".
-    var defaultTitle: String {
-        guard let target = links.first?.target else { return kind.title }
-        switch target.control {
-        case .on: return target.effectTitle
-        case .mix: return "\(target.effectTitle) \(target.controlTitle)"
-        case .parameter, .axis: return target.controlTitle
-        }
-    }
+    var defaultTitle: String { links.first?.target.shortTitle ?? kind.title }
 
     /// What an input mapping drives it by.
     var mappingTarget: DashboardMappingTarget { DashboardMappingTarget(id: id, isButton: kind == .button) }
@@ -129,10 +119,12 @@ struct DashboardControl: Identifiable, Equatable, Sendable {
         return copy
     }
 
-    /// A new link to a control that is at `value` now: a knob, fader or button moves it from there
-    /// to its other end, so nothing jumps. A button steps a dropdown to its next option.
-    static func newLink(to target: FXMappingTarget, at value: Float?, for kind: Kind) -> DashboardLink? {
-        guard kind.canLink(target), let bounds = target.bounds else { return nil }
+    /// A new link to a control that is at `value` now: a knob, fader or button moves an effect from
+    /// there to its other end, so nothing jumps, and one of the app's faders its whole way. A button
+    /// steps a dropdown to its next option.
+    static func newLink(to target: DashboardTarget, at value: Float?, for kind: Kind) -> DashboardLink? {
+        guard kind.canLink(target) else { return nil }
+        guard case .effect = target, let bounds = target.bounds else { return DashboardLink(target: target) }
         switch target.role {
         case .onOff:
             return DashboardLink(target: target, from: 0, to: 1)
@@ -152,17 +144,6 @@ struct DashboardControl: Identifiable, Equatable, Sendable {
 }
 
 extension FXMappingTarget {
-    /// The values it goes through: a slider's range, 0 and 1 for On/Off and checkboxes, a dropdown's
-    /// option indices. Nil for what cannot be mapped.
-    var bounds: ClosedRange<Float>? {
-        switch role {
-        case .range(let range, _): return range
-        case .onOff: return 0...1
-        case .choice(let options): return options.isEmpty ? nil : 0...Float(options.count - 1)
-        case nil: return nil
-        }
-    }
-
     /// "4.0%", "On" or "Screen", as the Effects window shows the value.
     func text(for value: Float) -> String {
         switch role {
@@ -317,17 +298,30 @@ extension [DashboardControl] {
 // MARK: - Storage
 
 extension DashboardLink: Codable {
-    private enum CodingKeys: String, CodingKey { case effect, from, to }
+    private enum CodingKeys: String, CodingKey { case effect, app, preset, from, to }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(target: try container.decode(FXMappingTarget.self, forKey: .effect),
-                  from: try container.decode(Float.self, forKey: .from), to: try container.decode(Float.self, forKey: .to))
+        if container.contains(.app) {
+            target = .app(try container.decode(AppControlTarget.self, forKey: .app))
+        } else if container.contains(.preset) {
+            target = .preset(try container.decode(FXPresetTarget.self, forKey: .preset))
+        } else {
+            target = .effect(try container.decode(FXMappingTarget.self, forKey: .effect))
+        }
+        guard !target.isPress else { return }
+        from = try container.decode(Float.self, forKey: .from)
+        to = try container.decode(Float.self, forKey: .to)
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(target, forKey: .effect)
+        switch target {
+        case .effect(let target): try container.encode(target, forKey: .effect)
+        case .app(let target): try container.encode(target, forKey: .app)
+        case .preset(let target): try container.encode(target, forKey: .preset)
+        }
+        guard !target.isPress else { return }
         try container.encode(from, forKey: .from)
         try container.encode(to, forKey: .to)
     }

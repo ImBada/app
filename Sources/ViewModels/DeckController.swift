@@ -80,8 +80,11 @@ final class DeckController: ObservableObject {
         }
         midi.onActionRelease = { [weak self] in self?.release($0) }
         midi.onFeedbackSyncRequested = { [weak self] in self?.syncMIDIStateFeedback() }
+        midi.onValueRequested = { [weak self] action, _ in self?.value(of: action) }
+        midi.onSwitchHeld = { [weak self] in self?.player.setHeldSwitch($0, to: $1) ?? false }
         midi.updateDeck(player.syphonInstanceNumber)
         syncMIDIStateFeedback()
+        AppControls.shared.add(midi)
 
         observed = Observed(player: player, sync: sync)
         let changes: [AnyPublisher<Void, Never>] = [
@@ -117,6 +120,23 @@ final class DeckController: ObservableObject {
             .removeDuplicates { $0.isSame(as: $1) }
             .sink { [weak player] in player?.shownSound = $0 }
             .store(in: &subscriptions)
+        // Where the faders stand and what can be used, besides what has an LED.
+        let values: [AnyPublisher<Void, Never>] = [
+            player.$volume.map { _ in () }.eraseToAnyPublisher(),
+            player.$basePlaybackRate.map { _ in () }.eraseToAnyPublisher(),
+            AppSettings.shared.$playbackRateRangePercent.map { _ in () }.eraseToAnyPublisher(),
+            player.$isStillImage.map { _ in () }.eraseToAnyPublisher(),
+            player.$isVideoLoaded.map { _ in () }.eraseToAnyPublisher(),
+            player.$browserVideoLinked.map { _ in () }.eraseToAnyPublisher(),
+            player.$browserVideoSeekable.map { _ in () }.eraseToAnyPublisher(),
+            player.$syphonInputActive.map { _ in () }.eraseToAnyPublisher(),
+            player.$cuePlayLocked.map { _ in () }.eraseToAnyPublisher(),
+            player.webSound.$syncAudioURL.map { _ in () }.eraseToAnyPublisher(),
+            sync.$referenceAudio.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(values)
+            .sink { [weak midi] in midi?.valueChanges.send() }
+            .store(in: &subscriptions)
         AppSettings.shared.$normalizeAudio.dropFirst()
             .sink { [weak self] in self?.player.setNormalize($0) }
             .store(in: &subscriptions)
@@ -138,6 +158,9 @@ final class DeckController: ObservableObject {
         midi.onCCValue = nil
         midi.onRelativeCCValue = nil
         midi.onFeedbackSyncRequested = nil
+        midi.onValueRequested = nil
+        midi.onSwitchHeld = nil
+        midi.valueChanges.send()
         PlaylistViewModel.shared.unregisterDeck(player.syphonInstanceNumber)
         player.setFXSourceNumber(nil)
         sync.stopSync()
@@ -214,6 +237,24 @@ final class DeckController: ObservableObject {
             holdState.releaseNudge(action, on: player)
         } else if action == .cue {
             player.cueRelease()
+        }
+    }
+
+    /// Where a fader stands, 0–1, whether something is on, or whether a hot cue is set. Nil for what
+    /// the deck cannot do now, as Play without a video.
+    func value(of action: MIDIAction) -> Float? {
+        if let index = action.hotCueIndex { return player.hotCues[index] == nil ? 0 : 1 }
+        switch action {
+        case .volume: return player.isStillImage ? nil : player.volume
+        case .playbackRate: return DeckPlaybackRate.normalizedPosition(for: player.basePlaybackRate, in: player.rateRange)
+        case .playPause: return player.canPlay ? (player.showsPlaying ? 1 : 0) : nil
+        case .cue: return player.isCueHeld ? 1 : 0
+        case .loopToggle: return player.isStillImage ? nil : player.isLooping ? 1 : 0
+        case .muteToggle: return player.isStillImage ? nil : player.isMuted ? 1 : 0
+        case .autoSync: return DeckAutoSync.canToggle(player: player, sync: sync) ? (sync.isActive ? 1 : 0) : nil
+        case .nudgeSlow: return player.activeNudgeRate.map { $0 < 1 } == true ? 1 : 0
+        case .nudgeFast: return player.activeNudgeRate.map { $0 > 1 } == true ? 1 : 0
+        default: return nil
         }
     }
 
