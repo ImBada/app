@@ -41,11 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = FXMappingEngine.shared
         // The beat clock follows the decks, the cues run, and the mappings of these and the
         // timecode work, with their windows closed too.
-        if Ver2Features.isEnabled {
-            _ = BeatClockModel.shared
-            _ = TimecodeModel.shared
-            _ = CueListModel.shared
-        }
+        for window in ToolWindow.available { _ = window.midi() }
 
         NSWindow.allowsAutomaticWindowTabbing = false
         let mainMenu = makeMainMenu()
@@ -80,11 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             EffectsWindowController.shared.restoreIfNeeded()
         }
         WebBrowserWindowController.shared.restoreIfNeeded()
-        if Ver2Features.isEnabled {
-            BeatClockWindowController.shared.restoreIfNeeded()
-            TimecodeWindowController.shared.restoreIfNeeded()
-            CueListWindowController.shared.restoreIfNeeded()
-        }
+        for window in ToolWindow.available { window.controller.restoreIfNeeded() }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -160,9 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         LayersWindowController.shared.saveState()
         WebBrowserWindowController.shared.saveState()
         EffectsWindowController.loaded?.saveState()
-        BeatClockWindowController.loaded?.saveState()
-        TimecodeWindowController.loaded?.saveState()
-        CueListWindowController.loaded?.saveState()
+        for window in ToolWindow.all { window.loaded?.saveState() }
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
@@ -423,10 +413,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if WebBrowserFeature.isEnabled {
             openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
         }
-        if Ver2Features.isEnabled {
-            openMenu.addItem(menuItem("BPM Clock", action: #selector(openBPMClock), key: ""))
-            openMenu.addItem(menuItem("Timecode", action: #selector(openTimecode), key: ""))
-            openMenu.addItem(menuItem("Cue List", action: #selector(openCueList), key: ""))
+        for window in ToolWindow.available {
+            let item = menuItem(window.title, action: #selector(openToolWindow(_:)), key: "")
+            item.representedObject = window
+            openMenu.addItem(item)
         }
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openItem.submenu = openMenu
@@ -481,16 +471,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WebBrowserWindowController.shared.showWindow()
     }
 
-    @objc private func openBPMClock() {
-        BeatClockWindowController.shared.showWindow()
-    }
-
-    @objc private func openTimecode() {
-        TimecodeWindowController.shared.showWindow()
-    }
-
-    @objc private func openCueList() {
-        CueListWindowController.shared.showWindow()
+    @objc private func openToolWindow(_ sender: NSMenuItem) {
+        (sender.representedObject as? ToolWindow)?.controller.showWindow()
     }
 
     @objc private func openNewDeck() {
@@ -522,81 +504,6 @@ extension EffectsWindowController {
 
     /// Nil until first used. Its window was then never open, so there is nothing to save.
     static var loaded: EffectsWindowController? { instance }
-}
-
-@MainActor
-extension BeatClockModel {
-    static let shared = BeatClockModel(
-        master: MasterOutputWindowController.shared.viewModel,
-        decks: PlaylistViewModel.shared.$activeDecks.eraseToAnyPublisher(),
-        midi: MIDIViewModel(deck: MIDIMappingStore.clockDeck)
-    )
-}
-
-@MainActor
-extension BeatClockWindowController {
-    private static var instance: BeatClockWindowController?
-
-    /// Built on first use.
-    static var shared: BeatClockWindowController {
-        if let instance { return instance }
-        let controller = BeatClockWindowController(model: .shared, showDisplayTiming: {
-            SettingsWindowController.shared.showWindow(section: .output)
-        })
-        instance = controller
-        return controller
-    }
-
-    /// Nil until first used. Its window was then never open, so there is nothing to save.
-    static var loaded: BeatClockWindowController? { instance }
-}
-
-@MainActor
-extension TimecodeModel {
-    static let shared = TimecodeModel(midi: MIDIViewModel(deck: MIDIMappingStore.timecodeDeck))
-}
-
-@MainActor
-extension TimecodeWindowController {
-    private static var instance: TimecodeWindowController?
-
-    /// Built on first use.
-    static var shared: TimecodeWindowController {
-        if let instance { return instance }
-        let controller = TimecodeWindowController(model: .shared)
-        instance = controller
-        return controller
-    }
-
-    /// Nil until first used. Its window was then never open, so there is nothing to save.
-    static var loaded: TimecodeWindowController? { instance }
-}
-
-@MainActor
-extension CueListModel {
-    /// Runs the cues from launch, with the window closed too.
-    static let shared = CueListModel(
-        library: CueListLibrary(newListSource: TimecodeModel.shared.source),
-        timecode: .shared,
-        stage: CueStage(master: MasterOutputWindowController.shared.viewModel, effects: .shared),
-        midi: MIDIViewModel(deck: MIDIMappingStore.cueListDeck)
-    )
-}
-
-@MainActor
-extension CueListWindowController {
-    private static var instance: CueListWindowController?
-
-    /// Built on first use.
-    static var shared: CueListWindowController {
-        if let instance { return instance }
-        let controller = CueListWindowController(model: .shared, presets: .shared)
-        instance = controller
-        return controller
-    }
-
-    /// Nil until first used. Its window was then never open, so there is nothing to save.
-    static var loaded: CueListWindowController? { instance }
 }
 
 @MainActor

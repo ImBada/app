@@ -807,7 +807,8 @@ struct MIDIMap: Codable, Identifiable {
     }
 }
 
-/// Persistent store for input mappings, keyed by deck number (0 = playlist).
+/// Persistent store for input mappings, keyed by deck number. The windows with mappings of their
+/// own have numbers too (`MappingSurface`).
 /// The Effects window is one more mapping surface, `effectsDeck`, whose store
 /// holds effect and preset mappings instead of actions.
 final class MIDIMappingStore: ObservableObject {
@@ -818,19 +819,12 @@ final class MIDIMappingStore: ObservableObject {
     static let timecodeDeck = 9
     static let cueListDeck = 10
 
-    /// Per-deck stores (deck 0=playlist, 1-4=decks, 5=master output, 6=web browser, 7=effects,
-    /// 8=BPM Clock, 9=Timecode, 10=Cue List, 101-108=mini decks)
+    /// One store per deck (1-4), mini deck (101-108) and mapping surface (the rest).
     static let shared: [Int: MIDIMappingStore] = {
         var stores: [Int: MIDIMappingStore] = [:]
-        stores[0] = MIDIMappingStore(deck: 0) // Playlist
-        for i in 1...4 { stores[i] = MIDIMappingStore(deck: i) }
-        stores[masterDeck] = MIDIMappingStore(deck: masterDeck)
-        stores[browserDeck] = MIDIMappingStore(deck: browserDeck)
-        stores[effectsDeck] = MIDIMappingStore(deck: effectsDeck)
-        stores[clockDeck] = MIDIMappingStore(deck: clockDeck)
-        stores[timecodeDeck] = MIDIMappingStore(deck: timecodeDeck)
-        stores[cueListDeck] = MIDIMappingStore(deck: cueListDeck)
-        for i in MiniDeckNumbers.all { stores[i] = MIDIMappingStore(deck: i) }
+        for i in Array(1...4) + MappingSurface.all.map(\.id) + Array(MiniDeckNumbers.all) {
+            stores[i] = MIDIMappingStore(deck: i)
+        }
         deduplicateMappings(in: stores)
         return stores
     }()
@@ -838,9 +832,6 @@ final class MIDIMappingStore: ObservableObject {
     static var master: MIDIMappingStore { shared[masterDeck]! }
     static var browser: MIDIMappingStore { shared[browserDeck]! }
     static var effects: MIDIMappingStore { shared[effectsDeck]! }
-    static var clock: MIDIMappingStore { shared[clockDeck]! }
-    static var timecode: MIDIMappingStore { shared[timecodeDeck]! }
-    static var cueList: MIDIMappingStore { shared[cueListDeck]! }
 
     static func forDeck(_ deck: Int) -> MIDIMappingStore {
         guard let store = shared[deck] ?? shared[1] else {
@@ -848,8 +839,6 @@ final class MIDIMappingStore: ObservableObject {
         }
         return store
     }
-
-    static var playlist: MIDIMappingStore { shared[0]! }
 
     /// Make one deck the sole mapping-mode owner. Mapping mode itself is UI
     /// state, so stale pending selections in other persistent stores must not

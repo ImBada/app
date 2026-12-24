@@ -4,30 +4,11 @@ struct SettingsMappingSectionView: View {
     @ObservedObject var settings: AppSettings
     @Binding var selectedDeck: Int
 
-    private var deckStore: MIDIMappingStore {
-        switch selectedDeck {
-        case MIDIMappingStore.masterDeck: return .master
-        case MIDIMappingStore.browserDeck: return .browser
-        case MIDIMappingStore.effectsDeck: return .effects
-        case MIDIMappingStore.clockDeck: return .clock
-        case MIDIMappingStore.timecodeDeck: return .timecode
-        case MIDIMappingStore.cueListDeck: return .cueList
-        case 0: return .playlist
-        default: return .forDeck(selectedDeck)
-        }
-    }
+    private var deckStore: MIDIMappingStore { .forDeck(selectedDeck) }
 
     private var category: MIDIAction.Category {
-        switch selectedDeck {
-        case MIDIMappingStore.masterDeck: return .master
-        case MIDIMappingStore.browserDeck: return .browser
-        case MIDIMappingStore.clockDeck: return .clock
-        case MIDIMappingStore.timecodeDeck: return .timecode
-        case MIDIMappingStore.cueListDeck: return .cueList
-        case 0: return .playlist
-        case MiniDeckNumbers.all: return .miniDeck
-        default: return .transport
-        }
+        if MiniDeckNumbers.isMini(selectedDeck) { return .miniDeck }
+        return MappingSurface.all.first { $0.id == selectedDeck }?.category ?? .transport
     }
 
     var body: some View {
@@ -42,17 +23,7 @@ struct SettingsMappingSectionView: View {
                         ForEach(Array(MiniDeckNumbers.all), id: \.self) { Text(MiniDeckNumbers.title(for: $0)).tag($0) }
                         Divider()
                     }
-                    Text("Playlist").tag(0)
-                    Text("Master").tag(MIDIMappingStore.masterDeck)
-                    if WebBrowserFeature.isEnabled {
-                        Text("Browser").tag(MIDIMappingStore.browserDeck)
-                    }
-                    if Ver2Features.isEnabled {
-                        Text("FX").tag(MIDIMappingStore.effectsDeck)
-                        Text("BPM Clock").tag(MIDIMappingStore.clockDeck)
-                        Text("Timecode").tag(MIDIMappingStore.timecodeDeck)
-                        Text("Cue List").tag(MIDIMappingStore.cueListDeck)
-                    }
+                    ForEach(MappingSurface.all.filter(\.isAvailable)) { Text($0.title).tag($0.id) }
                 } label: {
                     Text("Mapping Target")
                     Text("Deck or surface the assignments below control")

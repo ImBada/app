@@ -28,8 +28,8 @@ struct WindowLayout: Codable, Equatable {
 
     /// No window at all: nothing a layout could bring back.
     var isEmpty: Bool {
-        decks.isEmpty && miniDecks.isEmpty
-            && [playlist, masterOutput, layers, effects, webBrowser, bpmClock, timecode, cueList].allSatisfy { $0 == nil }
+        // The Effects tab alone is not a window.
+        self == WindowLayout(effectsTab: effectsTab)
     }
 }
 

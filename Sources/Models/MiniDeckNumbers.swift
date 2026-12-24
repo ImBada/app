@@ -2,7 +2,7 @@ import Foundation
 
 /// Mini decks are numbered apart from decks 1–4: mini deck 1 is 101, up to `count` of them.
 /// The number is the deck's key wherever decks are keyed by number (Master Layers, input
-/// mappings), so it never meets a deck's 1–4 or the mapping stores' 5–7.
+/// mappings), so it never meets a deck's 1–4 or a mapping surface's 5–10 (`MappingSurface`).
 enum MiniDeckNumbers {
     static let first = 101
     static let count = 8

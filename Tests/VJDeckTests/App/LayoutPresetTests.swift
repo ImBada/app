@@ -132,6 +132,41 @@ final class LayoutPresetTests: XCTestCase {
         XCTAssertFalse(layout.isEmpty)
         XCTAssertFalse(WindowLayout(webBrowser: .zero).isEmpty)
         XCTAssertFalse(WindowLayout(miniDecks: [.init(number: 101, frame: .zero)]).isEmpty)
+        for window in Self.singleWindows {
+            var layout = WindowLayout()
+            layout[keyPath: window.frame] = .zero
+            XCTAssertFalse(layout.isEmpty, window.key)
+        }
+        XCTAssertTrue(WindowLayout(effectsTab: "deck2").isEmpty, "A tab without its window is no window")
+    }
+
+    /// Every single window by its key in saved layouts. Written out: users' layouts have them.
+    private static let singleWindows: [(key: String, frame: WritableKeyPath<WindowLayout, NSRect?>)] = [
+        ("playlist", \.playlist), ("masterOutput", \.masterOutput), ("layers", \.layers), ("effects", \.effects),
+        ("webBrowser", \.webBrowser), ("bpmClock", \.bpmClock), ("timecode", \.timecode), ("cueList", \.cueList),
+    ]
+
+    func testSavedLayoutsKeepTheirKeys() throws {
+        var layout = WindowLayout(decks: [.init(number: 2, frame: NSRect(x: 1, y: 2, width: 3, height: 4))],
+                                  miniDecks: [.init(number: 104, frame: NSRect(x: 5, y: 6, width: 7, height: 8))],
+                                  effectsTab: "deck2")
+        var json: [String: Any] = [
+            "decks": [["number": 2, "frame": [[1, 2], [3, 4]]] as [String: Any]],
+            "miniDecks": [["number": 104, "frame": [[5, 6], [7, 8]]] as [String: Any]],
+            "effectsTab": "deck2",
+        ]
+        for (i, window) in Self.singleWindows.enumerated() {
+            layout[keyPath: window.frame] = NSRect(x: i, y: 10, width: 300, height: 200)
+            json[window.key] = [[i, 10], [300, 200]]
+        }
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(layout))
+        XCTAssertEqual(encoded as? NSDictionary, json as NSDictionary)
+        let data = try JSONSerialization.data(withJSONObject: json)
+        XCTAssertEqual(try JSONDecoder().decode(WindowLayout.self, from: data), layout)
+
+        // A layout saved before a window existed leaves it closed.
+        let older = try JSONDecoder().decode(WindowLayout.self, from: Data(#"{"decks":[],"miniDecks":[]}"#.utf8))
+        XCTAssertEqual(older, WindowLayout())
     }
 
     // MARK: - Mappings
