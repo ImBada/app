@@ -283,7 +283,7 @@ final class WaveformMetalDriver {
         let bufferIndex = frameBufferIndex
         let buffers = frameBuffers[bufferIndex]
 
-        let renderSnapshot = playerViewModel?.renderSnapshot()
+        let renderSnapshot = playerViewModel?.frameOutput.renderSnapshot()
         let mediaDuration = renderSnapshot.map { $0.duration.isFinite ? $0.duration : 0 } ?? 0
         // Where the playhead is when this frame reaches the screen, in
         // seconds: `lead` after the display link's target. Local audio moves
@@ -300,7 +300,7 @@ final class WaveformMetalDriver {
             webClockSmoother.reset()
             playheadSeconds = state.seconds
             heardTempo = state.tempo
-        } else if let clock = playerViewModel?.browserVideoClock(),
+        } else if let clock = playerViewModel?.frameOutput.browserVideoClock(),
                   case let generation = clock.drawGeneration,
                   let reading = clock.reading(atUptime: targetTime, lead: lead) {
             // Another tab's video is another time: start over from it.

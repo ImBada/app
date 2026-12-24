@@ -210,7 +210,7 @@ struct MasterPreviewView: NSViewRepresentable {
                 func copyFrame(_ player: PlayerViewModel?) -> MediaFrameSnapshot? {
                     guard let player else { return nil }
                     drawn.append(player)
-                    return player.copyDeckFrame(at: targetTimestamp, lead: lead, presentationTime: transformTime)
+                    return player.frameOutput.copyDeckFrame(at: targetTimestamp, lead: lead, presentationTime: transformTime)
                 }
                 let frameA = needAB ? copyFrame(snapshot.playerA) : nil
                 let frameB = needAB ? copyFrame(snapshot.playerB) : nil
@@ -222,7 +222,7 @@ struct MasterPreviewView: NSViewRepresentable {
                 }
                 // The decks' own views draw shared effects for the same time.
                 if publishing {
-                    for player in drawn { player.noteMasterLead(lead, at: transformTime) }
+                    for player in drawn { player.frameOutput.noteMasterLead(lead, at: transformTime) }
                 }
                 if let (commandBuffer, texture) = renderer.renderBlended(
                     renderSessionID: renderSessionID,

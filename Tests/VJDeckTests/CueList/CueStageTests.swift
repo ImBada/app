@@ -839,13 +839,13 @@ final class CueStageTests: XCTestCase {
             XCTAssertEqual(stage.run([cues.before].compactMap { $0 }, at: start), [], "\(turn)")
             var isHeld: Bool?
             let subscription = deck.$isOpeningFile.dropFirst().filter { $0 }.sink { _ in
-                isHeld = deck.copyMediaFrameSnapshot().pixelBuffer != nil
+                isHeld = deck.frameOutput.copyMediaFrameSnapshot().pixelBuffer != nil
             }
             defer { subscription.cancel() }
             let play = cue(.deck(3), .play) { $0.file = files[1] }
             XCTAssertEqual(stage.run([play, cues.with].compactMap { $0 }, at: start), [], "\(turn)")
             // In the turn that shows the deck, not once the file's length was read.
-            XCTAssertEqual(deck.copyMediaFrameSnapshot().pixelBuffer == nil, cues.before != nil, "\(turn)")
+            XCTAssertEqual(deck.frameOutput.copyMediaFrameSnapshot().pixelBuffer == nil, cues.before != nil, "\(turn)")
             try await waitUntil("opened") { self.isSame(deck, new) }
             XCTAssertEqual(isHeld, cues.before == nil, "\(turn)")
             try await waitUntil("played") { deck.playbackState == .playing }

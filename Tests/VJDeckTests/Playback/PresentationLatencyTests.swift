@@ -100,19 +100,19 @@ final class PresentationLatencyTests: XCTestCase {
         let deck = PlayerViewModel()
         defer { deck.cleanup() }
         let now = CACurrentMediaTime()
-        deck.noteMasterLead(0.017, at: now)
-        XCTAssertEqual(deck.ownViewLead(0.045, at: now), 0.045, accuracy: 1e-9, "no effects: its own")
+        deck.frameOutput.noteMasterLead(0.017, at: now)
+        XCTAssertEqual(deck.frameOutput.ownViewLead(0.045, at: now), 0.045, accuracy: 1e-9, "no effects: its own")
         deck.setFXChain(FXChain([FXInstance(.blur)]))
-        XCTAssertEqual(deck.ownViewLead(0.045, at: now), 0.045, accuracy: 1e-9,
+        XCTAssertEqual(deck.frameOutput.ownViewLead(0.045, at: now), 0.045, accuracy: 1e-9,
                        "Master copied its frame but left it past the fader's end")
-        let output = try XCTUnwrap(deck.copyDeckFrame(at: now, presentationTime: now).fxOutput)
+        let output = try XCTUnwrap(deck.frameOutput.copyDeckFrame(at: now, presentationTime: now).fxOutput)
         output.noteDrawnByMaster(at: now)
-        XCTAssertEqual(deck.ownViewLead(0.045, at: now), 0.017, accuracy: 1e-9)
-        XCTAssertEqual(deck.ownViewLead(0.045, at: now + 1), 0.045, accuracy: 1e-9,
+        XCTAssertEqual(deck.frameOutput.ownViewLead(0.045, at: now), 0.017, accuracy: 1e-9)
+        XCTAssertEqual(deck.frameOutput.ownViewLead(0.045, at: now + 1), 0.045, accuracy: 1e-9,
                        "Master no longer draws it")
         // Beside the BPM Clock, a deck a refresh late shows: its own time.
         deck.setFXChain(FXChain([FXInstance(.blur, automations: [.mix: FXAutomation(shape: .gate)])]))
         output.noteDrawnByMaster(at: now)
-        XCTAssertEqual(deck.ownViewLead(0.045, at: now), 0.045, accuracy: 1e-9, "moves with the beat")
+        XCTAssertEqual(deck.frameOutput.ownViewLead(0.045, at: now), 0.045, accuracy: 1e-9, "moves with the beat")
     }
 }

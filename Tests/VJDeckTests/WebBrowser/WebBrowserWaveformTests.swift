@@ -626,7 +626,7 @@ final class WebBrowserWaveformTests: XCTestCase {
 
         XCTAssertEqual(deck.browserWaveformData?.samples.count, 200)
         XCTAssertFalse(deck.isBrowserWaveformLoading)
-        XCTAssertEqual(deck.renderSnapshot().normalizedPosition, 0.5, accuracy: 0.05)
+        XCTAssertEqual(deck.frameOutput.renderSnapshot().normalizedPosition, 0.5, accuracy: 0.05)
 
         // Ad playback hides waveform; navigation clears it.
         browser.handleTrackerMessage([

@@ -81,15 +81,15 @@ final class WebBrowserDeckTests: XCTestCase {
         XCTAssertTrue(deck.browserInputActive)
         XCTAssertEqual(deck.browserInputTabID, tab1.id)
         XCTAssertEqual(deck.browserInputTitle, "Live YouTube Set")
-        XCTAssertTrue(deck.hasPreviewContent)
-        XCTAssertTrue(deck.copyMediaFrameSnapshot().pixelBuffer === pb)
+        XCTAssertTrue(deck.frameOutput.hasPreviewContent)
+        XCTAssertTrue(deck.frameOutput.copyMediaFrameSnapshot().pixelBuffer === pb)
         XCTAssertEqual(browserVM.routedDeckNumbers, [1])
         XCTAssertEqual(browserVM.deckNumbers(for: tab1.id), [1])
 
         // Closing the browser automatically disconnects the deck.
         capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
         XCTAssertFalse(deck.browserInputActive)
-        XCTAssertNil(deck.copyMediaFrameSnapshot().pixelBuffer)
+        XCTAssertNil(deck.frameOutput.copyMediaFrameSnapshot().pixelBuffer)
         XCTAssertTrue(browserVM.routedDeckNumbers.isEmpty)
     }
 
@@ -183,7 +183,7 @@ final class WebBrowserDeckTests: XCTestCase {
         // Pin Tab 1 to Deck 1.
         vm.toggleDeckRouting(1)
         XCTAssertEqual(deck1.browserInputTabID, tab1.id)
-        XCTAssertTrue(deck1.copyMediaFrameSnapshot().pixelBuffer === pb1)
+        XCTAssertTrue(deck1.frameOutput.copyMediaFrameSnapshot().pixelBuffer === pb1)
         XCTAssertEqual(vm.deckNumbers(for: tab1.id), [1])
 
         // Open and switch to Tab 2 — Deck 1 MUST stay pinned to Tab 1!
@@ -198,7 +198,7 @@ final class WebBrowserDeckTests: XCTestCase {
 
         XCTAssertEqual(vm.selectedTabID, tab2.id)
         XCTAssertEqual(deck1.browserInputTabID, tab1.id)
-        XCTAssertTrue(deck1.copyMediaFrameSnapshot().pixelBuffer === pb1)
+        XCTAssertTrue(deck1.frameOutput.copyMediaFrameSnapshot().pixelBuffer === pb1)
         XCTAssertTrue(vm.liveCompositingTabIDs.contains(tab1.id))
         XCTAssertTrue(vm.liveCompositingTabIDs.contains(tab2.id))
 
@@ -206,14 +206,14 @@ final class WebBrowserDeckTests: XCTestCase {
         vm.toggleDeckRouting(2)
         XCTAssertEqual(deck1.browserInputTabID, tab1.id)
         XCTAssertEqual(deck2.browserInputTabID, tab2.id)
-        XCTAssertTrue(deck1.copyMediaFrameSnapshot().pixelBuffer === pb1)
-        XCTAssertTrue(deck2.copyMediaFrameSnapshot().pixelBuffer === pb2)
+        XCTAssertTrue(deck1.frameOutput.copyMediaFrameSnapshot().pixelBuffer === pb1)
+        XCTAssertTrue(deck2.frameOutput.copyMediaFrameSnapshot().pixelBuffer === pb2)
 
         // Manually pressing Deck 1 while on Tab 2 reassigns Deck 1 to Tab 2 (does not disconnect).
         vm.toggleDeckRouting(1)
         XCTAssertTrue(deck1.browserInputActive)
         XCTAssertEqual(deck1.browserInputTabID, tab2.id)
-        XCTAssertTrue(deck1.copyMediaFrameSnapshot().pixelBuffer === pb2)
+        XCTAssertTrue(deck1.frameOutput.copyMediaFrameSnapshot().pixelBuffer === pb2)
         XCTAssertEqual(vm.deckNumbers(for: tab1.id), [])
         XCTAssertEqual(vm.deckNumbers(for: tab2.id), [1, 2])
 

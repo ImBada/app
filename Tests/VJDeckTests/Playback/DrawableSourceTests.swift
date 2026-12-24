@@ -91,8 +91,8 @@ final class DrawableSourceTests: XCTestCase {
         defer { deck.cleanup() }
         let layer = try layer()
         layer.device = try XCTUnwrap(deck.renderer).device
-        XCTAssertFalse(deck.renderToLayer(layer, targetTimestamp: 1, drawables: DrawableSource(request: { _ in nil })))
-        XCTAssertTrue(deck.renderToLayer(layer, targetTimestamp: 2))
+        XCTAssertFalse(deck.frameOutput.renderToLayer(layer, targetTimestamp: 1, drawables: DrawableSource(request: { _ in nil })))
+        XCTAssertTrue(deck.frameOutput.renderToLayer(layer, targetTimestamp: 2))
     }
 
     /// Without drawables nothing else holds the renderer back when the GPU is behind.

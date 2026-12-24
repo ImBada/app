@@ -456,7 +456,7 @@ final class PlayerBeatClockReader: BeatClockDeckReader, @unchecked Sendable {
 
     @MainActor
     static func media(of player: PlayerViewModel) -> Media {
-        player.browserInputActive ? .tab(player.browserVideoClock()) : .file(loadID: player.currentLoadID())
+        player.browserInputActive ? .tab(player.frameOutput.browserVideoClock()) : .file(loadID: player.currentLoadID())
     }
 
     init(player: PlayerViewModel, media: Media, needsAudio: Bool = false) {
@@ -468,7 +468,7 @@ final class PlayerBeatClockReader: BeatClockDeckReader, @unchecked Sendable {
     func playbackSeconds(at time: CFTimeInterval, ahead: Double) -> Double? {
         switch media {
         case .tab(let clock):
-            guard let clock, player.browserVideoClock() === clock,
+            guard let clock, player.frameOutput.browserVideoClock() === clock,
                   let reading = clock.reading(atUptime: time, lead: ahead), reading.rate > 0 else { return nil }
             return reading.seconds
         case .file(let loadID):
@@ -478,16 +478,16 @@ final class PlayerBeatClockReader: BeatClockDeckReader, @unchecked Sendable {
         if audio.hasAudio || needsAudio { return audio.seconds }
         // Without audio there is no play state off the main thread; this is the rare video whose
         // audio could not be prepared for playback.
-        let snapshot = player.renderSnapshot()
+        let snapshot = player.frameOutput.renderSnapshot()
         return snapshot.duration > 0 ? snapshot.normalizedPosition * snapshot.duration : nil
     }
 
     func tempo() -> Double {
-        player.renderTempo()
+        player.frameOutput.renderTempo()
     }
 
     func speed() -> Double {
         if case .file = media, let rate = player.playerService.audioRate { return rate }
-        return player.renderTempo()
+        return player.frameOutput.renderTempo()
     }
 }

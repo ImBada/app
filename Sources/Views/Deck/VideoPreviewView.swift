@@ -165,7 +165,8 @@ struct VideoPreviewView: NSViewRepresentable {
             autoreleasepool {
                 guard !isInvalidated(), let layer = metalLayer else { return }
 
-                if presentedEmptyFrame && !playerViewModel.hasPreviewContent {
+                let frameOutput = playerViewModel.frameOutput
+                if presentedEmptyFrame && !frameOutput.hasPreviewContent {
                     return
                 }
 
@@ -176,14 +177,14 @@ struct VideoPreviewView: NSViewRepresentable {
                 let now = CFAbsoluteTimeGetCurrent()
                 guard throttle.shouldRender(at: now, interval: Self.frameInterval) else { return }
 
-                let hasContent = playerViewModel.hasPreviewContent
+                let hasContent = frameOutput.hasPreviewContent
                 if !hasContent && presentedEmptyFrame {
                     return
                 }
 
                 stats?.begin(period: max(Self.frameInterval, refreshPeriod))
-                let inWindow = playerViewModel.renderToLayer(layer, targetTimestamp: targetTimestamp,
-                                                             drawables: drawables, latency: latency, stats: stats)
+                let inWindow = frameOutput.renderToLayer(layer, targetTimestamp: targetTimestamp,
+                                                         drawables: drawables, latency: latency, stats: stats)
                 // A covered window can miss the empty frame: draw it once there is a drawable.
                 presentedEmptyFrame = !hasContent && inWindow
             }
