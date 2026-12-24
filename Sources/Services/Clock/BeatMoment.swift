@@ -2,10 +2,12 @@ import Foundation
 import QuartzCore
 import os
 
-/// The BPM Clock's count at one time, and how far on from another a later one is.
+/// The BPM Clock's count that automation has at one time, and how far on from another a later one is.
 private struct BeatSample {
     /// `CACurrentMediaTime` seconds.
     let time: CFTimeInterval
+    /// When that count is heard (`BeatClock.automationTime`).
+    let heardAt: CFTimeInterval
     /// When the clock was read for it: a frame is asked about well before it shows.
     let readAt: CFTimeInterval
     let beats: Double
@@ -17,8 +19,10 @@ private struct BeatSample {
 
     /// Close to now a followed deck knows its place, so it is read now and carried on to `time`.
     init(_ clock: BeatClock, at time: CFTimeInterval, now: CFTimeInterval = CACurrentMediaTime()) {
-        let reading = clock.reading(at: now, ahead: time - now)
+        let heardAt = clock.automationTime(at: time)
+        let reading = clock.reading(at: now, ahead: heardAt - now)
         self.time = time
+        self.heardAt = heardAt
         readAt = now
         beats = reading.beats
         beatsPerSecond = reading.bpm.isFinite ? max(reading.bpm, 0) / 60 : 0
@@ -39,7 +43,8 @@ private struct BeatSample {
 
 /// The next beat or bar of the BPM Clock from when it was made (#243). Everything waiting for it
 /// shares one, and asks it for the time each frame shows, so all of it changes in the same frame
-/// on every screen. Safe from any thread.
+/// on every screen. That is `BeatClock.automationOffset` from the beat heard, as for effects that
+/// move with it: a new look starts in the frame of its own first beat. Safe from any thread.
 ///
 /// The clock may jump meanwhile, as a followed deck seeks or another deck is followed. The moment
 /// is then the next beat or bar of the new count, or at once if the jump landed on one. A deck
@@ -97,7 +102,7 @@ final class BeatMoment: Sendable {
                 // It landed somewhere since the clock was last read, which is before the time that
                 // was asked about: frames are drawn ahead.
                 let landed = phase(sample.beats)
-                let since = (sample.time - min(last.time, last.readAt)) * sample.beatsPerSecond
+                let since = (sample.heardAt - min(last.heardAt, last.readAt)) * sample.beatsPerSecond
                 past = landed <= since + BeatSample.tolerance ? landed : -1
             }
             if past >= 0 {
@@ -112,11 +117,12 @@ final class BeatMoment: Sendable {
     private let clock: BeatClock
     private let state: OSAllocatedUnfairLock<State>
 
-    /// `period`: 1 for the next beat, 4 for the next bar. It comes after `earliest`, which may be
-    /// a little past `now`.
+    /// `period`: 1 for the next beat, 4 for the next bar, counted from what is heard `now`: a press
+    /// just before a beat still gets it, at once where automation is there already. It comes after
+    /// `earliest`, which may be a little past `now`.
     init(clock: BeatClock, period: Double, now: CFTimeInterval = CACurrentMediaTime(), after earliest: CFTimeInterval? = nil) {
         self.clock = clock
-        let start = max(now, earliest ?? now)
+        let start = max(now + clock.automationOffset, earliest ?? -.infinity)
         state = OSAllocatedUnfairLock(initialState: State(period: period, last: BeatSample(clock, at: start, now: now)))
     }
 

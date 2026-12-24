@@ -762,7 +762,7 @@ final class FXMappingEngine {
             if current == nil, setting != .on { next.isOn = false }
             guard next != current else { return false }
             effect.patterns[control] = next
-            if next.isOn, current?.isOn != true { effect.startPattern(control, atBeats: beatClock.currentBeats) }
+            if next.isOn, current?.isOn != true { effect.startPattern(control, atBeats: beatClock.automationBeats) }
             return true
         }
     }
@@ -804,7 +804,7 @@ final class FXMappingEngine {
                 effect.set(target.control, to: value)
                 return true
             }
-            let beats = beatClock.currentBeats
+            let beats = beatClock.automationBeats
             let shown = curve.value(atBeats: beats)
             let value = next(shown)
             // The option already showing still becomes the set one.

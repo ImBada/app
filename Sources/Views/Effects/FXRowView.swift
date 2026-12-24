@@ -246,7 +246,7 @@ final class FXRowView: NSView {
         gate = curve?.fixedValue == nil ? curve : nil
         if let gate {
             // The link starts with the next frame; until then the cell playing now.
-            if !wasMoving { setResting(!gate.isLit(atBeats: model.engine.beatClock.currentBeats)) }
+            if !wasMoving { setResting(!gate.isLit(atBeats: model.engine.beatClock.automationBeats)) }
         } else {
             setResting(curve != nil)
         }

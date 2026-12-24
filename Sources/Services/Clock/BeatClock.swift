@@ -12,7 +12,7 @@ import os
 /// Beats count from bar 1, beat 1 at 0: every multiple of four starts a bar. Following a deck,
 /// the count is the deck's place in its track, so bars line up with the track's.
 final class BeatClock: @unchecked Sendable {
-    static let shared = BeatClock()
+    static let shared = BeatClock(automationOffset: savedAutomationOffset())
 
     /// BPM where the clock starts before it has had a source.
     static let defaultBPM: Double = 120
@@ -31,13 +31,15 @@ final class BeatClock: @unchecked Sendable {
     private struct State {
         var source: Source
         var generation = 0
+        var automationOffset: Double
     }
 
     private let state: OSAllocatedUnfairLock<State>
 
-    init(now: CFTimeInterval = CACurrentMediaTime()) {
+    init(now: CFTimeInterval = CACurrentMediaTime(), automationOffset: Double = 0) {
         let timeline = BeatTimeline(bpm: Self.defaultBPM, anchorTime: now, beatAtAnchor: 0)
-        state = OSAllocatedUnfairLock(initialState: State(source: .free(timeline)))
+        state = OSAllocatedUnfairLock(initialState: State(
+            source: .free(timeline), automationOffset: Self.clampedAutomationOffset(automationOffset)))
     }
 
     /// The beats and BPM where the music is at `time` (`CACurrentMediaTime` seconds): what is
@@ -60,9 +62,6 @@ final class BeatClock: @unchecked Sendable {
         }
     }
 
-    /// The beats heard now.
-    var currentBeats: Double { reading(at: CACurrentMediaTime()).beats }
-
     var source: Source {
         state.withLock { $0.source }
     }
@@ -78,6 +77,48 @@ final class BeatClock: @unchecked Sendable {
             $0.source = source
             $0.generation += 1
         }
+    }
+
+    // MARK: Automation offset
+
+    /// Seconds after the beat is heard that what goes with it acts, set in Settings (Output ›
+    /// Automation Timing); below 0, before it. It moves effects that follow the beat or the sound,
+    /// changes that wait for Quantize, and MIDI Clock, all alike. What shows the beat itself (the
+    /// BPM Clock, waveforms) stays with the sound. Safe from any thread.
+    var automationOffset: Double {
+        get { state.withLock { $0.automationOffset } }
+        set { state.withLock { $0.automationOffset = Self.clampedAutomationOffset(newValue) } }
+    }
+
+    /// Early enough that a beat's first frame is never seen after the sound on an ordinary 60 Hz
+    /// screen, as a picture feels on the beat when it comes a little before. The sum of
+    /// - 8 ms: the wait for the next frame, 0–17 ms;
+    /// - 12 ms: the screen itself, which `PresentationLatency` can't see (8 ms to draw down to its
+    ///   middle, the rest for the pixels to change);
+    /// - 15 ms: how far ahead of the sound the picture should then be, 6–23 ms from beat to beat.
+    ///
+    /// Rather too early than too late: a picture is noticed 45 ms after its sound, but only 125 ms
+    /// before it (ITU-R BT.1359), and the way from the speakers adds 3 ms a metre.
+    static let defaultAutomationOffset = -0.035
+    static let automationOffsetRange: ClosedRange<Double> = -0.1...0.1
+    static let automationOffsetKey = "automationOffset"
+
+    static func clampedAutomationOffset(_ seconds: Double) -> Double {
+        guard seconds.isFinite else { return defaultAutomationOffset }
+        return min(max(seconds, automationOffsetRange.lowerBound), automationOffsetRange.upperBound)
+    }
+
+    static func savedAutomationOffset(in defaults: UserDefaults = .standard) -> Double {
+        clampedAutomationOffset(defaults.object(forKey: automationOffsetKey) as? Double ?? defaultAutomationOffset)
+    }
+
+    /// When the music that automation at `time` goes with is heard.
+    func automationTime(at time: CFTimeInterval) -> CFTimeInterval { time - automationOffset }
+
+    /// The beats automation is at now.
+    var automationBeats: Double {
+        let now = CACurrentMediaTime()
+        return reading(at: now, ahead: automationTime(at: now) - now).beats
     }
 
     /// Runs free from `time` on at the BPM and beat it has there: following a deck, as if the

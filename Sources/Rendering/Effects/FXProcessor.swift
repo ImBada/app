@@ -651,17 +651,18 @@ final class FXProcessor {
         return made.texture
     }
 
-    /// The BPM Clock's count and BPM heard when the frame shows. A followed deck can only be read
-    /// close to now, so the clock is read now and carried on to the target.
+    /// The BPM Clock's count and BPM heard when the frame shows, but for the automation offset
+    /// (`BeatClock.automationOffset`). A followed deck can only be read close to now, so the clock
+    /// is read now and carried on to the target.
     private func automationBeat(at targetTimestamp: TimeInterval) -> BeatClock.Reading {
         let now = CACurrentMediaTime()
-        return beatClock.reading(at: now, ahead: targetTimestamp - now)
+        return beatClock.reading(at: now, ahead: beatClock.automationTime(at: targetTimestamp) - now)
     }
 
     /// The sound heard when the frame shows, read as the clock is.
     private func automationSound(at targetTimestamp: TimeInterval) -> AudioReading? {
         let now = CACurrentMediaTime()
-        return audio?.reading(at: now, ahead: targetTimestamp - now)
+        return audio?.reading(at: now, ahead: beatClock.automationTime(at: targetTimestamp) - now)
     }
 
     /// An owner that reuses a result of this chain without running it again.

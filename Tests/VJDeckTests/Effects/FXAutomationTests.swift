@@ -258,8 +258,12 @@ final class FXAutomationTests: XCTestCase {
         let input = try texture(device: device, pixel: [32, 96, 192, 255])
         let target = FXProcessor.timeEpoch + 12
         let chain = FXChain([FXInstance(.invert, mix: 0, automations: [.mix: FXAutomation(shape: .ramp, depth: 1)])])
-        // 60 BPM: one beat a second, half a beat in at the target.
-        for (phase, expected) in [(0.5, [128, 128, 128, 255]), (0.0, [32, 96, 192, 255]), (0.999, [223, 159, 63, 255])] {
+        // 60 BPM: one beat a second, half a beat in at the target. A tenth of a second early, the
+        // effect is a tenth of a beat further on.
+        for (phase, offset, expected) in [(0.5, 0, [128, 128, 128, 255]), (0.0, 0, [32, 96, 192, 255]),
+                                          (0.999, 0, [223, 159, 63, 255]), (0.4, -0.1, [128, 128, 128, 255]),
+                                          (0.6, 0.1, [128, 128, 128, 255])] {
+            clock.automationOffset = offset
             clock.setSource(.free(BeatTimeline(bpm: 60, anchorTime: target - phase - 8, beatAtAnchor: 0)))
             let buffer = try XCTUnwrap(queue.makeCommandBuffer())
             let result = processor.process(input: input, chain: chain, targetTimestamp: target, commandBuffer: buffer)

@@ -7,8 +7,9 @@ import QuartzCore
 /// waiting shares one `BeatMoment`, and changes together.
 ///
 /// Whoever a press belongs to gives the renderers the moment and what comes with it, so the
-/// picture changes in the frame that shows on the beat however busy the main thread is. `run`
-/// then makes the change the main thread's own, once the moment is heard.
+/// picture changes in the frame that shows on the beat (as automation has it:
+/// `BeatClock.automationOffset`) however busy the main thread is. `run` then makes the change the
+/// main thread's own, once the moment came.
 @MainActor
 final class BeatQuantizer {
     /// The raw values are saved.
@@ -50,8 +51,8 @@ final class BeatQuantizer {
     let clock: BeatClock
     /// What waits now waits for this; nil while nothing does. Kept until all of it has run.
     private(set) var moment: BeatMoment?
-    /// When the last moment came.
-    private var lastDue: CFTimeInterval?
+    /// When the last moment came, and what ran then.
+    private var last: (due: CFTimeInterval, keys: Set<Key>)?
     /// Sent when something starts or stops waiting, and when a waiting control's look turns
     /// (`showsNext`).
     let changes = PassthroughSubject<Void, Never>()
@@ -102,7 +103,7 @@ final class BeatQuantizer {
 
     /// Call before a press looks at what waits. Frames are drawn ahead: once one shows the beat,
     /// what waited has happened on screen, and taking it back would flash it. It is made so for
-    /// good, and the press is a new one, for the beat or bar after.
+    /// good, and the press is a new one: see `newMoment`.
     func settle(at now: CFTimeInterval = shownNow()) {
         guard let moment, moment.hasCome(at: now) || moment.due != nil else { return }
         runWaiting(at: now)
@@ -111,19 +112,27 @@ final class BeatQuantizer {
     /// Runs `run` at the next beat or bar, in place of what `key` waited for. Returns the moment,
     /// for the renderers. Call only while Quantize is on.
     @discardableResult
-    func wait(for key: Key, run: @escaping () -> Void) -> BeatMoment {
-        let now = CACurrentMediaTime()
+    func wait(for key: Key, at now: CFTimeInterval = CACurrentMediaTime(), run: @escaping () -> Void) -> BeatMoment {
         let bpm = clock.reading(at: now).bpm
         let turn = bpm.isFinite && bpm > 0 ? min(max(30 / bpm, 0.1), 0.5) : 0.25
-        // Half a look past the last one, so a press right at a beat already taken, or just before
-        // it (`settle`), waits for the one after.
-        let moment = self.moment ?? BeatMoment(clock: clock, period: mode.period ?? 1, now: now,
-                                               after: lastDue.map { $0 + turn / 2 })
+        let moment = self.moment ?? newMoment(for: key, at: now, turn: turn)
         self.moment = moment
         waiting.removeAll { $0.key == key }
         waiting.append(Waiting(key: key, since: now, turn: turn, run: run))
         startTimer()
         sendChanges()
+        return moment
+    }
+
+    /// The moment a press waits for when nothing waits yet: half a look past the last one, so a
+    /// press right at a beat already taken waits for the one after.
+    ///
+    /// A beat can be taken before it is heard: frames are drawn ahead, and automation may act early.
+    /// Until it is heard another control's press still gets it, along with those just before; one
+    /// that ran with it already waits for the one after, as taking it back would flash it.
+    private func newMoment(for key: Key, at now: CFTimeInterval, turn: Double) -> BeatMoment {
+        let moment = BeatMoment(clock: clock, period: mode.period ?? 1, now: now, after: last.map { $0.due + turn / 2 })
+        if let last, now < last.due - clock.automationOffset, !last.keys.contains(key) { moment.come(at: last.due) }
         return moment
     }
 
@@ -188,7 +197,10 @@ final class BeatQuantizer {
         let due = waiting
         waiting = []
         for item in due { item.run() }
-        lastDue = moment?.due
+        if let time = moment?.due {
+            let ran = Set(due.map(\.key))
+            last = (time, last?.due == time ? ran.union(last?.keys ?? []) : ran)
+        }
         finish()
         sendChanges(at: now)
     }
