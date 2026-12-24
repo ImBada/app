@@ -173,6 +173,7 @@ public:
                       CefRefPtr<CefVideoFrameLease> frame) override {
         if (!accepting_.load()) return;
         IOSurfaceRef surface = reinterpret_cast<IOSurfaceRef>(info.shared_texture_io_surface);
+        // The format says BGRA for the decoder's NV12 pictures too.
         if (!surface || info.format != CEF_COLOR_TYPE_BGRA_8888) return;
         id<VJDeckCEFTabDelegate> delegate = delegate_;
         if (!delegate) return;
@@ -354,6 +355,8 @@ void VJDeckVideoExportController::Start() {
     settings.keep_painting_when_hidden = 1;
     // Also keeps a video the page does not draw (display:none and the like) exporting.
     settings.keep_submitting_when_offscreen = 1;
+    // Takes the decoder's own NV12 picture without a copy when the video is 8-bit BT.709 as is.
+    settings.allow_decoded_pictures = 1;
     CefRefPtr<VJDeckVideoExportSession> session = new VJDeckVideoExportSession(tab_id_, delegate_, this);
     CefRefPtr<CefVideoExport> videoExport =
         browser_->GetHost()->StartVideoExport(frame, kExportTargetExpression, settings, session.get());

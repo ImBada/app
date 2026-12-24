@@ -31,11 +31,11 @@ fi
 
 # The release asset is vjdeck/cef's official build packaged by its scripts/package.sh: the
 # versioned framework, a prebuilt libcef_dll_wrapper.a and the headers, laid out for .cef/.
-CEF_RELEASE="v160.1.0-vjdeck.1"
+CEF_RELEASE="v160.1.0-vjdeck.2"
 CEF_VERSION="160.1.0+g2ac1e63+chromium-160.0.8195.19"
 CEF_ARCHIVE="cef_binary_${CEF_VERSION}_macosarm64_vjdeck.tar.xz"
 CEF_URL="https://github.com/vjdeck/cef/releases/download/${CEF_RELEASE}/${CEF_ARCHIVE//+/%2B}"
-CEF_SHA256="4a01448a96cb4d6420e9f169e2dd55161eaea5c7ac3164fc290955fd495a8009"
+CEF_SHA256="dbebe51a346641e997120c75320cb868ef7c2fbf268502934e4e6c3035b1ce2c"
 MARKER_FILE="$CEF_DIR/.cef-version"
 # A CEF installed with --from-dist (a local build, e.g. from vjdeck/cef) is marked "local:<CEF version>".
 LOCAL_MARKER_PREFIX="local:"
