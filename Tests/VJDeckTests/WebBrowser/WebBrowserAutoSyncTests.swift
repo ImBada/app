@@ -155,10 +155,10 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         ], for: tab.id)
 
         let deadline = Date().addingTimeInterval(3.0)
-        while deck.browserSyncAudioURL == nil && Date() < deadline {
+        while deck.webSound.syncAudioURL == nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
-        guard let url = deck.browserSyncAudioURL else {
+        guard let url = deck.webSound.syncAudioURL else {
             return XCTFail("the decoded audio never reached the Deck")
         }
         XCTAssertTrue(AudioUtils.isSyntheticPCMURL(url))
@@ -167,7 +167,7 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertEqual(samples?.count, tab.analysis.referenceAudio?.samples.count)
 
         deck.disconnectBrowserInput()
-        XCTAssertNil(deck.browserSyncAudioURL)
+        XCTAssertNil(deck.webSound.syncAudioURL)
         // The tab lets go of its copy too once no Deck shows it.
         browser.handleTrackerMessage([
             "found": true, "mode": "video", "sourceWidth": 1280, "sourceHeight": 720,

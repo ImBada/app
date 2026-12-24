@@ -153,21 +153,8 @@ final class PlayerViewModel: ObservableObject {
     private var isApplyingBrowserState = false
     /// The routed tab has a video the Deck controls.
     @Published private(set) var browserVideoLinked = false
-    /// In-memory waveform for a routed <=10-minute web video (never saved to disk).
-    @Published private(set) var browserWaveformData: WaveformData?
-    @Published private(set) var isBrowserWaveformLoading = false
-    /// The routed video's decoded audio, registered with `AudioUtils` under this synthetic URL so
-    /// Auto Sync prepares it like a file's. Nil until the tab has decoded it.
-    @Published private(set) var browserSyncAudioURL: URL?
-    @Published private(set) var browserReferenceAudio: WebBrowserReferenceAudio?
-    #if DEBUG
-    @Published private(set) var browserWaveformDebugSource: String?
-    #endif
-    private var rawBrowserWaveformData: WaveformData?
-    /// The routed video's beat grid, put on `browserWaveformData`.
-    private var browserBeatGrid: BeatGrid?
-    private var appliedBrowserWaveformRevision: Int = -1
-    private var browserWaveformNormalizeObserver: AnyCancellable?
+    /// The routed tab's waveform, beat grid and reference audio.
+    let webSound = DeckWebSound()
     /// Published so views showing the timeline's edit controls follow it.
     @Published private(set) var browserVideoSeekable = false
 
@@ -1753,7 +1740,7 @@ final class PlayerViewModel: ObservableObject {
             link.tab?.setAutoSyncRate(nil)
             autoSyncPlaybackRate = nil
         }
-        updateBrowserReferenceAudio(nil)
+        webSound.dropReferenceAudio()
         link.invalidate()
         browserLink = nil
         frameOutput.setBrowserVideoClock(nil)
@@ -1766,16 +1753,7 @@ final class PlayerViewModel: ObservableObject {
         if wasNudged { currentRate = basePlaybackRate }
         browserVideoLinked = false
         if browserVideoSeekable { browserVideoSeekable = false }
-        rawBrowserWaveformData = nil
-        browserBeatGrid = nil
-        appliedBrowserWaveformRevision = -1
-        if browserWaveformData != nil { browserWaveformData = nil }
-        if isBrowserWaveformLoading { isBrowserWaveformLoading = false }
-        #if DEBUG
-        if browserWaveformDebugSource != nil { browserWaveformDebugSource = nil }
-        #endif
-        browserWaveformNormalizeObserver?.cancel()
-        browserWaveformNormalizeObserver = nil
+        webSound.clearWaveform()
         previewSeekStartPosition = nil
         playbackState = .idle
         durationSeconds = 0
@@ -1845,52 +1823,8 @@ final class PlayerViewModel: ObservableObject {
             playbackRange = state.playbackRange
             frameOutput.setPlaybackRange(state.playbackRange)
         }
-        if appliedBrowserWaveformRevision != state.waveformRevision || browserBeatGrid !== state.beatGrid {
-            appliedBrowserWaveformRevision = state.waveformRevision
-            rawBrowserWaveformData = state.waveformData
-            browserBeatGrid = state.beatGrid
-            let nextWaveform = state.waveformData.map { Self.normalizedWaveform($0, beatGrid: state.beatGrid) }
-            if nextWaveform != nil || browserWaveformData != nil {
-                browserWaveformData = nextWaveform
-            }
-            if state.waveformData != nil && browserWaveformNormalizeObserver == nil {
-                browserWaveformNormalizeObserver = AppSettings.shared.$normalizeAudio
-                    .dropFirst()
-                    .sink { [weak self] _ in
-                        Task { @MainActor [weak self] in
-                            guard let self, let raw = self.rawBrowserWaveformData else { return }
-                            self.browserWaveformData = Self.normalizedWaveform(raw, beatGrid: self.browserBeatGrid)
-                        }
-                    }
-            }
-        }
-        if isBrowserWaveformLoading != state.isLoadingWaveform {
-            isBrowserWaveformLoading = state.isLoadingWaveform
-        }
-        updateBrowserReferenceAudio(state.referenceAudio)
-        #if DEBUG
-        if browserWaveformDebugSource != state.waveformDebugSource {
-            browserWaveformDebugSource = state.waveformDebugSource
-        }
-        #endif
+        webSound.apply(state)
         advanceBrowserClock()
-    }
-
-    /// Registers the routed video's audio for Auto Sync under a fresh synthetic URL, dropping the
-    /// previous one's PCM. Several Decks showing one tab share the samples' storage.
-    private func updateBrowserReferenceAudio(_ audio: WebBrowserReferenceAudio?) {
-        guard audio !== browserReferenceAudio else { return }
-        browserReferenceAudio = audio
-        if let previous = browserSyncAudioURL {
-            AudioUtils.clearPCMCache(for: previous)
-        }
-        guard let audio else {
-            browserSyncAudioURL = nil
-            return
-        }
-        let url = URL(string: "vjdeck-audio:///browser-\(UUID().uuidString)")!
-        AudioUtils.putCachedPCM(audio.samples, for: url)
-        browserSyncAudioURL = url
     }
 
     // MARK: - Auto Sync
@@ -1899,7 +1833,7 @@ final class PlayerViewModel: ObservableObject {
     /// video whose audio was decoded. Its reference audio must still be prepared (SyncViewModel).
     var canAutoSync: Bool {
         if browserInputActive {
-            return browserSyncAudioURL != nil && hasSeekableTimeline
+            return webSound.syncAudioURL != nil && hasSeekableTimeline
         }
         return isVideoLoaded && !isStillImage && !syphonInputActive
     }
@@ -1925,24 +1859,6 @@ final class PlayerViewModel: ObservableObject {
             return true
         }
         return playerService.seek(to: time)
-    }
-
-    private static func normalizedWaveform(_ data: WaveformData, beatGrid: BeatGrid?) -> WaveformData {
-        let clamped = data.samples.map { min(abs($0), 1.0) }
-        var samples = clamped
-        if AppSettings.shared.normalizeAudio,
-           let peak = clamped.max(), peak > 1e-6, peak < 1.0 - 1e-6 {
-            let scale = 1.0 / peak
-            samples = clamped.map { $0 * scale }
-        }
-        var waveform = WaveformData(
-            samples: samples,
-            bands: data.bands,
-            sampleRate: data.sampleRate,
-            duration: data.duration
-        )
-        waveform.beatGrid = beatGrid
-        return waveform
     }
 
     /// Slow/Fast and jog bends on a routed tab: a rate change while playing, like a file, and a

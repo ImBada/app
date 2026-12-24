@@ -110,7 +110,7 @@ final class DeckControlsRowView: DeckModelView {
         observe(player.$browserInputActive)
         observe(player.$browserVideoLinked)
         observe(player.$browserVideoSeekable)
-        observe(player.$browserSyncAudioURL)
+        observe(player.webSound.$syncAudioURL)
         observe(sync.$state)
         observe(sync.$referenceAudio)
         observe(midi.mappingChanges)

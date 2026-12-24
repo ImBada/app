@@ -565,7 +565,7 @@ final class WebBrowserWaveformTests: XCTestCase {
         ], for: tab.id)
 
         let deadline = Date().addingTimeInterval(3.0)
-        while deck.browserWaveformData == nil && Date() < deadline {
+        while deck.webSound.waveformData == nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
         let revAfterLoad = tab.analysis.waveformRevision
@@ -583,7 +583,7 @@ final class WebBrowserWaveformTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(40))
 
         XCTAssertEqual(tab.analysis.waveformRevision, revAfterLoad)
-        XCTAssertNotNil(deck.browserWaveformData)
+        XCTAssertNotNil(deck.webSound.waveformData)
     }
 
     // MARK: - Tab + DeckLink + PlayerViewModel Integration
@@ -620,12 +620,12 @@ final class WebBrowserWaveformTests: XCTestCase {
 
         // Wait for background analysis + deck link refresh.
         let deadline = Date().addingTimeInterval(3.0)
-        while deck.browserWaveformData == nil && Date() < deadline {
+        while deck.webSound.waveformData == nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
 
-        XCTAssertEqual(deck.browserWaveformData?.samples.count, 200)
-        XCTAssertFalse(deck.isBrowserWaveformLoading)
+        XCTAssertEqual(deck.webSound.waveformData?.samples.count, 200)
+        XCTAssertFalse(deck.webSound.isWaveformLoading)
         XCTAssertEqual(deck.frameOutput.renderSnapshot().normalizedPosition, 0.5, accuracy: 0.05)
 
         // Ad playback hides waveform; navigation clears it.
@@ -637,7 +637,7 @@ final class WebBrowserWaveformTests: XCTestCase {
             "corsBlocked": false, "mediaSrc": "blob:https://www.youtube.com/ad"
         ], for: tab.id)
         try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertNil(deck.browserWaveformData)
+        XCTAssertNil(deck.webSound.waveformData)
     }
 
     // MARK: - Review Hardening: Response Validation
