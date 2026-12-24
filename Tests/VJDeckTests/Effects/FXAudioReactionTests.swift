@@ -259,6 +259,8 @@ final class FXAudioReactionTests: XCTestCase {
         let track = try Self.track(seconds: 20, low: { $0 >= 10 ? 0.5 : 0 })
         let listener = FXAudioListener()
         let processor = FXProcessor(device: device, audio: listener)
+        let clock = BeatClock()
+        processor.beatClock = clock
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
         descriptor.storageMode = .shared
         descriptor.usage = [.shaderRead, .renderTarget]
@@ -266,8 +268,11 @@ final class FXAudioReactionTests: XCTestCase {
         input.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: [32, 96, 192, 255] as [UInt8], bytesPerRow: 4)
         let chain = FXChain([FXInstance(.invert, mix: 0, automations: [.mix: FXAutomation(shape: .low, depth: 1)])])
         let far = 1000.0
-        // The sound starts between now and the frame's time.
-        for (start, expected) in [(10 - far - 5, [32, 96, 192]), (10 - far + 5, [223, 159, 63])] {
+        // The sound starts between now and the frame's time, or just after it, for an effect that
+        // comes that much early.
+        for (start, offset, expected) in [(10 - far - 5, 0, [32, 96, 192]), (10 - far + 5, 0, [223, 159, 63]),
+                                          (10 - far - 0.05, 0, [32, 96, 192]), (10 - far - 0.05, -0.1, [223, 159, 63])] {
+            clock.automationOffset = offset
             let now = CACurrentMediaTime()
             listener.listen(to: .deck(FakeDeck(start: start, at: now), track))
             let buffer = try XCTUnwrap(queue.makeCommandBuffer())

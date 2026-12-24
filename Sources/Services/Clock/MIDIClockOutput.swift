@@ -19,8 +19,8 @@ final class MIDIClockOutput: ObservableObject {
     nonisolated static let offsetRange: ClosedRange<Double> = -0.1...0.1
 
     @Published private(set) var isOn: Bool
-    /// Seconds the messages go out after the beat is heard; below 0, before it. For receivers
-    /// that show or play late.
+    /// Seconds the messages go out after automation is on the beat (`BeatClock.automationOffset`);
+    /// below 0, before it. For receivers that show or play late.
     @Published private(set) var offset: Double
 
     private let sender: MIDIClockSender
@@ -143,7 +143,7 @@ final class MIDIClockSender: @unchecked Sendable {
         // audio renders under, which must not wait for Core MIDI.
         let events = stream.advance(from: now, through: now + Self.lookahead) { [clock, offset] time in
             let source = clock.generation
-            let reading = clock.reading(at: now, ahead: time - offset - now)
+            let reading = clock.reading(at: now, ahead: clock.automationTime(at: time - offset) - now)
             return MIDIClockStream.Place(beats: reading.beats, bpm: reading.bpm, source: source)
         }
         deliver(events)

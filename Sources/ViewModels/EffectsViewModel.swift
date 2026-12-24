@@ -141,7 +141,7 @@ final class EffectsViewModel {
         update(id) { effect in
             if let pattern { effect.patterns[control] = pattern } else { effect.removeAutomation(control) }
             if pattern?.isOn == true, current?.isOn != true {
-                effect.startPattern(control, atBeats: engine.beatClock.currentBeats)
+                effect.startPattern(control, atBeats: engine.beatClock.automationBeats)
             }
         }
         automationDidChange()
@@ -165,7 +165,7 @@ final class EffectsViewModel {
     func choose(_ option: String, _ id: UUID, parameter: String) {
         update(id) { effect in
             effect.parameters[parameter] = .dropdown(option)
-            effect.startPattern(.parameter(parameter), atBeats: engine.beatClock.currentBeats)
+            effect.startPattern(.parameter(parameter), atBeats: engine.beatClock.automationBeats)
         }
     }
 
@@ -292,7 +292,7 @@ final class EffectsViewModel {
             if let parameter {
                 list[index].resetParameter(parameter)
                 // As when it is picked: it shows at once, and a pattern goes on from it.
-                list[index].startPattern(.parameter(parameter), atBeats: engine.beatClock.currentBeats)
+                list[index].startPattern(.parameter(parameter), atBeats: engine.beatClock.automationBeats)
             } else {
                 list[index] = FXInstance(list[index].definition, id: id)
             }

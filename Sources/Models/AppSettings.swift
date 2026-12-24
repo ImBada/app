@@ -119,6 +119,16 @@ final class AppSettings: ObservableObject {
             UserDefaults.standard.set(clamped, forKey: PresentationLatency.fineOffsetKey)
         }
     }
+    /// Seconds after the beat is heard that effects, Quantize and MIDI Clock act on it
+    /// (`BeatClock.automationOffset`).
+    @Published var automationOffset: Double = BeatClock.shared.automationOffset {
+        didSet {
+            let clamped = BeatClock.clampedAutomationOffset(automationOffset)
+            if clamped != automationOffset { automationOffset = clamped }
+            BeatClock.shared.automationOffset = clamped
+            UserDefaults.standard.set(clamped, forKey: BeatClock.automationOffsetKey)
+        }
+    }
 
     /// The microphone Auto Sync listens to. Capture fails with an error
     /// while this device is not connected instead of using another one.

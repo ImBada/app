@@ -369,6 +369,32 @@ final class MIDIClockOutputTests: XCTestCase {
         XCTAssertEqual(sent.withLock { $0.count }, events.count)
     }
 
+    /// Its own offset comes on top of automation's, so receivers move with VJDeck's effects.
+    func testTheTicksMoveWithAutomationAndTheirOwnOffset() throws {
+        try XCTSkipUnless(Ver2Features.isEnabled)
+        let sent = OSAllocatedUnfairLock<[MIDIClockStream.Event]>(initialState: [])
+        let now = CACurrentMediaTime()
+        let clock = BeatClock(now: now, automationOffset: -0.02)
+        clock.setSource(.free(BeatTimeline(bpm: 150, anchorTime: now, beatAtAnchor: 3)))
+        let defaults = makeDefaults()
+        defaults.set(-0.03, forKey: MIDIClockOutput.offsetKey)
+        let started = expectation(description: "Start and its tick")
+        started.assertForOverFulfill = false
+        let output = MIDIClockOutput(clock: clock, defaults: defaults) { events in
+            let isDone = sent.withLock { all in
+                all += events
+                return all.firstIndex { $0.message == .start }.map { all.count > $0 + 1 } ?? false
+            }
+            if isDone { started.fulfill() }
+        }
+        wait(for: [started], timeout: 10)
+        output.setOn(false)
+        let events = sent.withLock { $0 }
+        let start = try XCTUnwrap(events.firstIndex { $0.message == .start })
+        let beat = clock.reading(at: events[start + 1].time + 0.05).beats
+        XCTAssertEqual(beat, max(4, (beat / 4).rounded() * 4), accuracy: 0.001)
+    }
+
     func testOffAndTheOffsetAreKept() {
         let defaults = makeDefaults()
         let clock = BeatClock()

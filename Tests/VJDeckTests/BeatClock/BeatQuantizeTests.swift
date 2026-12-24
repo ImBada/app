@@ -69,6 +69,50 @@ final class BeatQuantizeTests: XCTestCase {
         }
     }
 
+    /// With automation set to act early the change comes that much before the beat is heard, in the
+    /// frame where effects that follow the beat are on it.
+    func testTheMomentComesWithAutomation() throws {
+        for offset in [-0.1, -0.02, 0.05] {
+            clock.automationOffset = offset
+            setClock(bpm: 120, beat: 0.5, at: start)
+            let moment = BeatMoment(clock: clock, period: 4, now: start)
+            let due = start + 1.75 + offset
+            XCTAssertFalse(run(moment, from: start, to: due - 0.001, lead: 0.05))
+            XCTAssertTrue(run(moment, from: due - 0.001, to: due + 0.004, lead: 0.05))
+            XCTAssertEqual(try XCTUnwrap(moment.due), due, accuracy: 1e-6)
+            // A fade from there is a beat on when automation is.
+            XCTAssertEqual(BeatSpan(clock: clock, start: due).elapsed(at: due + 0.5), 1, accuracy: 1e-6)
+        }
+    }
+
+    /// What counts is what is heard at the press: just before a beat it still gets it, though
+    /// automation is past it, and just after it waits for the next.
+    func testAPressJustBeforeABeatStillGetsItWithAutomationEarly() throws {
+        clock.automationOffset = -0.02
+        let bar = start + 1.75
+        let before = BeatMoment(clock: clock, period: 4, now: bar - 0.01)
+        XCTAssertTrue(before.hasCome(at: bar + 0.03, now: bar - 0.005))
+        XCTAssertEqual(try XCTUnwrap(before.due), bar - 0.02, accuracy: 1e-6)
+        let after = BeatMoment(clock: clock, period: 4, now: bar + 0.01)
+        XCTAssertFalse(run(after, from: bar + 0.02, to: bar + 1.975))
+        XCTAssertTrue(run(after, from: bar + 1.975, to: bar + 1.99))
+        // A press after one already taken early does not get it again.
+        let next = BeatMoment(clock: clock, period: 4, now: bar - 0.01, after: bar - 0.02 + 0.125)
+        XCTAssertFalse(next.hasCome(at: bar + 0.15, now: bar + 0.1))
+    }
+
+    func testAResyncStillComesInTheNextFrameWithAutomationEarly() throws {
+        clock.automationOffset = -0.1
+        for lead in [0.02, 0.05, 0.1] {
+            setClock(bpm: 174, beat: 1.3, at: start)
+            let moment = BeatMoment(clock: clock, period: 4, now: start)
+            XCTAssertFalse(run(moment, from: start + lead, to: start + 0.3 + lead, lead: lead))
+            setClock(bpm: 174, beat: 0, at: start + 0.304)
+            let next = start + 0.3 + 1.0 / 60
+            XCTAssertTrue(moment.hasCome(at: next + lead, now: next), "\(lead) s ahead")
+        }
+    }
+
     func testATempoChangeMovesTheMomentWithItsBeat() throws {
         let moment = BeatMoment(clock: clock, period: 4, now: start)
         XCTAssertFalse(run(moment, from: start, to: start + 0.75))
@@ -234,9 +278,51 @@ final class BeatQuantizeTests: XCTestCase {
         XCTAssertNil(quantizer.moment)
         XCTAssertFalse(quantizer.isWaiting(for: .crossfader))
         // The next press waits for the next bar.
-        XCTAssertFalse(quantizer.wait(for: .master) {} === moment)
-        quantizer.cancel(.master)
+        XCTAssertFalse(quantizer.wait(for: .crossfader) {} === moment)
+        quantizer.cancel(.crossfader)
         XCTAssertNil(quantizer.moment, "nothing waits")
+    }
+
+    /// The bar is taken before it is heard, by automation set early or by a frame drawn ahead. Until
+    /// it is heard, presses of other controls still get it (two pads hit together, a button for two
+    /// effects); the same one again, and any after it is heard, wait for the next.
+    func testPressesJustBeforeABarAllGetIt() throws {
+        for (offset, isFrameAhead) in [(-0.035, false), (-0.1, false), (-0.035, true), (0, true), (0.05, true)] {
+            let quantizer = BeatQuantizer(clock: clock, defaults: defaults)
+            quantizer.setMode(.bar)
+            let start = CACurrentMediaTime()
+            clock.automationOffset = offset
+            setClock(bpm: 120, beat: 0, at: start)
+            let bar = start + 2
+            var ran: [String] = []
+            @discardableResult
+            func press(_ key: BeatQuantizer.Key, _ name: String, at time: CFTimeInterval) -> BeatMoment {
+                quantizer.settle(at: time)
+                return quantizer.wait(for: key, at: time) { ran.append(name) }
+            }
+            // With a frame ahead: pressed early, and drawn on the bar before the other presses.
+            let first = press(.master, "master", at: isFrameAhead ? bar - 0.4 : bar - 0.02)
+            if isFrameAhead { XCTAssertTrue(first.hasCome(at: bar + offset + 0.004)) }
+            press(.crossfader, "fader", at: bar - 0.02)
+            press(.layer(UUID()), "layer", at: bar - 0.01)
+            press(.preset(.master), "preset", at: bar - 0.01)
+            quantizer.runIfDue(at: max(bar - 0.005, bar + offset + 0.001))
+            XCTAssertEqual(ran, ["master", "fader", "layer", "preset"], "offset \(offset)")
+            XCTAssertNil(quantizer.moment)
+            let again = press(.master, "again", at: bar - 0.004)
+            XCTAssertTrue(press(.effect(.master, UUID()), "with it", at: bar - 0.003) === again)
+            quantizer.runIfDue(at: bar + 1.9 + offset)
+            XCTAssertEqual(ran.count, 4, "offset \(offset)")
+            quantizer.runIfDue(at: bar + 2.01 + offset)
+            XCTAssertEqual(ran.suffix(2), ["again", "with it"])
+            XCTAssertEqual(try XCTUnwrap(again.due), bar + 2 + offset, accuracy: 1e-6)
+            // Heard already: for the bar after.
+            press(.crossfader, "late", at: bar + 2.02 + max(0, offset))
+            quantizer.runIfDue(at: bar + 3.9 + offset)
+            XCTAssertEqual(ran.count, 6)
+            quantizer.runIfDue(at: bar + 4.01 + offset)
+            XCTAssertEqual(ran.last, "late")
+        }
     }
 
     /// The button shows what it will be at once, then turns every half beat.

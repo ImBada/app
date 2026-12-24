@@ -442,11 +442,28 @@ struct SettingsView: View {
 
             if Ver2Features.isEnabled {
                 Section {
+                    LabeledContent("Offset") {
+                        HStack(spacing: 10) {
+                            SteppedSlider(value: automationOffsetMsBinding, in: -100...100, step: 1)
+                                .frame(width: 200)
+                            Text(Self.offsetText(settings.automationOffset))
+                                .font(.body.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 66, alignment: .trailing)
+                        }
+                    }
+                } header: {
+                    Text("Automation Timing")
+                } footer: {
+                    Text("Effects that follow the beat or the sound, Quantize and MIDI Clock act this long before (−) or after (+) the beat is heard. A little early looks on the beat. The BPM Clock window stays with the sound.")
+                }
+
+                Section {
                     Toggle(isOn: Binding(get: { midiClock.isOn }, set: { midiClock.setOn($0) })) {
                         Text("Send MIDI Clock")
                         Text("Other apps follow the BPM Clock through the MIDI port “VJDeck”")
                     }
-                    LabeledContent("Offset") {
+                    LabeledContent("Extra Offset") {
                         HStack(spacing: 10) {
                             SteppedSlider(value: midiClockOffsetMsBinding, in: -100...100, step: 1)
                                 .frame(width: 200)
@@ -460,7 +477,7 @@ struct SettingsView: View {
                 } header: {
                     Text("MIDI Clock")
                 } footer: {
-                    Text("If the receiving app is behind the sound, lower the offset (−); if ahead, raise it (+). An app opened after VJDeck may wait for Start: turn this off and on to send it again.")
+                    Text("MIDI Clock moves with Automation Timing. If the receiving app is still behind VJDeck’s effects, lower the extra offset (−); if ahead, raise it (+). An app opened after VJDeck may wait for Start: turn this off and on to send it again.")
                 }
             }
         }
@@ -691,6 +708,16 @@ struct SettingsView: View {
                 if settings.displayTimingOffset != seconds {
                     settings.displayTimingOffset = seconds
                 }
+            }
+        )
+    }
+
+    private var automationOffsetMsBinding: Binding<Double> {
+        Binding(
+            get: { settings.automationOffset * 1000 },
+            set: {
+                let seconds = $0.rounded() / 1000
+                if settings.automationOffset != seconds { settings.automationOffset = seconds }
             }
         )
     }

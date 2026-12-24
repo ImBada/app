@@ -848,8 +848,10 @@ final class EffectsWindowView: HeaderMovedWindowView, NSMenuDelegate {
     @objc private func automationLinkFired(_ link: CADisplayLink) {
         // A followed deck is read at now (its place then is kept for Hold), carried on to the frame.
         let now = CACurrentMediaTime()
-        let ahead = link.targetTimestamp - now
-        let beats = BeatClock.shared.reading(at: now, ahead: ahead).beats
+        // Where the effects themselves are then.
+        let clock = model.engine.beatClock
+        let ahead = clock.automationTime(at: link.targetTimestamp) - now
+        let beats = clock.reading(at: now, ahead: ahead).beats
         let sound = model.sound(at: now, ahead: ahead)
         for row in rows where row.isAutomated { row.showMoving(atBeats: beats, sound: sound) }
         if model.isAutomating {
