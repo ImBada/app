@@ -75,6 +75,7 @@ final class PlayerViewModel: ObservableObject {
     private var syphonNameObserver: AnyCancellable?
     private var frameCacheObserver: AnyCancellable?
     private var masterResolutionObserver: AnyCancellable?
+    private var outputBackgroundObserver: AnyCancellable?
     private var playbackRateRangeObserver: AnyCancellable?
     /// A mini deck's player: see `init(webVideoDownloadService:miniDeckNumber:)`.
     let isMiniDeck: Bool
@@ -271,6 +272,8 @@ final class PlayerViewModel: ObservableObject {
             .sink { [weak frameOutput] height in
                 frameOutput?.setCoverSize(width: height * 16 / 9, height: height)
             }
+        outputBackgroundObserver = AppSettings.shared.$outputBackground
+            .sink { [weak frameOutput] in frameOutput?.setBackground($0) }
         frameCacheObserver = AppSettings.shared.$frameCacheMB
             .dropFirst()
             .sink { [weak self] budgetMB in
@@ -1153,6 +1156,8 @@ final class PlayerViewModel: ObservableObject {
         frameCacheObserver = nil
         masterResolutionObserver?.cancel()
         masterResolutionObserver = nil
+        outputBackgroundObserver?.cancel()
+        outputBackgroundObserver = nil
         playbackRateRangeObserver?.cancel()
         playbackRateRangeObserver = nil
         hotCueCacheObserver?.cancel()

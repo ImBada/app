@@ -252,9 +252,9 @@ final class VideoRangeTests: XCTestCase {
             }
         }
         if !CVPixelBufferIsPlanar(frame) {
-            // Half transparent.
+            // Opaque: `PictureAlphaTests` has what alpha does.
             try fill(CVPixelBufferGetBaseAddress(frame), rows: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(frame),
-                     with: [512] + yuv, perRow: 32)
+                     with: [1023] + yuv, perRow: 32)
             return frame
         }
         for (plane, samples) in [[yuv[0]], [yuv[1], yuv[2]]].enumerated() {

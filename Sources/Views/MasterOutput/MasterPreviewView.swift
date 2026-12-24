@@ -1,6 +1,7 @@
 import AppKit
 import Metal
 import QuartzCore
+import Synchronization
 
 /// Master's picture, drawn by the display link into a Metal layer that fills the view.
 /// Follows the same CADisplayLink + CAMetalLayer pattern as the deck's preview.
@@ -31,6 +32,7 @@ final class MasterPreviewView: DeckModelView {
         addSubview(metalView)
         observe(settings.$masterResolution)
         observe(settings.$masterFrameRate)
+        observe(settings.$outputBackground)
         reconcile()
         driver.start(view: metalView)
     }
@@ -43,6 +45,8 @@ final class MasterPreviewView: DeckModelView {
         driver.stop()
     }
 
+    var showsCheckerboard: Bool { driver.showsCheckerboard }
+
     override func reconcile() {
         super.reconcile()
         let drawableSize = CGSize(width: settings.masterWidth, height: settings.masterResolution)
@@ -50,6 +54,7 @@ final class MasterPreviewView: DeckModelView {
             metalView.metalLayer.drawableSize = drawableSize
         }
         driver.updateFrameRate(settings.masterFrameRate)
+        driver.setBackground(settings.outputBackground)
     }
 
     override func layout() {
@@ -74,6 +79,7 @@ final class MasterPreviewView: DeckModelView {
         private var frameInterval: Double = 1.0 / 60.0
         private var throttle = DisplayLinkFrameThrottle()
         private let timingLock = NSLock()
+        private let hasTransparentBackground = Atomic<Bool>(false)
         private let stats: FrameStats?
         /// Each view measures its own path to the screen: a window's frames
         /// show later than the fullscreen output's.
@@ -132,6 +138,17 @@ final class MasterPreviewView: DeckModelView {
             }
             timingLock.unlock()
         }
+
+        func setBackground(_ background: OutputBackground) {
+            hasTransparentBackground.store(background == .transparent, ordering: .relaxed)
+        }
+
+        private var background: OutputBackground {
+            hasTransparentBackground.load(ordering: .relaxed) ? .transparent : .black
+        }
+
+        /// The preview shows what is transparent. The screen of the fullscreen output shows black there.
+        var showsCheckerboard: Bool { kind == .preview && background == .transparent }
 
         @MainActor
         func stop() {
@@ -235,6 +252,8 @@ final class MasterPreviewView: DeckModelView {
                     nextFXChain: snapshot.nextFXChain,
                     toDrawable: drawable,
                     viewSize: size,
+                    background: background,
+                    showsCheckerboard: showsCheckerboard,
                     sharing: sharing,
                     layerStack: snapshot.layerStack,
                     layerFrames: layerFrames
@@ -242,7 +261,7 @@ final class MasterPreviewView: DeckModelView {
                     shownSerial = nil
                     // Only the leader publishes, so Syphon gets its frames once, in order.
                     if publishing {
-                        syphonService.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: true)
+                        syphonService.publishFrame(texture: texture, on: background, commandBuffer: commandBuffer)
                     }
                     commit(commandBuffer, inWindow: drawable != nil)
                 } else if let frame = renderer.latestSharedFrame(), frame.target > shownAt,
@@ -269,11 +288,11 @@ final class MasterPreviewView: DeckModelView {
 
         private func draw(_ frame: MasterMixerRenderer.SharedFrame, renderSessionID: UInt64,
                           drawable: CAMetalDrawable?, publishing: Bool) {
-            guard let commandBuffer = renderer.show(frame, renderSessionID: renderSessionID,
-                                                    toDrawable: drawable) else { return }
+            guard let commandBuffer = renderer.show(frame, renderSessionID: renderSessionID, toDrawable: drawable,
+                                                    showsCheckerboard: showsCheckerboard) else { return }
             shownSerial = frame.serial
             if publishing {
-                syphonService.publishFrame(texture: frame.texture, commandBuffer: commandBuffer, flipped: true)
+                syphonService.publishFrame(texture: frame.texture, on: background, commandBuffer: commandBuffer)
             }
             commit(commandBuffer, inWindow: drawable != nil)
         }

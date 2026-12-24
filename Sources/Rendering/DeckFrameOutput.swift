@@ -2,6 +2,7 @@ import CoreMedia
 import CoreVideo
 import Metal
 import QuartzCore
+import Synchronization
 
 /// What one deck shows, and the drawing of it for its own view and its Syphon output. Master, and
 /// decks whose effects read this one, copy its frames from here too.
@@ -121,8 +122,13 @@ final class DeckFrameOutput: @unchecked Sendable {
     private var browserClock: WebBrowserDeckClock?
     private let browserInputLock = NSLock()
 
-    /// The size of the last picture sent to the Syphon output, until it is cleared. Display link only.
-    private var publishedSize: (width: Int, height: Int)?
+    /// The size of the last frame sent to the Syphon output, and the background it was cleared to
+    /// once the deck had no picture. Display link only.
+    private var published: (width: Int, height: Int, clearedTo: OutputBackground?)?
+
+    private let hasTransparentBackground = Atomic<Bool>(false)
+    /// What the deck's view and its Syphon output have where the picture has nothing, from any thread.
+    var background: OutputBackground { hasTransparentBackground.load(ordering: .relaxed) ? .transparent : .black }
 
     init(playerService: VideoPlayerService, renderer: MetalRenderer?, syphonService: SyphonOutputService?,
          fxAudio: FXAudioListener) {
@@ -384,6 +390,12 @@ final class DeckFrameOutput: @unchecked Sendable {
         deckFX?.setCoverSize(width: width, height: height)
     }
 
+    /// Takes effect with the next frame.
+    func setBackground(_ background: OutputBackground) {
+        hasTransparentBackground.store(background == .transparent, ordering: .relaxed)
+        deckFX?.setKeepsSourceAlpha(background == .transparent)
+    }
+
     // MARK: - Reading, from any thread
 
     func renderSnapshot() -> RenderSnapshot {
@@ -638,6 +650,8 @@ final class DeckFrameOutput: @unchecked Sendable {
         if !frame.renderState.isStillImage && frame.syphonTexture == nil {
             renderer.releaseStillImageResources()
         }
+        let background = self.background
+        if frame.syphonTexture == nil || background == .transparent || syphon == nil { renderer.releaseOpaqueCopy() }
         let size = layer.drawableSize
         guard size.width > 0, size.height > 0 else { return false }
         let drawable = drawables.next(from: layer, publishing: syphon != nil)
@@ -648,10 +662,10 @@ final class DeckFrameOutput: @unchecked Sendable {
             guard syphon != nil, drawables.takesWindowlessFrame else { return false }
         }
         let inWindow = drawable != nil
-        func publish(_ texture: MTLTexture, on commandBuffer: MTLCommandBuffer, flipped: Bool = true) {
+        func publish(_ texture: MTLTexture, on commandBuffer: MTLCommandBuffer) {
             guard let syphon else { return }
-            syphon.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: flipped)
-            publishedSize = (texture.width, texture.height)
+            syphon.publishFrame(texture: texture, on: background, commandBuffer: commandBuffer)
+            published = (texture.width, texture.height, nil)
         }
         func commit(_ commandBuffer: MTLCommandBuffer) {
             if inWindow {
@@ -671,12 +685,12 @@ final class DeckFrameOutput: @unchecked Sendable {
                let (_, canvas) = renderer.renderStillImageAndGetTexture(
                    texture: result.texture, toDrawable: drawable, viewSize: size,
                    transform: frame.renderState.transform, sourceID: id,
-                   contentMode: frame.renderState.contentMode, into: buffer
+                   contentMode: frame.renderState.contentMode, background: background, into: buffer
                ) {
                 publish(canvas, on: buffer)
             } else {
                 _ = renderer.renderAndGetCommandBuffer(
-                    texture: result.texture, toDrawable: drawable, viewSize: size, into: buffer
+                    texture: result.texture, toDrawable: drawable, viewSize: size, background: background, into: buffer
                 )
                 publish(result.texture, on: buffer)
             }
@@ -684,8 +698,15 @@ final class DeckFrameOutput: @unchecked Sendable {
         }
 
         if let texture = frame.syphonTexture {
-            if let cb = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size, flipped: true) {
-                publish(texture, on: cb, flipped: false)
+            if let cb = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size,
+                                                           flipped: true, background: background) {
+                if background == .transparent {
+                    // Already the way up Syphon wants: it only copies it.
+                    syphon?.publishFrame(texture: texture, commandBuffer: cb)
+                    if syphon != nil { published = (texture.width, texture.height, nil) }
+                } else if syphon != nil, let copy = renderer.makeOpaqueCopy(ofSyphonFrame: texture, into: cb) {
+                    publish(copy, on: cb)
+                }
                 commit(cb)
             }
             return inWindow
@@ -693,14 +714,15 @@ final class DeckFrameOutput: @unchecked Sendable {
 
         guard let pixelBuffer = frame.pixelBuffer else {
             // Whoever receives the output keeps its last frame: clear it once, also for one that
-            // connects later. The same size keeps Syphon's surface.
-            if let last = publishedSize, let syphonService, let buffer = renderer.commandQueue.makeCommandBuffer(),
+            // connects later, and again on another background. The same size keeps Syphon's surface.
+            if let last = published, last.clearedTo != background, let syphonService,
+               let buffer = renderer.commandQueue.makeCommandBuffer(),
                let clear = renderer.makeClearTexture(width: last.width, height: last.height, into: buffer) {
-                syphonService.publishFrame(texture: clear, commandBuffer: buffer, flipped: true)
+                syphonService.publishFrame(texture: clear, on: background, commandBuffer: buffer)
                 buffer.commit()
-                publishedSize = nil
+                published?.clearedTo = background
             }
-            if let drawable { renderer.clearDrawable(drawable) }
+            if let drawable { renderer.clearDrawable(drawable, background: background) }
             return inWindow
         }
 
@@ -709,13 +731,14 @@ final class DeckFrameOutput: @unchecked Sendable {
         if YUVPlanes.canHold(pixelBuffer) {
             guard syphon != nil else {
                 if let drawable, let planes = renderer.yuvPlanes(from: pixelBuffer),
-                   let commandBuffer = renderer.renderYUV(planes: planes, toDrawable: drawable, viewSize: size) {
+                   let commandBuffer = renderer.renderYUV(planes: planes, toDrawable: drawable, viewSize: size,
+                                                          background: background) {
                     commit(commandBuffer)
                 }
                 return inWindow
             }
             if let (commandBuffer, bgraTexture) = renderer.renderYUVAndGetTexture(
-                from: pixelBuffer, toDrawable: drawable, viewSize: size
+                from: pixelBuffer, toDrawable: drawable, viewSize: size, background: background
             ) {
                 publish(bgraTexture, on: commandBuffer)
                 commit(commandBuffer)
@@ -723,8 +746,9 @@ final class DeckFrameOutput: @unchecked Sendable {
             return inWindow
         }
 
-        // BGRA path (AVPlayer, swscale)
-        guard let texture = renderer.texture(from: pixelBuffer) else { return inWindow }
+        // BGRA path (AVPlayer, swscale). The fourth byte of a picture without alpha may be anything.
+        guard let texture = frame.carriesAlpha ? renderer.texture(from: pixelBuffer)
+            : renderer.opaqueTexture(from: pixelBuffer) else { return inWindow }
 
         let mediaRenderState = frame.renderState
         if mediaRenderState.isStillImage,
@@ -735,18 +759,20 @@ final class DeckFrameOutput: @unchecked Sendable {
                viewSize: size,
                transform: mediaRenderState.transform,
                sourceID: sourceID,
-               contentMode: mediaRenderState.contentMode
+               contentMode: mediaRenderState.contentMode,
+               background: background
            ) {
             publish(transformedTexture, on: commandBuffer)
             commit(commandBuffer)
             return inWindow
         }
 
-        if let commandBuffer = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size) {
+        if let commandBuffer = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size,
+                                                                  background: background) {
             publish(texture, on: commandBuffer)
             commit(commandBuffer)
         } else if let drawable {
-            renderer.render(texture: texture, toDrawable: drawable, viewSize: size)
+            renderer.render(texture: texture, toDrawable: drawable, viewSize: size, background: background)
         }
         return inWindow
     }

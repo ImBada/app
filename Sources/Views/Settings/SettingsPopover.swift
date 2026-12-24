@@ -380,6 +380,22 @@ struct SettingsView: View {
             }
 
             Section {
+                LabeledContent("Background") {
+                    Picker("Background", selection: $settings.outputBackground) {
+                        Text("Transparent").tag(OutputBackground.transparent)
+                        Text("Black").tag(OutputBackground.black)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 220)
+                }
+            } header: {
+                Text("Decks and Master Output")
+            } footer: {
+                Text("Transparent: the Syphon outputs are transparent where there is no picture. VJDeck shows a checkerboard there, and the fullscreen output shows black.")
+            }
+
+            Section {
                 LabeledContent("Resolution") {
                     Picker("Resolution", selection: $settings.masterResolution) {
                         Text("480p").tag(480)

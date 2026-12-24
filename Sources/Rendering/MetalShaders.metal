@@ -61,6 +61,29 @@ fragment float4 videoQuadOpaqueFragment(VertexOut in [[stage_in]],
     return float4(videoTexture.sample(textureSampler, in.texCoord).rgb, 1.0);
 }
 
+// MARK: - Transparent backgrounds
+
+// What the app's windows show behind transparent parts, in squares of `size`
+// pixels. Dark, so that it stays behind the picture.
+float3 checkerboard(float2 position, float size) {
+    float2 square = floor(position / size);
+    return float3(fmod(square.x + square.y, 2.0) < 1.0 ? 0.075 : 0.13);
+}
+
+fragment float4 checkerboardFragment(VertexOut in [[stage_in]],
+                                     constant float &size [[buffer(0)]]) {
+    return float4(checkerboard(in.position.xy, size), 1.0);
+}
+
+// A premultiplied picture over the checkerboard, in one pass.
+fragment float4 videoOverCheckerboardFragment(VertexOut in [[stage_in]],
+                                              texture2d<float> videoTexture [[texture(0)]],
+                                              constant float &size [[buffer(0)]]) {
+    constexpr sampler textureSampler(mag_filter::linear, min_filter::linear);
+    float4 color = videoTexture.sample(textureSampler, in.texCoord);
+    return float4(color.rgb + checkerboard(in.position.xy, size) * (1.0 - color.a), 1.0);
+}
+
 struct AtlasTileUniforms {
     // xy: top-left UV origin, zw: UV width and height for this tile
     float4 uvRect;
@@ -87,14 +110,20 @@ vertex VertexOut atlasTileVertex(uint vertexID [[vertex_id]],
 // into luma 0...1 and chroma -0.5...0.5 (`YUVPlanes.levels`). `matchesBrowser`
 // gives the colors Chromium shows BT.709 video in: it takes the samples as
 // gamma 1.961 (its BT709_APPLE) and draws them as sRGB.
+// With `alphaMode` 1 or 2 the picture has alpha, in the luma texture's green.
+// The color counts as multiplied by it already, as macOS takes video with
+// alpha. A file made otherwise has colors above its alpha: they are cut to it,
+// so what it hides stays hidden. 1 keeps the alpha, 2 shows black through it.
 fragment float4 yuvToRGBFragment(VertexOut in [[stage_in]],
                                   texture2d<float> yTexture [[texture(0)]],
                                   texture2d<float> uvTexture [[texture(1)]],
                                   constant float4 &levels [[buffer(0)]],
-                                  constant int &matchesBrowser [[buffer(1)]]) {
+                                  constant int &matchesBrowser [[buffer(1)]],
+                                  constant int &alphaMode [[buffer(2)]]) {
     constexpr sampler textureSampler(mag_filter::linear, min_filter::linear);
 
-    float y = (yTexture.sample(textureSampler, in.texCoord).r - levels.x) * levels.y;
+    float2 luma = yTexture.sample(textureSampler, in.texCoord).rg;
+    float y = (luma.r - levels.x) * levels.y;
     float2 uv = (uvTexture.sample(textureSampler, in.texCoord).rg - levels.z) * levels.w;
 
     float u = uv.x;
@@ -109,7 +138,8 @@ fragment float4 yuvToRGBFragment(VertexOut in [[stage_in]],
         float3 light = pow(saturate(color), 1.961);
         color = select(1.055 * pow(light, 1.0 / 2.4) - 0.055, light * 12.92, light <= 0.0031308);
     }
-    return float4(color, 1.0);
+    if (alphaMode != 0) color = min(color, luma.g);
+    return float4(color, alphaMode == 1 ? luma.g : 1.0);
 }
 
 float glitchHash(float2 p) {
@@ -128,12 +158,12 @@ float luminance(float3 color) {
 // from the foreground-over-background endpoint so a hole never dims the
 // background or adds it twice. Ignore alpha on inputs without a keyer.
 // Whether a side is keyed (it shows the other side through its holes) and
-// whether its alpha holds are separate: Master Layers sets `normalizedAlpha`,
-// as its inputs are already normalized (an empty side is alpha 0, a still's
-// or Syphon frame's alpha is its own), so no side turns opaque black and an
-// unkeyed side is the endpoint by itself. Layers OFF forces unkeyed sides
-// opaque, where `a + b * (1 - a.a)` is `a`, exactly as before, and shows black
-// where both sides have gaps.
+// whether its alpha holds are separate: Master Layers and a transparent
+// background set `normalizedAlpha`, as their inputs are already normalized (an
+// empty side is alpha 0, a still's or Syphon frame's alpha is its own), so no
+// side turns opaque black and an unkeyed side is the endpoint by itself.
+// Otherwise unkeyed sides are forced opaque, where `a + b * (1 - a.a)` is `a`,
+// and black shows where both sides have gaps.
 fragment float4 masterKeyedAddition(VertexOut in [[stage_in]],
                                     texture2d<float> textureA [[texture(0)]],
                                     texture2d<float> textureB [[texture(1)]],
@@ -204,14 +234,15 @@ fragment float4 masterLayerCompositeFragment(VertexOut in [[stage_in]],
     return float4(saturate(outRGB), saturate(outA));
 }
 
-// Finalizes a premultiplied layered composite onto Master's opaque black canvas,
-// applying overall Master Opacity.
+// Finalizes a premultiplied layered composite, applying overall Master Opacity:
+// on opaque black, or with its transparency when `onBlack` is 0.
 fragment float4 masterLayerFinalizeFragment(VertexOut in [[stage_in]],
                                             texture2d<float> compositeTexture [[texture(0)]],
-                                            constant float &masterOpacity [[buffer(1)]]) {
+                                            constant float &masterOpacity [[buffer(1)]],
+                                            constant int &onBlack [[buffer(2)]]) {
     constexpr sampler s(mag_filter::linear, min_filter::linear);
-    float4 c = compositeTexture.sample(s, in.texCoord);
-    return float4(saturate(c.rgb * clamp(masterOpacity, 0.0, 1.0)), 1.0);
+    float4 c = saturate(compositeTexture.sample(s, in.texCoord)) * clamp(masterOpacity, 0.0, 1.0);
+    return float4(c.rgb, onBlack != 0 ? 1.0 : c.a);
 }
 
 // MARK: - Master Output blend modes
@@ -863,11 +894,12 @@ fragment float4 masterBlendFragment(VertexOut in [[stage_in]],
         result = mix(a, b, crossfade);
     }
     if (premultipliedOutput != 0) {
-        // Master Layers composites this result as premultiplied color. Some
-        // transitions add light or sample RGB at other UVs while keeping the
+        // Master Layers composites this result as premultiplied color, and a
+        // transparent background sends it out as such. Some transitions add light or sample RGB at other UVs while keeping the
         // original alpha, which leaves rgb above alpha (even over alpha 0).
         // Treat that excess as emitted light: raise coverage to the brightest
-        // channel. Over opaque black this shows exactly what Layers OFF shows.
+        // channel. Over opaque black this shows exactly what a black background
+        // with Layers OFF shows.
         result = saturate(result);
         result.a = max(result.a, max(result.r, max(result.g, result.b)));
         return result * opacity;

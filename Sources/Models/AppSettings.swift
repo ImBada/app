@@ -283,6 +283,15 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    // MARK: - Output
+
+    /// What is behind the pictures of the decks, mini decks and Master Output.
+    @Published var outputBackground: OutputBackground = {
+        OutputBackground.stored()
+    }() {
+        didSet { UserDefaults.standard.set(outputBackground.rawValue, forKey: OutputBackground.defaultsKey) }
+    }
+
     // MARK: - Master Output
 
     /// Master output height: 1080, 720, or 480
