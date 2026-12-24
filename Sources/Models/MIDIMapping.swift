@@ -376,13 +376,15 @@ struct KeyboardInput: Codable, Hashable {
 }
 
 /// What an input drives: a deck, Playlist, Master or Web Browser action, an
-/// effect control, or loading an effect preset. Learning, conflicts and storage
-/// work the same for all.
+/// effect control, loading an effect preset, or a Dashboard control. Learning,
+/// conflicts and storage work the same for all.
 enum MappingTarget: Hashable {
     case action(MIDIAction)
     case effect(FXMappingTarget)
     /// A button that loads a preset into a deck's or Master's chain.
     case preset(FXPresetTarget)
+    /// A knob, fader or button of the Dashboard (#132).
+    case dashboard(DashboardMappingTarget)
 
     var action: MIDIAction? {
         if case .action(let action) = self { return action }
@@ -396,12 +398,17 @@ enum MappingTarget: Hashable {
         if case .preset(let preset) = self { return preset }
         return nil
     }
+    var dashboard: DashboardMappingTarget? {
+        if case .dashboard(let control) = self { return control }
+        return nil
+    }
 
     var id: String {
         switch self {
         case .action(let action): return action.rawValue
         case .effect(let effect): return "fx:" + effect.oscAddress
         case .preset(let preset): return "fx-preset:\(preset.scope.path)/\(preset.id.uuidString)"
+        case .dashboard(let control): return "dashboard:\(control.id.uuidString)"
         }
     }
 
@@ -410,6 +417,7 @@ enum MappingTarget: Hashable {
         case .action(let action): return action.rawValue
         case .effect(let effect): return effect.title
         case .preset(let preset): return preset.title
+        case .dashboard(let control): return control.title
         }
     }
 
@@ -430,6 +438,7 @@ enum MappingTarget: Hashable {
             case .onOff, nil: return false
             }
         case .preset: return false
+        case .dashboard(let control): return !control.isButton
         }
     }
 
@@ -443,6 +452,7 @@ enum MappingTarget: Hashable {
             case .range, nil: return false
             }
         case .preset: return true
+        case .dashboard(let control): return control.isButton
         }
     }
 
@@ -450,7 +460,7 @@ enum MappingTarget: Hashable {
         switch self {
         case .action(let action): return action.acceptsOSC
         case .effect: return isMappable
-        case .preset: return true
+        case .preset, .dashboard: return true
         }
     }
 
@@ -463,6 +473,7 @@ enum MappingTarget: Hashable {
             if case .range = effect.role { return true }
             return false
         case .preset: return false
+        case .dashboard(let control): return !control.isButton
         }
     }
 
@@ -472,7 +483,8 @@ enum MappingTarget: Hashable {
         return false
     }
 
-    /// Jog wheels, and effect sliders whose CC is set to an encoder format in Settings.
+    /// Jog wheels, and effect sliders and Dashboard knobs whose CC is set to an encoder format in
+    /// Settings.
     var allowsRelativeMode: Bool {
         switch self {
         case .action(let action): return action.isRelative
@@ -480,18 +492,20 @@ enum MappingTarget: Hashable {
             if case .range = effect.role { return true }
             return false
         case .preset: return false
+        case .dashboard(let control): return !control.isButton
         }
     }
 }
 
 /// The order mappings are stored in, and claim their inputs in at launch: actions in
-/// `MIDIAction` order, then effects, then presets.
+/// `MIDIAction` order, then effects, then presets. The Dashboard's have a list of their own.
 extension MappingTarget: Comparable {
     static func < (lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
         case (.action(let lhs), .action(let rhs)): return lhs.order < rhs.order
         case (.effect(let lhs), .effect(let rhs)): return lhs < rhs
         case (.preset(let lhs), .preset(let rhs)): return lhs < rhs
+        case (.dashboard(let lhs), .dashboard(let rhs)): return lhs < rhs
         default: return lhs.kindOrder < rhs.kindOrder
         }
     }
@@ -501,11 +515,12 @@ extension MappingTarget: Comparable {
         case .action: return 0
         case .effect: return 1
         case .preset: return 2
+        case .dashboard: return 3
         }
     }
 }
 
-/// A single input → action or effect mapping.
+/// A single input → action, effect or Dashboard mapping.
 struct MIDIMap: Codable, Identifiable {
     static let allDevicesID: Int32 = 0
     static let allDevicesName = "All"
@@ -515,6 +530,7 @@ struct MIDIMap: Codable, Identifiable {
     var action: MIDIAction? { target.action }
     var effect: FXMappingTarget? { target.effect }
     var preset: FXPresetTarget? { target.preset }
+    var dashboard: DashboardMappingTarget? { target.dashboard }
     var inputKind: MappingInputKind?
     var channel: UInt8       // 0-15, or 255 = any
     var group: UInt8?        // 0-15, nil = any (legacy mappings)
@@ -532,7 +548,7 @@ struct MIDIMap: Codable, Identifiable {
     var choiceMode: FXChoiceMode = .position
 
     private enum CodingKeys: String, CodingKey {
-        case action, effect, preset, inputKind, channel, group, noteOrCC, isCC
+        case action, effect, preset, dashboard, inputKind, channel, group, noteOrCC, isCC
         case deviceID, deviceName, keyboardInput, oscAddress, relativeMode, relativeDirection
         case switchMode, choiceMode
     }
@@ -676,6 +692,8 @@ struct MIDIMap: Codable, Identifiable {
             target = .action(try container.decode(MIDIAction.self, forKey: .action))
         } else if container.contains(.preset) {
             target = .preset(try container.decode(FXPresetTarget.self, forKey: .preset))
+        } else if container.contains(.dashboard) {
+            target = .dashboard(try container.decode(DashboardMappingTarget.self, forKey: .dashboard))
         } else {
             target = .effect(try container.decode(FXMappingTarget.self, forKey: .effect))
         }
@@ -703,6 +721,7 @@ struct MIDIMap: Codable, Identifiable {
         case .action(let action): try container.encode(action, forKey: .action)
         case .effect(let effect): try container.encode(effect, forKey: .effect)
         case .preset(let preset): try container.encode(preset, forKey: .preset)
+        case .dashboard(let control): try container.encode(control, forKey: .dashboard)
         }
         try container.encodeIfPresent(inputKind, forKey: .inputKind)
         try container.encode(channel, forKey: .channel)
@@ -810,7 +829,8 @@ struct MIDIMap: Codable, Identifiable {
 /// Persistent store for input mappings, keyed by deck number. The windows with mappings of their
 /// own have numbers too (`MappingSurface`).
 /// The Effects window is one more mapping surface, `effectsDeck`, whose store
-/// holds effect and preset mappings instead of actions.
+/// holds effect and preset mappings instead of actions. So is the Dashboard, `dashboardDeck`, with
+/// mappings to its own controls.
 final class MIDIMappingStore: ObservableObject {
     static let masterDeck = 5
     static let browserDeck = 6
@@ -818,6 +838,7 @@ final class MIDIMappingStore: ObservableObject {
     static let clockDeck = 8
     static let timecodeDeck = 9
     static let cueListDeck = 10
+    static let dashboardDeck = 11
 
     /// One store per deck (1-4), mini deck (101-108) and mapping surface (the rest).
     static let shared: [Int: MIDIMappingStore] = {
@@ -832,6 +853,7 @@ final class MIDIMappingStore: ObservableObject {
     static var master: MIDIMappingStore { shared[masterDeck]! }
     static var browser: MIDIMappingStore { shared[browserDeck]! }
     static var effects: MIDIMappingStore { shared[effectsDeck]! }
+    static var dashboard: MIDIMappingStore { shared[dashboardDeck]! }
 
     static func forDeck(_ deck: Int) -> MIDIMappingStore {
         guard let store = shared[deck] ?? shared[1] else {
@@ -853,7 +875,8 @@ final class MIDIMappingStore: ObservableObject {
     static func isWaitingForMappingInput(onDeck deck: Int) -> Bool {
         guard let store = shared[deck] else { return false }
         return store.isMappingMode
-            && (store.pendingAction != nil || store.pendingEffect != nil || store.pendingPreset != nil)
+            && (store.pendingAction != nil || store.pendingEffect != nil || store.pendingPreset != nil
+                || store.pendingDashboard != nil)
     }
 
     /// A learned mapping on an address takes it over from the fixed effect addresses.
@@ -882,6 +905,8 @@ final class MIDIMappingStore: ObservableObject {
     @Published var pendingEffect: FXMappingTarget?
     /// The preset load waiting for input, in the Effects store.
     @Published var pendingPreset: FXPresetTarget?
+    /// The control waiting for input, in the Dashboard's store.
+    @Published var pendingDashboard: DashboardMappingTarget?
     /// Device scope applied to the next MIDI assignments. This is session-only
     /// UI state; every deck starts in the safe, device-agnostic mode.
     @Published private(set) var mappingTargetDeviceID = MIDIMap.allDevicesID
@@ -890,9 +915,10 @@ final class MIDIMappingStore: ObservableObject {
     /// Effect mappings of every input kind. Builds before them never read this
     /// key, so they keep decoding the action keys.
     static let effectStorageKey = "FXMappings"
-    /// The Effects store has one list and no action keys. The others keep OSC assignments under
-    /// their own key so that builds without OSC support can still decode the MIDI and keyboard
-    /// assignments.
+    static let dashboardStorageKey = "DashboardMappings"
+    /// The Effects and Dashboard stores have one list and no action keys. The others keep OSC
+    /// assignments under their own key so that builds without OSC support can still decode the MIDI
+    /// and keyboard assignments.
     private var storedLists: [StoredMappingList]
     private var isLoading = false
 
@@ -907,10 +933,10 @@ final class MIDIMappingStore: ObservableObject {
 
     private init(deck: Int) {
         self.deck = deck
-        storedLists = deck == Self.effectsDeck
-            ? [StoredMappingList(key: Self.effectStorageKey, kinds: [.midi, .keyboard, .osc])]
-            : [StoredMappingList(key: "MIDIMappings_deck\(deck)", kinds: [.midi, .keyboard]),
-               StoredMappingList(key: "OSCMappings_deck\(deck)", kinds: [.osc])]
+        let ownKey = [Self.effectsDeck: Self.effectStorageKey, Self.dashboardDeck: Self.dashboardStorageKey][deck]
+        storedLists = ownKey.map { [StoredMappingList(key: $0, kinds: [.midi, .keyboard, .osc])] }
+            ?? [StoredMappingList(key: "MIDIMappings_deck\(deck)", kinds: [.midi, .keyboard]),
+                StoredMappingList(key: "OSCMappings_deck\(deck)", kinds: [.osc])]
         load()
     }
 
@@ -952,6 +978,7 @@ final class MIDIMappingStore: ObservableObject {
         pendingAction = nil
         pendingEffect = nil
         pendingPreset = nil
+        pendingDashboard = nil
     }
 
     /// Stores a learned or edited mapping. Any other mapping with the same
@@ -986,6 +1013,12 @@ final class MIDIMappingStore: ObservableObject {
         mappings.reduce(0) { $0 + ($1.key.preset?.id == id ? $1.value.count : 0) }
     }
 
+    /// Removes every input of Dashboard controls that are deleted.
+    func removeDashboardMappings(of ids: Set<UUID>) {
+        let kept = mappings.filter { target, _ in target.dashboard.map { !ids.contains($0.id) } ?? true }
+        if kept.count != mappings.count { mappings = kept }
+    }
+
     func setMappingTargetDevice(deviceID: Int32, deviceName: String) {
         mappingTargetDeviceID = deviceID
         mappingTargetDeviceName = deviceID == MIDIMap.allDevicesID
@@ -1016,9 +1049,20 @@ final class MIDIMappingStore: ObservableObject {
         }
     }
 
-    /// Effect and preset mappings belong to the Effects store and actions to the others.
+    /// Effect and preset mappings belong to the Effects store, the Dashboard's to its own, and
+    /// actions to the others.
     private func canStore(_ map: MIDIMap) -> Bool {
-        map.isValidForAction && (map.action == nil) == (deck == Self.effectsDeck)
+        guard map.isValidForAction else { return false }
+        switch map.target {
+        case .action: return deck != Self.effectsDeck && deck != Self.dashboardDeck
+        case .effect, .preset: return deck == Self.effectsDeck
+        case .dashboard: return deck == Self.dashboardDeck
+        }
+    }
+
+    /// Nothing is mapped to the input of `map`.
+    static func isInputFree(_ map: MIDIMap) -> Bool {
+        !shared.values.contains { $0.mappings.values.joined().contains { $0.conflicts(with: map) } }
     }
 
     private static func removeConflictingMappings(with map: MIDIMap) {
@@ -1027,11 +1071,17 @@ final class MIDIMappingStore: ObservableObject {
         }
     }
 
-    /// Lower deck numbers win, and the effects store comes last, after the mini decks' too, so
-    /// actions keep an input over an effect.
+    /// Lower deck numbers win. The Dashboard's store comes after the mini decks' too and the effects
+    /// store last, so actions keep an input over a Dashboard control, and both over an effect.
     private static func deduplicateMappings(in stores: [Int: MIDIMappingStore]) {
         var claimedMaps: [MIDIMap] = []
-        let order = { (deck: Int) in deck == effectsDeck ? Int.max : deck }
+        let order = { (deck: Int) in
+            switch deck {
+            case effectsDeck: return Int.max
+            case dashboardDeck: return Int.max - 1
+            default: return deck
+            }
+        }
         for deck in stores.keys.sorted(by: { order($0) < order($1) }) {
             guard let store = stores[deck] else { continue }
             store.removeDuplicateMappings(claimedBy: &claimedMaps)
@@ -1125,23 +1175,26 @@ final class MIDIMappingStore: ObservableObject {
 
     /// Replaces every store's mappings with `maps` (a layout preset's), after ending mapping
     /// mode everywhere. A store missing from `maps` ends up with none. Inputs that load an effect
-    /// preset that is gone (`hasPreset` false) are left out, as deleting the preset would have.
-    static func replaceAllMappings(with maps: [Int: [MIDIMap]], hasPreset: (UUID) -> Bool) {
+    /// preset that is gone (`hasPreset` false) are left out, as deleting the preset would have, and
+    /// so are those of a Dashboard control that is gone (`hasControl`).
+    static func replaceAllMappings(with maps: [Int: [MIDIMap]], hasControl: (UUID) -> Bool = { _ in true },
+                                   hasPreset: (UUID) -> Bool) {
         for store in shared.values {
             store.clearPendingTargets()
             store.isMappingMode = false
         }
         for (deck, store) in shared {
-            store.replaceMappings(with: maps[deck] ?? [], hasPreset: hasPreset)
+            store.replaceMappings(with: maps[deck] ?? [], hasControl: hasControl, hasPreset: hasPreset)
         }
         // One input drives one target, as when mappings load at launch.
         deduplicateMappings(in: shared)
     }
 
-    private func replaceMappings(with maps: [MIDIMap], hasPreset: (UUID) -> Bool) {
+    private func replaceMappings(with maps: [MIDIMap], hasControl: (UUID) -> Bool, hasPreset: (UUID) -> Bool) {
         var nextMappings: MappingTable = [:]
         for map in maps where canStore(map) {
             if let preset = map.preset, !hasPreset(preset.id) { continue }
+            if let control = map.dashboard, !hasControl(control.id) { continue }
             Self.upsert(map, into: &nextMappings)
         }
         mappings = nextMappings
@@ -1161,13 +1214,13 @@ final class MIDIMappingStore: ObservableObject {
     }
 
     private func load() {
-        let isEffectsStore = deck == Self.effectsDeck
+        let hasOneList = deck == Self.effectsDeck || deck == Self.dashboardDeck
         var loadedMappings: MappingTable = [:]
         var cleaned = false
         for index in storedLists.indices {
-            // An effect mapping this store cannot use may be of a later build's effect, so it stays
-            // stored. Such an action mapping is dropped.
-            let maps = storedLists[index].read { isEffectsStore && !canStore($0) }
+            // An effect or Dashboard mapping this store cannot use may be of a later build's effect
+            // or control, so it stays stored. Such an action mapping is dropped.
+            let maps = storedLists[index].read { hasOneList && !canStore($0) }
             for map in maps where !canStore(map) || Self.upsert(map, into: &loadedMappings) {
                 cleaned = true
             }
@@ -1179,7 +1232,7 @@ final class MIDIMappingStore: ObservableObject {
 
         // Action keys with something unreadable in them stay as they are until the next change:
         // what looks invalid here may be fine for the build that wrote them.
-        if cleaned && (isEffectsStore || storedLists.allSatisfy(\.isReadable)) { save() }
+        if cleaned && (hasOneList || storedLists.allSatisfy(\.isReadable)) { save() }
     }
 
     #if DEBUG || VJDECK_TESTING

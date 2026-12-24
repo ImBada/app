@@ -34,6 +34,8 @@ struct SettingsMappingSectionView: View {
 
             if selectedDeck == MIDIMappingStore.effectsDeck {
                 FXMappingAssignmentsSection(store: deckStore)
+            } else if selectedDeck == MIDIMappingStore.dashboardDeck {
+                DashboardMappingAssignmentsSection(store: deckStore)
             } else {
                 MIDIMappingAssignmentsSection(
                     deckStore: deckStore,
@@ -168,8 +170,40 @@ private struct FXMappingAssignmentsSection: View {
     }
 }
 
+/// The Dashboard's assignments, learned with its link button.
+private struct DashboardMappingAssignmentsSection: View {
+    @ObservedObject var store: MIDIMappingStore
+    @ObservedObject private var midiService = MIDIService.shared
+    /// The rows show the controls' names.
+    @ObservedObject private var dashboard = DashboardStore.shared
+
+    var body: some View {
+        let targets = store.mappings.keys.compactMap(\.dashboard).sorted { lhs, rhs in
+            let order = lhs.title.localizedStandardCompare(rhs.title)
+            return order == .orderedSame ? lhs < rhs : order == .orderedAscending
+        }
+        Section {
+            if targets.isEmpty {
+                Text("No Dashboard assignments. Turn on mapping with the link button in the Dashboard window, then click a control.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(targets, id: \.self) { target in
+                FXMappingRow(
+                    target: .dashboard(target),
+                    store: store,
+                    availableDevices: midiDeviceOptions(from: midiService.availableSources)
+                )
+            }
+        } header: {
+            Text("Assignments")
+        } footer: {
+            Text("Whether a button toggles or holds is set in the Dashboard, for all of its inputs.")
+        }
+    }
+}
+
 private struct FXMappingRow: View {
-    /// An effect control or a preset load.
+    /// An effect control, a preset load or a Dashboard control.
     let target: MappingTarget
     @ObservedObject var store: MIDIMappingStore
     let availableDevices: [MIDIDeviceOption]

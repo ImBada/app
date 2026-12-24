@@ -144,6 +144,7 @@ final class LayoutPresetTests: XCTestCase {
     private static let singleWindows: [(key: String, frame: WritableKeyPath<WindowLayout, NSRect?>)] = [
         ("playlist", \.playlist), ("masterOutput", \.masterOutput), ("layers", \.layers), ("effects", \.effects),
         ("webBrowser", \.webBrowser), ("bpmClock", \.bpmClock), ("timecode", \.timecode), ("cueList", \.cueList),
+        ("dashboard", \.dashboard),
     ]
 
     func testSavedLayoutsKeepTheirKeys() throws {
@@ -310,5 +311,16 @@ final class LayoutPresetTests: XCTestCase {
         MIDIMappingStore.replaceAllMappings(with: [MIDIMappingStore.effectsDeck: maps]) { $0 == kept }
         XCTAssertTrue(MIDIMappingStore.effects.hasMapping(for: .preset(FXPresetTarget(scope: .master, id: kept))))
         XCTAssertFalse(MIDIMappingStore.effects.hasMapping(for: .preset(FXPresetTarget(scope: .master, id: gone))))
+    }
+
+    func testInputsOfAGoneDashboardControlAreLeftOut() {
+        let kept = DashboardMappingTarget(id: UUID(), isButton: false)
+        let gone = DashboardMappingTarget(id: UUID(), isButton: false)
+        let maps = [kept, gone].enumerated().map { i, control in
+            MIDIMap(target: .dashboard(control), channel: 0, noteOrCC: UInt8(60 + i), isCC: true, deviceID: 0, deviceName: "All")
+        }
+        MIDIMappingStore.replaceAllMappings(with: [MIDIMappingStore.dashboardDeck: maps], hasControl: { $0 == kept.id },
+                                            hasPreset: { _ in true })
+        XCTAssertEqual(MIDIMappingStore.dashboard.mappings.keys.compactMap(\.dashboard), [kept])
     }
 }

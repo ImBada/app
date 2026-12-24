@@ -16,9 +16,13 @@ enum FXStorage {
         .appendingPathComponent("VJDeck", isDirectory: true)
     #endif
 
-    static func write(_ data: Data, to url: URL) {
+    static func write(_ data: Data, to url: URL) { write(to: url) { data } }
+
+    /// The same with `data` made there too.
+    static func write(to url: URL, _ data: @escaping @Sendable () throws -> Data) {
         queue.async {
             do {
+                let data = try data()
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try data.write(to: url, options: .atomic)
             } catch {

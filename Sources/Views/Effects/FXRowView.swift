@@ -96,6 +96,8 @@ final class FXRowView: NSView {
     private(set) var markers: [FXMappingMarker] = []
     /// In automation mode: On/Off and Mix.
     private(set) var automationMarkers: [FXAutomationMarker] = []
+    /// While the Dashboard links: On/Off and Mix.
+    private(set) var linkMarkers: [FXLinkMarker] = []
     private let target: (FXControl) -> FXMappingTarget
     let disclosure: ToolbarControlButton
     let enabled = RoundedControlButton(frame: .zero)
@@ -158,6 +160,7 @@ final class FXRowView: NSView {
                 guard let self, let view else { return }
                 model.openAutomation(id, control, self.automationMarkers.first { $0.control == control && !$0.isHidden } ?? view)
             })
+            if let item = model.dashboardItem(for: target(control)) { menu.addItem(item) }
             view.menu = menu
         }
         blend.addItems(withTitles: FXBlendMode.allCases.map(\.title))
@@ -295,6 +298,20 @@ final class FXRowView: NSView {
         for parameter in parameters { parameter.showMapping(midi) }
     }
 
+    /// Covers On/Off, Mix and the parameters while the Dashboard links one of its controls.
+    func showLinking() {
+        let isLinking = model.isLinking
+        if isLinking, linkMarkers.isEmpty, let dashboard = model.dashboard {
+            linkMarkers = [FXControl.on, .mix].map { FXLinkMarker(target: target($0), dashboard: dashboard) }
+            linkMarkers.forEach(addSubview)
+            needsLayout = true
+        }
+        for marker in linkMarkers {
+            if isLinking { marker.refresh() } else { marker.isHidden = true }
+        }
+        for parameter in parameters { parameter.showLinking() }
+    }
+
     @objc private func selectBlend() {
         let mode = FXBlendMode.allCases[blend.indexOfSelectedItem]
         showBlend(mode)
@@ -329,6 +346,10 @@ final class FXRowView: NSView {
         if automationMarkers.count == 2 {
             automationMarkers[0].frame = enabled.frame
             automationMarkers[1].frame = mix.frame
+        }
+        if linkMarkers.count == 2 {
+            linkMarkers[0].frame = enabled.frame
+            linkMarkers[1].frame = mix.frame
         }
         var top = FXLook.rowHeight + 3
         for parameter in parameters {

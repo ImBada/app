@@ -4,21 +4,22 @@ import XCTest
 final class MIDIMappingTests: XCTestCase {
     /// Written out: users' saved mappings and layouts carry these numbers.
     func testEveryMappingStoreKeepsItsNumber() {
-        XCTAssertEqual(MIDIMappingStore.shared.keys.sorted(), Array(0...10) + Array(101...108))
+        XCTAssertEqual(MIDIMappingStore.shared.keys.sorted(), Array(0...11) + Array(101...108))
         for (number, store) in MIDIMappingStore.shared { XCTAssertEqual(store.deck, number) }
         XCTAssertEqual([MIDIMappingStore.masterDeck, MIDIMappingStore.browserDeck, MIDIMappingStore.effectsDeck,
-                        MIDIMappingStore.clockDeck, MIDIMappingStore.timecodeDeck, MIDIMappingStore.cueListDeck],
-                       [5, 6, 7, 8, 9, 10])
+                        MIDIMappingStore.clockDeck, MIDIMappingStore.timecodeDeck, MIDIMappingStore.cueListDeck,
+                        MIDIMappingStore.dashboardDeck],
+                       [5, 6, 7, 8, 9, 10, 11])
     }
 
     func testMappingSurfacesAreListedOnceInSettingsOrder() {
         let surfaces = MappingSurface.all
-        XCTAssertEqual(surfaces.map(\.id), [0, 5, 6, 7, 8, 9, 10])
+        XCTAssertEqual(surfaces.map(\.id), [0, 5, 6, 7, 8, 9, 10, 11])
         XCTAssertEqual(surfaces.map { String(localized: $0.title) },
-                       ["Playlist", "Master", "Browser", "FX", "BPM Clock", "Timecode", "Cue List"])
-        XCTAssertEqual(surfaces.map(\.category), [.playlist, .master, .browser, nil, .clock, .timecode, .cueList])
+                       ["Playlist", "Master", "Browser", "FX", "BPM Clock", "Timecode", "Cue List", "Dashboard"])
+        XCTAssertEqual(surfaces.map(\.category), [.playlist, .master, .browser, nil, .clock, .timecode, .cueList, nil])
         let ver2 = Ver2Features.isEnabled
-        XCTAssertEqual(surfaces.map(\.isAvailable), [true, true, WebBrowserFeature.isEnabled, ver2, ver2, ver2, ver2])
+        XCTAssertEqual(surfaces.map(\.isAvailable), [true, true, WebBrowserFeature.isEnabled, ver2, ver2, ver2, ver2, ver2])
         // Decks and mini decks have the other two; a new category needs its surface.
         XCTAssertEqual(Set(surfaces.compactMap(\.category)), Set(MIDIAction.Category.allCases).subtracting([.transport, .miniDeck]))
     }

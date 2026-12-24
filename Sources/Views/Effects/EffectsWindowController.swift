@@ -16,8 +16,8 @@ final class EffectsWindowController: NSWindowController, RestorableWindowControl
     /// Narrow enough to sit beside a deck; each effect still fits on one line.
     static let minimumContentSize = NSSize(width: 412, height: 200)
 
-    init(engine: FXMappingEngine) {
-        model = EffectsViewModel(engine: engine)
+    init(engine: FXMappingEngine, dashboard: DashboardModel? = nil) {
+        model = EffectsViewModel(engine: engine, dashboard: dashboard)
         let window = WindowChrome.makeToolWindow(title: Self.windowTitle, contentSize: NSSize(width: 440, height: 580))
         super.init(window: window)
         window.contentMinSize = Self.minimumContentSize
@@ -285,6 +285,9 @@ final class EffectsWindowView: HeaderMovedWindowView, NSMenuDelegate {
             .removeDuplicates()
             .sink { [weak self] isMapping in if isMapping { self?.model.setAutomating(false) } }
             .store(in: &subscriptions)
+        model.dashboard?.changes
+            .sink { [weak self] in self?.showLinking() }
+            .store(in: &subscriptions)
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -343,6 +346,7 @@ final class EffectsWindowView: HeaderMovedWindowView, NSMenuDelegate {
             list.addSubview(row)
             row.showMapping()
             row.showAutomationMode()
+            row.showLinking()
             return row
         }
         empty.isHidden = !rows.isEmpty
@@ -413,7 +417,23 @@ final class EffectsWindowView: HeaderMovedWindowView, NSMenuDelegate {
     func refreshMapping() {
         needsMappingRefresh = false
         rows.forEach { $0.showMapping() }
+        rows.forEach { $0.showLinking() }
         refreshPresetTitle()
+    }
+
+    /// The Dashboard's control that the last markers were for.
+    private var linkingID: UUID?
+
+    /// Covers what the Dashboard's selected control can move. The modes here make way for it when
+    /// it is picked.
+    private func showLinking() {
+        let id = model.dashboard?.linkingControl?.id
+        if id != nil, id != linkingID {
+            model.setAutomating(false)
+            if model.engine.midi.isMappingMode { model.engine.midi.cancelMapping() }
+        }
+        linkingID = id
+        rows.forEach { $0.showLinking() }
     }
 
     // MARK: - Presets
@@ -729,6 +749,7 @@ final class EffectsWindowView: HeaderMovedWindowView, NSMenuDelegate {
     private func showAutomationMode() {
         automate.isActive = model.isAutomating
         rows.forEach { $0.showAutomationMode() }
+        rows.forEach { $0.showLinking() }
         // A marker it points at is going.
         if !model.isAutomating, automationPopoverOnMarker { automationPopover?.close() }
         audioSource.isHidden = !model.isAutomating

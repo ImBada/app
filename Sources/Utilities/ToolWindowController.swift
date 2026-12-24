@@ -1,6 +1,6 @@
 import AppKit
 
-/// A tool window (BPM Clock, Timecode, Cue List, Layers): open, closed and where, saved for launch
+/// A tool window (BPM Clock, Timecode, Cue List, Dashboard, Layers): open, closed and where, saved for launch
 /// and layouts. The window is made when it first opens and kept, with its content, when it closes.
 /// Each window's controller makes it (`makeWindow`), opens it (`present`), and adds what its
 /// closing ends.
@@ -44,6 +44,9 @@ class ToolWindowController: NSObject, NSWindowDelegate {
     /// Opens the window at `frame`, or where it last was when `frame` is nil, or brings it forward.
     func present(at frame: NSRect?, makeKey: Bool) { fatalError("present(at:makeKey:) has not been implemented") }
 
+    /// The frame to open the window at again, which is where it is.
+    func savedFrame(of window: NSWindow) -> NSRect { window.frame }
+
     /// Puts the window at `frame` before it opens.
     func move(_ window: NSWindow, to frame: NSRect) {
         window.setFrame(frame, display: false)
@@ -79,7 +82,7 @@ class ToolWindowController: NSObject, NSWindowDelegate {
     // MARK: Closing and saving
 
     func windowWillClose(_ notification: Notification) {
-        if let frame = window?.frame {
+        if let frame = window.map(savedFrame) {
             lastClosedFrame = frame
             SavedWindowFrame.store(frame, forKey: lastFrameKey)
         }
@@ -96,7 +99,8 @@ class ToolWindowController: NSObject, NSWindowDelegate {
             UserDefaults.standard.removeObject(forKey: stateKey)
             return
         }
-        SavedWindowFrame.store(window.frame, forKey: stateKey)
-        SavedWindowFrame.store(window.frame, forKey: lastFrameKey)
+        let frame = savedFrame(of: window)
+        SavedWindowFrame.store(frame, forKey: stateKey)
+        SavedWindowFrame.store(frame, forKey: lastFrameKey)
     }
 }
