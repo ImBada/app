@@ -348,6 +348,17 @@ final class MiniDeckTests: XCTestCase {
         XCTAssertEqual(controller.layer?.opacity, 1)
         controller.setLayerBlendMode(.screen)
         XCTAssertEqual(master.regularLayer(forDeck: 102)?.blendMode, .screen)
+
+        // The title row's pill shows the layer's blend mode and sets it; without a layer it is dimmed.
+        _ = NSApplication.shared
+        let pill = MiniDeckTitleRowView(deck: controller, master: master).blendPill
+        XCTAssertTrue(pill.isEnabled)
+        XCTAssertEqual(pill.selection, .screen)
+        let menu = pill.makeMenu()
+        menu.performActionForItem(at: try XCTUnwrap(MasterLayerBlendMode.allCases.firstIndex(of: .multiply)))
+        XCTAssertEqual(master.regularLayer(forDeck: 102)?.blendMode, .multiply)
+        MiniDeckRegistry.shared.unregister(102)
+        XCTAssertFalse(MiniDeckTitleRowView(deck: controller, master: master).blendPill.isEnabled)
     }
 
     func testWindowLayoutFitsAtTheMinimumAndDefaultSizes() {
@@ -377,7 +388,7 @@ final class MiniDeckTests: XCTestCase {
             // Master Output's blend mode pill sits in the title row, before eject.
             let title = root.titleRow
             title.layoutSubtreeIfNeeded()
-            XCTAssertEqual(title.blendPill.frame.height, MiniDeckBlendPill.height)
+            XCTAssertEqual(title.blendPill.frame.height, MiniDeckTitleRowView.blendPillHeight)
             XCTAssertGreaterThan(title.blendPill.frame.width, 40)
             XCTAssertTrue(title.bounds.contains(title.blendPill.frame), "pill \(title.blendPill.frame) at \(size)")
             XCTAssertLessThan(title.blendPill.frame.maxX, title.ejectButton.frame.minX)

@@ -231,6 +231,9 @@ enum ToolbarButtonLook {
     /// Active color highlight opacity, at rest and under the pointer.
     static let activeFillAlpha: CGFloat = 0.16
     static let activeHoverFillAlpha: CGFloat = 0.24
+    /// White fill opacity of a control whose label is text (a pill), at rest and under the pointer.
+    static let pillFillAlpha: CGFloat = 0.06
+    static let pillHoverFillAlpha: CGFloat = 0.12
 }
 
 /// A borderless icon button, as in the Web Browser's toolbar: nothing behind the icon at rest,

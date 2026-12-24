@@ -326,6 +326,7 @@
 		56068E51C4FF2E44EAA694DC /* DashboardLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 858691D54728809A7D46CEDD /* DashboardLayoutTests.swift */; };
 		562A8EA2673FD9DC465306DE /* WebBrowserMIDIController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 264A0BD5E417384586E071DA /* WebBrowserMIDIController.swift */; };
 		566489B8D964E002603F54D9 /* WaveformDetailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D8EDEF6EDF053042EA72F56 /* WaveformDetailTests.swift */; };
+		5685ECD11C9B5D793B79B4B4 /* ChoicePillControlButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1406C7A6EE023B57B26237D /* ChoicePillControlButton.swift */; };
 		568E0B42153F82DEA9A2B7AB /* RealPlayerLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54F4E4D07B50AD5CB3760D67 /* RealPlayerLifecycleTests.swift */; };
 		56B3D64474C253BD1FDACC1C /* PlaylistItemsTableTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2D6332EB029550D78D650B5 /* PlaylistItemsTableTests.swift */; };
 		56F49FAE13001D679C2FD0B6 /* DrawableSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4890DB6D7572B75FD42974CC /* DrawableSourceTests.swift */; };
@@ -615,6 +616,7 @@
 		A03597752A55FEF5D1482978 /* DeckAudioOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A6249ABE3719526C3E751F9 /* DeckAudioOutput.swift */; };
 		A0CCA4CCA50C13802DF0812B /* WindowDragArea.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7C0628FA3E3AA0EEB3F3A76 /* WindowDragArea.swift */; };
 		A15191F9B97A7E5175C1B739 /* MasterLayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4154CFCB6E748EB1AE635BE1 /* MasterLayer.swift */; };
+		A1A769B0FD14CA48A92BA827 /* ChoicePillControlButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1406C7A6EE023B57B26237D /* ChoicePillControlButton.swift */; };
 		A1EFCC3FBC62A2CCC05D8B6B /* FXPresets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DEE24273A855016B8264149 /* FXPresets.swift */; };
 		A2407EE8A504390A0A15B7E0 /* FXKaleidoscope.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B30B29EA2D06EEBC4EB2F15 /* FXKaleidoscope.swift */; };
 		A24439F5C386BC7DA38048DA /* FXGlitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCD301545043038231ABCBC5 /* FXGlitch.swift */; };
@@ -687,6 +689,7 @@
 		B41A04E0DBFFEB519D9C3D40 /* FXTitle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFA10EA3B3867A13926FE982 /* FXTitle.swift */; };
 		B43517448E54EDA494F5B7C5 /* WebVideoCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 314A9CEB9D70A03B08BAD8B3 /* WebVideoCacheTests.swift */; };
 		B4581D248920D547D6E690A6 /* LICENSE-signalsmith-linear.txt in Resources */ = {isa = PBXBuildFile; fileRef = DC88ABE918A23D3A55D054E3 /* LICENSE-signalsmith-linear.txt */; };
+		B477000413745179D86F32C9 /* ChoicePillControlButtonTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38930CA748B531470774CBB4 /* ChoicePillControlButtonTests.swift */; };
 		B4A2448B03D848FF98964EBE /* WebBrowserVideoTracker+Core.js in Resources */ = {isa = PBXBuildFile; fileRef = DCB991B1E7D59153C169A71B /* WebBrowserVideoTracker+Core.js */; };
 		B4BEB61786F34097CA6DB3C8 /* FXFontPickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3095F515919EB0B5E906616C /* FXFontPickerTests.swift */; };
 		B4F63FF91EBA95EBC19F55C6 /* DeckTutorialState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DFCC5A1F6044D02BC4407C6 /* DeckTutorialState.swift */; };
@@ -1230,6 +1233,7 @@
 		376E0E5D63E48A31A8F7F840 /* FXStrobe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXStrobe.swift; sourceTree = "<group>"; };
 		37990D5FE0D1640ABCB04581 /* FrameQueueLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameQueueLifecycleTests.swift; sourceTree = "<group>"; };
 		3851D6A2A9850A7BC413E0D8 /* StandardEditMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StandardEditMenuTests.swift; sourceTree = "<group>"; };
+		38930CA748B531470774CBB4 /* ChoicePillControlButtonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChoicePillControlButtonTests.swift; sourceTree = "<group>"; };
 		38E25402B3224D13E3BBC837 /* VJDeckCEFInMemoryFetch.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = VJDeckCEFInMemoryFetch.mm; sourceTree = "<group>"; };
 		39A875DAC4A541C53851FE07 /* EffectsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EffectsViewModel.swift; sourceTree = "<group>"; };
 		3A4C85EC1C5F891FE3763D7E /* AudioDeviceProperties.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDeviceProperties.swift; sourceTree = "<group>"; };
@@ -1596,6 +1600,7 @@
 		CFB6C2D52FFAFAFAA9926D0E /* FXPresetFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXPresetFiles.swift; sourceTree = "<group>"; };
 		D04214A3C424A1B31B21AFA1 /* PlaylistM3UTransferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistM3UTransferTests.swift; sourceTree = "<group>"; };
 		D0620BBB518DEFB96E49CC21 /* effective_tld_names.dat */ = {isa = PBXFileReference; path = effective_tld_names.dat; sourceTree = "<group>"; };
+		D1406C7A6EE023B57B26237D /* ChoicePillControlButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChoicePillControlButton.swift; sourceTree = "<group>"; };
 		D197989D4A4EE18F433CB621 /* FXColorAdjust.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = FXColorAdjust.metal; sourceTree = "<group>"; };
 		D19959F998F4D223D288276C /* AppNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppNotifications.swift; sourceTree = "<group>"; };
 		D1BA390D19DE9BF543DB4FB6 /* CueEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CueEditorView.swift; sourceTree = "<group>"; };
@@ -1984,6 +1989,7 @@
 				273FB8BF553309388E6072E0 /* AppUpdaterChannelTests.swift */,
 				BE8C38611F886323BD47C750 /* AppUpdaterComponentTests.swift */,
 				719FC1B23A0F899EBFEB00F0 /* AppUpdaterTests.swift */,
+				38930CA748B531470774CBB4 /* ChoicePillControlButtonTests.swift */,
 				AA640366CDD3AC2A9E93D61A /* DeckWindowGeometryTests.swift */,
 				35EA3E740A443A92BFE1696F /* FileDropURLLoaderTests.swift */,
 				F2672B31B1F9132A2C0EB28B /* LayoutPresetTests.swift */,
@@ -2841,6 +2847,7 @@
 			isa = PBXGroup;
 			children = (
 				8C5602F82133A498D71D6B77 /* ChoicePillButton.swift */,
+				D1406C7A6EE023B57B26237D /* ChoicePillControlButton.swift */,
 				FDE63FCA11570759284E0D67 /* ControlButtons.swift */,
 				151521CEBC56A86BB360D812 /* HeaderMovedWindowView.swift */,
 				C65C4C083627AB2CFA223B79 /* MappableButton.swift */,
@@ -3387,6 +3394,7 @@
 				F0B15D4BD9E64BF9CAF5B707 /* BilibiliPlayInfoParser.swift in Sources */,
 				75ED543D1D612025E931AE84 /* CaptureDeviceLookup.swift in Sources */,
 				0EA024614CB5EE57FC05B4CE /* ChoicePillButton.swift in Sources */,
+				A1A769B0FD14CA48A92BA827 /* ChoicePillControlButton.swift in Sources */,
 				A6913B23DF3441FFB45F15A5 /* ControlButtons.swift in Sources */,
 				0E00AABA0018EDA445641C59 /* CueCountdownView.swift in Sources */,
 				95AA1113B233B44246330C72 /* CueEditorView.swift in Sources */,
@@ -3819,6 +3827,8 @@
 				E8F16EC6836AFA9673809872 /* BilibiliPlayInfoParser.swift in Sources */,
 				E81008F6BFB547BEE3F094BE /* CaptureDeviceLookup.swift in Sources */,
 				D9853B08E4DA813E48E24F0C /* ChoicePillButton.swift in Sources */,
+				5685ECD11C9B5D793B79B4B4 /* ChoicePillControlButton.swift in Sources */,
+				B477000413745179D86F32C9 /* ChoicePillControlButtonTests.swift in Sources */,
 				DA400550C30C3358872820E6 /* ControlButtons.swift in Sources */,
 				679DBFB516DC1D9D7576BC1D /* CueCountdownView.swift in Sources */,
 				78233A3AE46DFBA0DCD9E12C /* CueEditorView.swift in Sources */,

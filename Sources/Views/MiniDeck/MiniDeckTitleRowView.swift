@@ -1,11 +1,12 @@
 import AppKit
-import SwiftUI
 
 /// The mini deck's title row: its number, Play on Load, what is loaded (which also drags the
 /// window), its Master Layers blend mode, then eject, open and the close button.
 final class MiniDeckTitleRowView: DeckModelView {
     static let height: CGFloat = 22
     private static let spacing: CGFloat = 6
+    /// Fits the row; Master Output's is a little taller.
+    static let blendPillHeight: CGFloat = 20
 
     private let deck: MiniDeckController
     private let master: MasterOutputViewModel
@@ -16,7 +17,7 @@ final class MiniDeckTitleRowView: DeckModelView {
     let playOnLoadButton: DeckPlayOnLoadButton
     let titleLabel = DeckWindowDragLabel()
     /// Master Output's blend mode pill, for the mini deck's layer.
-    let blendPill: NSHostingView<MiniDeckBlendPill>
+    let blendPill: ChoicePillControlButton<MasterLayerBlendMode>
     let ejectButton = DeckEjectButton(pointSize: 10, size: MiniDeckWindowRootView.toolbarButtonSize)
     let openButton = MiniDeckOpenButton()
     let closeButton = DeckWindowCloseButton()
@@ -27,12 +28,10 @@ final class MiniDeckTitleRowView: DeckModelView {
         // It watches `master` but reads and changes the layer through the deck.
         assert(deck.master === master, "set the deck's master before making its views")
         playOnLoadButton = DeckPlayOnLoadButton(player: deck.player, pointSize: 11, size: NSSize(width: 20, height: 20))
-        blendPill = NSHostingView(rootView: MiniDeckBlendPill(selection: .normal, isEnabled: false) { [weak deck] mode in
+        blendPill = ChoicePillControlButton(choices: MasterLayerBlendMode.allCases, title: \.title, selection: .normal,
+                                            help: "Blend Mode", height: Self.blendPillHeight) { [weak deck] mode in
             deck?.setLayerBlendMode(mode)
-        })
-        blendPill.sizingOptions = []
-        // The title row lies under the transparent title bar, whose safe area would move the pill.
-        blendPill.safeAreaRegions = []
+        }
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: Self.height))
         numberBadge.text = MiniDeckNumbers.badge(for: deck.number)
 
@@ -73,24 +72,10 @@ final class MiniDeckTitleRowView: DeckModelView {
         openButton.toolTip = "Open File (⌘O)"
 
         let layer = deck.layer
-        let selection = layer?.blendMode ?? .normal
-        let enabled = layer != nil
-        if blendPill.rootView.selection != selection || blendPill.rootView.isEnabled != enabled {
-            var pill = blendPill.rootView
-            pill.selection = selection
-            pill.isEnabled = enabled
-            blendPill.rootView = pill
-        }
+        blendPill.selection = layer?.blendMode ?? .normal
+        // Dimmed while the deck has no layer.
+        blendPill.isEnabled = layer != nil
     }
-
-    /// The pill's size: as wide as its longest mode, so it holds still.
-    private lazy var blendPillSize: NSSize = {
-        // Measured on a hosting view that sizes itself; the placed one takes the frames it is given.
-        let probe = NSHostingView(rootView: blendPill.rootView)
-        probe.safeAreaRegions = []
-        let size = probe.fittingSize
-        return NSSize(width: ceil(size.width), height: MiniDeckBlendPill.height)
-    }()
 
     override func layout() {
         super.layout()
@@ -108,7 +93,7 @@ final class MiniDeckTitleRowView: DeckModelView {
             placeTrailing(button, size: button.size)
         }
         x -= Self.spacing
-        placeTrailing(blendPill, size: blendPillSize)
+        placeTrailing(blendPill, size: blendPill.size)
         x -= Self.spacing
 
         let badgeSize = numberBadge.fittingSize
@@ -141,22 +126,6 @@ final class MiniDeckTitleRowView: DeckModelView {
 
     override func mouseUp(with event: NSEvent) {
         _ = windowDrag.mouseUp()
-    }
-}
-
-/// Master Output's blend mode pill for a mini deck's layer, 20 points tall to fit its title row;
-/// dimmed while the deck has no layer.
-struct MiniDeckBlendPill: View {
-    static let height: CGFloat = 20
-    var selection: MasterLayerBlendMode
-    var isEnabled: Bool
-    let onSelect: (MasterLayerBlendMode) -> Void
-
-    var body: some View {
-        ChoicePillButton(choices: MasterLayerBlendMode.allCases, title: \.title, selection: selection, help: "Blend Mode",
-                            height: Self.height, onSelect: onSelect)
-            .disabled(!isEnabled)
-            .environment(\.colorScheme, .dark)
     }
 }
 

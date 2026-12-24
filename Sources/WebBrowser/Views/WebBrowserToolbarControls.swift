@@ -15,8 +15,8 @@ enum WebBrowserChromePalette {
     static let fieldFocused = Color.black.opacity(0.35)
     static let tabHover = Color.white.opacity(0.05)
     /// The routing row's Deck buttons, status and source switch: quieter than the address bar.
-    static let control = Color.white.opacity(0.06)
-    static let controlHover = Color.white.opacity(0.12)
+    static let control = Color.white.opacity(ToolbarButtonLook.pillFillAlpha)
+    static let controlHover = Color.white.opacity(ToolbarButtonLook.pillHoverFillAlpha)
 
     /// One corner radius for the address bar, tabs and button highlights.
     static let cornerRadius = ToolbarButtonLook.cornerRadius
