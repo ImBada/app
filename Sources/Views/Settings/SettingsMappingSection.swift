@@ -164,12 +164,13 @@ private struct FXMappingAssignmentsSection: View {
     @ObservedObject private var presetLibrary = FXPresetLibrary.shared
 
     var body: some View {
-        let presets = store.presetMappings.keys.sorted { lhs, rhs in
+        let presets = store.mappings.keys.compactMap(\.preset).sorted { lhs, rhs in
             lhs.scope == rhs.scope
                 ? lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
                 : FXScope.all.firstIndex(of: lhs.scope) ?? 0 < FXScope.all.firstIndex(of: rhs.scope) ?? 0
         }
-        let targets = store.effectMappings.keys.sorted().map(MappingTarget.effect) + presets.map(MappingTarget.preset)
+        let effects = store.mappings.keys.compactMap(\.effect).sorted()
+        let targets = effects.map(MappingTarget.effect) + presets.map(MappingTarget.preset)
         Section {
             if targets.isEmpty {
                 Text("No effect assignments. Turn on mapping with the link button in the Effects window, then click a control or choose a preset.")
@@ -207,28 +208,12 @@ private struct FXMappingRow: View {
         return nil
     }
 
-    private var maps: [MIDIMap] {
-        switch target {
-        case .effect(let effect): return store.mappings(for: effect)
-        case .preset(let preset): return store.mappings(for: preset)
-        case .action: return []
-        }
-    }
-
-    private func remove(_ kind: MappingInputKind) {
-        switch target {
-        case .effect(let effect): store.removeMapping(for: effect, kind: kind)
-        case .preset(let preset): store.removeMapping(for: preset, kind: kind)
-        case .action: return
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(target.title)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            ForEach(maps) { map in
+            ForEach(store.mappings(for: target)) { map in
                 HStack(spacing: 6) {
                     Text(map.kind.badge)
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -291,7 +276,7 @@ private struct FXMappingRow: View {
                     }
 
                     Button(role: .destructive) {
-                        remove(map.kind)
+                        store.removeMapping(for: target, kind: map.kind)
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)

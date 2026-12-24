@@ -56,8 +56,6 @@ final class FXPresetWindowTests: XCTestCase {
             store.clearPendingTargets()
             store.isMappingMode = false
             store.mappings = [:]
-            store.effectMappings = [:]
-            store.presetMappings = [:]
         }
         MIDIViewModel.activeMappingDeck = nil
     }

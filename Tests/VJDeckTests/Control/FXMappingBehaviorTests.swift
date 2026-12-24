@@ -37,7 +37,6 @@ final class FXMappingBehaviorTests: XCTestCase {
             store.pendingEffect = nil
             store.isMappingMode = false
             store.mappings = [:]
-            store.effectMappings = [:]
         }
         MIDIViewModel.activeMappingDeck = nil
     }
@@ -115,7 +114,7 @@ final class FXMappingBehaviorTests: XCTestCase {
         XCTAssertTrue(MIDIMappingStore.isWaitingForMappingInput(onDeck: MIDIMappingStore.effectsDeck))
         send(cc(21, 30))
         XCTAssertNil(engine.midi.pendingEffect)
-        XCTAssertEqual(effects.mappings(for: radius).first?.noteOrCC, 21)
+        XCTAssertEqual(effects.mappings(for: .effect(radius)).first?.noteOrCC, 21)
         XCTAssertEqual(value(blur, .parameter("radius")), 0.01, "the learning packet is not applied")
         engine.midi.toggleMappingMode()
 
@@ -415,8 +414,8 @@ final class FXMappingBehaviorTests: XCTestCase {
         let ids = setChain([FXInstance(.mirror)])
         let mode = target("mirror", .parameter("mode"))
         map(mode, cc: 32)
-        XCTAssertEqual(effects.mappings(for: mode).first?.choiceMode, .position)
-        var step = try XCTUnwrap(effects.mappings(for: mode).first)
+        XCTAssertEqual(effects.mappings(for: .effect(mode)).first?.choiceMode, .position)
+        var step = try XCTUnwrap(effects.mappings(for: .effect(mode)).first)
         step.choiceMode = .step
         XCTAssertTrue(effects.setMapping(step))
 
@@ -574,7 +573,7 @@ final class FXMappingBehaviorTests: XCTestCase {
         deck.selectActionForMapping(.volume)
         both(cc(21, 5))
         deck.toggleMappingMode()
-        XCTAssertFalse(effects.hasMapping(for: target("blur", .mix)))
+        XCTAssertFalse(effects.hasMapping(for: .effect(target("blur", .mix))))
         both(cc(21, 127))
         XCTAssertEqual(volumes, [1, 1])
         XCTAssertEqual(value(ids[0], .mix), 0)

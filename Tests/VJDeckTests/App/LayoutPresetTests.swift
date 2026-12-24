@@ -26,8 +26,6 @@ final class LayoutPresetTests: XCTestCase {
             store.clearPendingTargets()
             store.isMappingMode = false
             store.mappings = [:]
-            store.effectMappings = [:]
-            store.presetMappings = [:]
         }
         MIDIViewModel.activeMappingDeck = nil
     }
@@ -151,7 +149,7 @@ final class LayoutPresetTests: XCTestCase {
 
         deck1.setMapping(note(.stop, 50))
         MIDIMappingStore.forDeck(3).setMapping(note(.cue, 51))
-        MIDIMappingStore.effects.effectMappings = [:]
+        MIDIMappingStore.effects.mappings = [:]
         deck2.isMappingMode = true
         deck2.pendingAction = .playPause
 
@@ -160,7 +158,7 @@ final class LayoutPresetTests: XCTestCase {
         XCTAssertFalse(deck1.hasMapping(for: .stop))
         XCTAssertEqual(deck2.mappings(for: .cue).map(\.noteOrCC), [37])
         XCTAssertTrue(MIDIMappingStore.forDeck(3).mappings.isEmpty, "A store the preset lacks ends up empty")
-        XCTAssertTrue(MIDIMappingStore.effects.hasMapping(for: blur))
+        XCTAssertTrue(MIDIMappingStore.effects.hasMapping(for: .effect(blur)))
         XCTAssertFalse(deck2.isMappingMode)
         XCTAssertNil(deck2.pendingAction)
 
@@ -275,7 +273,7 @@ final class LayoutPresetTests: XCTestCase {
                     isCC: false, deviceID: 0, deviceName: "All")
         }
         MIDIMappingStore.replaceAllMappings(with: [MIDIMappingStore.effectsDeck: maps]) { $0 == kept }
-        XCTAssertTrue(MIDIMappingStore.effects.hasMapping(for: FXPresetTarget(scope: .master, id: kept)))
-        XCTAssertFalse(MIDIMappingStore.effects.hasMapping(for: FXPresetTarget(scope: .master, id: gone)))
+        XCTAssertTrue(MIDIMappingStore.effects.hasMapping(for: .preset(FXPresetTarget(scope: .master, id: kept))))
+        XCTAssertFalse(MIDIMappingStore.effects.hasMapping(for: .preset(FXPresetTarget(scope: .master, id: gone))))
     }
 }

@@ -79,6 +79,10 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    /// Position in `allCases`.
+    fileprivate var order: Int { Self.orders[self] ?? Self.allCases.count }
+    private static let orders = Dictionary(uniqueKeysWithValues: zip(allCases, 0...))
+
     /// Encoder-style actions that report movement relative to a neutral value.
     var isRelative: Bool {
         self == .jogWheel || self == .jogRing
@@ -380,6 +384,19 @@ enum MappingTarget: Hashable {
     /// A button that loads a preset into a deck's or Master's chain.
     case preset(FXPresetTarget)
 
+    var action: MIDIAction? {
+        if case .action(let action) = self { return action }
+        return nil
+    }
+    var effect: FXMappingTarget? {
+        if case .effect(let effect) = self { return effect }
+        return nil
+    }
+    var preset: FXPresetTarget? {
+        if case .preset(let preset) = self { return preset }
+        return nil
+    }
+
     var id: String {
         switch self {
         case .action(let action): return action.rawValue
@@ -467,6 +484,27 @@ enum MappingTarget: Hashable {
     }
 }
 
+/// The order mappings are stored in, and claim their inputs in at launch: actions in
+/// `MIDIAction` order, then effects, then presets.
+extension MappingTarget: Comparable {
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.action(let lhs), .action(let rhs)): return lhs.order < rhs.order
+        case (.effect(let lhs), .effect(let rhs)): return lhs < rhs
+        case (.preset(let lhs), .preset(let rhs)): return lhs < rhs
+        default: return lhs.kindOrder < rhs.kindOrder
+        }
+    }
+
+    private var kindOrder: Int {
+        switch self {
+        case .action: return 0
+        case .effect: return 1
+        case .preset: return 2
+        }
+    }
+}
+
 /// A single input → action or effect mapping.
 struct MIDIMap: Codable, Identifiable {
     static let allDevicesID: Int32 = 0
@@ -474,18 +512,9 @@ struct MIDIMap: Codable, Identifiable {
 
     var id: String { "\(target.id)-\(kind.rawValue)" }
     let target: MappingTarget
-    var action: MIDIAction? {
-        if case .action(let action) = target { return action }
-        return nil
-    }
-    var effect: FXMappingTarget? {
-        if case .effect(let effect) = target { return effect }
-        return nil
-    }
-    var preset: FXPresetTarget? {
-        if case .preset(let preset) = target { return preset }
-        return nil
-    }
+    var action: MIDIAction? { target.action }
+    var effect: FXMappingTarget? { target.effect }
+    var preset: FXPresetTarget? { target.preset }
     var inputKind: MappingInputKind?
     var channel: UInt8       // 0-15, or 255 = any
     var group: UInt8?        // 0-15, nil = any (legacy mappings)
@@ -780,7 +809,7 @@ struct MIDIMap: Codable, Identifiable {
 
 /// Persistent store for input mappings, keyed by deck number (0 = playlist).
 /// The Effects window is one more mapping surface, `effectsDeck`, whose store
-/// holds effect mappings instead of actions.
+/// holds effect and preset mappings instead of actions.
 final class MIDIMappingStore: ObservableObject {
     static let masterDeck = 5
     static let browserDeck = 6
@@ -840,36 +869,19 @@ final class MIDIMappingStore: ObservableObject {
 
     /// A learned mapping on an address takes it over from the fixed effect addresses.
     static func hasLearnedOSCAddress(_ address: String) -> Bool {
-        shared.values.contains { $0.oscAddresses.contains(address) }
+        shared.values.contains { $0.oscIndex[address] != nil }
     }
 
     let deck: Int
 
-    @Published var mappings: [MIDIAction: [MIDIMap]] = [:] {
+    typealias MappingTable = [MappingTarget: [MIDIMap]]
+
+    /// One mapping per input kind and target. `canStore` says which targets this store holds.
+    @Published var mappings: MappingTable = [:] {
         didSet {
-            indexOSCAddresses()
+            indexMappings()
             guard !isLoading else { return }
             save()
-        }
-    }
-
-    /// Only the Effects store has these, one mapping per input kind and control.
-    @Published var effectMappings: [FXMappingTarget: [MIDIMap]] = [:] {
-        didSet {
-            indexEffectMappings()
-            indexOSCAddresses()
-            guard !isLoading else { return }
-            saveEffects()
-        }
-    }
-
-    /// Inputs that load presets, also only in the Effects store.
-    @Published var presetMappings: [FXPresetTarget: [MIDIMap]] = [:] {
-        didSet {
-            indexEffectMappings()
-            indexOSCAddresses()
-            guard !isLoading else { return }
-            saveEffects()
         }
     }
 
@@ -907,20 +919,35 @@ final class MIDIMappingStore: ObservableObject {
         let isCC: Bool
         let number: UInt8
     }
-    /// Effect lookups for every incoming message, rebuilt when mappings change.
-    private var effectMIDIIndex: [MIDIInputKey: [MIDIMap]] = [:]
-    private var effectOSCIndex: [String: MIDIMap] = [:]
-    private var effectKeyboardMaps: [MIDIMap] = []
-    private var oscAddresses = Set<String>()
+    /// Lookups for every incoming message, rebuilt when mappings change.
+    private var midiIndex: [MIDIInputKey: [MIDIMap]] = [:]
+    private var oscIndex: [String: MIDIMap] = [:]
+    private var keyboardMaps: [MIDIMap] = []
 
     private init(deck: Int) {
         self.deck = deck
         load()
     }
 
-    func mappings(for action: MIDIAction) -> [MIDIMap] {
-        sortedMappings(mappings[action] ?? [])
+    func mappings(for target: MappingTarget) -> [MIDIMap] {
+        Self.sorted(mappings[target] ?? [])
     }
+
+    func hasMapping(for target: MappingTarget) -> Bool {
+        !(mappings[target] ?? []).isEmpty
+    }
+
+    func displayString(for target: MappingTarget) -> String? {
+        let maps = mappings(for: target)
+        guard !maps.isEmpty else { return nil }
+        return maps.map(\.displayString).joined(separator: " / ")
+    }
+
+    // Decks, Playlist, Master and the Web Browser name their actions directly.
+    func mappings(for action: MIDIAction) -> [MIDIMap] { mappings(for: .action(action)) }
+    func hasMapping(for action: MIDIAction) -> Bool { hasMapping(for: .action(action)) }
+    func displayString(for action: MIDIAction) -> String? { displayString(for: .action(action)) }
+    func removeMapping(for action: MIDIAction, kind: MappingInputKind) { removeMapping(for: .action(action), kind: kind) }
 
     func midiMapping(for action: MIDIAction) -> MIDIMap? {
         mappings(for: action).first { $0.isMIDI }
@@ -930,14 +957,9 @@ final class MIDIMappingStore: ObservableObject {
         mappings(for: action).first { $0.isOSC }
     }
 
-    func hasMapping(for action: MIDIAction) -> Bool {
-        !(mappings[action] ?? []).isEmpty
-    }
-
-    func displayString(for action: MIDIAction) -> String? {
-        let maps = mappings(for: action)
-        guard !maps.isEmpty else { return nil }
-        return maps.map(\.displayString).joined(separator: " / ")
+    /// Every mapping, in the order they are stored.
+    var sortedMappings: [MIDIMap] {
+        mappings.keys.sorted().flatMap { mappings(for: $0) }
     }
 
     /// Nothing waits for input any more.
@@ -947,37 +969,6 @@ final class MIDIMappingStore: ObservableObject {
         pendingPreset = nil
     }
 
-    func mappings(for effect: FXMappingTarget) -> [MIDIMap] {
-        sortedMappings(effectMappings[effect] ?? [])
-    }
-
-    func hasMapping(for effect: FXMappingTarget) -> Bool {
-        !(effectMappings[effect] ?? []).isEmpty
-    }
-
-    func displayString(for effect: FXMappingTarget) -> String? {
-        let maps = mappings(for: effect)
-        guard !maps.isEmpty else { return nil }
-        return maps.map(\.displayString).joined(separator: " / ")
-    }
-
-    /// Every effect mapping, in the Effects window's order.
-    var sortedEffectMappings: [MIDIMap] {
-        effectMappings.keys.sorted().flatMap { mappings(for: $0) }
-    }
-
-    func mappings(for preset: FXPresetTarget) -> [MIDIMap] {
-        sortedMappings(presetMappings[preset] ?? [])
-    }
-
-    func hasMapping(for preset: FXPresetTarget) -> Bool {
-        !(presetMappings[preset] ?? []).isEmpty
-    }
-
-    private var sortedPresetMappings: [MIDIMap] {
-        presetMappings.keys.sorted().flatMap { mappings(for: $0) }
-    }
-
     /// Stores a learned or edited mapping. Any other mapping with the same
     /// input, on any deck or effect, is removed: one input drives one target,
     /// and the last one learned wins.
@@ -985,61 +976,29 @@ final class MIDIMappingStore: ObservableObject {
     func setMapping(_ map: MIDIMap) -> Bool {
         guard canStore(map) else { return false }
         Self.removeConflictingMappings(with: map)
-        switch map.target {
-        case .action:
-            var nextMappings = mappings
-            upsert(map, into: &nextMappings)
-            mappings = nextMappings
-        case .effect:
-            var nextMappings = effectMappings
-            upsert(map, into: &nextMappings)
-            effectMappings = nextMappings
-        case .preset:
-            var nextMappings = presetMappings
-            upsert(map, into: &nextMappings)
-            presetMappings = nextMappings
-        }
+        var nextMappings = mappings
+        Self.upsert(map, into: &nextMappings)
+        mappings = nextMappings
         return true
     }
 
-    func removeMapping(for action: MIDIAction, kind: MappingInputKind) {
-        var actionMappings = mappings[action] ?? []
-        actionMappings.removeAll { $0.kind == kind }
-        if actionMappings.isEmpty {
-            mappings.removeValue(forKey: action)
-        } else {
-            mappings[action] = sortedMappings(actionMappings)
-        }
-    }
-
-    func removeMapping(for effect: FXMappingTarget, kind: MappingInputKind) {
-        var maps = effectMappings[effect] ?? []
-        maps.removeAll { $0.kind == kind }
-        if maps.isEmpty {
-            effectMappings.removeValue(forKey: effect)
-        } else {
-            effectMappings[effect] = sortedMappings(maps)
-        }
-    }
-
-    func removeMapping(for preset: FXPresetTarget, kind: MappingInputKind) {
-        var maps = presetMappings[preset] ?? []
-        maps.removeAll { $0.kind == kind }
-        presetMappings[preset] = maps.isEmpty ? nil : sortedMappings(maps)
+    func removeMapping(for target: MappingTarget, kind: MappingInputKind) {
+        let maps = mappings(for: target).filter { $0.kind != kind }
+        mappings[target] = maps.isEmpty ? nil : maps
     }
 
     /// Removes every input that loads a deleted preset, in any scope. Returns how many.
     @discardableResult
     func removePresetMappings(_ id: UUID) -> Int {
-        let removed = presetMappings.filter { $0.key.id == id }
-        guard !removed.isEmpty else { return 0 }
-        presetMappings = presetMappings.filter { $0.key.id != id }
-        return removed.values.reduce(0) { $0 + $1.count }
+        let count = presetMappingCount(id)
+        guard count > 0 else { return 0 }
+        mappings = mappings.filter { $0.key.preset?.id != id }
+        return count
     }
 
     /// How many inputs load the preset, in any scope.
     func presetMappingCount(_ id: UUID) -> Int {
-        presetMappings.reduce(0) { $0 + ($1.key.id == id ? $1.value.count : 0) }
+        mappings.reduce(0) { $0 + ($1.key.preset?.id == id ? $1.value.count : 0) }
     }
 
     func setMappingTargetDevice(deviceID: Int32, deviceName: String) {
@@ -1063,7 +1022,7 @@ final class MIDIMappingStore: ObservableObject {
         return setMapping(map)
     }
 
-    private func sortedMappings(_ maps: [MIDIMap]) -> [MIDIMap] {
+    private static func sorted(_ maps: [MIDIMap]) -> [MIDIMap] {
         maps.sorted { lhs, rhs in
             guard lhs.kind == rhs.kind else {
                 return lhs.kind.sortRank < rhs.kind.sortRank
@@ -1095,162 +1054,48 @@ final class MIDIMappingStore: ObservableObject {
     }
 
     private func removeConflictingMappings(with map: MIDIMap) {
-        if let next = Self.removing(map, from: mappings) { mappings = next }
-        if let next = Self.removing(map, from: effectMappings) { effectMappings = next }
-        if let next = Self.removing(map, from: presetMappings) { presetMappings = next }
-    }
-
-    /// The table without mappings that conflict with `map`, or nil if none do.
-    private static func removing<Key>(_ map: MIDIMap, from table: [Key: [MIDIMap]]) -> [Key: [MIDIMap]]? {
-        var nextMappings = table
-        var changed = false
-        for (key, maps) in table {
-            let filteredMaps = maps.filter { !$0.conflicts(with: map) }
-            if filteredMaps.count != maps.count {
-                changed = true
-                nextMappings[key] = filteredMaps.isEmpty ? nil : filteredMaps
-            }
+        guard mappings.values.joined().contains(where: { $0.conflicts(with: map) }) else { return }
+        mappings = mappings.compactMapValues { maps in
+            let keptMaps = maps.filter { !$0.conflicts(with: map) }
+            return keptMaps.isEmpty ? nil : keptMaps
         }
-        return changed ? nextMappings : nil
     }
 
     private func removeDuplicateMappings(claimedBy claimedMaps: inout [MIDIMap]) {
-        var nextMappings: [MIDIAction: [MIDIMap]] = [:]
+        var nextMappings: MappingTable = [:]
         var changed = false
-
-        for action in MIDIAction.allCases {
-            let maps = mappings(for: action)
-            guard !maps.isEmpty else { continue }
-
-            var keptMaps: [MIDIMap] = []
-            for map in maps {
-                guard canStore(map) else {
-                    changed = true
-                    continue
-                }
-
-                if claimedMaps.contains(where: { $0.conflicts(with: map) }) {
-                    changed = true
-                    continue
-                }
-
-                keptMaps.append(map)
+        for target in mappings.keys.sorted() {
+            let maps = mappings(for: target)
+            let keptMaps = maps.filter { map in
+                guard canStore(map), !claimedMaps.contains(where: { $0.conflicts(with: map) }) else { return false }
                 claimedMaps.append(map)
+                return true
             }
-
-            if !keptMaps.isEmpty {
-                nextMappings[action] = keptMaps
-            }
+            changed = changed || keptMaps.count != maps.count
+            if !keptMaps.isEmpty { nextMappings[target] = keptMaps }
         }
-
         if changed {
             mappings = nextMappings
         }
-
-        var nextEffects: [FXMappingTarget: [MIDIMap]] = [:]
-        var effectsChanged = false
-        for effect in effectMappings.keys.sorted() {
-            let kept = mappings(for: effect).filter { map in
-                guard !claimedMaps.contains(where: { $0.conflicts(with: map) }) else { return false }
-                claimedMaps.append(map)
-                return true
-            }
-            effectsChanged = effectsChanged || kept.count != effectMappings[effect]?.count
-            if !kept.isEmpty { nextEffects[effect] = kept }
-        }
-        if effectsChanged {
-            effectMappings = nextEffects
-        }
-
-        var nextPresets: [FXPresetTarget: [MIDIMap]] = [:]
-        var presetsChanged = false
-        for preset in presetMappings.keys.sorted() {
-            let kept = mappings(for: preset).filter { map in
-                guard !claimedMaps.contains(where: { $0.conflicts(with: map) }) else { return false }
-                claimedMaps.append(map)
-                return true
-            }
-            presetsChanged = presetsChanged || kept.count != presetMappings[preset]?.count
-            if !kept.isEmpty { nextPresets[preset] = kept }
-        }
-        if presetsChanged {
-            presetMappings = nextPresets
-        }
     }
 
-    private func upsert(_ map: MIDIMap, into table: inout [MIDIAction: [MIDIMap]]) {
-        guard let action = map.action else { return }
-        var actionMappings = table[action] ?? []
-        actionMappings.removeAll { $0.kind == map.kind }
-        actionMappings.append(map)
-        table[action] = sortedMappings(actionMappings)
+    /// Returns whether `map` replaced one of its kind on the same target.
+    @discardableResult
+    private static func upsert(_ map: MIDIMap, into table: inout MappingTable) -> Bool {
+        let maps = table[map.target] ?? []
+        let otherMaps = maps.filter { $0.kind != map.kind }
+        table[map.target] = sorted(otherMaps + [map])
+        return otherMaps.count != maps.count
     }
 
-    private func upsert(_ map: MIDIMap, into table: inout [FXMappingTarget: [MIDIMap]]) {
-        guard let effect = map.effect else { return }
-        var maps = table[effect] ?? []
-        maps.removeAll { $0.kind == map.kind }
-        maps.append(map)
-        table[effect] = sortedMappings(maps)
-    }
-
-    private func upsert(_ map: MIDIMap, into table: inout [FXPresetTarget: [MIDIMap]]) {
-        guard let preset = map.preset else { return }
-        var maps = table[preset] ?? []
-        maps.removeAll { $0.kind == map.kind }
-        maps.append(map)
-        table[preset] = sortedMappings(maps)
-    }
-
-    /// Find the action mapped to a given MIDI message from a specific device.
-    func action(forMessage msg: MIDIMessageWithSource) -> MIDIAction? {
-        let statusType = msg.status & 0xF0
-        let channel = msg.status & 0x0F
-        let isNoteOn = statusType == 0x90 && msg.data2 > 0
-        let isCC = statusType == 0xB0
-
-        for map in mappings.values.flatMap({ $0 }) {
-            guard map.isMIDI, let action = map.action else { continue }
-            guard !action.requiresMIDICC || map.isCC else { continue }
-            guard map.deviceID == 0 || map.deviceID == msg.sourceID else { continue }
-            guard map.group == nil || map.group == msg.group else { continue }
-            if map.isCC && isCC && map.noteOrCC == msg.data1 {
-                if map.channel == 255 || map.channel == channel { return action }
-            }
-            if !map.isCC && isNoteOn && map.noteOrCC == msg.data1 {
-                if map.channel == 255 || map.channel == channel { return action }
-            }
-        }
-        return nil
-    }
-
-    /// Find the action mapped to an exact OSC address.
-    func action(forOSCAddress address: String) -> MIDIAction? {
-        for map in mappings.values.flatMap({ $0 }) {
-            guard map.isOSC, let action = map.action, action.acceptsOSC else { continue }
-            if map.oscAddress == address { return action }
-        }
-        return nil
-    }
-
-    /// Find the action mapped to a keyboard shortcut.
-    func action(forKeyboardInput input: KeyboardInput) -> MIDIAction? {
-        for map in mappings.values.flatMap({ $0 }) {
-            guard let action = map.action, !action.requiresMIDICC else { continue }
-            guard let keyboardInput = map.keyboardInput else { continue }
-            if keyboardInput.matches(input) { return action }
-        }
-        return nil
-    }
-
-    /// The effect mapping for a CC or note-on message. Knobs send hundreds of
+    /// The mapping for a CC or note-on message. Knobs send hundreds of
     /// messages a second, so this reads an index and allocates nothing.
-    func effectMapping(forMessage msg: MIDIMessageWithSource) -> MIDIMap? {
-        guard !effectMIDIIndex.isEmpty else { return nil }
+    func mapping(forMessage msg: MIDIMessageWithSource) -> MIDIMap? {
+        guard !midiIndex.isEmpty else { return nil }
         let statusType = msg.status & 0xF0
         let isCC = statusType == 0xB0
         guard isCC || (statusType == 0x90 && msg.data2 > 0) else { return nil }
-        guard let maps = effectMIDIIndex[MIDIInputKey(isCC: isCC, number: msg.data1)] else { return nil }
+        guard let maps = midiIndex[MIDIInputKey(isCC: isCC, number: msg.data1)] else { return nil }
         let channel = msg.status & 0x0F
         for map in maps {
             guard map.deviceID == 0 || map.deviceID == msg.sourceID,
@@ -1261,33 +1106,25 @@ final class MIDIMappingStore: ObservableObject {
         return nil
     }
 
-    func effectMapping(forOSCAddress address: String) -> MIDIMap? {
-        effectOSCIndex.isEmpty ? nil : effectOSCIndex[address]
+    func mapping(forOSCAddress address: String) -> MIDIMap? {
+        oscIndex.isEmpty ? nil : oscIndex[address]
     }
 
-    func effectMapping(forKeyboardInput input: KeyboardInput) -> MIDIMap? {
-        effectKeyboardMaps.first { $0.keyboardInput?.matches(input) == true }
+    func mapping(forKeyboardInput input: KeyboardInput) -> MIDIMap? {
+        keyboardMaps.first { $0.keyboardInput?.matches(input) == true }
     }
 
-    private func indexEffectMappings() {
-        effectMIDIIndex.removeAll()
-        effectOSCIndex.removeAll()
-        effectKeyboardMaps.removeAll()
-        for maps in Array(effectMappings.values) + Array(presetMappings.values) {
-            for map in maps {
-                switch map.kind {
-                case .midi: effectMIDIIndex[MIDIInputKey(isCC: map.isCC, number: map.noteOrCC), default: []].append(map)
-                case .osc: map.oscAddress.map { effectOSCIndex[$0] = map }
-                case .keyboard: effectKeyboardMaps.append(map)
-                }
+    private func indexMappings() {
+        midiIndex.removeAll()
+        oscIndex.removeAll()
+        keyboardMaps.removeAll()
+        for map in mappings.values.joined() {
+            switch map.kind {
+            case .midi: midiIndex[MIDIInputKey(isCC: map.isCC, number: map.noteOrCC), default: []].append(map)
+            case .osc: map.oscAddress.map { oscIndex[$0] = map }
+            case .keyboard: keyboardMaps.append(map)
             }
         }
-    }
-
-    private func indexOSCAddresses() {
-        oscAddresses = Set(mappings.values.joined().compactMap(\.oscAddress))
-            .union(effectMappings.values.joined().compactMap(\.oscAddress))
-            .union(presetMappings.values.joined().compactMap(\.oscAddress))
     }
 
     // MARK: - Layout presets
@@ -1296,8 +1133,7 @@ final class MIDIMappingStore: ObservableObject {
     /// are left out.
     static func allMappings() -> [Int: [MIDIMap]] {
         shared.compactMapValues { store in
-            let maps = MIDIAction.allCases.flatMap { store.mappings(for: $0) }
-                + store.sortedEffectMappings + store.sortedPresetMappings
+            let maps = store.sortedMappings
             return maps.isEmpty ? nil : maps
         }
     }
@@ -1318,31 +1154,28 @@ final class MIDIMappingStore: ObservableObject {
     }
 
     private func replaceMappings(with maps: [MIDIMap], hasPreset: (UUID) -> Bool) {
-        var actions: [MIDIAction: [MIDIMap]] = [:]
-        var effects: [FXMappingTarget: [MIDIMap]] = [:]
-        var presets: [FXPresetTarget: [MIDIMap]] = [:]
+        var nextMappings: MappingTable = [:]
         for map in maps where canStore(map) {
-            switch map.target {
-            case .action: upsert(map, into: &actions)
-            case .effect: upsert(map, into: &effects)
-            case .preset(let preset): if hasPreset(preset.id) { upsert(map, into: &presets) }
-            }
+            if let preset = map.preset, !hasPreset(preset.id) { continue }
+            Self.upsert(map, into: &nextMappings)
         }
-        if deck == Self.effectsDeck {
-            effectMappings = effects
-            presetMappings = presets
-        } else {
-            mappings = actions
-        }
+        mappings = nextMappings
     }
 
     // MARK: - Persistence
 
     private func save() {
         // The Effects store has no actions; never create action keys for it.
-        guard deck != Self.effectsDeck else { return }
+        if deck == Self.effectsDeck {
+            saveEffects()
+        } else {
+            saveActions()
+        }
+    }
+
+    private func saveActions() {
         do {
-            let currentMaps = MIDIAction.allCases.flatMap { mappings(for: $0) }
+            let currentMaps = sortedMappings
             let oscMaps = currentMaps.filter(\.isOSC)
             let data = try JSONEncoder().encode(currentMaps.filter { !$0.isOSC })
             UserDefaults.standard.set(data, forKey: storageKey)
@@ -1360,10 +1193,9 @@ final class MIDIMappingStore: ObservableObject {
     }
 
     private func saveEffects() {
-        guard deck == Self.effectsDeck else { return }
         let key = Self.effectStorageKey
         do {
-            let maps = sortedEffectMappings + sortedPresetMappings
+            let maps = sortedMappings
             if maps.isEmpty && unreadableEffectRecords.isEmpty {
                 if !preservesUnreadableEffectStorage { UserDefaults.standard.removeObject(forKey: key) }
                 return
@@ -1389,17 +1221,12 @@ final class MIDIMappingStore: ObservableObject {
         let canRewriteStorage = !storedMaps.contains { $0 == nil }
         guard !decodedMaps.isEmpty else { return }
 
-        var loadedMappings: [MIDIAction: [MIDIMap]] = [:]
+        var loadedMappings: MappingTable = [:]
         var cleanedInvalidMappings = false
         for map in decodedMaps {
-            guard canStore(map), let action = map.action else {
-                cleanedInvalidMappings = true
-                continue
-            }
-            if loadedMappings[action]?.contains(where: { $0.kind == map.kind }) == true {
+            if !canStore(map) || Self.upsert(map, into: &loadedMappings) {
                 cleanedInvalidMappings = true
             }
-            upsert(map, into: &loadedMappings)
         }
 
         isLoading = true
@@ -1407,7 +1234,7 @@ final class MIDIMappingStore: ObservableObject {
         isLoading = false
 
         if cleanedInvalidMappings && canRewriteStorage {
-            save()
+            saveActions()
         }
     }
 
@@ -1416,16 +1243,14 @@ final class MIDIMappingStore: ObservableObject {
     private func loadEffects() {
         unreadableEffectRecords = []
         preservesUnreadableEffectStorage = false
-        var loaded: [FXMappingTarget: [MIDIMap]] = [:]
-        var loadedPresets: [FXPresetTarget: [MIDIMap]] = [:]
+        var loadedMappings: MappingTable = [:]
         var cleaned = false
         if let data = UserDefaults.standard.data(forKey: Self.effectStorageKey) {
             guard let records = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
                 print("[MIDI] Failed to load \(Self.effectStorageKey)")
                 preservesUnreadableEffectStorage = true
                 isLoading = true
-                effectMappings = [:]
-                presetMappings = [:]
+                mappings = [:]
                 isLoading = false
                 return
             }
@@ -1433,23 +1258,15 @@ final class MIDIMappingStore: ObservableObject {
                 guard JSONSerialization.isValidJSONObject(record),
                       let recordData = try? JSONSerialization.data(withJSONObject: record),
                       let map = try? JSONDecoder().decode(MIDIMap.self, from: recordData),
-                      map.action == nil, canStore(map) else {
+                      canStore(map) else {
                     unreadableEffectRecords.append(record)
                     continue
                 }
-                if let preset = map.preset {
-                    if loadedPresets[preset]?.contains(where: { $0.kind == map.kind }) == true { cleaned = true }
-                    upsert(map, into: &loadedPresets)
-                    continue
-                }
-                guard let effect = map.effect else { continue }
-                if loaded[effect]?.contains(where: { $0.kind == map.kind }) == true { cleaned = true }
-                upsert(map, into: &loaded)
+                if Self.upsert(map, into: &loadedMappings) { cleaned = true }
             }
         }
         isLoading = true
-        effectMappings = loaded
-        presetMappings = loadedPresets
+        mappings = loadedMappings
         isLoading = false
         if cleaned { saveEffects() }
     }

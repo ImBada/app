@@ -35,7 +35,6 @@ final class FXFixedOSCTests: XCTestCase {
             store.pendingEffect = nil
             store.isMappingMode = false
             store.mappings = [:]
-            store.effectMappings = [:]
         }
         MIDIViewModel.activeMappingDeck = nil
     }
@@ -249,7 +248,7 @@ final class FXFixedOSCTests: XCTestCase {
         engine.midi.selectEffectForMapping(target("blur", .on))
         send("/deck1/fx/blur/on", .int32(1))
         XCTAssertEqual(value(blur, .on), 0)
-        XCTAssertEqual(MIDIMappingStore.effects.mappings(for: target("blur", .on)).first?.oscAddress, "/deck1/fx/blur/on")
+        XCTAssertEqual(MIDIMappingStore.effects.mappings(for: .effect(target("blur", .on))).first?.oscAddress, "/deck1/fx/blur/on")
     }
 
     func testFixedValuesJoinTheFramesPublish() {

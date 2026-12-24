@@ -513,13 +513,13 @@ final class MIDIViewModel: ObservableObject {
         }
 
         guard isInputActive(), !shouldIgnoreKeyboardEvent(event) else { return .ignored }
-        if let map = store.effectMapping(forKeyboardInput: input) {
+        guard let map = store.mapping(forKeyboardInput: input) else { return .ignored }
+        guard let action = map.action else {
             guard !event.isARepeat, activeEffectKeys[input.keyCode] == nil else { return .handled }
             activeEffectKeys[input.keyCode] = map
             sendEffect(map, .press(map.switchMode))
             return .handled
         }
-        guard let action = store.action(forKeyboardInput: input) else { return .ignored }
 
         if event.isARepeat || activeKeyboardActions[input.keyCode] != nil {
             return .handled
@@ -680,14 +680,11 @@ final class MIDIViewModel: ObservableObject {
             return
         }
 
-        if let map = store.effectMapping(forMessage: msg) {
+        guard let map = store.mapping(forMessage: msg) else { return }
+        guard let action = map.action else {
             dispatchEffect(map, message: msg, controlKey: controlKey)
             return
         }
-
-        guard !isNoteOff,
-              let action = store.action(forMessage: msg),
-              let map = store.midiMapping(for: action) else { return }
 
         let editingGuardAction = localEditingGuardAction(for: action)
         guard !wasReceivedDuringLocalEditing(
@@ -854,13 +851,12 @@ final class MIDIViewModel: ObservableObject {
             return
         }
 
-        if let map = store.effectMapping(forOSCAddress: address) {
-            dispatchEffect(map, message: message)
+        guard let map = store.mapping(forOSCAddress: address) else {
+            onUnmappedOSC?(message)
             return
         }
-
-        guard let action = store.action(forOSCAddress: address) else {
-            onUnmappedOSC?(message)
+        guard let action = map.action else {
+            dispatchEffect(map, message: message)
             return
         }
         guard !wasReceivedDuringLocalEditing(
