@@ -277,22 +277,32 @@ final class OSCMappingModelTests: XCTestCase {
     func testUnreadableOSCStorageSurvivesOtherMappingEdits() throws {
         let store = MIDIMappingStore.forDeck(4)
         let defaults = UserDefaults.standard
+        let key = "OSCMappings_deck4"
         let unreadable = Data(#"[{"action":"Future Action","inputKind":"osc"}]"#.utf8)
-        defaults.set(unreadable, forKey: "OSCMappings_deck4")
+        defaults.set(unreadable, forKey: key)
         store.reloadForTesting()
+        defer {
+            defaults.removeObject(forKey: key)
+            store.reloadForTesting()
+        }
+        func stored() throws -> [[String: String]] {
+            let records = try JSONSerialization.jsonObject(with: XCTUnwrap(defaults.data(forKey: key))) as? [[String: Any]]
+            return try XCTUnwrap(records).map { $0.compactMapValues { $0 as? String } }
+        }
+        let future = ["action": "Future Action", "inputKind": "osc"]
 
         store.setMapping(MIDIMap(
             action: .stop, channel: 0, noteOrCC: 70, isCC: false,
             deviceID: 42, deviceName: "Test"
         ))
-        XCTAssertEqual(defaults.data(forKey: "OSCMappings_deck4"), unreadable)
+        XCTAssertEqual(try stored(), [future])
 
         store.setMapping(MIDIMap(action: .stop, oscAddress: "/deck4/stop"))
-        let stored = try JSONDecoder().decode(
-            [MIDIMap].self,
-            from: XCTUnwrap(defaults.data(forKey: "OSCMappings_deck4"))
-        )
-        XCTAssertEqual(stored.compactMap(\.oscAddress), ["/deck4/stop"])
+        XCTAssertEqual(try stored().compactMap { $0["oscAddress"] }, ["/deck4/stop"])
+        XCTAssertEqual(try stored().last, future)
+
+        store.removeMapping(for: .stop, kind: .osc)
+        XCTAssertEqual(try stored(), [future])
     }
 
     private func resetStores() {
