@@ -213,6 +213,76 @@ final class CueListModelTests: XCTestCase {
         XCTAssertEqual(stage.names, [["2"], ["3"]])
     }
 
+    func testRestartMakesAllCuesWaitAgain() {
+        for second in 1...3 { add("\(second)", at: Double(second)) }
+        // Run by hand, with the time standing at the start.
+        for _ in 1...3 { model.go() }
+        XCTAssertTrue(model.next.isEmpty)
+        model.restart()
+        XCTAssertTrue(model.progress.marks.isEmpty)
+        XCTAssertEqual(model.next.map(\.cue.name), ["1"])
+        XCTAssertEqual(stage.names.count, 3, "it runs nothing itself")
+        // From further on the time goes back too, or they would all run at once.
+        timecode.togglePlayPause()
+        pass(2.5)
+        timecode.togglePlayPause()
+        stage.forget()
+        model.restart()
+        XCTAssertEqual(model.currentTime, 0)
+        XCTAssertFalse(timecode.isRunning)
+        timecode.togglePlayPause()
+        pass(1.5)
+        XCTAssertEqual(stage.names, [["1"]])
+        // Running, it runs on.
+        model.restart()
+        XCTAssertTrue(timecode.isRunning)
+        pass(1.5)
+        XCTAssertEqual(stage.names, [["1"], ["1"]])
+    }
+
+    func testRestartOnTimeOfDayMakesWhatIsToComeWaitAgain() {
+        followTimeOfDay(at: 72_000)
+        add("past", at: 71_000)
+        add("soon", at: 72_010)
+        add("later", at: 72_020)
+        model.go()
+        model.go()
+        XCTAssertTrue(model.next.isEmpty)
+        stage.forget()
+        model.restart()
+        XCTAssertEqual(mark("past"), .skipped)
+        XCTAssertEqual(model.next.map(\.cue.name), ["soon"])
+        pass(30)
+        XCTAssertEqual(stage.names, [["soon"], ["later"]])
+    }
+
+    /// Also once the list has been on for longer than a day.
+    func testRestartOnTimeOfDayKeepsWhatBecameOfPastCues() {
+        followTimeOfDay(at: 72_000)
+        add("good", at: 72_005)
+        add("bad", at: 72_006)
+        add("later", at: 72_020)
+        stage.failing = ["bad"]
+        for _ in 1...2 {
+            pass(10)
+            model.go()
+            model.restart()
+            XCTAssertEqual(mark("good"), .ran)
+            XCTAssertEqual(mark("bad"), .failed)
+            XCTAssertEqual(model.next.map(\.cue.name), ["later"])
+            pass(86_390, isBusy: true)
+        }
+    }
+
+    /// The Timecode on something else is not the list's to move.
+    func testRestartLeavesATimecodeThatIsNotTheListsAlone() {
+        model.setSource(.timeOfDay)
+        timecode.togglePlayPause()
+        pass(5)
+        model.restart()
+        XCTAssertEqual(model.currentTime, 5, accuracy: 0.02)
+    }
+
     func testLandingOnACueRunsItOnceTimeRuns() {
         add("zero", at: 0)
         add("five", at: 5)

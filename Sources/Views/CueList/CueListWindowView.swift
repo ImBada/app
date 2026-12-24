@@ -3,7 +3,7 @@ import Combine
 
 /// The Cue List window's content. A 34 pt header with the window's name, the list, the lock and
 /// the list's settings; the next cues with the time left to them; the cues; and + , Armed, Go,
-/// what is wrong, and 🔗.
+/// restart, what is wrong, and 🔗.
 @MainActor
 final class CueListWindowView: HeaderMovedWindowView {
     static let defaultSize = NSSize(width: 460, height: 330)
@@ -43,6 +43,7 @@ final class CueListWindowView: HeaderMovedWindowView {
     let addButton = ToolbarControlButton(symbol: "plus", pointSize: 11, weight: .medium, size: NSSize(width: 24, height: buttonHeight))
     let armedButton: MappableControlButton
     let goButton: MappableControlButton
+    let restartButton: MappableControlButton
     // A plain label, unlike the passive ones: it shows a tooltip.
     let problemsLabel = NSTextField(labelWithString: "")
     private let mappingButton: InputMappingButton
@@ -57,6 +58,7 @@ final class CueListWindowView: HeaderMovedWindowView {
         countdown = CueCountdownView(clock: model.timecode.clock)
         armedButton = MappableControlButton(action: .cueArmed, midi: midi, perform: {})
         goButton = MappableControlButton(action: .cueGo, midi: midi, perform: {})
+        restartButton = MappableControlButton(action: .restart, midi: midi, perform: {})
         mappingButton = InputMappingButton(midi: midi, pointSize: 11, size: NSSize(width: 22, height: Self.buttonHeight))
         super.init(frame: NSRect(origin: .zero, size: Self.defaultSize))
         appearance = NSAppearance(named: .darkAqua)
@@ -151,15 +153,21 @@ final class CueListWindowView: HeaderMovedWindowView {
             self?.editor.commitAndEndEditing()
             self?.model.go()
         }
+        restartButton.perform = { [weak self] in
+            let time = NSApp.currentEvent?.timestamp
+            self?.editor.commitAndEndEditing()
+            self?.model.restart(at: time)
+        }
         armedButton.help = "Armed: cues run at their time. Off, only Go and ▶ run them"
         goButton.help = "Go: runs the next cues now"
+        restartButton.setSymbol("backward.end.fill", pointSize: 10, weight: .medium)
         problemsLabel.font = .systemFont(ofSize: 10.5)
         problemsLabel.textColor = CueListLook.problem
         problemsLabel.alignment = .right
         mappingButton.onToggle = { [weak self] in self?.editor.commitAndEndEditing() }
 
         for view in [titleLabel, listPopup, lockButton, settingsButton, headerSeparator, countdown, nextLabel, columns, scrollView,
-                     footerSeparator, addButton, armedButton, goButton, problemsLabel, mappingButton] + Array(switchButtons.values) as [NSView] {
+                     footerSeparator, addButton, armedButton, goButton, restartButton, problemsLabel, mappingButton] + Array(switchButtons.values) as [NSView] {
             addSubview(view)
         }
 
@@ -249,6 +257,10 @@ final class CueListWindowView: HeaderMovedWindowView {
         armedButton.setText("Armed", font: .systemFont(ofSize: 11), color: model.isArmed ? BeatClockLook.cyan : .white.withAlphaComponent(0.88))
         goButton.isEnabled = isMapping || !next.isEmpty
         goButton.setText("Go", font: .systemFont(ofSize: 11, weight: .semibold), color: .white.withAlphaComponent(0.88))
+        restartButton.isEnabled = isMapping || isOnItsSource
+        restartButton.help = list.source == .generated
+            ? "Restart: the Timecode goes back to 00:00:00:00 and all cues wait again"
+            : "Restart: the cues still to come today wait again"
         let problems = model.cues.compactMap { model.problems[$0.cue.id] }
         problemsLabel.stringValue = problems.isEmpty ? "" : problems.count == 1 ? "1 problem" : "\(problems.count) problems"
         problemsLabel.toolTip = problems.isEmpty ? nil : problems.joined(separator: "\n")
@@ -469,8 +481,9 @@ final class CueListWindowView: HeaderMovedWindowView {
         addButton.setFrame(shape: NSRect(x: padding, y: y, width: 24, height: Self.buttonHeight))
         armedButton.setFrame(shape: NSRect(x: padding + 24 + 12, y: y, width: 54, height: Self.buttonHeight))
         goButton.setFrame(shape: NSRect(x: padding + 24 + 12 + 54 + 3, y: y, width: 44, height: Self.buttonHeight))
+        restartButton.setFrame(shape: NSRect(x: padding + 24 + 12 + 54 + 3 + 44 + 3, y: y, width: 28, height: Self.buttonHeight))
         mappingButton.setFrame(shape: NSRect(x: width - padding - 22, y: y, width: 22, height: Self.buttonHeight))
-        let problemsX = padding + 24 + 12 + 54 + 3 + 44 + 8
+        let problemsX = padding + 24 + 12 + 54 + 3 + 44 + 3 + 28 + 8
         let problemsHeight = ceil(problemsLabel.intrinsicContentSize.height)
         problemsLabel.frame = NSRect(x: problemsX, y: y + ((Self.buttonHeight - problemsHeight) / 2).rounded(),
                                      width: max(width - padding - 22 - 6 - problemsX, 0), height: problemsHeight)
@@ -480,7 +493,7 @@ final class CueListWindowView: HeaderMovedWindowView {
     var layoutFrames: (header: [NSRect], main: [NSRect], footer: [NSRect]) {
         ([titleLabel.frame, listPopup.frame, lockButton.frame, settingsButton.frame],
          [nextLabel.frame] + switchButtons.values.filter { !$0.isHidden }.map(\.frame),
-         [addButton.frame, armedButton.frame, goButton.frame, problemsLabel.frame, mappingButton.frame])
+         [addButton.frame, armedButton.frame, goButton.frame, restartButton.frame, problemsLabel.frame, mappingButton.frame])
     }
 }
 

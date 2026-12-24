@@ -80,10 +80,11 @@ final class CueListModel {
         }.store(in: &subscriptions)
 
         if let midi {
-            midi.onAction = { [weak self] action in
+            midi.onAction = { [weak self, weak midi] action in
                 switch action {
                 case .cueArmed: self?.toggleArmed()
                 case .cueGo: self?.go()
+                case .restart: self?.restart(at: midi?.currentInputTime)
                 default: break
                 }
             }
@@ -337,6 +338,25 @@ final class CueListModel {
     func run(_ id: UUID) {
         update()
         runNow(cues.filter { $0.cue.id == id }.map(\.cue))
+    }
+
+    /// Back to the start: every cue waits again. The Timecode goes there too, running on if it was
+    /// running, or it would run them all on its way. Time of Day can't: only the cues still to come
+    /// today wait again. `time`: when the press's input arrived (now when nil).
+    func restart(at time: CFTimeInterval? = nil) {
+        guard isOnItsSource else { return }
+        if timecode.canControl {
+            timecode.restart(at: time)
+        } else {
+            // What is due runs first. Where it is by then keeps its day, and with it what became of
+            // the cues that went by.
+            update()
+            disarm()
+            loadedAhead = []
+            progress.land(at: progress.position, cues: cues)
+            update()
+            setNeedsRefresh()
+        }
     }
 
     private func runNow(_ cues: [Cue]) {
