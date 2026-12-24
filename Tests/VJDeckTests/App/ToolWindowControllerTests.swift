@@ -3,7 +3,7 @@ import Combine
 import ObjectiveC
 import XCTest
 
-/// The BPM Clock, Timecode, Cue List and Layers windows: how each opens, closes and is saved. They
+/// The BPM Clock, Timecode, Cue List, Dashboard and Layers windows: how each opens, closes and is saved. They
 /// do most of it alike; what one does its own way has its own test.
 @MainActor
 final class ToolWindowControllerTests: XCTestCase {
@@ -13,9 +13,10 @@ final class ToolWindowControllerTests: XCTestCase {
         "BPM Clock": (state: "bpmClockWindowState", lastFrame: "bpmClockLastWindowFrame"),
         "Timecode": (state: "timecodeWindowState", lastFrame: "timecodeLastWindowFrame"),
         "Cue List": (state: "cueListWindowState", lastFrame: "cueListLastWindowFrame"),
+        "Dashboard": (state: "dashboardWindowState", lastFrame: "dashboardLastWindowFrame"),
         "Layers": (state: "masterLayersWindowState", lastFrame: "masterLayersLastWindowFrame"),
     ]
-    private static let names = ["BPM Clock", "Timecode", "Cue List", "Layers"]
+    private static let names = ["BPM Clock", "Timecode", "Cue List", "Dashboard", "Layers"]
 
     /// A window's controller, as the app uses it.
     @MainActor
@@ -64,7 +65,7 @@ final class ToolWindowControllerTests: XCTestCase {
         // A save still to come would write after the keys are put back.
         spinMainQueue(for: WindowStateRecorder.settleDelay + 0.1)
         for deck in [MIDIMappingStore.clockDeck, MIDIMappingStore.timecodeDeck, MIDIMappingStore.cueListDeck,
-                     MIDIMappingStore.masterDeck] {
+                     MIDIMappingStore.dashboardDeck, MIDIMappingStore.masterDeck] {
             MIDIMappingStore.forDeck(deck).isMappingMode = false
         }
         MIDIViewModel.activeMappingDeck = nil
@@ -101,6 +102,13 @@ final class ToolWindowControllerTests: XCTestCase {
             let model = CueListModel(library: CueListLibrary(url: cueListURL), timecode: makeTimecode(nil),
                                      stage: FakeCueStage(), midi: midi, defaults: defaults, now: { 1000 })
             let controller = CueListWindowController(model: model, presets: nil)
+            return Subject(name: name, controller: controller, show: { controller.showWindow() },
+                           save: { controller.saveState() }, midi: midi)
+        case "Dashboard":
+            let midi = midi(MIDIMappingStore.dashboardDeck)
+            let store = DashboardStore(url: cueListURL.deletingLastPathComponent().appendingPathComponent("dashboard.json"))
+            let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false)
+            let controller = DashboardWindowController(model: DashboardModel(store: store, engine: engine, midi: midi))
             return Subject(name: name, controller: controller, show: { controller.showWindow() },
                            save: { controller.saveState() }, midi: midi)
         default:
@@ -173,6 +181,9 @@ final class ToolWindowControllerTests: XCTestCase {
             case "Cue List":
                 XCTAssertEqual(window.frame.size, CueListWindowView.defaultSize)
                 XCTAssertEqual(window.contentMinSize, CueListWindowView.minimumSize)
+            case "Dashboard":
+                XCTAssertEqual(window.frame.size, DashboardWindowView.defaultSize)
+                XCTAssertEqual(window.contentMinSize, DashboardWindowView.minimumSize)
             default:
                 XCTAssertEqual(window.frame.size, NSSize(width: 380, height: 320))
                 XCTAssertEqual(window.contentMinSize, NSSize(width: 324, height: 180))
@@ -326,6 +337,7 @@ final class ToolWindowControllerTests: XCTestCase {
             "BPM Clock": NSSize(width: 500, height: BeatClockWindowView.contentHeight(showsDecks: false)),
             "Timecode": TimecodeWindowView.size,
             "Cue List": place.size,
+            "Dashboard": place.size,
             "Layers": place.size,
         ]
         for name in Self.names {
@@ -355,7 +367,7 @@ final class ToolWindowControllerTests: XCTestCase {
 
     // MARK: A window already open
 
-    func testAFrameForAnOpenWindowMovesOnlyTheBPMClockAndTheCueList() throws {
+    func testAFrameForAnOpenWindowMovesAllButTheTimecodeAndLayers() throws {
         for name in Self.names {
             let subject = makeSubject(name)
             let place = frame(for: name)
@@ -363,14 +375,14 @@ final class ToolWindowControllerTests: XCTestCase {
             let window = try openWindow(subject)
             let other = frame(for: name, offset: 70)
             subject.controller.restoreWindow(at: other)
-            XCTAssertEqual(window.frame, ["BPM Clock", "Cue List"].contains(name) ? other : place, name)
+            XCTAssertEqual(window.frame, ["BPM Clock", "Cue List", "Dashboard"].contains(name) ? other : place, name)
             subject.controller.restoreWindow(at: nil)
             subject.show()
-            XCTAssertEqual(window.frame, ["BPM Clock", "Cue List"].contains(name) ? other : place, name)
+            XCTAssertEqual(window.frame, ["BPM Clock", "Cue List", "Dashboard"].contains(name) ? other : place, name)
         }
     }
 
-    func testShowingAnOpenWindowSavesOnlyTheTimecodeAndTheCueList() throws {
+    func testShowingAnOpenWindowSavesAllButTheBPMClockAndLayers() throws {
         for name in Self.names {
             let subject = makeSubject(name)
             subject.show()
@@ -380,7 +392,7 @@ final class ToolWindowControllerTests: XCTestCase {
             UserDefaults.standard.removeObject(forKey: subject.stateKey)
             subject.show()
             spinMainQueue()
-            XCTAssertEqual(subject.savedState != nil, ["Timecode", "Cue List"].contains(name), name)
+            XCTAssertEqual(subject.savedState != nil, ["Timecode", "Cue List", "Dashboard"].contains(name), name)
         }
     }
 

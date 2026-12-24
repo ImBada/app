@@ -418,6 +418,8 @@ final class FXParameterView: NSView {
     private(set) var markers: [FXMappingMarker] = []
     /// In automation mode: the same places, for the controls an automation can move.
     private(set) var automationMarkers: [FXAutomationMarker] = []
+    /// While the Dashboard links: the same places again.
+    private(set) var linkMarkers: [FXLinkMarker] = []
     private let target: (FXControl) -> FXMappingTarget
     private let model: EffectsViewModel
     private let effectID: UUID
@@ -511,6 +513,11 @@ final class FXParameterView: NSView {
                 })
             }
         }
+        let items = mappableControls.compactMap { model.dashboardItem(for: target($0)) }
+        if !items.isEmpty {
+            reset.addItem(.separator())
+            items.forEach(reset.addItem)
+        }
         menu = reset
         showAutomation(of: effect)
     }
@@ -519,6 +526,16 @@ final class FXParameterView: NSView {
     /// slider, checkbox or dropdown, or each axis.
     var automatableControls: [FXControl] {
         guard parameter.automatable || parameter.beats != nil else { return [] }
+        switch parameter.kind {
+        case .slider, .toggle, .dropdown: return [.parameter(parameter.id)]
+        case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
+        case .color, .text, .time, .font: return []
+        }
+    }
+
+    /// The controls an input or the Dashboard can move: the control itself, or each axis. Not
+    /// colors, texts, times and fonts.
+    private var mappableControls: [FXControl] {
         switch parameter.kind {
         case .slider, .toggle, .dropdown: return [.parameter(parameter.id)]
         case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
@@ -593,23 +610,27 @@ final class FXParameterView: NSView {
             return
         }
         if markers.isEmpty {
-            switch parameter.kind {
-            case .slider, .toggle, .dropdown:
-                markers = [FXMappingMarker(target: target(.parameter(parameter.id)), midi: midi)]
-            case .point:
-                markers = FXAxis.allCases.map {
-                    FXMappingMarker(target: target(.axis(parameter.id, $0)), midi: midi,
-                                    label: $0.rawValue.uppercased())
-                }
-            case .color, .text, .time, .font:
-                return
-            }
+            markers = mappableControls.map { FXMappingMarker(target: target($0), midi: midi, label: $0.axisName ?? "") }
+            guard !markers.isEmpty else { return }
             markers.forEach(addSubview)
             needsLayout = true
         }
         for marker in markers {
             marker.isHidden = false
             marker.refresh()
+        }
+    }
+
+    /// Covers the control while the Dashboard links one of its controls.
+    func showLinking() {
+        let isLinking = model.isLinking
+        if isLinking, linkMarkers.isEmpty, let dashboard = model.dashboard, !mappableControls.isEmpty {
+            linkMarkers = mappableControls.map { FXLinkMarker(target: target($0), dashboard: dashboard) }
+            linkMarkers.forEach(addSubview)
+            needsLayout = true
+        }
+        for marker in linkMarkers {
+            if isLinking { marker.refresh() } else { marker.isHidden = true }
         }
     }
 
@@ -709,10 +730,12 @@ final class FXParameterView: NSView {
             control.frame = NSRect(x: x, y: 3, width: bounds.width - x, height: 18)
             markers.first?.frame = control.frame
             automationMarkers.first?.frame = control.frame
+            linkMarkers.first?.frame = control.frame
         case is NSPopUpButton:
             control.frame = NSRect(x: x, y: 3, width: 120, height: FXLook.controlHeight)
             markers.first?.frame = control.frame
             automationMarkers.first?.frame = control.frame
+            linkMarkers.first?.frame = control.frame
         case is NSColorWell:
             control.frame = NSRect(x: x, y: 4, width: 36, height: 16)
             readout.frame = NSRect(x: x + 44, y: 5, width: 96, height: 14)
@@ -726,12 +749,14 @@ final class FXParameterView: NSView {
                           NSRect(x: pad.minX + half + 1, y: pad.minY, width: pad.width - half - 1, height: pad.height)]
             for (marker, rect) in zip(markers, halves) { marker.frame = rect }
             for (marker, rect) in zip(automationMarkers, halves) { marker.frame = rect }
+            for (marker, rect) in zip(linkMarkers, halves) { marker.frame = rect }
         default:
             // A checkbox; its marker covers it all and is wide enough to name its input.
             control.frame = NSRect(x: x - 2, y: 3, width: 18, height: 18)
             let marker = NSRect(x: control.frame.minX, y: 3, width: 122, height: FXLook.controlHeight)
             markers.first?.frame = marker
             automationMarkers.first?.frame = marker
+            linkMarkers.first?.frame = marker
         }
     }
 

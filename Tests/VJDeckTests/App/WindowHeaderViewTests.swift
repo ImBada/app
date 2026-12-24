@@ -3,7 +3,7 @@ import Combine
 import XCTest
 
 /// The windows whose header stands in for their title bar: Playlist, BPM Clock, Timecode, Cue
-/// List, Layers and Effects. What of the header takes a press, and what the press does.
+/// List, Dashboard, Layers and Effects. What of the header takes a press, and what the press does.
 @MainActor
 final class WindowHeaderViewTests: XCTestCase {
     private static let suite = "WindowHeaderViewTests"
@@ -53,6 +53,12 @@ final class WindowHeaderViewTests: XCTestCase {
                      midi: nil, defaults: defaults, now: { 1000 })
     }
 
+    private func makeDashboard() -> DashboardModel {
+        DashboardModel(store: DashboardStore(url: cueListURL.deletingLastPathComponent().appendingPathComponent("dashboard.json")),
+                       engine: FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false),
+                       midi: MIDIViewModel(deck: MIDIMappingStore.dashboardDeck, liveInputsEnabled: false))
+    }
+
     private func makeSubjects() throws -> [Subject] {
         let clock = BeatClockModel(clock: BeatClock(now: 1000), master: MasterOutputViewModel(),
                                    decks: Just([:]).eraseToAnyPublisher(), midi: nil, now: { 1000 })
@@ -68,6 +74,7 @@ final class WindowHeaderViewTests: XCTestCase {
             ("BPM Clock", BeatClockWindowView(model: clock)),
             ("Timecode", TimecodeWindowView(model: makeTimecode())),
             ("Cue List", CueListWindowView(model: makeCueList(), presets: nil)),
+            ("Dashboard", DashboardWindowView(model: makeDashboard())),
             ("Layers", LayersWindowView(viewModel: MasterOutputViewModel())),
         ] as [(String, NSView)] {
             subjects.append(Subject(name: name, view: view, window: place(view), free: NSPoint(x: 10, y: 17),

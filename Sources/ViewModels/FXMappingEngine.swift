@@ -37,6 +37,9 @@ final class FXMappingEngine {
     let published = PassthroughSubject<FXScope, Never>()
     /// Sent once a chain has other effects, or in another order.
     let restructured = PassthroughSubject<FXScope, Never>()
+    /// Sent whenever chains can be other than they were, whoever changed them. The Dashboard shows
+    /// their values.
+    let changed = PassthroughSubject<Void, Never>()
 
     private struct Effect: Hashable {
         let kindID: String
@@ -60,22 +63,29 @@ final class FXMappingEngine {
         let control: FXControl
     }
     private struct Hold {
-        var wasOn: Float
-        var count: Int
+        var before: Float
+        /// The buttons that are down, the last one pressed at the end, and what each holds it at.
+        var buttons: [(press: Press, value: Float)] = []
     }
-    /// Controls of effect instances that Hold buttons keep on, with the state
+    /// Controls of effect instances that Hold buttons keep on or at a value, with the value
     /// from before the first press, restored when the last button is released.
     /// Release finds the instance wherever it is then, and nothing if it is
     /// gone, so an effect removed and added again while a button is down, or
     /// two Blurs swapped, keep their own state.
     private var holds: [HeldControl: Hold] = [:]
-    /// A Hold button: a target has at most one mapping of each input kind.
-    /// Calls without an input kind share one button per target.
+    /// A Hold button.
+    enum HoldSource: Hashable {
+        /// A mapped one: a target has at most one mapping of each input kind.
+        /// Calls without an input kind share one button per target.
+        case input(MappingInputKind?)
+        /// One of the Dashboard's (#132).
+        case dashboard(UUID)
+    }
     private struct Press: Hashable {
         let target: FXMappingTarget
-        let input: MappingInputKind?
+        let source: HoldSource
     }
-    /// The instance each Hold button still down turned on. A press that
+    /// The instance each Hold button still down holds. A press that
     /// found no effect holds nothing, and its release does nothing.
     private var presses: [Press: UUID] = [:]
     /// Parsed fixed OSC addresses. Senders repeat a few addresses many times a second.
@@ -157,6 +167,7 @@ final class FXMappingEngine {
         }
         decks = players
         audio.updateDecks(players)
+        changed.send()
     }
 
     func chain(for scope: FXScope) -> FXChain? {
@@ -184,6 +195,7 @@ final class FXMappingEngine {
         autosave?.chainDidChange()
         audio.chainDidChange(for: scope)
         if isRestructured { restructured.send(scope) }
+        changed.send()
     }
 
     // MARK: - Waiting for a beat (#243)
@@ -265,7 +277,7 @@ final class FXMappingEngine {
         flush()
         waitingOn[scope] = nil
         // The release of a button held over the beat goes to the new state, not back to the old.
-        for (id, isOn) in waiting { holds[heldOnOff(id, in: scope)]?.wasOn = isOn ? 1 : 0 }
+        for (id, isOn) in waiting { holds[heldOnOff(id, in: scope)]?.before = isOn ? 1 : 0 }
         // A preset waiting too takes the effects away.
         guard waitingPresets[scope] == nil, let next = nextChains[scope] else { return }
         set(next, for: scope)
@@ -397,7 +409,7 @@ final class FXMappingEngine {
             quantizer.cancel(.effect(scope, id))
         }
         // The release of a button held over the cue goes to the new state, not back to the old.
-        for (id, isOn) in states { holds[heldOnOff(id, in: scope)]?.wasOn = isOn ? 1 : 0 }
+        for (id, isOn) in states { holds[heldOnOff(id, in: scope)]?.before = isOn ? 1 : 0 }
         let next = armedChain ?? turned(base, to: states, in: scope)
         if loaded != nil {
             if waitingPresets.removeValue(forKey: scope) != nil { quantizer.cancel(.preset(scope)) }
@@ -474,6 +486,42 @@ final class FXMappingEngine {
         return MIDIMappingStore.effects.removePresetMappings(id)
     }
 
+    // MARK: - A control's value
+
+    /// The control as one number, with mapped values that are still to be published. Nil while the
+    /// chain has no such effect.
+    func value(of target: FXMappingTarget) -> Float? { effect(of: target)?.value(of: target.control) }
+
+    /// The value the control has once what waits for a beat is over.
+    func valueAfterWait(of target: FXMappingTarget) -> Float? {
+        guard let effect = effect(of: target) else { return nil }
+        if target.control == .on, let isOn = waitingOn[target.scope]?[effect.id] { return isOn ? 1 : 0 }
+        return effect.value(of: target.control)
+    }
+
+    /// The value the control shows now: an On/Off that waits for a beat turns between its two.
+    func shownValue(of target: FXMappingTarget) -> Float? {
+        guard let effect = effect(of: target) else { return nil }
+        if target.control == .on, let isOn = waitingOnLook(effect.id, in: target.scope) { return isOn ? 1 : 0 }
+        return effect.value(of: target.control)
+    }
+
+    /// Sets the control, with `value` in its own units. An On/Off waits while Quantize is on.
+    func set(_ value: Float, of target: FXMappingTarget) {
+        if case .onOff = target.role {
+            apply(.nearest(value > 0 ? 1 : 0), to: target)
+        } else if target.role != nil {
+            put(target) { _ in value }
+        }
+    }
+
+    private func effect(of target: FXMappingTarget) -> FXInstance? {
+        let live = working[target.scope] == nil ? chain(for: target.scope) : nil
+        guard let structureVersion = working[target.scope]?.structureVersion ?? live?.structureVersion,
+              let index = index(of: target, structureVersion: structureVersion, chain: live) else { return nil }
+        return working[target.scope]?.effects[index] ?? live?.effects[index]
+    }
+
     // MARK: - Mapped input
 
     /// `input` is the kind of input that sent the event. A target has at most
@@ -498,18 +546,9 @@ final class FXMappingEngine {
         case (.onOff, .press(.toggle)), (.onOff, .tap):
             update(target) { current in current > 0 ? 0 : 1 }
         case (.onOff, .press(.hold)):
-            let press = Press(target: target, input: input)
-            // Inputs send no second press before the release (MIDIViewModel),
-            // and one from a direct call holds nothing more.
-            guard presses[press] == nil else { return }
-            var wasOn: Float = 0
-            guard let effect = update(target, { current in wasOn = current; return 1 }) else { return }
-            presses[press] = effect
-            holds[HeldControl(scope: target.scope, effect: effect, control: target.control),
-                  default: Hold(wasOn: wasOn, count: 0)].count += 1
-            holdDidChange(effect, target)
+            hold(target, at: 1, from: .input(input))
         case (.onOff, .release(.hold)):
-            endHold(Press(target: target, input: input))
+            endHold(target, from: .input(input))
         case (.choice(let options), .value(let value)):
             // Each option gets an equal share of the fader's travel.
             choose(target) { _ in Float(min(options.count - 1, Int(value * Float(options.count)))) }
@@ -536,19 +575,40 @@ final class FXMappingEngine {
         return true
     }
 
-    /// Releases what the button's press holds on: the last release on an
-    /// effect restores its state from before the first press.
+    /// Keeps the control at `value` until `endHold` from the same button.
+    func hold(_ target: FXMappingTarget, at value: Float, from source: HoldSource) {
+        let press = Press(target: target, source: source)
+        // Inputs send no second press before the release (MIDIViewModel),
+        // and one from a direct call holds nothing more.
+        guard target.role != nil, presses[press] == nil else { return }
+        var before: Float = 0
+        guard let effect = put(target, { current in before = current; return value }) else { return }
+        presses[press] = effect
+        holds[HeldControl(scope: target.scope, effect: effect, control: target.control),
+              default: Hold(before: before)].buttons.append((press, value))
+        holdDidChange(effect, target)
+    }
+
+    /// Releases what the button's press holds: the control goes back to what the button pressed
+    /// before it holds, and with the last release to its value from before the first press.
+    func endHold(_ target: FXMappingTarget, from source: HoldSource) {
+        endHold(Press(target: target, source: source))
+    }
+
     private func endHold(_ press: Press) {
         guard let effect = presses.removeValue(forKey: press) else { return }
         let key = HeldControl(scope: press.target.scope, effect: effect, control: press.target.control)
-        guard var hold = holds[key] else { return }
-        hold.count -= 1
-        guard hold.count == 0 else {
+        guard var hold = holds[key], let index = hold.buttons.firstIndex(where: { $0.press == press }) else { return }
+        let released = hold.buttons.remove(at: index)
+        if let last = hold.buttons.last {
             holds[key] = hold
+            if index == hold.buttons.count, last.value != released.value {
+                put(press.target, effect: effect) { _ in last.value }
+            }
             return
         }
         holds[key] = nil
-        update(press.target, effect: effect) { _ in hold.wasOn }
+        put(press.target, effect: effect) { _ in hold.before }
         holdDidChange(effect, press.target)
     }
 
@@ -713,8 +773,9 @@ final class FXMappingEngine {
 
     /// Sets a dropdown's option. One that a pattern moves shows the new option at once and goes
     /// on from it, and a button steps on from the option it shows.
-    private func choose(_ target: FXMappingTarget, _ next: (Float) -> Float) {
-        modify(target) { effect in
+    @discardableResult
+    private func choose(_ target: FXMappingTarget, effect: UUID? = nil, _ next: (Float) -> Float) -> UUID? {
+        modify(target, effect: effect) { effect in
             guard let current = effect.value(of: target.control) else { return false }
             guard let curve = effect.patternCurve(for: target.control) else {
                 let value = next(current)
@@ -731,6 +792,13 @@ final class FXMappingEngine {
             effect.startPattern(target.control, atBeats: beats)
             return true
         }
+    }
+
+    /// Sets a control of any kind.
+    @discardableResult
+    private func put(_ target: FXMappingTarget, effect: UUID? = nil, _ next: (Float) -> Float) -> UUID? {
+        if case .choice = target.role { return choose(target, effect: effect, next) }
+        return update(target, effect: effect, next)
     }
 
     /// Reads the control in the newest values, and changes it if `next`

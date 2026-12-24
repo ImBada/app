@@ -25,6 +25,7 @@ struct WindowLayout: Codable, Equatable {
     var bpmClock: NSRect?
     var timecode: NSRect?
     var cueList: NSRect?
+    var dashboard: NSRect?
 
     /// No window at all: nothing a layout could bring back.
     var isEmpty: Bool {

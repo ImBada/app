@@ -1,0 +1,74 @@
+import AppKit
+
+/// While a control of the Dashboard is being edited (#132), covers an effect control that it can
+/// move, like an input mapping marker in purple: a click links the two, or takes the link away.
+/// One that is linked shows the Dashboard control's name.
+final class FXLinkMarker: RoundedControlButton {
+    let mappingTarget: FXMappingTarget
+    private let dashboard: DashboardModel
+    private(set) var isLinked = false
+
+    init(target: FXMappingTarget, dashboard: DashboardModel) {
+        mappingTarget = target
+        self.dashboard = dashboard
+        super.init(frame: .zero)
+        bordersInside = true
+        cornerRadius = 4
+        cell?.lineBreakMode = .byTruncatingTail
+        onPress = { [weak self] in
+            guard let self, let control = dashboard.linkingControl else { return }
+            dashboard.toggleLink(to: target, of: control.id)
+        }
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hoverDidChange() { refresh() }
+
+    /// Follows the Dashboard's selected control; hidden when it cannot move this one.
+    func refresh() {
+        guard let control = dashboard.linkingControl, control.kind.canLink(mappingTarget) else {
+            isHidden = true
+            return
+        }
+        isHidden = false
+        isLinked = control.links.contains { $0.target == mappingTarget }
+        fillColor = DashboardLook.blend(DashboardLook.purple, isLinked ? (isHovering ? 0.52 : 0.42) : (isHovering ? 0.24 : 0.08))
+        borderColor = isLinked ? DashboardLook.selection : DashboardLook.purple.withAlphaComponent(0.42)
+        // On/Off is too narrow for a name.
+        let text = !isLinked ? "+" : bounds.width >= 50 ? control.title : "✓"
+        setText(text, font: .systemFont(ofSize: isLinked ? 9 : 11, weight: isLinked ? .semibold : .medium),
+                color: isLinked || isHovering ? .white : DashboardLook.paleLink.withAlphaComponent(0.55))
+        let help = isLinked ? "Unlink from \(control.title)" : "Link to \(control.title)"
+        if toolTip != help { toolTip = help }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if widthChanged { refresh() }
+    }
+}
+
+extension EffectsViewModel {
+    /// Whether the Dashboard waits for a control to link to. The window's own modes come first.
+    var isLinking: Bool { dashboard?.linkingControl != nil && !isAutomating && !engine.midi.isMappingMode }
+
+    /// "Add to Dashboard" for the control's own menu: a new control there that moves it.
+    func dashboardItem(for target: FXMappingTarget) -> NSMenuItem? {
+        guard let dashboard else { return nil }
+        let title = target.control.axisName.map { "Add \($0) to Dashboard" } ?? "Add to Dashboard"
+        let kinds = [DashboardControl.Kind.knob, .fader, .button].filter { $0.canLink(target) }
+        guard kinds.count > 1 else {
+            return kinds.first.map { kind in DeckClosureMenuItem(title: title) { dashboard.add(kind, linkedTo: target) } }
+        }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let menu = NSMenu()
+        for kind in kinds {
+            menu.addItem(DeckClosureMenuItem(title: "New \(kind.title)") { dashboard.add(kind, linkedTo: target) })
+        }
+        item.submenu = menu
+        return item
+    }
+}

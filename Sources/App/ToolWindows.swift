@@ -49,6 +49,9 @@ final class ToolWindow {
         ToolWindow(CueListWindowController.windowTitle, layoutFrame: \.cueList, midi: { CueListModel.shared.midi }) {
             CueListWindowController(model: .shared, presets: .shared)
         },
+        ToolWindow(DashboardWindowController.windowTitle, layoutFrame: \.dashboard, midi: { DashboardModel.shared.midi }) {
+            DashboardWindowController(model: .shared)
+        },
     ]
 
     /// Those this build has: none before ver2.
@@ -78,5 +81,14 @@ extension CueListModel {
         timecode: .shared,
         stage: CueStage(master: MasterOutputWindowController.shared.viewModel, effects: .shared),
         midi: MIDIViewModel(deck: MIDIMappingStore.cueListDeck)
+    )
+}
+
+@MainActor
+extension DashboardModel {
+    static let shared = DashboardModel(
+        store: .shared,
+        engine: .shared,
+        midi: MIDIViewModel(deck: MIDIMappingStore.dashboardDeck)
     )
 }

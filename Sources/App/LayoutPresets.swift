@@ -38,6 +38,9 @@ enum WindowLayouts {
         // the layout's mappings start (a Hold effect is told apart by target and input kind only).
         endMapping(releasingHeldInputs: true)
 
+        // While editing, the Dashboard's window is larger than its saved size.
+        if Ver2Features.isEnabled { DashboardModel.shared.setEditing(false) }
+
         // The preset's single windows open or move first; the others close last.
         let playlist = PlaylistWindowController.shared
         let master = MasterOutputWindowController.shared
@@ -72,9 +75,11 @@ enum WindowLayouts {
             browser.midiController.midi,
         ] + toolWindowHandlers
         let feedbackInputs = stayingHandlers.map { $0.stateFeedbackInputs() }
-        MIDIMappingStore.replaceAllMappings(with: preset.mappings) {
-            FXPresetLibrary.shared.preset(id: $0) != nil
-        }
+        MIDIMappingStore.replaceAllMappings(
+            with: preset.mappings,
+            hasControl: { DashboardStore.shared.control($0) != nil },
+            hasPreset: { FXPresetLibrary.shared.preset(id: $0) != nil }
+        )
         for (handler, inputs) in zip(stayingHandlers, feedbackInputs) {
             handler.releaseReplacedInputs(from: inputs)
         }

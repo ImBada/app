@@ -99,6 +99,7 @@ final class MIDIViewModel: ObservableObject {
         store.pendingAction.map(MappingTarget.action)
             ?? store.pendingEffect.map(MappingTarget.effect)
             ?? store.pendingPreset.map(MappingTarget.preset)
+            ?? store.pendingDashboard.map(MappingTarget.dashboard)
     }
 
     /// Action handlers — set by DeckController
@@ -116,6 +117,9 @@ final class MIDIViewModel: ObservableObject {
     var onEffect: ((FXMappingTarget, FXInputEvent, MappingInputKind) -> Void)?
     /// Preset mappings, on the Effects window's handler: a press loads the preset.
     var onPreset: ((FXPresetTarget) -> Void)?
+    /// The Dashboard's mappings, on its handler (`MIDIMappingStore.dashboardDeck`). Its buttons get
+    /// presses and releases, and their own mode says what those do.
+    var onDashboard: ((DashboardMappingTarget, FXInputEvent, MappingInputKind) -> Void)?
     /// OSC messages that no mapping of this handler claimed, outside learning.
     var onUnmappedOSC: ((OSCInputMessage) -> Void)?
     /// Whether the owner can act on input now. While false, mapped keys go on to the rest of the
@@ -140,7 +144,7 @@ final class MIDIViewModel: ObservableObject {
     private var activeMIDIInputs: [MIDIControlKey: ActiveMIDIInput] = [:]
     /// Press-time OSC button actions, keyed by address.
     private var activeOSCInputs: [String: ActiveOSCInput] = [:]
-    /// Press-time effect buttons, so a release reaches the control that was pressed.
+    /// Press-time effect and Dashboard buttons, so a release reaches the control that was pressed.
     private var activeEffectMIDIInputs: [MIDIControlKey: MIDIMap] = [:]
     private var activeEffectKeys: [UInt16: MIDIMap] = [:]
     private var activeEffectOSCInputs: [String: ActiveEffectOSCInput] = [:]
@@ -349,6 +353,12 @@ final class MIDIViewModel: ObservableObject {
     func selectPresetForMapping(_ preset: FXPresetTarget) {
         guard store.deck == MIDIMappingStore.effectsDeck, beginMappingSelection() else { return }
         store.pendingPreset = preset
+    }
+
+    /// The Dashboard's handler waits for input to one of its controls.
+    func selectDashboardForMapping(_ control: DashboardMappingTarget) {
+        guard store.deck == MIDIMappingStore.dashboardDeck, beginMappingSelection() else { return }
+        store.pendingDashboard = control
     }
 
     private func beginMappingSelection() -> Bool {
@@ -945,7 +955,7 @@ final class MIDIViewModel: ObservableObject {
         dispatchReleasedActions(actions)
     }
 
-    // MARK: - Effects
+    // MARK: - Effects and the Dashboard
 
     private func sendEffect(_ map: MIDIMap, _ event: FXInputEvent) {
         if let effect = map.effect {
@@ -956,6 +966,8 @@ final class MIDIViewModel: ObservableObject {
             case .press, .tap: onPreset?(preset)
             case .value, .nearest, .steps, .release: return
             }
+        } else if let control = map.dashboard {
+            onDashboard?(control, event, map.kind)
         }
     }
 
@@ -989,30 +1001,29 @@ final class MIDIViewModel: ObservableObject {
     }
 
     private func dispatchEffect(_ map: MIDIMap, message: OSCInputMessage) {
-        switch map.effect?.role {
-        case .range:
-            guard let value = message.normalizedValue else { return }
-            sendEffect(map, .value(value))
-        case .choice where !map.stepsThroughChoices:
-            sendEffect(map, message.normalizedValue.map(FXInputEvent.value) ?? .tap)
-        case nil:
-            guard map.preset != nil else { return }
-            fallthrough
-        case .onOff, .choice:
-            // On/Off, dropdowns in Step mode, and preset loads take values as button gestures.
-            switch message.buttonGesture {
-            case .release:
-                // Nothing was pressed through this address.
-                return
-            case .press:
-                activeEffectOSCInputs[message.address] = ActiveEffectOSCInput(
-                    map: map, lastMessageAtNanoseconds: message.receivedAtNanoseconds
-                )
-                sendEffect(map, .press(map.switchMode))
-            case .trigger:
-                // A message without a value has no release, so Hold cannot apply.
+        if map.target.learnsCCAsFader && !map.stepsThroughChoices {
+            if let value = message.normalizedValue {
+                sendEffect(map, .value(value))
+            } else if !map.target.oscRequiresValue {
+                // A dropdown steps on a message without one.
                 sendEffect(map, .tap)
             }
+            return
+        }
+        // On/Off, dropdowns in Step mode, preset loads and Dashboard buttons take values as button
+        // gestures.
+        switch message.buttonGesture {
+        case .release:
+            // Nothing was pressed through this address.
+            return
+        case .press:
+            activeEffectOSCInputs[message.address] = ActiveEffectOSCInput(
+                map: map, lastMessageAtNanoseconds: message.receivedAtNanoseconds
+            )
+            sendEffect(map, .press(map.switchMode))
+        case .trigger:
+            // A message without a value has no release, so Hold cannot apply.
+            sendEffect(map, .tap)
         }
     }
 

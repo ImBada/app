@@ -159,6 +159,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PlaylistStore.flushPendingWrites()
         // Hold buttons still down give back the state from before their press, and mapped
         // values not yet published belong in the saved chains.
+        if Ver2Features.isEnabled {
+            // A name still being typed counts.
+            DashboardModel.shared.setEditing(false)
+            DashboardModel.shared.releaseAll()
+            DashboardStore.shared.flush()
+        }
         FXMappingEngine.shared.midi.cancelMapping()
         FXMappingEngine.shared.flush()
         FXChainAutosave.shared.flush()
@@ -498,7 +504,7 @@ extension EffectsWindowController {
     /// Built on first use.
     static var shared: EffectsWindowController {
         if let instance { return instance }
-        let controller = EffectsWindowController(engine: .shared)
+        let controller = EffectsWindowController(engine: .shared, dashboard: Ver2Features.isEnabled ? .shared : nil)
         instance = controller
         return controller
     }
