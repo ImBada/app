@@ -164,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         FXChainAutosave.shared.flush()
         WebBrowserWaveformService.shared.diskStore?.flushPendingCues()
         FFmpegDecoder.cleanupTempFiles()
+        MIDIClockOutput.shared.stopForTermination()
         OSCService.shared.stop()
         #if !VJDECK_TESTING
         WebBrowserWindowController.shared.closeForTermination()

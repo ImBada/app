@@ -63,6 +63,8 @@ final class BeatClockModel {
     let quantizer: BeatQuantizer
     let midi: MIDIViewModel?
     private let master: MasterOutputViewModel
+    /// Sends this clock to other apps. Nil in tests.
+    private let midiClock: MIDIClockOutput?
     private let now: () -> CFTimeInterval
 
     private var decks: [Int: TrackedDeck] = [:]
@@ -101,11 +103,13 @@ final class BeatClockModel {
 
     init(clock: BeatClock = .shared, master: MasterOutputViewModel,
          decks: AnyPublisher<[Int: PlayerViewModel], Never>, midi: MIDIViewModel?,
+         midiClock: MIDIClockOutput? = nil,
          now: @escaping () -> CFTimeInterval = { CACurrentMediaTime() }) {
         self.clock = clock
         self.master = master
         quantizer = master.quantizer
         self.midi = midi
+        self.midiClock = midiClock
         self.now = now
 
         decks
@@ -199,7 +203,8 @@ final class BeatClockModel {
     }
 
     /// In Tap and Hold the moment of the press becomes bar 1, beat 1. Following a deck, the
-    /// nearest beat becomes the first of a bar, until another deck is followed.
+    /// nearest beat becomes the first of a bar, until another deck is followed. MIDI Clock starts
+    /// its receivers again on the next bar.
     func resync(at time: CFTimeInterval? = nil) {
         applyPendingUpdate()
         let time = time ?? now()
@@ -212,6 +217,7 @@ final class BeatClockModel {
         case .free(let timeline):
             clock.setSource(.free(BeatTimeline(bpm: timeline.bpm, anchorTime: time, beatAtAnchor: 0)))
         }
+        midiClock?.requestStart()
         update()
     }
 

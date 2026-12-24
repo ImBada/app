@@ -120,6 +120,7 @@ struct SettingsView: View {
     @ObservedObject private var updater = AppUpdater.shared
     @ObservedObject private var navigation = SettingsNavigation.shared
     @ObservedObject private var audioDevices = AudioDeviceMonitor.shared
+    @ObservedObject private var midiClock = MIDIClockOutput.shared
 
     @State private var selectedDeck: Int = 1
     @State private var webVideoCacheUsage: WebVideoCacheUsage = .empty
@@ -452,6 +453,30 @@ struct SettingsView: View {
             } footer: {
                 Text("Video, waveforms\(Ver2Features.isEnabled ? " and the BPM Clock" : "") are drawn for the moment each frame reaches the screen, measured as they draw; web tab video shows as the page draws it. If beats still show after you hear them, raise the offset (+); if before, lower it (−).")
             }
+
+            if Ver2Features.isEnabled {
+                Section {
+                    Toggle(isOn: Binding(get: { midiClock.isOn }, set: { midiClock.setOn($0) })) {
+                        Text("Send MIDI Clock")
+                        Text("Other apps follow the BPM Clock through the MIDI port “VJDeck”")
+                    }
+                    LabeledContent("Offset") {
+                        HStack(spacing: 10) {
+                            SteppedSlider(value: midiClockOffsetMsBinding, in: -100...100, step: 1)
+                                .frame(width: 200)
+                            Text(Self.offsetText(midiClock.offset))
+                                .font(.body.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 66, alignment: .trailing)
+                        }
+                    }
+                    .disabled(!midiClock.isOn)
+                } header: {
+                    Text("MIDI Clock")
+                } footer: {
+                    Text("If the receiving app is behind the sound, lower the offset (−); if ahead, raise it (+). An app opened after VJDeck may wait for Start: turn this off and on to send it again.")
+                }
+            }
         }
         .formStyle(.grouped)
     }
@@ -582,8 +607,10 @@ struct SettingsView: View {
         return String(format: "%+.0f ms", ms)
     }
 
-    private var displayTimingOffsetText: String {
-        let ms = (settings.displayTimingOffset * 1000).rounded()
+    private var displayTimingOffsetText: String { Self.offsetText(settings.displayTimingOffset) }
+
+    private static func offsetText(_ seconds: Double) -> String {
+        let ms = (seconds * 1000).rounded()
         if ms == 0 { return "0 ms" }
         return String(format: "%+.0f ms", ms)
     }
@@ -679,6 +706,13 @@ struct SettingsView: View {
                     settings.displayTimingOffset = seconds
                 }
             }
+        )
+    }
+
+    private var midiClockOffsetMsBinding: Binding<Double> {
+        Binding(
+            get: { midiClock.offset * 1000 },
+            set: { midiClock.setOffset($0.rounded() / 1000) }
         )
     }
 
