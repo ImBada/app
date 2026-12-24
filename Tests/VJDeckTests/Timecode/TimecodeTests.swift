@@ -122,7 +122,7 @@ final class TimecodeWindowTests: XCTestCase {
 
     override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suite)
-        MIDIMappingStore.timecode.isMappingMode = false
+        MIDIMappingStore.forDeck(MIDIMappingStore.timecodeDeck).isMappingMode = false
         MIDIViewModel.activeMappingDeck = nil
         try await super.tearDown()
     }

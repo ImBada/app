@@ -41,7 +41,7 @@ final class CueListWindowTests: XCTestCase {
         timecode = nil
         stage = nil
         midi = nil
-        MIDIMappingStore.cueList.isMappingMode = false
+        MIDIMappingStore.forDeck(MIDIMappingStore.cueListDeck).isMappingMode = false
         MIDIViewModel.activeMappingDeck = nil
         FXStorage.flush()
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())

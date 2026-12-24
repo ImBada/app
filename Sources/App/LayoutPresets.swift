@@ -8,7 +8,7 @@ enum WindowLayouts {
         let master = MasterOutputWindowController.shared
         let effects = EffectsWindowController.loaded
         let effectsFrame = effects?.layoutFrame
-        return WindowLayout(
+        var layout = WindowLayout(
             decks: AppDelegate.openDecks(),
             miniDecks: MiniDeckWindows.openMiniDecks(),
             playlist: PlaylistWindowController.shared.layoutFrame,
@@ -17,11 +17,10 @@ enum WindowLayouts {
             layers: master.openWindow == nil ? nil : LayersWindowController.shared.layoutFrame,
             effects: effectsFrame,
             effectsTab: effectsFrame == nil ? nil : effects?.model.selection.path,
-            webBrowser: WebBrowserWindowController.shared.layoutFrame,
-            bpmClock: BeatClockWindowController.loaded?.layoutFrame,
-            timecode: TimecodeWindowController.loaded?.layoutFrame,
-            cueList: CueListWindowController.loaded?.layoutFrame
+            webBrowser: WebBrowserWindowController.shared.layoutFrame
         )
+        for window in ToolWindow.all { layout[keyPath: window.layoutFrame] = window.loaded?.layoutFrame }
+        return layout
     }
 
     /// Whether a layout is being applied: the windows closing on the way are not the user's last.
@@ -71,7 +70,7 @@ enum WindowLayouts {
             PlaylistViewModel.shared.midiViewModel,
             master.midiViewModel,
             browser.midiController.midi,
-        ] + Self.clockHandlers
+        ] + toolWindowHandlers
         let feedbackInputs = stayingHandlers.map { $0.stateFeedbackInputs() }
         MIDIMappingStore.replaceAllMappings(with: preset.mappings) {
             FXPresetLibrary.shared.preset(id: $0) != nil
@@ -98,28 +97,16 @@ enum WindowLayouts {
         // Closing Master Output closes Layers too.
         if layout.masterOutput == nil { master.applyLayout(frame: nil) }
         if layout.webBrowser == nil { browser.applyLayout(frame: nil) }
-        if Ver2Features.isEnabled, let frame = layout.bpmClock {
-            BeatClockWindowController.shared.applyLayout(frame: frame)
-        } else {
-            BeatClockWindowController.loaded?.applyLayout(frame: nil)
-        }
-        if Ver2Features.isEnabled, let frame = layout.timecode {
-            TimecodeWindowController.shared.applyLayout(frame: frame)
-        } else {
-            TimecodeWindowController.loaded?.applyLayout(frame: nil)
-        }
-        if Ver2Features.isEnabled, let frame = layout.cueList {
-            CueListWindowController.shared.applyLayout(frame: frame)
-        } else {
-            CueListWindowController.loaded?.applyLayout(frame: nil)
+        for window in ToolWindow.all {
+            if Ver2Features.isEnabled, let frame = layout[keyPath: window.layoutFrame] {
+                window.controller.applyLayout(frame: frame)
+            } else {
+                window.loaded?.applyLayout(frame: nil)
+            }
         }
     }
 
-    /// The BPM Clock's, Timecode's and Cue List's mappings handlers, in builds that have them.
-    private static var clockHandlers: [MIDIViewModel] {
-        guard Ver2Features.isEnabled else { return [] }
-        return [BeatClockModel.shared.midi, TimecodeModel.shared.midi, CueListModel.shared.midi].compactMap { $0 }
-    }
+    private static var toolWindowHandlers: [MIDIViewModel] { ToolWindow.available.compactMap { $0.midi() } }
 
     /// Ends input learning wherever it waits, so the alerts' keys and the mappings about to change
     /// are not learned. Before an alert, only handlers that are learning (`releasingHeldInputs`
@@ -132,7 +119,7 @@ enum WindowLayouts {
             WebBrowserWindowController.shared.midiController.midi,
             FXMappingEngine.shared.midi,
         ]
-        handlers += clockHandlers
+        handlers += toolWindowHandlers
         handlers += AppDelegate.deckWindows().compactMap { ($0.contentView as? DeckWindowRootView)?.deck.midi }
         handlers += MiniDeckWindows.all().compactMap { ($0.contentView as? MiniDeckWindowRootView)?.deck.midi }
         for handler in handlers where releasingHeldInputs || handler.isMappingMode {
