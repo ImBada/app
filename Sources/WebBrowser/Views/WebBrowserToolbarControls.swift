@@ -181,11 +181,14 @@ struct ToolbarMenuButton<Label: View, Style: ButtonStyle>: View {
         let x = alignment == .trailing ? view.bounds.maxX - menu.size.width : view.bounds.minX
         let y = view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4
         // Lit first: the menu tracks the mouse until it closes, so the light has to be drawn
-        // on the turn before it opens.
+        // on the turn before it opens. Not a block of the main queue, which would wait for the
+        // menu to close, and with it MIDI and OSC.
         isMenuOpen = true
-        DispatchQueue.main.async {
-            menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: view)
-            isMenuOpen = false
+        RunLoop.main.perform(inModes: [.common]) {
+            MainActor.assumeIsolated {
+                menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: view)
+                isMenuOpen = false
+            }
         }
     }
 }
