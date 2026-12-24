@@ -59,7 +59,9 @@ final class DeckTimelineViewTests: XCTestCase {
     private func load(_ url: URL, in player: PlayerViewModel) async throws {
         XCTAssertTrue(player.loadVideo(url: url, displayTitle: url.lastPathComponent))
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(3))
+        // Xcode's Thread Performance Checker can hold the main thread for
+        // several seconds while XCTest records one of its warnings.
+        let deadline = clock.now.advanced(by: .seconds(10))
         while !isOpen(url, in: player) && clock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
