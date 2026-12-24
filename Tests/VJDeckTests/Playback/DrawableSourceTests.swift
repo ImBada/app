@@ -156,14 +156,13 @@ final class DrawableSourceTests: XCTestCase {
             }
         }
         CVPixelBufferUnlockBaseAddress(frame, [])
-        let planes = try XCTUnwrap(renderer.yuvPlanes(from: frame))
         let still = try plane(.bgra8Unorm, 4, 4, (0..<64).map { UInt8($0 * 3) })
         let source = MediaRenderSourceID(owner: ObjectIdentifier(self), loadID: 1, revision: 0)
 
         var results: [[[UInt8]]] = []
         for drawable in [try XCTUnwrap(layer.nextDrawable()), nil] {
             let (yuvBuffer, yuv) = try XCTUnwrap(renderer.renderYUVAndGetTexture(
-                planes: planes, toDrawable: drawable, viewSize: layer.drawableSize))
+                from: frame, toDrawable: drawable, viewSize: layer.drawableSize))
             yuvBuffer.commit()
             renderer.releaseStillImageResources()
             let next = drawable == nil ? nil : try XCTUnwrap(layer.nextDrawable())

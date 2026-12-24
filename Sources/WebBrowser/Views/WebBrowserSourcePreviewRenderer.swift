@@ -99,7 +99,7 @@ final class SourcePreviewRenderHub: @unchecked Sendable {
 
             guard let batch, !batch.items.isEmpty, let renderer else { return }
 
-            var deckTextures: [UUID: MTLTexture] = [:]
+            var deckFrames: [UUID: CVPixelBuffer] = [:]
             var atlasTextures: [UUID: MTLTexture] = [:]
             var lookedUpTabs = Set<UUID>()
 
@@ -109,10 +109,7 @@ final class SourcePreviewRenderHub: @unchecked Sendable {
 
                 if !lookedUpTabs.contains(config.tabID) {
                     lookedUpTabs.insert(config.tabID)
-                    if let deckPB = WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer(for: config.tabID),
-                       let deckTex = renderer.texture(from: deckPB) {
-                        deckTextures[config.tabID] = deckTex
-                    }
+                    deckFrames[config.tabID] = WebBrowserSharedFrameStore.shared.copyLatestPixelBuffer(for: config.tabID)
                     if let atlasPB = WebBrowserSharedFrameStore.shared.copyLatestPreviewAtlasPixelBuffer(for: config.tabID),
                        let atlasTex = renderer.texture(from: atlasPB) {
                         atlasTextures[config.tabID] = atlasTex
@@ -134,9 +131,9 @@ final class SourcePreviewRenderHub: @unchecked Sendable {
 
                 if config.isCORSBlocked {
                     renderer.clearDrawable(drawable)
-                } else if matchesActiveDeck, let deckTex = deckTextures[config.tabID] {
-                    // Render the exact live GPU texture currently feeding the Deck.
-                    renderer.render(texture: deckTex, toDrawable: drawable, viewSize: size)
+                } else if matchesActiveDeck, let deckFrame = deckFrames[config.tabID],
+                          renderer.render(pixelBuffer: deckFrame, toDrawable: drawable, viewSize: size) {
+                    // The exact live frame currently feeding the Deck.
                 } else if config.hasAtlasFrame, atlasMatchesGeometry, let atlasTex = atlasTextures[config.tabID] {
                     // Render this source's tile directly from the live GPU preview atlas IOSurface.
                     renderer.renderTile(texture: atlasTex, uvRect: config.uvRect, toDrawable: drawable)

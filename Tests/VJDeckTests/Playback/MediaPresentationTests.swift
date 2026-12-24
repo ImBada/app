@@ -103,7 +103,7 @@ final class MediaPresentationTests: XCTestCase {
 
         let throughSyphonFrame = try drawPreview(on: renderer.device, size: size) { drawable in
             let rendered = try XCTUnwrap(renderer.renderYUVAndGetTexture(
-                planes: planes, toDrawable: drawable, viewSize: size
+                from: frame, toDrawable: drawable, viewSize: size
             ))
             return rendered.0
         }

@@ -6,6 +6,9 @@ struct YUVPlanes {
     let y: MTLTexture
     let uv: MTLTexture
     private let layout: Layout
+    /// A picture the browser exported as its decoder left it. Decks show it in the colors of the
+    /// browser window, as they do the ones the browser converted to RGB itself.
+    private let matchesBrowser: Bool
 
     /// How a pixel format keeps its samples.
     private struct Layout {
@@ -55,6 +58,7 @@ struct YUVPlanes {
     init?(_ pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache) {
         guard let layout = Layout(CVPixelBufferGetPixelFormatType(pixelBuffer)) else { return nil }
         self.layout = layout
+        matchesBrowser = LeasedFrameTexture.lease(of: pixelBuffer) != nil
 
         func texture(_ format: MTLPixelFormat, width: Int, height: Int, plane: Int) -> MTLTexture? {
             var texture: CVMetalTexture?
@@ -62,7 +66,10 @@ struct YUVPlanes {
                 nil, cache, pixelBuffer, nil, format, width, height, plane, &texture
             )
             guard status == kCVReturnSuccess else { return nil }
-            return texture.flatMap(CVMetalTextureGetTexture)
+            // A picture of the browser goes back to its decoder once nothing holds the lease.
+            return texture.flatMap(CVMetalTextureGetTexture).flatMap {
+                LeasedFrameTexture.holdingLease($0, of: pixelBuffer)
+            }
         }
 
         let width = CVPixelBufferGetWidth(pixelBuffer)
@@ -95,6 +102,8 @@ struct YUVPlanes {
         encoder.setFragmentTexture(uv, index: 1)
         var levels = levels
         encoder.setFragmentBytes(&levels, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+        var matchesBrowser: Int32 = matchesBrowser ? 1 : 0
+        encoder.setFragmentBytes(&matchesBrowser, length: MemoryLayout<Int32>.size, index: 1)
     }
 
     /// Luma offset and scale, then chroma offset and scale. They turn what the

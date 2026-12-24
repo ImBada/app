@@ -190,6 +190,13 @@ public:
             new_frames_seen_.fetch_add(1, std::memory_order_relaxed);
         }
         last_surface_id_ = surfaceID;
+        const OSType format = CVPixelBufferGetPixelFormatType(pixelBuffer);
+        if (format != last_format_) {
+            last_format_ = format;
+            os_log(ExportLog(), "frames are %{public}s %zux%zu",
+                   format == kCVPixelFormatType_32BGRA ? "BGRA" : "the decoder's own",
+                   CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer));
+        }
 
         VJDeckVideoFrameLeaseBox *box = [[VJDeckVideoFrameLeaseBox alloc] initWithLease:frame];
         // Key read by LeasedFrameTexture (MetalRenderer.swift): textures made from this buffer keep
@@ -245,6 +252,7 @@ private:
     std::atomic<uint64_t> new_frames_seen_{0};
     // Capture thread only.
     IOSurfaceID last_surface_id_ = 0;
+    OSType last_format_ = 0;
     CFTimeInterval stats_start_ = 0;
     int64_t first_counter_ = 0;
     int frames_since_log_ = 0;

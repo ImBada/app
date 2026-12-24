@@ -65,13 +65,40 @@ enum LeasedFrameTexture {
         if carriesLease(pixelBuffer) { own(pixelBuffer, by: texture) }
     }
 
+    /// The frame's lease, an object of its own for every exported frame. Nil for other pixel buffers.
+    static func lease(of pixelBuffer: CVPixelBuffer) -> AnyObject? {
+        CVBufferCopyAttachment(pixelBuffer, leaseAttachmentKey, nil)
+    }
+
     private static func carriesLease(_ pixelBuffer: CVPixelBuffer) -> Bool {
-        CVBufferCopyAttachment(pixelBuffer, leaseAttachmentKey, nil) != nil
+        lease(of: pixelBuffer) != nil
     }
 
     private static func own(_ pixelBuffer: CVPixelBuffer, by texture: MTLTexture) {
         objc_setAssociatedObject(texture, ownerKey, pixelBuffer, .OBJC_ASSOCIATION_RETAIN)
     }
+}
+
+/// A texture YUV frames are converted into, and which browser frame it holds. Decks and Master draw a
+/// paused tab's frame on every vsync: converting it once keeps the pause as cheap as an RGB frame.
+struct ConvertedFrame {
+    var texture: MTLTexture?
+    /// Weak: the picture goes back to its decoder as soon as the tab moves on. Frames without a
+    /// lease are converted every time.
+    private weak var lease: AnyObject?
+
+    func holds(_ pixelBuffer: CVPixelBuffer) -> Bool {
+        guard let lease else { return false }
+        return lease === LeasedFrameTexture.lease(of: pixelBuffer)
+    }
+
+    /// Call once the conversion is encoded.
+    mutating func converted(_ pixelBuffer: CVPixelBuffer) {
+        lease = LeasedFrameTexture.lease(of: pixelBuffer)
+    }
+
+    /// The buffer that converts it may never run.
+    mutating func invalidate() { lease = nil }
 }
 
 final class MetalRenderer {
@@ -97,7 +124,7 @@ final class MetalRenderer {
     ] as CFDictionary
     private var textureCache: CVMetalTextureCache?
     /// Offscreen BGRA texture for YUV→RGB conversion (reused, resized as needed)
-    private var offscreenTexture: MTLTexture?
+    private var offscreen = ConvertedFrame()
     /// Source-resolution transformed still, kept separate from YUV conversion.
     private var stillImageTexture: MTLTexture?
     private var stillImageCacheKey: StillImageCacheKey?
@@ -343,53 +370,6 @@ final class MetalRenderer {
         commandBuffer.commit()
     }
 
-    /// Render YUV to offscreen BGRA texture (for Syphon) + to view. Returns (commandBuffer, bgraTexture).
-    func renderYUVAndGetTexture(planes: YUVPlanes, to view: MTKView) -> (MTLCommandBuffer, MTLTexture)? {
-        guard let drawable = view.currentDrawable,
-              let viewRPD = view.currentRenderPassDescriptor,
-              let commandBuffer = commandQueue.makeCommandBuffer() else {
-            return nil
-        }
-
-        let w = planes.y.width
-        let h = planes.y.height
-
-        // Create/reuse offscreen texture at video resolution
-        if offscreenTexture == nil || offscreenTexture!.width != w || offscreenTexture!.height != h {
-            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
-            desc.usage = [.renderTarget, .shaderRead]
-            offscreenTexture = device.makeTexture(descriptor: desc)
-        }
-
-        guard let offscreen = offscreenTexture else { return nil }
-
-        // Pass 1: YUV → BGRA offscreen (full resolution, no aspect fitting)
-        let offscreenRPD = MTLRenderPassDescriptor()
-        offscreenRPD.colorAttachments[0].texture = offscreen
-        offscreenRPD.colorAttachments[0].loadAction = .clear
-        offscreenRPD.colorAttachments[0].storeAction = .store
-        offscreenRPD.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-
-        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: offscreenRPD) {
-            // Full-frame render (no aspect scaling — 1:1)
-            var uniforms = VideoVertexUniforms.identity
-            encoder.setRenderPipelineState(yuvPipelineState)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-            planes.bind(to: encoder)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
-            encoder.endEncoding()
-        }
-
-        // Pass 2: Render offscreen BGRA to view (with aspect fitting)
-        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: viewRPD) {
-            encodeRender(encoder: encoder, texture: offscreen, viewSize: view.drawableSize)
-            encoder.endEncoding()
-        }
-
-        commandBuffer.present(drawable)
-        return (commandBuffer, offscreen)
-    }
-
     func renderAndGetCommandBufferYUV(planes: YUVPlanes, to view: MTKView) -> MTLCommandBuffer? {
         guard let drawable = view.currentDrawable,
               let renderPassDescriptor = view.currentRenderPassDescriptor,
@@ -466,6 +446,19 @@ final class MetalRenderer {
         encoder.endEncoding()
         commandBuffer.present(drawable)
         commandBuffer.commit()
+    }
+
+    /// Draws a browser frame, RGB or as decoded. False when it has no textures; nothing is presented then.
+    func render(pixelBuffer: CVPixelBuffer, toDrawable drawable: CAMetalDrawable, viewSize: CGSize) -> Bool {
+        if YUVPlanes.canHold(pixelBuffer) {
+            guard let planes = yuvPlanes(from: pixelBuffer),
+                  let commandBuffer = renderYUV(planes: planes, toDrawable: drawable, viewSize: viewSize) else { return false }
+            commandBuffer.commit()
+            return true
+        }
+        guard let texture = texture(from: pixelBuffer) else { return false }
+        render(texture: texture, toDrawable: drawable, viewSize: viewSize)
+        return true
     }
 
     /// Without a drawable, only the buffer: for a frame that goes to Syphon alone.
@@ -604,44 +597,51 @@ final class MetalRenderer {
         return commandBuffer
     }
 
-    /// Without a drawable, only the BGRA frame.
-    func renderYUVAndGetTexture(planes: YUVPlanes, toDrawable drawable: CAMetalDrawable?, viewSize: CGSize) -> (MTLCommandBuffer, MTLTexture)? {
+    /// Without a drawable, only the BGRA frame. The caller must commit the buffer. Nil when the frame
+    /// cannot be converted.
+    func renderYUVAndGetTexture(from pixelBuffer: CVPixelBuffer, toDrawable drawable: CAMetalDrawable?,
+                                viewSize: CGSize) -> (MTLCommandBuffer, MTLTexture)? {
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
 
-        let w = planes.y.width
-        let h = planes.y.height
-        if offscreenTexture == nil || offscreenTexture!.width != w || offscreenTexture!.height != h {
-            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
-            desc.usage = [.renderTarget, .shaderRead]
-            offscreenTexture = device.makeTexture(descriptor: desc)
-        }
-        guard let offscreen = offscreenTexture else { return nil }
-
         // Pass 1: YUV → BGRA offscreen
-        let offscreenRPD = MTLRenderPassDescriptor()
-        offscreenRPD.colorAttachments[0].texture = offscreen
-        offscreenRPD.colorAttachments[0].loadAction = .clear
-        offscreenRPD.colorAttachments[0].storeAction = .store
-        offscreenRPD.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: offscreenRPD) {
-            var uniforms = VideoVertexUniforms.identity
-            encoder.setRenderPipelineState(yuvPipelineState)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-            planes.bind(to: encoder)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
-            encoder.endEncoding()
+        if !offscreen.holds(pixelBuffer) {
+            guard let planes = yuvPlanes(from: pixelBuffer) else { return nil }
+            let w = planes.y.width
+            let h = planes.y.height
+            if offscreen.texture?.width != w || offscreen.texture?.height != h {
+                let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+                desc.usage = [.renderTarget, .shaderRead]
+                offscreen.texture = device.makeTexture(descriptor: desc)
+            }
+            guard let texture = offscreen.texture else { return nil }
+            let offscreenRPD = MTLRenderPassDescriptor()
+            offscreenRPD.colorAttachments[0].texture = texture
+            offscreenRPD.colorAttachments[0].loadAction = .clear
+            offscreenRPD.colorAttachments[0].storeAction = .store
+            offscreenRPD.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            offscreen.invalidate()
+            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: offscreenRPD) {
+                var uniforms = VideoVertexUniforms.identity
+                encoder.setRenderPipelineState(yuvPipelineState)
+                encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
+                planes.bind(to: encoder)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+                encoder.endEncoding()
+                offscreen.converted(pixelBuffer)
+            }
         }
+        guard let texture = offscreen.texture else { return nil }
 
         // Pass 2: BGRA to drawable
-        guard let drawable else { return (commandBuffer, offscreen) }
+        guard let drawable else { return (commandBuffer, texture) }
         let rpd = Self.renderPassDescriptor(for: drawable)
         if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) {
-            encodeRender(encoder: encoder, texture: offscreen, viewSize: viewSize)
+            encodeRender(encoder: encoder, texture: texture, viewSize: viewSize)
             encoder.endEncoding()
         }
 
         commandBuffer.present(drawable)
-        return (commandBuffer, offscreen)
+        return (commandBuffer, texture)
     }
 
     func renderTile(
