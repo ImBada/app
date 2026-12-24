@@ -364,19 +364,19 @@ final class EmptyDeckFXTests: XCTestCase {
     func testADeckWithoutMediaShowsAndSendsItsEffects() throws {
         let deck = PlayerViewModel()
         defer { deck.cleanup() }
-        XCTAssertFalse(deck.hasPreviewContent)
+        XCTAssertFalse(deck.frameOutput.hasPreviewContent)
         deck.setFXChain(FXChain([FXInstance(.invert)]))
-        XCTAssertFalse(deck.hasPreviewContent, "nothing to draw")
+        XCTAssertFalse(deck.frameOutput.hasPreviewContent, "nothing to draw")
         deck.setFXChain(FXChain([bar()]))
-        XCTAssertTrue(deck.hasPreviewContent)
+        XCTAssertTrue(deck.frameOutput.hasPreviewContent)
 
-        let frame = deck.copyDeckFrame(at: 1, presentationTime: 1)
+        let frame = deck.frameOutput.copyDeckFrame(at: 1, presentationTime: 1)
         XCTAssertFalse(frame.hasPicture)
         let result = try XCTUnwrap(encode(frame, at: 1))
         XCTAssertEqual(result.texture.width, AppSettings.shared.masterWidth)
         XCTAssertEqual(result.texture.height, AppSettings.shared.masterResolution)
         deck.setFXChain(FXChain())
-        XCTAssertFalse(deck.hasPreviewContent)
+        XCTAssertFalse(deck.frameOutput.hasPreviewContent)
     }
 
     /// Whoever receives a deck's Syphon output keeps its last frame, so the deck clears it once
@@ -408,7 +408,7 @@ final class EmptyDeckFXTests: XCTestCase {
         func draw(_ what: String) throws -> (middle: [UInt8], side: [UInt8]) {
             let before = received.withLock { $0 }
             time += 0.1
-            deck.renderToLayer(layer, targetTimestamp: time)
+            deck.frameOutput.renderToLayer(layer, targetTimestamp: time)
             wait(what) { received.withLock { $0 } > before }
             let texture = try XCTUnwrap(client.newFrameImage())
             XCTAssertEqual([texture.width, texture.height], what.hasPrefix("text") ? [
@@ -420,7 +420,7 @@ final class EmptyDeckFXTests: XCTestCase {
             let before = received.withLock { $0 }
             for _ in 0..<5 {
                 time += 0.1
-                deck.renderToLayer(layer, targetTimestamp: time)
+                deck.frameOutput.renderToLayer(layer, targetTimestamp: time)
             }
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             XCTAssertEqual(received.withLock { $0 }, before)
@@ -436,7 +436,7 @@ final class EmptyDeckFXTests: XCTestCase {
 
         deck.setFXChain(FXChain([bar()]))
         // Its text is drawn on another thread.
-        let frame = deck.copyDeckFrame(at: time, presentationTime: time)
+        let frame = deck.frameOutput.copyDeckFrame(at: time, presentationTime: time)
         try XCTUnwrap(frame.fxOutput).waitForTexts()
         let text = try draw("text")
         XCTAssertEqual(text.middle, white)

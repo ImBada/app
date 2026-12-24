@@ -24,8 +24,8 @@ final class EffectsViewModelTests: XCTestCase {
 
         let a = model.add(.invert)
         check()
-        XCTAssertTrue(first.copyDeckFrame(at: 1, presentationTime: 1).fxOutput == nil)
-        XCTAssertNotNil(second.copyDeckFrame(at: 1, presentationTime: 1).fxOutput)
+        XCTAssertTrue(first.frameOutput.copyDeckFrame(at: 1, presentationTime: 1).fxOutput == nil)
+        XCTAssertNotNil(second.frameOutput.copyDeckFrame(at: 1, presentationTime: 1).fxOutput)
         model.update(a) { $0.enabled = false }
         check()
         XCTAssertFalse(second.hasActiveFX)

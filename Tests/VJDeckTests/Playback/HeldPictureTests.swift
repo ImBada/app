@@ -30,7 +30,7 @@ final class HeldPictureTests: XCTestCase {
                     // Once more after the stop: what is shown by then.
                     isLast = lock.withLock { !isRunning }
                     let now = CACurrentMediaTime()
-                    let frame = model.copyDeckFrame(at: now, presentationTime: now)
+                    let frame = model.frameOutput.copyDeckFrame(at: now, presentationTime: now)
                     let seen = Seen(loadID: frame.sourceID?.loadID,
                                     picture: frame.pixelBuffer.map { ObjectIdentifier($0) },
                                     isStill: frame.renderState.isStillImage,
@@ -136,7 +136,7 @@ final class HeldPictureTests: XCTestCase {
         }
     }
 
-    private var picture: CVPixelBuffer? { model.copyMediaFrameSnapshot().pixelBuffer }
+    private var picture: CVPixelBuffer? { model.frameOutput.copyMediaFrameSnapshot().pixelBuffer }
 
     /// Every kind over every other: one picture to the next, each with its own state.
     func testAFileChangeGoesFromOnePictureToTheNext() async throws {
@@ -145,11 +145,11 @@ final class HeldPictureTests: XCTestCase {
         for (index, url) in urls.enumerated().dropFirst() {
             // The picture before is shown its own way.
             if model.isStillImage { model.setStillImageZoomPercent(150) }
-            let old = model.copyMediaFrameSnapshot()
+            let old = model.frameOutput.copyMediaFrameSnapshot()
             let watcher = Watcher(model)
             try await waitUntil("the picture before") { watcher.hasSeen }
             try await open(url)
-            let new = model.copyMediaFrameSnapshot()
+            let new = model.frameOutput.copyMediaFrameSnapshot()
             let seen = watcher.stop()
 
             let name = "\(index): \(url.pathExtension)"
@@ -174,21 +174,21 @@ final class HeldPictureTests: XCTestCase {
         try await open(try still())
         model.setStillImageZoomPercent(150)
         model.toggleStillImageMirror()
-        let old = model.copyMediaFrameSnapshot()
+        let old = model.frameOutput.copyMediaFrameSnapshot()
         try await open(red) { [self] in
             XCTAssertFalse(model.isVideoLoaded)
             XCTAssertNil(model.loadedVideoURL)
             model.setStillImageZoomPercent(200)
             model.toggleStillImageMirror()
             model.setStillImageRotationPeriod(1)
-            let held = model.copyMediaFrameSnapshot()
+            let held = model.frameOutput.copyMediaFrameSnapshot()
             XCTAssertTrue(held.pixelBuffer === old.pixelBuffer)
             XCTAssertEqual(held.renderState.transform.zoomScale, 1.5)
             XCTAssertTrue(held.renderState.transform.isMirroredHorizontally)
-            XCTAssertTrue(model.hasPreviewContent)
+            XCTAssertTrue(model.frameOutput.hasPreviewContent)
         }
         try await waitUntil("the video") { model.isVideoLoaded }
-        XCTAssertFalse(model.copyMediaFrameSnapshot().renderState.isStillImage)
+        XCTAssertFalse(model.frameOutput.copyMediaFrameSnapshot().renderState.isStillImage)
     }
 
     /// Of files opened in a row only the last one shows, over the picture from before them all.
@@ -213,7 +213,7 @@ final class HeldPictureTests: XCTestCase {
         let seen = watcher.stop()
         XCTAssertFalse(picture === old)
         XCTAssertTrue(seen.allSatisfy { $0.loadID == 1 || $0.loadID == 4 }, "\(seen)")
-        XCTAssertEqual(model.copyMediaFrameSnapshot().sourceID?.loadID, 4)
+        XCTAssertEqual(model.frameOutput.copyMediaFrameSnapshot().sourceID?.loadID, 4)
     }
 
     /// A view draws playing video ahead of the frame presented last; the picture kept is the one it
@@ -223,7 +223,7 @@ final class HeldPictureTests: XCTestCase {
         try await open(video)
         func frame(_ lead: Double) -> CVPixelBuffer? {
             let now = CACurrentMediaTime()
-            return model.copyDeckFrame(at: now, lead: lead, presentationTime: now).pixelBuffer
+            return model.frameOutput.copyDeckFrame(at: now, lead: lead, presentationTime: now).pixelBuffer
         }
         var ahead = 0
         // The video has few frames a second: seldom one between the two times.
@@ -255,8 +255,8 @@ final class HeldPictureTests: XCTestCase {
             try await open(url) { [self] in XCTAssertNotNil(picture) }
             try await waitUntil("the failure") { model.currentLoadID() == nil }
             XCTAssertNil(picture)
-            XCTAssertNil(model.copyMediaFrameSnapshot().sourceID)
-            XCTAssertFalse(model.hasPreviewContent)
+            XCTAssertNil(model.frameOutput.copyMediaFrameSnapshot().sourceID)
+            XCTAssertFalse(model.frameOutput.hasPreviewContent)
             XCTAssertFalse(model.isOpeningFile)
         }
     }
@@ -291,7 +291,7 @@ final class HeldPictureTests: XCTestCase {
         deck.reconcile()
         XCTAssertFalse(deck.ejectButton.isEnabled)
         XCTAssertNil(picture)
-        XCTAssertNil(model.copyMediaFrameSnapshot().sourceID)
+        XCTAssertNil(model.frameOutput.copyMediaFrameSnapshot().sourceID)
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertNil(picture)
     }

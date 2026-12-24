@@ -342,7 +342,7 @@ final class VideoFirstLoadTests: XCTestCase {
             let model = PlayerViewModel()
             defer { model.cleanup() }
             var first: CVPixelBuffer?
-            let subscription = model.$isVideoLoaded.filter { $0 }.sink { _ in first = model.copyMediaFrameSnapshot().pixelBuffer }
+            let subscription = model.$isVideoLoaded.filter { $0 }.sink { _ in first = model.frameOutput.copyMediaFrameSnapshot().pixelBuffer }
             defer { subscription.cancel() }
             XCTAssertTrue(model.loadVideo(url: video))
             try await waitUntil("the video") { first != nil && model.audioProcessing != .processing }
@@ -350,7 +350,7 @@ final class VideoFirstLoadTests: XCTestCase {
             // The deck goes there now, which keeps the picture.
             model.restorePlaybackRange(range)
             XCTAssertEqual(model.normalizedPosition, range?.start ?? 0, accuracy: 0.01)
-            XCTAssertEqual(try brightness(XCTUnwrap(model.copyMediaFrameSnapshot().pixelBuffer)), gray, accuracy: 12)
+            XCTAssertEqual(try brightness(XCTUnwrap(model.frameOutput.copyMediaFrameSnapshot().pixelBuffer)), gray, accuracy: 12)
         }
     }
 
@@ -453,7 +453,7 @@ final class VideoFirstLoadTests: XCTestCase {
         try await waitUntil("the sound held") { await gate.isHeld }
         try await waitUntil("the video") { model.isVideoLoaded && model.earlyAudioURL != nil }
         XCTAssertEqual(model.audioProcessing, .processing)
-        XCTAssertNotNil(model.copyMediaFrameSnapshot().pixelBuffer)
+        XCTAssertNotNil(model.frameOutput.copyMediaFrameSnapshot().pixelBuffer)
         model.play()
         XCTAssertEqual(model.playbackState, .playing)
         XCTAssertNil(model.playerService.audioCurrentTime)

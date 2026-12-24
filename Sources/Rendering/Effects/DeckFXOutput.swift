@@ -804,7 +804,7 @@ final class DeckFXOutput: @unchecked Sendable {
         // Each view brings the frame due when it shows (`copyDeckFrame`), at
         // `time`, so views on displays of different phases or refresh rates
         // take turns. The deck's own view draws for Master's time while
-        // Master draws the deck (`PlayerViewModel.ownViewLead`). Effects that
+        // Master draws the deck (`DeckFrameOutput.ownViewLead`). Effects that
         // keep earlier frames must get them in playback order: a view asking
         // for an earlier time than the last result gets that newer result
         // instead of drawing its older frame after it. It can show that frame

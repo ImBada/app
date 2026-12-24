@@ -732,9 +732,9 @@ final class DeckFXOutputTests: XCTestCase {
         }
         XCTAssertTrue(player.connectBrowserInput(tabID: tab, title: "Test"))
         WebBrowserSharedFrameStore.shared.store(try pixels(), for: tab)
-        XCTAssertNil(player.copyDeckFrame(at: 1, presentationTime: 1).fxOutput)
+        XCTAssertNil(player.frameOutput.copyDeckFrame(at: 1, presentationTime: 1).fxOutput)
         player.setFXChain(FXChain([FXInstance(.invert)]))
-        let input = player.copyDeckFrame(at: 1, presentationTime: 1)
+        let input = player.frameOutput.copyDeckFrame(at: 1, presentationTime: 1)
         let master = try XCTUnwrap(MasterMixerRenderer())
         let layer = CAMetalLayer()
         layer.device = renderer.device
@@ -748,10 +748,10 @@ final class DeckFXOutputTests: XCTestCase {
         XCTAssertTrue(cb.commandQueue === player.renderer?.commandQueue)
         cb.commit()
         XCTAssertEqual(try topBlue(composite), 223)
-        player.renderToLayer(layer, targetTimestamp: 1)
+        player.frameOutput.renderToLayer(layer, targetTimestamp: 1)
         XCTAssertEqual(try encode(input).revision, 1)
         player.setFXChain(FXChain())
-        XCTAssertNil(player.copyDeckFrame(at: 2, presentationTime: 2).fxOutput)
+        XCTAssertNil(player.frameOutput.copyDeckFrame(at: 2, presentationTime: 2).fxOutput)
     }
 
     func testMasterFXRunsAfterBlendAndOpacityOnEveryOutputPath() throws {

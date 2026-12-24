@@ -3,7 +3,6 @@ import Combine
 import CoreAudio
 import CoreMedia
 import CoreVideo
-import Metal
 import QuartzCore
 
 enum AudioProcessingState {
@@ -12,57 +11,6 @@ enum AudioProcessingState {
 
 @MainActor
 final class PlayerViewModel: ObservableObject {
-    struct RenderSnapshot {
-        let normalizedPosition: Double
-        let duration: Double
-        let markers: [Double]
-        let hotCues: [Double?]
-        let cuePoint: Double
-        let playbackRange: PlaybackRange?
-        /// The deck's sustained playback rate (its fader or Auto Sync, not a
-        /// nudge), which the waveform's scale follows.
-        let tempo: Double
-    }
-
-    private struct RenderState {
-        var normalizedPosition: Double = 0
-        var duration: Double = 0
-        var markers: [Double] = []
-        var hotCues: [Double?] = []
-        var cuePoint: Double = 0
-        var playbackRange: PlaybackRange?
-        var tempo: Double = 1
-        var loadID: Int?
-        var isStillImage = false
-        var contentMode: MediaContentMode = .fit
-        var stillImageRevision = 0
-        var stillImageRotationBaseRadians: Float = 0
-        var stillImageRotationStartTime: CFTimeInterval = 0
-        var stillImageRotationPeriod: Double = 5
-        var stillImageIsRotating = false
-        var stillImageZoomScale: Float = 1
-        var stillImageIsMirrored = false
-        /// The picture and what describes it (from `loadID` on) are the previous file's: another
-        /// is being opened, and its first picture replaces both.
-        var isHoldingPicture = false
-
-        /// The picture's part, as for a deck without one.
-        mutating func clearPicture() {
-            let empty = RenderState()
-            loadID = empty.loadID
-            isStillImage = empty.isStillImage
-            contentMode = empty.contentMode
-            stillImageRevision = empty.stillImageRevision
-            stillImageRotationBaseRadians = empty.stillImageRotationBaseRadians
-            stillImageRotationStartTime = empty.stillImageRotationStartTime
-            stillImageRotationPeriod = empty.stillImageRotationPeriod
-            stillImageIsRotating = empty.stillImageIsRotating
-            stillImageZoomScale = empty.stillImageZoomScale
-            stillImageIsMirrored = empty.stillImageIsMirrored
-            isHoldingPicture = false
-        }
-    }
-
     @Published var playbackState: PlaybackState = .idle
     /// The beat grid the deck shows: the routed tab's while one plays here, else the file's.
     /// The deck controller keeps it; the BPM Clock follows it.
@@ -117,9 +65,12 @@ final class PlayerViewModel: ObservableObject {
     @Published var debugFrameSourceText: String = ""
     #endif
 
-    nonisolated(unsafe) let renderer: MetalRenderer?
+    let renderer: MetalRenderer?
     let playerService = VideoPlayerService()
-    nonisolated(unsafe) private(set) var syphonService: SyphonOutputService?
+    let syphonService: SyphonOutputService?
+    /// The deck's picture and what draws it, for the display links: they use it without this model.
+    /// What changes here that a frame shows is passed on to it.
+    nonisolated let frameOutput: DeckFrameOutput
     @Published var syphonInstanceNumber: Int = 1
     private var syphonNameObserver: AnyCancellable?
     private var frameCacheObserver: AnyCancellable?
@@ -146,7 +97,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private var loadCompletionForTesting: LoadCompletionForTesting?
-    var expectedLoadIDForTesting: Int? { expectedLoadID() }
+    var expectedLoadIDForTesting: Int? { currentLoadID() }
     var currentLoadCompletionForTesting: LoadCompletionForTesting? { loadCompletionForTesting }
     #endif
     let mediaLoadPreflight = MediaLoadPreflight()
@@ -169,11 +120,6 @@ final class PlayerViewModel: ObservableObject {
     /// The load Play on Load may start, which no cue's is.
     private var loadIDToPlay: Int?
     private let defaults: UserDefaults
-    /// The load generation the user currently expects. Used to reject stale
-    /// delegate callbacks from a cancelled/superseded load across actors and
-    /// render threads.
-    nonisolated(unsafe) private var expectedCallbackLoadID: Int?
-    private let expectedCallbackLock = NSLock()
     /// Video-only clock: the newest time from the display link, and whether a
     /// main-actor update is already queued to apply it.
     nonisolated(unsafe) private var latestVideoClockTime: Double = 0
@@ -186,37 +132,16 @@ final class PlayerViewModel: ObservableObject {
     @Published var syphonInputActive = false
     @Published var syphonInputServerName: String?
     var syphonInputServerUUID: String?
-    nonisolated(unsafe) private var syphonInputClient: SyphonMetalClient?
-    private let syphonInputLock = NSLock()
-    private let deckFX: DeckFXOutput?
     private(set) var fxChain = FXChain()
     /// The sound its effects react to (#131), set by `FXAudioModel`.
     nonisolated let fxAudio = FXAudioListener()
     @Published private(set) var hasActiveFX = false
-    // Published alongside the input under the existing lock. Bypassed decks
-    // never acquire the producer lock or even create an FX command buffer.
-    nonisolated(unsafe) private var activeFX: DeckFXOutput?
-    nonisolated(unsafe) private var syphonFrameID: UInt64 = 0
-    /// The size of the last picture sent to the Syphon output, until it is cleared. Display link only.
-    nonisolated(unsafe) private var publishedSize: (width: Int, height: Int)?
-    nonisolated(unsafe) private var hasSyphonInput = false
-    /// The lead Master's leading view last drew this deck with, and when
-    /// (`noteMasterLead`). Under `syphonInputLock`, with `activeFX`.
-    nonisolated(unsafe) private var masterLead: (lead: Double, at: CFTimeInterval)?
-    /// The vsync the views of a routed web tab last asked its frame for: decks
-    /// reading this one take the same frame. Under `browserInputLock`.
-    nonisolated(unsafe) private var browserVsync: CFTimeInterval?
     private var syphonRetireObserver: Any?
 
     // Web Browser live input (pinned to a specific tab ID)
     @Published var browserInputActive = false
     @Published private(set) var browserInputTabID: UUID?
     @Published var browserInputTitle: String = "Web Browser"
-    private let browserInputLock = NSLock()
-    nonisolated(unsafe) private var hasBrowserInput = false
-    nonisolated(unsafe) private var activeBrowserTabID: UUID?
-    /// The linked video's clock for the waveform's render thread; under `browserInputLock`.
-    nonisolated(unsafe) private var browserClock: WebBrowserDeckClock?
     private var browserAvailabilityObserver: AnyCancellable?
     private var browserActiveTabsObserver: AnyCancellable?
     private var browserTabTitlesObserver: AnyCancellable?
@@ -266,20 +191,10 @@ final class PlayerViewModel: ObservableObject {
     private var waveformTimer: Timer?
     private var previewSeekStartPosition: Double?
 
-    // Current pixel buffer for rendering - accessed from display link thread
-    nonisolated(unsafe) private var latestPixelBuffer: CVPixelBuffer?
-    /// What a view took of playing video for the latest time asked (views draw different times
-    /// ahead): a queued frame, which may be ahead of `latestPixelBuffer`, or nil when it took that
-    /// one. Guarded by `renderStateLock`.
-    nonisolated(unsafe) private var furthestShown: (queued: CVPixelBuffer?, at: CFTimeInterval) = (nil, 0)
     #if DEBUG
     nonisolated(unsafe) private var latestDebugFrameSourceText = ""
     private let debugFrameSourceLock = NSLock()
     #endif
-
-    /// Render-thread state updated from main/decode callbacks and read from the display-link queue.
-    nonisolated(unsafe) private var renderState = RenderState()
-    private let renderStateLock = NSLock()
 
     /// Markers as normalized positions (0–1)
     @Published var markers: [Double] = []
@@ -305,12 +220,13 @@ final class PlayerViewModel: ObservableObject {
         self.defaults = defaults
         let renderer = MetalRenderer(commandQueue: MetalRenderer.deckCommandQueue)
         self.renderer = renderer
-        let deckFX = renderer.map { [fxAudio] in DeckFXOutput(renderer: $0, audio: fxAudio) }
-        self.deckFX = deckFX
+        let service = renderer.map { SyphonOutputService(device: $0.device) }
+        self.syphonService = service
+        let frameOutput = DeckFrameOutput(playerService: playerService, renderer: renderer,
+                                          syphonService: service, fxAudio: fxAudio)
+        self.frameOutput = frameOutput
         isMiniDeck = miniDeckNumber != nil
-        if let device = renderer?.device {
-            let service = SyphonOutputService(device: device)
-            self.syphonService = service
+        if let service {
             if let miniDeckNumber {
                 _ = service.start(miniDeckNumber: miniDeckNumber, baseName: AppSettings.shared.syphonBaseName)
             } else {
@@ -322,7 +238,6 @@ final class PlayerViewModel: ObservableObject {
         }
         playsOnLoad = Self.numbersPlayingOnLoad(in: defaults).contains(syphonInstanceNumber)
         playerService.delegate = self
-        deckFX?.frameSource = { [weak self] time in self?.copySourceFrame(at: time) }
         mediaLoadPreflightObserver = mediaLoadPreflight.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
 
@@ -366,8 +281,8 @@ final class PlayerViewModel: ObservableObject {
         // Effects need no more of a picture than Master shows. `@Published`
         // delivers before `AppSettings` stores the value, so pass the new one on.
         masterResolutionObserver = AppSettings.shared.$masterResolution
-            .sink { [weak deckFX] height in
-                deckFX?.setCoverSize(width: height * 16 / 9, height: height)
+            .sink { [weak frameOutput] height in
+                frameOutput?.setCoverSize(width: height * 16 / 9, height: height)
             }
         frameCacheObserver = AppSettings.shared.$frameCacheMB
             .dropFirst()
@@ -456,69 +371,21 @@ final class PlayerViewModel: ObservableObject {
     private func beginExpectedLoad() -> Int {
         nextLoadID += 1
         let loadID = nextLoadID
-        setExpectedCallbackLoadID(loadID)
+        frameOutput.setExpectedCallbackLoadID(loadID)
         return loadID
     }
 
     private func clearExpectedLoad() {
-        setExpectedCallbackLoadID(nil)
-    }
-
-    nonisolated private func setExpectedCallbackLoadID(_ loadID: Int?) {
-        expectedCallbackLock.lock()
-        expectedCallbackLoadID = loadID
-        expectedCallbackLock.unlock()
+        frameOutput.setExpectedCallbackLoadID(nil)
     }
 
     nonisolated private func acceptsCallback(loadID: Int) -> Bool {
-        expectedCallbackLock.lock()
-        let accepts = expectedCallbackLoadID == loadID
-        expectedCallbackLock.unlock()
-        return accepts
+        frameOutput.acceptsCallback(loadID: loadID)
     }
 
     /// The file load the deck plays or is loading, from any thread; nil without one.
     nonisolated func currentLoadID() -> Int? {
-        expectedLoadID()
-    }
-
-    nonisolated private func expectedLoadID() -> Int? {
-        expectedCallbackLock.lock()
-        let loadID = expectedCallbackLoadID
-        expectedCallbackLock.unlock()
-        return loadID
-    }
-
-    nonisolated private func withAcceptedCallback(loadID: Int, _ work: () -> Void) -> Bool {
-        expectedCallbackLock.lock()
-        defer { expectedCallbackLock.unlock() }
-        guard expectedCallbackLoadID == loadID else { return false }
-        work()
-        return true
-    }
-
-    nonisolated private func updateRenderState(_ update: (inout RenderState) -> Void) {
-        renderStateLock.lock()
-        defer { renderStateLock.unlock() }
-        update(&renderState)
-    }
-
-    nonisolated private func storeOutputPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime, loadID: Int) -> Bool {
-        return withAcceptedCallback(loadID: loadID, {
-            // Keep the frame and the state describing it under one lock so a
-            // renderer cannot combine values from different media loads.
-            renderStateLock.lock()
-            defer { renderStateLock.unlock() }
-            // Its first picture comes with that state (`playerDidLoadVideo`).
-            guard renderState.loadID == loadID else { return }
-            latestPixelBuffer = pixelBuffer
-            if renderState.isStillImage {
-                renderState.stillImageRevision &+= 1
-            }
-            if renderState.duration > 0 {
-                renderState.normalizedPosition = CMTimeGetSeconds(time) / renderState.duration
-            }
-        })
+        frameOutput.expectedLoadID()
     }
 
     #if DEBUG
@@ -540,117 +407,6 @@ final class PlayerViewModel: ObservableObject {
         }
     }
     #endif
-
-    nonisolated func renderSnapshot() -> RenderSnapshot {
-        renderStateLock.lock()
-        defer { renderStateLock.unlock() }
-        let state = renderState
-        return RenderSnapshot(
-            normalizedPosition: state.normalizedPosition,
-            duration: state.duration,
-            markers: state.markers,
-            hotCues: state.hotCues,
-            cuePoint: state.cuePoint,
-            playbackRange: state.playbackRange,
-            tempo: state.tempo
-        )
-    }
-
-    /// The sustained rate alone, for readers on other threads that need nothing else
-    /// (`renderSnapshot().tempo`).
-    nonisolated func renderTempo() -> Double {
-        renderStateLock.lock()
-        defer { renderStateLock.unlock() }
-        return renderState.tempo
-    }
-
-    /// The time of the video a routed tab plays, for the deck waveform's render thread; nil
-    /// without one.
-    nonisolated func browserVideoClock() -> WebBrowserDeckClock? {
-        browserInputLock.lock()
-        defer { browserInputLock.unlock() }
-        return browserClock
-    }
-
-    /// Atomically captures the current frame and every still-image value needed
-    /// to render it. Master Output uses the same snapshot as the deck preview.
-    /// `shownAt`: when a display shows this frame (its vsync, or later for a
-    /// view drawing for when its frames reach the screen, `PresentationLatency`).
-    /// Playing video then shows the frame queued for that time, if one is due,
-    /// instead of the one last presented for the deck's display. `vsync`: the
-    /// display link's, which paces a web tab's frames (they come as the page
-    /// draws them, so none is ahead); nil takes the frame for the vsync its
-    /// views asked last, which decks reading this one draw. `ownView`: for the
-    /// deck's own view, whose vsync is the display link's. See
-    /// `VideoPlayerService.queuedFrame`.
-    nonisolated func copyMediaFrameSnapshot(
-        at time: CFTimeInterval = CACurrentMediaTime(),
-        vsync: CFTimeInterval? = nil,
-        shownAt: CFTimeInterval? = nil,
-        ownView: Bool = false
-    ) -> MediaFrameSnapshot {
-        browserInputLock.lock()
-        let isBrowser = hasBrowserInput
-        let tabID = activeBrowserTabID
-        if isBrowser, let vsync { browserVsync = vsync }
-        let pacedVsync = vsync ?? (isBrowser ? browserVsync : nil)
-        browserInputLock.unlock()
-        if isBrowser {
-            return MediaFrameSnapshot(
-                pixelBuffer: tabID.flatMap { WebBrowserSharedFrameStore.shared.copyPixelBuffer(for: $0, vsync: pacedVsync) },
-                renderState: .identity,
-                sourceID: nil
-            )
-        }
-
-        let queued = shownAt.flatMap { playerService.queuedFrame(for: $0, marksShown: ownView) }
-        renderStateLock.lock()
-        defer { renderStateLock.unlock() }
-        var pixelBuffer = latestPixelBuffer
-        // Only a frame of the load on screen, and none of a player being
-        // replaced: its last picture stays until the next file's first.
-        var shownQueued: CVPixelBuffer?
-        if let queued, pixelBuffer != nil, !renderState.isStillImage, !renderState.isHoldingPicture,
-           queued.loadID == renderState.loadID {
-            pixelBuffer = queued.pixelBuffer
-            shownQueued = pixelBuffer
-        }
-        if let shownAt, shownAt >= furthestShown.at { furthestShown = (shownQueued, shownAt) }
-        return MediaFrameSnapshot(
-            pixelBuffer: pixelBuffer,
-            renderState: MediaRenderState(
-                transform: MediaRenderTransform(
-                    rotationRadians: resolvedStillImageRotation(for: renderState, at: time),
-                    zoomScale: renderState.stillImageZoomScale,
-                    isMirroredHorizontally: renderState.stillImageIsMirrored
-                ),
-                isStillImage: renderState.isStillImage,
-                contentMode: renderState.contentMode
-            ),
-            sourceID: renderState.loadID.map {
-                MediaRenderSourceID(
-                    owner: ObjectIdentifier(self),
-                    loadID: $0,
-                    revision: renderState.stillImageRevision
-                )
-            }
-        )
-    }
-
-    nonisolated private func resolvedStillImageRotation(
-        for state: RenderState,
-        at time: CFTimeInterval
-    ) -> Float {
-        guard state.stillImageIsRotating, state.stillImageRotationPeriod > 0 else {
-            return state.stillImageRotationBaseRadians
-        }
-        let elapsed = max(0, time - state.stillImageRotationStartTime)
-        let fractionalTurns = (elapsed / state.stillImageRotationPeriod)
-            .truncatingRemainder(dividingBy: 1)
-        let delta = Float(fractionalTurns * (2 * Double.pi))
-        return (state.stillImageRotationBaseRadians - delta)
-            .truncatingRemainder(dividingBy: 2 * .pi)
-    }
 
     func toggleMediaLoadLock() {
         isMediaLoadLocked.toggle()
@@ -1057,7 +813,7 @@ final class PlayerViewModel: ObservableObject {
                     self.audioProcessing = .idle
                     self.clearExpectedLoad()
                     self.isOpeningFile = false
-                    self.clearHeldPicture()
+                    self.frameOutput.clearHeldPicture()
                 }
             }
         }
@@ -1123,27 +879,21 @@ final class PlayerViewModel: ObservableObject {
     func setStillImageRotationPeriod(_ seconds: Double) {
         guard isStillImage else { return }
         let clamped = min(30, max(0.5, seconds))
-        let now = CACurrentMediaTime()
-        updateRenderState { state in
-            state.stillImageRotationBaseRadians = resolvedStillImageRotation(for: state, at: now)
-            state.stillImageRotationStartTime = now
-            state.stillImageRotationPeriod = clamped
-        }
+        frameOutput.setStillImageRotationPeriod(clamped, at: CACurrentMediaTime())
         stillImageRotationPeriod = clamped
     }
 
     func toggleStillImageMirror() {
         guard isStillImage else { return }
         stillImageIsMirrored.toggle()
-        let mirrored = stillImageIsMirrored
-        updateRenderState { $0.stillImageIsMirrored = mirrored }
+        frameOutput.setStillImageMirrored(stillImageIsMirrored)
     }
 
     func setStillImageZoomPercent(_ percent: Double) {
         guard isStillImage else { return }
         let clamped = min(300, max(25, percent))
         stillImageZoomPercent = clamped
-        updateRenderState { $0.stillImageZoomScale = Float(clamped / 100) }
+        frameOutput.setStillImageZoomScale(Float(clamped / 100))
     }
 
     var canShowPreviousPDFPage: Bool {
@@ -1168,7 +918,7 @@ final class PlayerViewModel: ObservableObject {
               pageIndex >= 0,
               pageIndex < pdfPageCount,
               pageIndex != pdfPageIndex,
-              let loadID = expectedLoadID() else { return }
+              let loadID = currentLoadID() else { return }
 
         isPDFPageLoading = true
         let service = playerService
@@ -1199,22 +949,13 @@ final class PlayerViewModel: ObservableObject {
 
     private func startStillImageRotation() {
         guard isStillImage, playbackState != .playing else { return }
-        let now = CACurrentMediaTime()
-        updateRenderState { state in
-            state.stillImageRotationStartTime = now
-            state.stillImageIsRotating = true
-        }
+        frameOutput.startStillImageRotation(at: CACurrentMediaTime())
         playbackState = .playing
     }
 
     private func pauseStillImageRotation() {
         guard isStillImage else { return }
-        let now = CACurrentMediaTime()
-        updateRenderState { state in
-            state.stillImageRotationBaseRadians = resolvedStillImageRotation(for: state, at: now)
-            state.stillImageRotationStartTime = now
-            state.stillImageIsRotating = false
-        }
+        frameOutput.pauseStillImageRotation(at: CACurrentMediaTime())
         playbackState = .paused
     }
 
@@ -1267,7 +1008,7 @@ final class PlayerViewModel: ObservableObject {
             // place one at the current position without changing playback.
             guard let cue = reachableCuePoint else {
                 cuePoint = currentAudioTime
-                updateRenderState { $0.cuePoint = currentAudioTime }
+                frameOutput.setCuePoint(currentAudioTime)
                 saveCuePointToCache()
                 return
             }
@@ -1287,7 +1028,7 @@ final class PlayerViewModel: ObservableObject {
         } else {
             // Rule 1: not at marker → set marker here, do not play.
             cuePoint = currentAudioTime
-            updateRenderState { $0.cuePoint = currentAudioTime }
+            frameOutput.setCuePoint(currentAudioTime)
             saveCuePointToCache()
         }
     }
@@ -1381,12 +1122,7 @@ final class PlayerViewModel: ObservableObject {
 
     func resetStillImagePlayback() {
         guard isStillImage else { return }
-        updateRenderState { state in
-            state.stillImageRotationBaseRadians = 0
-            state.stillImageRotationStartTime = CACurrentMediaTime()
-            state.stillImageIsRotating = false
-            state.stillImageZoomScale = 1
-        }
+        frameOutput.resetStillImage()
         stillImageZoomPercent = 100
         playbackState = .paused
     }
@@ -1444,11 +1180,7 @@ final class PlayerViewModel: ObservableObject {
         }
 
         // Clear pixel buffer first to prevent render-after-cleanup
-        renderStateLock.lock()
-        latestPixelBuffer = nil
-        furthestShown = (nil, 0)
-        renderStateLock.unlock()
-        renderer?.releaseStillImageResources()
+        frameOutput.clearPicture()
 
         // Retire the Syphon server now: a deck reopened under the same number
         // right away must not meet this one still publishing under its name.
@@ -1527,7 +1259,7 @@ final class PlayerViewModel: ObservableObject {
     private func syncRenderTempo() {
         guard activeNudgeRate == nil, !isNudging else { return }
         let tempo = Double(abs(autoSyncPlaybackRate != nil ? autoSyncTempo ?? currentRate : currentRate))
-        updateRenderState { $0.tempo = tempo }
+        frameOutput.setTempo(tempo)
         if sustainedTempo != tempo { sustainedTempo = tempo }
     }
 
@@ -1778,7 +1510,7 @@ final class PlayerViewModel: ObservableObject {
     private func updateVisiblePosition(toNormalized position: Double) {
         guard durationSeconds > 0 else { return }
         playbackClock.jump(to: position * durationSeconds)
-        updateRenderState { $0.normalizedPosition = position }
+        frameOutput.setNormalizedPosition(position)
     }
 
     func refinePausedScrubFrame(toNormalized position: Double) {
@@ -1895,37 +1627,9 @@ final class PlayerViewModel: ObservableObject {
         playerService.setPlaybackRange(nil)
         earlyAudioURL = nil
         cuePoint = 0.0
-        updateRenderState { state in
-            state.normalizedPosition = 0
-            state.duration = 0
-            state.markers = []
-            state.hotCues = []
-            state.cuePoint = 0.0
-            state.playbackRange = nil
-            if holdsPicture, latestPixelBuffer != nil {
-                // Views draw playing video ahead: going back to the frame
-                // presented last would show as a step backwards.
-                if wasPlaying, let shown = furthestShown.queued { latestPixelBuffer = shown }
-                state.isHoldingPicture = true
-            } else {
-                latestPixelBuffer = nil
-                state.clearPicture()
-            }
-            furthestShown = (nil, 0)
-        }
-        if !holdsPicture { renderer?.releaseStillImageResources() }
+        frameOutput.clearMedia(holdsPicture: holdsPicture, wasPlaying: wasPlaying)
         isCueHeld = false
         cuePlayLocked = false
-    }
-
-    /// The file that was to replace the picture did not open.
-    private func clearHeldPicture() {
-        updateRenderState { state in
-            guard state.isHoldingPicture else { return }
-            latestPixelBuffer = nil
-            state.clearPicture()
-        }
-        renderer?.releaseStillImageResources()
     }
 
     // MARK: - Syphon Input
@@ -1943,23 +1647,14 @@ final class PlayerViewModel: ObservableObject {
         )
         guard client.isValid else { return }
         unloadVideo()
-        syphonInputLock.lock()
-        syphonInputClient = client
-        syphonFrameID &+= 1
-        hasSyphonInput = true
-        syphonInputLock.unlock()
+        frameOutput.connectSyphonInput(client)
         syphonInputActive = true
         syphonInputServerName = serverInfo.displayName
         syphonInputServerUUID = serverInfo.id
     }
 
     func disconnectSyphonInput() {
-        syphonInputLock.lock()
-        let client = syphonInputClient
-        syphonInputClient = nil
-        hasSyphonInput = false
-        syphonInputLock.unlock()
-        client?.stop()
+        frameOutput.disconnectSyphonInput()
         syphonInputActive = false
         syphonInputServerName = nil
         syphonInputServerUUID = nil
@@ -1987,10 +1682,7 @@ final class PlayerViewModel: ObservableObject {
             disconnectSyphonInput()
             unloadVideo()
         }
-        browserInputLock.lock()
-        hasBrowserInput = true
-        activeBrowserTabID = tabID
-        browserInputLock.unlock()
+        frameOutput.connectBrowserInput(tabID: tabID)
         browserInputTabID = tabID
         browserInputTitle = title ?? WebBrowserCaptureService.shared.title(for: tabID)
         browserInputActive = true
@@ -2004,10 +1696,7 @@ final class PlayerViewModel: ObservableObject {
 
     func disconnectBrowserInput() {
         unlinkBrowserTab()
-        browserInputLock.lock()
-        hasBrowserInput = false
-        activeBrowserTabID = nil
-        browserInputLock.unlock()
+        frameOutput.disconnectBrowserInput()
         // Drop active flag before clearing tabID so CombineLatest observers never
         // observe a transient (active: true, tabID: nil) state.
         browserInputActive = false
@@ -2027,9 +1716,7 @@ final class PlayerViewModel: ObservableObject {
         browserLink = WebBrowserDeckLink(tab: tab) { [weak self] state in
             self?.applyLinkedBrowserState(state)
         }
-        browserInputLock.lock()
-        browserClock = browserLink?.clock
-        browserInputLock.unlock()
+        frameOutput.setBrowserVideoClock(browserLink?.clock)
         if let state = browserLink?.state {
             applyLinkedBrowserState(state)
         }
@@ -2069,9 +1756,7 @@ final class PlayerViewModel: ObservableObject {
         updateBrowserReferenceAudio(nil)
         link.invalidate()
         browserLink = nil
-        browserInputLock.lock()
-        browserClock = nil
-        browserInputLock.unlock()
+        frameOutput.setBrowserVideoClock(nil)
         let wasNudged = isNudging || activeNudgeRate != nil
         isNudging = false
         wasPlayingBeforeNudge = false
@@ -2101,14 +1786,7 @@ final class PlayerViewModel: ObservableObject {
         markers = []
         hotCues = HotCueSlots.empty
         playbackRange = nil
-        updateRenderState { state in
-            state.normalizedPosition = 0
-            state.duration = 0
-            state.markers = []
-            state.hotCues = []
-            state.cuePoint = 0.0
-            state.playbackRange = nil
-        }
+        frameOutput.clearTimeline()
     }
 
     private func applyLinkedBrowserState(
@@ -2125,7 +1803,7 @@ final class PlayerViewModel: ObservableObject {
         if playbackState != nextState { playbackState = nextState }
         if durationSeconds != state.duration {
             durationSeconds = state.duration
-            updateRenderState { $0.duration = state.duration }
+            frameOutput.setDuration(state.duration)
         }
 
         if isLooping != state.isLooping { isLooping = state.isLooping }
@@ -2149,7 +1827,7 @@ final class PlayerViewModel: ObservableObject {
 
         if cuePoint != state.cuePoint {
             cuePoint = state.cuePoint
-            updateRenderState { $0.cuePoint = state.cuePoint }
+            frameOutput.setCuePoint(state.cuePoint)
         }
         if isCueHeld != state.isCueHeld { isCueHeld = state.isCueHeld }
         if cuePlayLocked { cuePlayLocked = false }
@@ -2161,11 +1839,11 @@ final class PlayerViewModel: ObservableObject {
         }
         if markers != state.markers {
             markers = state.markers
-            updateRenderState { $0.markers = state.markers }
+            frameOutput.setMarkers(state.markers)
         }
         if playbackRange != state.playbackRange {
             playbackRange = state.playbackRange
-            updateRenderState { $0.playbackRange = state.playbackRange }
+            frameOutput.setPlaybackRange(state.playbackRange)
         }
         if appliedBrowserWaveformRevision != state.waveformRevision || browserBeatGrid !== state.beatGrid {
             appliedBrowserWaveformRevision = state.waveformRevision
@@ -2313,7 +1991,7 @@ final class PlayerViewModel: ObservableObject {
         let duration = durationSeconds
         if duration > 0 {
             let normalized = max(0, min(1, time / duration))
-            updateRenderState { $0.normalizedPosition = normalized }
+            frameOutput.setNormalizedPosition(normalized)
         }
     }
 
@@ -2332,7 +2010,7 @@ final class PlayerViewModel: ObservableObject {
             markers.append(position)
             markers.sort()
         }
-        updateRenderState { $0.markers = markers }
+        frameOutput.setMarkers(markers)
         linkedBrowserTab?.markers = markers
         saveMarkersToCache()
     }
@@ -2357,7 +2035,7 @@ final class PlayerViewModel: ObservableObject {
 
     func restoreMarkers(_ cached: [Double]) {
         markers = cached
-        updateRenderState { $0.markers = cached }
+        frameOutput.setMarkers(cached)
     }
 
     /// Empty slots set a position; assigned slots seek and start playback.
@@ -2411,7 +2089,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func updateHotCueRenderState() {
-        updateRenderState { $0.hotCues = hotCues }
+        frameOutput.setHotCues(hotCues)
     }
 
     private func reloadHotCuesFromCache(matching identifier: String) {
@@ -2424,7 +2102,7 @@ final class PlayerViewModel: ObservableObject {
     func restoreCuePoint(_ cached: Double?) {
         let value = cached ?? 0.0
         cuePoint = value
-        updateRenderState { $0.cuePoint = value }
+        frameOutput.setCuePoint(value)
     }
 
     private func saveCuePointToCache() {
@@ -2494,7 +2172,7 @@ final class PlayerViewModel: ObservableObject {
     private func applyPlaybackRange(_ range: PlaybackRange?, persist: Bool) {
         if range != playbackRange {
             playbackRange = range
-            updateRenderState { $0.playbackRange = range }
+            frameOutput.setPlaybackRange(range)
             if let tab = linkedBrowserTab {
                 tab.setPlaybackRange(range)
             } else {
@@ -2558,7 +2236,7 @@ final class PlayerViewModel: ObservableObject {
         return "[\(start) – \(end)]"
     }
 
-    // MARK: - Rendering (runs on a display-link queue, off main thread)
+    // MARK: - Effects
 
     #if VJDECK_TESTING
     /// Chains received, so tests can tell one replacement from several.
@@ -2573,269 +2251,13 @@ final class PlayerViewModel: ObservableObject {
         fxChain = chain
         let active = !chain.steps.isEmpty
         if hasActiveFX != active { hasActiveFX = active }
-        deckFX?.setChain(chain, next: next)
-        syphonInputLock.lock()
-        activeFX = FXChainTurn(chain, next: next).isEmpty ? nil : deckFX
-        syphonInputLock.unlock()
+        frameOutput.setFXChain(chain, next: next)
     }
 
     /// Lets other decks' effects (Displace) read this deck as Deck `number`,
     /// or no longer when nil.
     func setFXSourceNumber(_ number: Int?) {
-        guard let deckFX else { return }
-        DeckFXOutput.register(deckFX, as: number)
-    }
-
-    /// The deck's frame for other decks' effects, which draw it with this
-    /// deck's chain, or plain when it has none. `time` is the effects' time:
-    /// when the reading view's frame is shown. A web tab gives the frame its
-    /// own views show, so the chain draws it once.
-    nonisolated func copySourceFrame(at time: CFTimeInterval) -> MediaFrameSnapshot? {
-        guard let deckFX else { return nil }
-        return copyDeckFrame(vsync: nil, shownAt: time, presentationTime: time, ownView: false, output: deckFX)
-    }
-
-    /// Master's leading view draws this deck at `time` with `lead`
-    /// (`PresentationLatency`). While Master draws its effects, the deck's own
-    /// view draws them with the same lead: see `ownViewLead`.
-    nonisolated func noteMasterLead(_ lead: Double, at time: CFTimeInterval) {
-        syphonInputLock.lock()
-        masterLead = (lead, time)
-        syphonInputLock.unlock()
-    }
-
-    /// Master stops counting as drawing the deck this long after it last did.
-    nonisolated private static let masterLeadExpiry: CFTimeInterval = 0.1
-
-    /// The lead the deck's own view draws with at `now`, given its own
-    /// `measured` one. Effects shared with Master draw once per frame, and
-    /// those that keep earlier frames step in playback order, only for views
-    /// drawing the same time: while Master draws the deck's effects, its own
-    /// view takes Master's lead and shows what Master shows, as much later as
-    /// its screen is. A chain that moves with the beat draws for each view's own
-    /// time instead (`FXChain.drawsForEachView`): a refresh late shows beside
-    /// the BPM Clock.
-    nonisolated func ownViewLead(_ measured: Double, at now: CFTimeInterval) -> Double {
-        syphonInputLock.lock()
-        defer { syphonInputLock.unlock() }
-        // Master leaves a deck past a fader's end undrawn.
-        guard let output = activeFX, !output.drawsForEachView, output.drawnByMaster(since: now - Self.masterLeadExpiry),
-              let master = masterLead, now - master.at < Self.masterLeadExpiry else { return measured }
-        return master.lead
-    }
-
-    /// Syphon may recycle a live texture or return a different wrapper for
-    /// the same surface. Sample hasNewFrame and consume the frame atomically
-    /// for all display links, and for decks that read this one, so the cache
-    /// key follows the server's updates.
-    /// Playing video shows the frame due when the view asking shows it, at
-    /// `targetTimestamp`, its vsync, plus `lead`: the view draws for when its
-    /// frame reaches the screen (`PresentationLatency`). The views: the deck's
-    /// own, the Master views, or a deck reading this one. See
-    /// `copyMediaFrameSnapshot(at:vsync:shownAt:)`.
-    nonisolated func copyDeckFrame(at targetTimestamp: CFTimeInterval, lead: Double = 0,
-                                   presentationTime: CFTimeInterval) -> MediaFrameSnapshot {
-        copyDeckFrame(vsync: targetTimestamp, shownAt: targetTimestamp + lead, presentationTime: presentationTime,
-                      ownView: false, output: nil)
-    }
-
-    /// `ownView`: for the deck's own view. `output` replaces the active chain's.
-    nonisolated private func copyDeckFrame(vsync: CFTimeInterval?, shownAt: CFTimeInterval,
-                                           presentationTime: CFTimeInterval,
-                                           ownView: Bool, output reader: DeckFXOutput?) -> MediaFrameSnapshot {
-        syphonInputLock.lock()
-        let output = reader ?? activeFX
-        if hasSyphonInput, let client = syphonInputClient {
-            if client.hasNewFrame { syphonFrameID &+= 1 }
-            let frame = MediaFrameSnapshot(
-                pixelBuffer: nil, renderState: .identity, sourceID: nil,
-                syphonTexture: client.newFrameImage(), syphonFrameID: syphonFrameID, fxOutput: output
-            )
-            syphonInputLock.unlock()
-            return frame
-        }
-        syphonInputLock.unlock()
-
-        // Every view, the deck's own included, takes the frame due when it
-        // shows, so later vsyncs bring frames no older. The deck's display
-        // link fires for the same vsync as its view and may not have
-        // presented that frame yet when the view draws, nor reached one
-        // drawn further ahead. Between taking the frame from the queue and
-        // presenting it, a view still gets the previous one. For an FX deck
-        // `DeckFXOutput` shares one result per frame between views, the
-        // effects' time being when it shows; for effects that keep earlier
-        // frames it draws only for the latest time asked, in playback order.
-        var frame = copyMediaFrameSnapshot(at: output == nil ? presentationTime : shownAt,
-                                           vsync: vsync, shownAt: shownAt, ownView: ownView)
-        frame.fxOutput = output
-        return frame
-    }
-
-    /// True when the preview layer has dynamic content worth presenting every
-    /// frame. Used by the display link to avoid repeated empty clear presents.
-    nonisolated var hasPreviewContent: Bool {
-        syphonInputLock.lock()
-        let hasSyphon = hasSyphonInput
-        let drawsAlone = activeFX?.drawsAlone == true
-        syphonInputLock.unlock()
-        if hasSyphon || drawsAlone { return true }
-
-        browserInputLock.lock()
-        let hasBrowser = hasBrowserInput
-        browserInputLock.unlock()
-        if hasBrowser { return true }
-
-        renderStateLock.lock()
-        let hasPixelBuffer = latestPixelBuffer != nil
-        renderStateLock.unlock()
-        return hasPixelBuffer
-    }
-
-    /// Decks this one reads may be drawn for their other readers even when
-    /// this one draws nothing, which leaves the buffer enqueued to commit.
-    nonisolated private static func encodeFX(_ frame: MediaFrameSnapshot, at time: CFTimeInterval,
-                                             into buffer: MTLCommandBuffer) -> DeckFXOutput.Result? {
-        let result = DeckFXOutput.encode(frame, at: time, into: buffer).0
-        if result == nil && buffer.status == .enqueued { buffer.commit() }
-        return result
-    }
-
-    /// `latency`: the view's, to draw for when the frame reaches the screen
-    /// (`PresentationLatency`). The deck's Syphon output, published from
-    /// here, follows it too: the receiving app's screen adds its own delay.
-    /// It goes on without the window while the layer has no drawable
-    /// (`drawables`, the view's). Returns whether the window got a frame.
-    @discardableResult
-    nonisolated func renderToLayer(_ layer: CAMetalLayer, targetTimestamp: CFTimeInterval,
-                                   drawables: DrawableSource = DrawableSource(),
-                                   latency: PresentationLatency? = nil, stats: FrameStats? = nil) -> Bool {
-        // Publish only while something receives this deck's Syphon output.
-        // Without a receiver, the copy and (for YUV) the full-size BGRA
-        // frame it needs are wasted work.
-        let syphonService = self.syphonService
-        let syphon = syphonService?.hasClients == true ? syphonService : nil
-        deckFX?.setKeepsSourceSize(syphon != nil)
-
-        let now = CACurrentMediaTime()
-        let shownAt = targetTimestamp + ownViewLead(latency?.lead(at: targetTimestamp) ?? 0, at: now)
-        let frame = copyDeckFrame(vsync: targetTimestamp, shownAt: shownAt, presentationTime: now,
-                                  ownView: true, output: nil)
-        stats?.source(frame.pixelBuffer)
-        guard let renderer else { return false }
-        if !frame.renderState.isStillImage && frame.syphonTexture == nil {
-            renderer.releaseStillImageResources()
-        }
-        let size = layer.drawableSize
-        guard size.width > 0, size.height > 0 else { return false }
-        let drawable = drawables.next(from: layer, publishing: syphon != nil)
-        if let drawable {
-            stats?.present(drawable)
-            latency?.track(drawable, target: targetTimestamp)
-        } else {
-            guard syphon != nil, drawables.takesWindowlessFrame else { return false }
-        }
-        let inWindow = drawable != nil
-        func publish(_ texture: MTLTexture, on commandBuffer: MTLCommandBuffer, flipped: Bool = true) {
-            guard let syphon else { return }
-            syphon.publishFrame(texture: texture, commandBuffer: commandBuffer, flipped: flipped)
-            publishedSize = (texture.width, texture.height)
-        }
-        func commit(_ commandBuffer: MTLCommandBuffer) {
-            if inWindow {
-                stats?.commit(commandBuffer)
-            } else {
-                drawables.trackWindowlessFrame(commandBuffer)
-            }
-            commandBuffer.commit()
-        }
-
-        if frame.fxOutput != nil, let buffer = renderer.commandQueue.makeCommandBuffer(),
-           let result = Self.encodeFX(frame, at: shownAt, into: buffer) {
-            // Process the upright source before presentation. Fill stills can
-            // then crop to each viewport without baking in the preview aspect.
-            defer { commit(buffer) }
-            if frame.renderState.isStillImage, let id = frame.sourceID(for: result),
-               let (_, canvas) = renderer.renderStillImageAndGetTexture(
-                   texture: result.texture, toDrawable: drawable, viewSize: size,
-                   transform: frame.renderState.transform, sourceID: id,
-                   contentMode: frame.renderState.contentMode, into: buffer
-               ) {
-                publish(canvas, on: buffer)
-            } else {
-                _ = renderer.renderAndGetCommandBuffer(
-                    texture: result.texture, toDrawable: drawable, viewSize: size, into: buffer
-                )
-                publish(result.texture, on: buffer)
-            }
-            return inWindow
-        }
-
-        if let texture = frame.syphonTexture {
-            if let cb = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size, flipped: true) {
-                publish(texture, on: cb, flipped: false)
-                commit(cb)
-            }
-            return inWindow
-        }
-
-        guard let pixelBuffer = frame.pixelBuffer else {
-            // Whoever receives the output keeps its last frame: clear it once, also for one that
-            // connects later. The same size keeps Syphon's surface.
-            if let last = publishedSize, let syphonService, let buffer = renderer.commandQueue.makeCommandBuffer(),
-               let clear = renderer.makeClearTexture(width: last.width, height: last.height, into: buffer) {
-                syphonService.publishFrame(texture: clear, commandBuffer: buffer, flipped: true)
-                buffer.commit()
-                publishedSize = nil
-            }
-            if let drawable { renderer.clearDrawable(drawable) }
-            return inWindow
-        }
-
-        // YUV path (VideoToolbox HW decoded). Syphon needs the frame as
-        // full-size BGRA; the preview alone can draw the YUV planes directly.
-        if YUVPlanes.canHold(pixelBuffer) {
-            guard syphon != nil else {
-                if let drawable, let planes = renderer.yuvPlanes(from: pixelBuffer),
-                   let commandBuffer = renderer.renderYUV(planes: planes, toDrawable: drawable, viewSize: size) {
-                    commit(commandBuffer)
-                }
-                return inWindow
-            }
-            if let (commandBuffer, bgraTexture) = renderer.renderYUVAndGetTexture(
-                from: pixelBuffer, toDrawable: drawable, viewSize: size
-            ) {
-                publish(bgraTexture, on: commandBuffer)
-                commit(commandBuffer)
-            }
-            return inWindow
-        }
-
-        // BGRA path (AVPlayer, swscale)
-        guard let texture = renderer.texture(from: pixelBuffer) else { return inWindow }
-
-        let mediaRenderState = frame.renderState
-        if mediaRenderState.isStillImage,
-           let sourceID = frame.sourceID,
-           let (commandBuffer, transformedTexture) = renderer.renderStillImageAndGetTexture(
-               texture: texture,
-               toDrawable: drawable,
-               viewSize: size,
-               transform: mediaRenderState.transform,
-               sourceID: sourceID,
-               contentMode: mediaRenderState.contentMode
-           ) {
-            publish(transformedTexture, on: commandBuffer)
-            commit(commandBuffer)
-            return inWindow
-        }
-
-        if let commandBuffer = renderer.renderAndGetCommandBuffer(texture: texture, toDrawable: drawable, viewSize: size) {
-            publish(texture, on: commandBuffer)
-            commit(commandBuffer)
-        } else if let drawable {
-            renderer.render(texture: texture, toDrawable: drawable, viewSize: size)
-        }
-        return inWindow
+        frameOutput.setFXSourceNumber(number)
     }
 }
 
@@ -2844,19 +2266,7 @@ final class PlayerViewModel: ObservableObject {
 extension PlayerViewModel: VideoPlayerServiceDelegate {
     nonisolated func playerDidLoadVideo(_ item: VideoItem, firstFrame: CVPixelBuffer?, saved: SavedMedia?, loadID: Int) {
         // Set before MainActor task so display link can use it immediately
-        guard withAcceptedCallback(loadID: loadID, {
-            updateRenderState { state in
-                state.duration = item.durationSeconds
-                state.normalizedPosition = 0
-                // The previous file's picture goes together with what
-                // describes it, also when this file has none to show yet.
-                state.clearPicture()
-                state.loadID = loadID
-                state.isStillImage = item.isStillImage
-                state.contentMode = item.kind.contentMode
-                latestPixelBuffer = firstFrame
-            }
-        }) else { return }
+        guard frameOutput.showLoadedMedia(item, firstFrame: firstFrame, loadID: loadID) else { return }
         #if DEBUG
         if firstFrame != nil {
             let source: VideoFrameSource = item.isPDF ? .pdfPage(index: 0, count: item.pdfPageCount)
@@ -2945,12 +2355,12 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
 
     #if DEBUG
     nonisolated func playerDidOutputPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime, source: VideoFrameSource, loadID: Int) {
-        guard storeOutputPixelBuffer(pixelBuffer, at: time, loadID: loadID) else { return }
+        guard frameOutput.storeOutputPixelBuffer(pixelBuffer, at: time, loadID: loadID) else { return }
         updateDebugFrameSource(source, loadID: loadID)
     }
     #else
     nonisolated func playerDidOutputPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime, loadID: Int) {
-        _ = storeOutputPixelBuffer(pixelBuffer, at: time, loadID: loadID)
+        _ = frameOutput.storeOutputPixelBuffer(pixelBuffer, at: time, loadID: loadID)
     }
     #endif
 

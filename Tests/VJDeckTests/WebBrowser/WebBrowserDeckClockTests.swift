@@ -372,7 +372,7 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
     }
 
     private func reading() -> WebBrowserDeckClock.Reading? {
-        deck.browserVideoClock()?.reading(atUptime: CACurrentMediaTime())
+        deck.frameOutput.browserVideoClock()?.reading(atUptime: CACurrentMediaTime())
     }
 
     private var scripts: [String] { page.scripts }
@@ -381,7 +381,7 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
     private func playing(drawn shown: Double) throws -> WebBrowserDeckClock {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         report(playing: true, time: 40.0, precise: (40.0, Date().timeIntervalSince1970, true), seekSerial: 1_000)
-        let clock = try XCTUnwrap(deck.browserVideoClock())
+        let clock = try XCTUnwrap(deck.frameOutput.browserVideoClock())
         draw(shown, on: clock, at: CACurrentMediaTime() + 0.008)
         return clock
     }
@@ -516,7 +516,7 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
     }
 
     func testTheLinkedVideosClockFollowsTheTabAndTheDeck() throws {
-        XCTAssertNil(deck.browserVideoClock())
+        XCTAssertNil(deck.frameOutput.browserVideoClock())
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         XCTAssertNil(reading(), "no video yet")
 
@@ -549,7 +549,7 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
         XCTAssertEqual(playing.rate, 1)
 
         deck.disconnectBrowserInput()
-        XCTAssertNil(deck.browserVideoClock())
+        XCTAssertNil(deck.frameOutput.browserVideoClock())
     }
 
     func testThePlaybackBarCuesAndStepsFromTheExactTime() throws {
@@ -580,7 +580,7 @@ final class WebBrowserDeckClockLinkTests: XCTestCase {
 
     func testALinkedTabReadsTheDecksClock() throws {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
-        let clock = try XCTUnwrap(deck.browserVideoClock())
+        let clock = try XCTUnwrap(deck.frameOutput.browserVideoClock())
         XCTAssertTrue(tab.deckClocks.count == 1 && tab.deckClocks[0] === clock)
 
         // A second Deck's clock knows of its scratch seek still waiting; the tab's samples do not.

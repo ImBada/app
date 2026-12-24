@@ -85,11 +85,11 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         let blue = fixture("core-blue-silent.mp4")
         XCTAssertTrue(model.loadVideo(url: red, displayTitle: "Red"))
         try await waitUntil { model.loadedVideoURL == red }
-        XCTAssertEqual(model.copyMediaFrameSnapshot().sourceID?.loadID, 1)
+        XCTAssertEqual(model.frameOutput.copyMediaFrameSnapshot().sourceID?.loadID, 1)
 
         XCTAssertTrue(model.loadVideo(url: blue, displayTitle: "Blue"))
         try await waitUntil { model.loadedVideoURL == blue }
-        XCTAssertEqual(model.copyMediaFrameSnapshot().sourceID?.loadID, 2)
+        XCTAssertEqual(model.frameOutput.copyMediaFrameSnapshot().sourceID?.loadID, 2)
 
         model.playerDidLoadVideo(VideoItem(url: red, title: "Stale"), firstFrame: nil, saved: nil, loadID: 1)
         model.playerDidUpdateTime(CMTime(seconds: 99, preferredTimescale: 600), loadID: 1)
@@ -99,14 +99,14 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         XCTAssertEqual(model.videoTitle, "Blue")
         XCTAssertNotEqual(model.currentTimeSeconds, 99)
         XCTAssertNil(model.earlyAudioURL)
-        XCTAssertEqual(model.copyMediaFrameSnapshot().sourceID?.loadID, 2)
+        XCTAssertEqual(model.frameOutput.copyMediaFrameSnapshot().sourceID?.loadID, 2)
 
         XCTAssertTrue(model.unloadVideo())
         model.playerDidLoadVideo(VideoItem(url: blue, title: "After unload"), firstFrame: nil, saved: nil, loadID: 2)
         await Task.yield()
         XCTAssertFalse(model.isVideoLoaded)
         XCTAssertNil(model.loadedVideoURL)
-        XCTAssertNil(model.copyMediaFrameSnapshot().sourceID)
+        XCTAssertNil(model.frameOutput.copyMediaFrameSnapshot().sourceID)
     }
 
     /// The deck sets its rate as soon as a load ends, while the first frame is still being decoded.
@@ -116,7 +116,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         defer { model.cleanup() }
         XCTAssertTrue(model.loadVideo(url: fixture("core-red-silent.mp4"), displayTitle: "Red"))
         try await waitUntil { model.audioProcessing == .ready }
-        try await waitUntil { model.copyMediaFrameSnapshot().pixelBuffer != nil }
+        try await waitUntil { model.frameOutput.copyMediaFrameSnapshot().pixelBuffer != nil }
         XCTAssertEqual(model.playbackState, .paused)
     }
 
@@ -134,7 +134,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         try await waitUntil { model.audioProcessing == .ready }
         // The rate fader moves again before the frame arrives.
         model.setBasePlaybackRate(1.02)
-        try await waitUntil { model.copyMediaFrameSnapshot().pixelBuffer != nil }
+        try await waitUntil { model.frameOutput.copyMediaFrameSnapshot().pixelBuffer != nil }
         XCTAssertEqual(model.playbackState, .paused)
     }
 
@@ -272,7 +272,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         model.setPlaybackRangeEdge(.end, to: 0.3, persist: false)
         let range = try XCTUnwrap(model.playbackRange)
         XCTAssertEqual(range.end - range.start, minimumLength, accuracy: 1e-9)
-        XCTAssertEqual(model.renderSnapshot().playbackRange, range)
+        XCTAssertEqual(model.frameOutput.renderSnapshot().playbackRange, range)
         XCTAssertTrue(model.seek(toNormalized: 0.9))
         XCTAssertEqual(model.normalizedPosition, range.end, accuracy: 1e-6)
 
@@ -286,7 +286,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         model.restorePlaybackRange(PlaybackRange(start: 0.5, end: 0.75))
         XCTAssertTrue(model.unloadVideo())
         XCTAssertNil(model.playbackRange)
-        XCTAssertNil(model.renderSnapshot().playbackRange)
+        XCTAssertNil(model.frameOutput.renderSnapshot().playbackRange)
     }
 
     @MainActor
@@ -367,7 +367,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         guard await waitForCurrentLoadCompletion(model) else { return }
         XCTAssertNil(model.loadedVideoURL)
         XCTAssertFalse(model.isVideoLoaded)
-        XCTAssertNil(model.copyMediaFrameSnapshot().sourceID)
+        XCTAssertNil(model.frameOutput.copyMediaFrameSnapshot().sourceID)
     }
 
     /// A stopped deck held at Slow plays backwards: effects that react to its sound (#131) need the
@@ -432,7 +432,7 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         XCTAssertNil(model.earlyAudioURL)
         XCTAssertNil(model.loadedVideoURL)
         XCTAssertFalse(model.isVideoLoaded)
-        XCTAssertNil(model.copyMediaFrameSnapshot().sourceID)
+        XCTAssertNil(model.frameOutput.copyMediaFrameSnapshot().sourceID)
     }
 }
 
