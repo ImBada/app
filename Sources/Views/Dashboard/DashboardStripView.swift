@@ -1,12 +1,11 @@
 import AppKit
 
-/// What edit mode adds under the grid: the selected control's name, kind, input and links.
+/// What edit mode adds under the grid: the selected control's name, kind, inputs and links.
 @MainActor
 final class DashboardStripView: NSView, NSTextFieldDelegate {
     static let height: CGFloat = 196
     private static let padding: CGFloat = 8
     private static let rowHeight: CGFloat = 22
-    private static let inputHeight: CGFloat = 20
 
     private let model: DashboardModel
     /// Gives the keys back to the grid.
@@ -20,9 +19,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
     private let modePicker = SegmentedPicker<FXSwitchMode>()
     let duplicateButton = CueTextButton("Duplicate")
     let deleteButton = CueTextButton("Delete")
-    private let inputTitle = DeckPassiveLabel("Input", font: .systemFont(ofSize: 11), color: .white.withAlphaComponent(0.5))
-    /// What MIDI, OSC or key works the selected control.
-    let inputLabel = NSTextField(labelWithString: "")
+    let inputs = DashboardInputsView()
     private let scrollView = NSScrollView()
     private let rows = DashboardLinkRowsView()
     let linkButton = CueTextButton("Link…", font: .systemFont(ofSize: 11, weight: .semibold), color: .white,
@@ -41,8 +38,6 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
         nameField.textField.delegate = self
         countLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         countLabel.textColor = .white.withAlphaComponent(0.88)
-        inputLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        inputLabel.lineBreakMode = .byTruncatingTail
         hintLabel.font = .systemFont(ofSize: 10.5)
         hintLabel.textColor = .white.withAlphaComponent(0.5)
         hintLabel.lineBreakMode = .byTruncatingTail
@@ -82,6 +77,14 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
             self?.endTyping()
             self?.model.stopWaiting()
         }
+        inputs.onDevice = { [weak self] map, deviceID in
+            self?.endTyping()
+            self?.model.setDevice(deviceID, of: map)
+        }
+        inputs.onRemove = { [weak self] map in
+            self?.endTyping()
+            self?.model.removeInput(map)
+        }
         rows.onChange = { [weak self] target, from, to in
             guard let self, let id = self.model.linkingControl?.id else { return }
             self.model.setLink(target, of: id, from: from, to: to, gesture: "\(id) \(target.title)")
@@ -96,7 +99,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
             self.model.toggleLink(to: target, of: id)
         }
         for view in [waitingBar, topLine, nameField, countLabel, kindPicker, modePicker, duplicateButton, deleteButton,
-                     inputTitle, inputLabel, scrollView, linkButton, hintLabel] {
+                     inputs, scrollView, linkButton, hintLabel] {
             addSubview(view)
         }
         reconcile()
@@ -117,7 +120,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
         let control = model.linkingControl
         waitingBar.isHidden = model.waiting == nil
         if let waiting = model.waiting { waitingBar.show(waiting, kind: model.touchedKind) }
-        for view in [nameField, inputTitle, inputLabel, scrollView, linkButton] { view.isHidden = control == nil }
+        for view in [nameField, inputs, scrollView, linkButton] { view.isHidden = control == nil }
         kindPicker.isHidden = control == nil || control?.kind == .button
         modePicker.isHidden = control?.kind != .button
         for button in [duplicateButton, deleteButton] { button.isHidden = count == 0 }
@@ -137,11 +140,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
                 .init(choice: .toggle, title: "Toggle", help: "Each press switches between the off and on values"),
                 .init(choice: .hold, title: "Hold", help: "At the on values while held, then back to the values from before"),
             ], selection: control.mode)
-            let input = model.midi.store.displayString(for: .dashboard(control.mappingTarget))
-            inputLabel.stringValue = input ?? "Not mapped"
-            inputLabel.textColor = .white.withAlphaComponent(input == nil ? 0.5 : 0.88)
-            // All of it, where it is cut off.
-            inputLabel.toolTip = input
+            inputs.update(model.midi.store.mappings(for: .dashboard(control.mappingTarget)), devices: model.devices)
             hintLabel.stringValue = control.links.isEmpty ? "Choose what it works here, or click a control in Effects"
                 : "or click a control in Effects"
         } else {
@@ -299,14 +298,8 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
             hintLabel.frame = NSRect(x: padding - 2, y: y + Self.rowHeight + 6, width: right - padding, height: hintHeight)
         }
         let inputY = y + Self.rowHeight + 4
-        func placeInput(_ label: NSTextField, x: CGFloat, width: CGFloat) {
-            let height = ceil(label.intrinsicContentSize.height)
-            label.frame = NSRect(x: x, y: inputY + ((Self.inputHeight - height) / 2).rounded(), width: width, height: height)
-        }
-        placeInput(inputTitle, x: padding - 2, width: ceil(inputTitle.intrinsicContentSize.width) + 2)
-        let inputX = inputTitle.frame.maxX + 4
-        placeInput(inputLabel, x: inputX, width: max(right - inputX, 0))
-        let rowsY = inputY + Self.inputHeight + 2
+        inputs.frame = NSRect(x: 0, y: inputY, width: bounds.width, height: inputs.fittingHeight)
+        let rowsY = inputs.frame.maxY + 2
         scrollView.frame = NSRect(x: 0, y: rowsY, width: bounds.width, height: max(linkY - 6 - rowsY, 0))
         scrollView.tile()
         rows.place(in: scrollView.contentSize)

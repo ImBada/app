@@ -50,6 +50,8 @@ final class DashboardControlView: NSView {
 
         var kind: DashboardControl.Kind
         var title: String
+        /// In place of the title where that does not fit.
+        var shortTitle: String?
         /// None of what it links to is there, or it links to nothing.
         var isIdle = false
         /// A knob's or fader's position.
@@ -112,6 +114,7 @@ final class DashboardControlView: NSView {
         self.control = control
         // In mapping mode its input stands below.
         var look = Look(kind: control.kind, title: model.midi.isMappingMode ? control.title : model.title(of: control))
+        if !model.midi.isMappingMode { look.shortTitle = model.shortTitle(of: control) }
         look.isIdle = !control.links.contains { model.reach.isThere($0.target) }
         if control.kind == .button {
             look.isOn = model.isOn(control)
@@ -275,7 +278,8 @@ final class DashboardControlView: NSView {
         style.lineBreakMode = .byTruncatingTail
         let font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
         let height = ceil(font.ascender - font.descender)
-        ((look.readout ?? look.title) as NSString).draw(
+        let isTooLong = ceil((look.title as NSString).size(withAttributes: [.font: font]).width) > bounds.width
+        ((look.readout ?? (isTooLong ? look.shortTitle : nil) ?? look.title) as NSString).draw(
             with: NSRect(x: 0, y: bounds.height - height, width: bounds.width, height: height),
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
             attributes: [.font: font, .foregroundColor: look.isIdle ? DashboardLook.dimText : DashboardLook.text, .paragraphStyle: style])
@@ -359,9 +363,17 @@ final class DashboardControlView: NSView {
         }
         shape.fill()
         shape.stroke()
-        drawCentered(look.title, font: .systemFont(ofSize: bounds.width > DashboardLook.pitch ? 12 : 10.5, weight: .semibold),
-                     color: look.isOn ? .white : look.isIdle ? DashboardLook.dimText : .white.withAlphaComponent(0.86),
-                     in: bounds.insetBy(dx: 4, dy: 3))
+        let font = NSFont.systemFont(ofSize: bounds.width > DashboardLook.pitch ? 12 : 10.5, weight: .semibold)
+        let area = bounds.insetBy(dx: 4, dy: 3)
+        let isTooLong = height(of: look.title, font: font, width: area.width) > area.height
+        drawCentered((isTooLong ? look.shortTitle : nil) ?? look.title, font: font,
+                     color: look.isOn ? .white : look.isIdle ? DashboardLook.dimText : .white.withAlphaComponent(0.86), in: area)
+    }
+
+    /// Of all the lines it takes.
+    private func height(of text: String, font: NSFont, width: CGFloat) -> CGFloat {
+        ceil((text as NSString).boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                                             options: .usesLineFragmentOrigin, attributes: [.font: font]).height)
     }
 
     /// Text on as many lines as fit, in the middle.
@@ -402,6 +414,9 @@ final class DashboardControlView: NSView {
 }
 
 extension MIDIMap {
+    /// The input without its device: "CC 21 (Ch1)", "Key Cmd+A" or "OSC /pad/1".
+    var fullInput: String { isOSC ? "OSC \(inputDisplayString)" : inputDisplayString }
+
     /// The input in a few letters, for a control one cell wide: "CC 21", "Note 36", "Cmd+A" or the
     /// end of an OSC address.
     var shortInput: String {

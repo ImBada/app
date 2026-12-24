@@ -107,11 +107,18 @@ final class DashboardModel {
     /// What a control goes by without a name of its own: the first thing it works, or before it is
     /// linked the input that works it.
     func defaultTitle(of control: DashboardControl) -> String {
-        guard control.links.isEmpty else { return control.defaultTitle }
-        return midi.store.mappings(for: .dashboard(control.mappingTarget)).first?.shortInput ?? control.defaultTitle
+        inputTitle(of: control)?.fullInput ?? control.defaultTitle
+    }
+
+    /// The input that a control without links goes by.
+    private func inputTitle(of control: DashboardControl) -> MIDIMap? {
+        control.links.isEmpty ? midi.store.mappings(for: .dashboard(control.mappingTarget)).first : nil
     }
 
     func title(of control: DashboardControl) -> String { control.name.isEmpty ? defaultTitle(of: control) : control.name }
+
+    /// What to call it where its title does not fit, if there is something shorter.
+    func shortTitle(of control: DashboardControl) -> String? { control.name.isEmpty ? inputTitle(of: control)?.shortInput : nil }
 
     /// Where a knob or fader stands, 0–1. With one link it follows the linked control, whoever
     /// moves it; with more it stays where it was put.
@@ -389,6 +396,61 @@ final class DashboardModel {
             control.links[index].from = link.to
             control.links[index].to = link.from
         }
+    }
+
+    // MARK: Inputs
+
+    /// The MIDI devices that an input can be limited to.
+    var devices: [MIDIDeviceOption] { MIDIDeviceOption.all(from: MIDIService.shared.availableSources) }
+
+    /// Limits a mapped input to a device, or lets it come from all, as in Settings.
+    func setDevice(_ deviceID: Int32, of map: MIDIMap) {
+        let next = map.limited(to: deviceID, among: devices)
+        setDevice(next.deviceID, named: next.deviceName, for: map.target)
+    }
+
+    /// Only the device: Settings may have changed the rest of the mapping, or removed it, since the
+    /// edit that is undone.
+    private func setDevice(_ deviceID: Int32, named name: String, for target: MappingTarget, ifFree: Bool = false) {
+        guard let before = input(.midi, of: target) else { return }
+        var map = before
+        map.deviceID = deviceID
+        map.deviceName = name
+        guard !ifFree || isFreeElsewhere(map), midi.store.setMapping(map) else { return }
+        registerInputUndo { $0.setDevice(before.deviceID, named: before.deviceName, for: target, ifFree: true) }
+    }
+
+    func removeInput(_ map: MIDIMap) {
+        guard let before = input(map.kind, of: map.target) else { return }
+        midi.store.removeMapping(for: map.target, kind: map.kind)
+        registerInputUndo { $0.restoreInput(before) }
+    }
+
+    /// Not where the control has a new one, or something else took it meanwhile.
+    private func restoreInput(_ map: MIDIMap) {
+        guard let id = map.dashboard?.id, profile.control(id) != nil, input(map.kind, of: map.target) == nil,
+              isFreeElsewhere(map), midi.store.setMapping(map) else { return }
+        registerInputUndo { $0.removeInput(map) }
+    }
+
+    private func input(_ kind: MappingInputKind, of target: MappingTarget) -> MIDIMap? {
+        midi.store.mappings(for: target).first { $0.kind == kind }
+    }
+
+    private func registerInputUndo(_ undo: @escaping @MainActor (DashboardModel) -> Void) {
+        endEdit()
+        guard isEditing else { return }
+        undoManager.beginUndoGrouping()
+        undoManager.registerUndo(withTarget: self) { model in
+            MainActor.assumeIsolated { undo(model) }
+        }
+        undoManager.endUndoGrouping()
+    }
+
+    /// Whether no other control and nothing else in the app uses the input of `map`.
+    private func isFreeElsewhere(_ map: MIDIMap) -> Bool {
+        midi.store.otherUsers(of: map).isEmpty
+            && !midi.store.sortedMappings.contains { $0.target != map.target && $0.conflicts(with: map) }
     }
 
     /// The next edit is undone on its own.

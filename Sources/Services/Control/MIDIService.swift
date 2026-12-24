@@ -10,6 +10,43 @@ struct MIDIDeviceInfo: Identifiable, Hashable {
     var id: MIDIEndpointRef { endpointRef }
 }
 
+/// A device that a mapping can be limited to.
+struct MIDIDeviceOption: Identifiable, Hashable {
+    let id: Int32
+    let name: String
+
+    /// The connected devices by name. One without an ID cannot be told apart.
+    static func all(from sources: [MIDIDeviceInfo]) -> [MIDIDeviceOption] {
+        let sourcesByID = Dictionary(grouping: sources.filter { $0.uniqueID != MIDIMap.allDevicesID }, by: \.uniqueID)
+        return sourcesByID.compactMap { id, matchingSources in
+            matchingSources.first.map { MIDIDeviceOption(id: id, name: $0.name) }
+        }
+        .sorted { lhs, rhs in
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            // Two of the same kind keep their places.
+            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+        }
+    }
+}
+
+extension MIDIMap {
+    /// What the menu of the mapping's device offers: all, the connected ones, and its own when that
+    /// is not connected.
+    func deviceChoices(among devices: [MIDIDeviceOption]) -> [MIDIDeviceOption] {
+        let choices = [MIDIDeviceOption(id: Self.allDevicesID, name: Self.allDevicesName)] + devices
+        guard !choices.contains(where: { $0.id == deviceID }) else { return choices }
+        return choices + [MIDIDeviceOption(id: deviceID, name: "\(deviceName) (Disconnected)")]
+    }
+
+    /// The same input from this device, or from all.
+    func limited(to deviceID: Int32, among devices: [MIDIDeviceOption]) -> MIDIMap {
+        var map = self
+        map.deviceID = deviceID
+        map.deviceName = deviceID == Self.allDevicesID ? Self.allDevicesName : devices.first { $0.id == deviceID }?.name ?? deviceName
+        return map
+    }
+}
+
 /// Lightweight CoreMIDI input listener with multi-subscriber support and device tracking.
 final class MIDIService: ObservableObject {
     static let shared = MIDIService()

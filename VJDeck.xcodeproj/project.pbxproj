@@ -158,6 +158,7 @@
 		28A0E791DA6C29A779F6334A /* FXFont.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51F3908DA087CC78E3081511 /* FXFont.swift */; };
 		28F96AEC8B4BFDD471D9AE51 /* TimecodeWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8D5A1DB5C94C04228DAAF7C /* TimecodeWindowView.swift */; };
 		290D800ECD5A37AB00631A0C /* core-long-silent.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 8D23BC5A5FC7B79CA779C89A /* core-long-silent.mp4 */; };
+		29290E3CAE6C3E3CEF571C21 /* DashboardInputsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7900245BB3B1AE28662F60C5 /* DashboardInputsView.swift */; };
 		299E6F6C7210698F9E827B56 /* FXASCIIArt.metal in Sources */ = {isa = PBXBuildFile; fileRef = 34C59540AA51110AEDEA9D38 /* FXASCIIArt.metal */; };
 		29D829CA6F705518DDE3F117 /* WindowHeaderViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A37D8FCBF5A3928A02571FF1 /* WindowHeaderViewTests.swift */; };
 		2A3A15BE96418A48FD0D9C23 /* FXBrowserSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3318190E633836318F64FEA9 /* FXBrowserSource.swift */; };
@@ -885,6 +886,7 @@
 		E1FF122069460A8E57653FE1 /* DeckFXOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08D7E0EAB28F04742104F04E /* DeckFXOutput.swift */; };
 		E204D760CEE7D7F63BA42C7C /* FXPatternViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12FC129AD0711D77BE206011 /* FXPatternViews.swift */; };
 		E248AA55D0DA9FB41CCF9FD2 /* FXKaleidoscope.metal in Sources */ = {isa = PBXBuildFile; fileRef = A1392BB22BC1263241155A05 /* FXKaleidoscope.metal */; };
+		E248D3550E7B6887E290E07D /* DashboardInputsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7900245BB3B1AE28662F60C5 /* DashboardInputsView.swift */; };
 		E24AAB2BEF063ADF4F41CC1B /* PCMAudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 938F469EFA298F2B8FFFC15F /* PCMAudioEngine.swift */; };
 		E25851294432711A1A9FE111 /* InMemoryAudioDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15E7BB182D3BFEBBB7C20A59 /* InMemoryAudioDecoder.swift */; };
 		E27A09B97C93271A94C60762 /* DeckWebSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C266BB5E79BD9534910AA35 /* DeckWebSound.swift */; };
@@ -1410,6 +1412,7 @@
 		7721C77CB3798308AED33F27 /* FXPageControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXPageControlsTests.swift; sourceTree = "<group>"; };
 		780364C7E6BFFAB791CBAD2D /* FXAudioViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXAudioViews.swift; sourceTree = "<group>"; };
 		78DEC37796C6CA2CA72B6866 /* WebBrowserDeckClockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserDeckClockTests.swift; sourceTree = "<group>"; };
+		7900245BB3B1AE28662F60C5 /* DashboardInputsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardInputsView.swift; sourceTree = "<group>"; };
 		793D32D82940083A6B71BFB4 /* AudioBand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioBand.swift; sourceTree = "<group>"; };
 		79AEB67B5350184CF8DE24F7 /* WebBrowserLivePageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserLivePageTests.swift; sourceTree = "<group>"; };
 		7A25CEAA330B7222A8DFD2D1 /* FXBrowserSource.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = FXBrowserSource.metal; sourceTree = "<group>"; };
@@ -2648,6 +2651,7 @@
 			children = (
 				ADEE7C47FB9DB30A0311B65E /* DashboardControlView.swift */,
 				2EC4824CCADFD3F8ABB988A5 /* DashboardGridView.swift */,
+				7900245BB3B1AE28662F60C5 /* DashboardInputsView.swift */,
 				95C412B4E455D6C3FC7492ED /* DashboardStripView.swift */,
 				D130BEC40BC54F9954C6A85F /* DashboardWaitingBar.swift */,
 				81ADC4193E37479878537D4A /* DashboardWindowController.swift */,
@@ -3433,6 +3437,7 @@
 				E83147AB12D3EB8785724B98 /* Dashboard.swift in Sources */,
 				A8C60E394B887B3060DDBEE6 /* DashboardControlView.swift in Sources */,
 				08D8E3D9D8955E761E1828E2 /* DashboardGridView.swift in Sources */,
+				E248D3550E7B6887E290E07D /* DashboardInputsView.swift in Sources */,
 				6FD62F903153C1E726973CAC /* DashboardModel.swift in Sources */,
 				DC9B82E05BAEB6C953A605D0 /* DashboardReach.swift in Sources */,
 				6C85B9CF3ABD4F214C55F441 /* DashboardStore.swift in Sources */,
@@ -3874,6 +3879,7 @@
 				6BE92FDF29EFB4213FE4B1AB /* DashboardAppControlTests.swift in Sources */,
 				2B36FB608A57AA49546EBD86 /* DashboardControlView.swift in Sources */,
 				546C588E9628F496F08FE9EB /* DashboardGridView.swift in Sources */,
+				29290E3CAE6C3E3CEF571C21 /* DashboardInputsView.swift in Sources */,
 				56068E51C4FF2E44EAA694DC /* DashboardLayoutTests.swift in Sources */,
 				6B753D35D38FC4D3413364D1 /* DashboardModel.swift in Sources */,
 				495E7E22A3DEC985AA367C45 /* DashboardModelTests.swift in Sources */,
