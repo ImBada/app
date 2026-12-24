@@ -71,13 +71,13 @@ enum FXPresetFile {
         return try read(data, fileName: url.lastPathComponent)
     }
 
-    /// A file name for the preset: its name without the characters Finder
+    /// A file name for the preset, or for something else with a name: its name without the characters Finder
     /// cannot keep or that would hide the file.
-    static func fileName(for name: String) -> String {
+    static func fileName(for name: String, fallback: String = "Preset", pathExtension: String = pathExtension) -> String {
         var base = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasPrefix(".") { base = base.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines) }
-        return (base.isEmpty ? "Preset" : base) + "." + pathExtension
+        return (base.isEmpty ? fallback : base) + "." + pathExtension
     }
 }
 

@@ -19,6 +19,7 @@
 		016485D372562D15325D4AB7 /* core-blue-silent.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = FB291A78B9E8DEF5949E9536 /* core-blue-silent.mp4 */; };
 		016719C0EA6222478716BA91 /* WebBrowserCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E23DD1D79D50B0459FF37792 /* WebBrowserCommandTests.swift */; };
 		018FA9C50DE7AB5DF74E6F0C /* SignalsmithStretchBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = CED624138AFE285832A61325 /* SignalsmithStretchBridge.mm */; };
+		01C9C70E9295382B20B70F41 /* CueListWindowView+CSV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06D0A2FC1A6578B9DD9C63B6 /* CueListWindowView+CSV.swift */; };
 		0278A1A129AB5413C682CD74 /* PlaylistItemCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F911EDEF53FB611F2AC722D /* PlaylistItemCell.swift */; };
 		02F210EFB5E47317CA502014 /* AudioSyncOrchestrator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91F4ECA93B5E71CAB93B524F /* AudioSyncOrchestrator.swift */; };
 		033CB14882ACF25A79B45CF0 /* FXStrobe.metal in Sources */ = {isa = PBXBuildFile; fileRef = 5F65B152AEFC7ADE12BF3FB0 /* FXStrobe.metal */; };
@@ -108,6 +109,7 @@
 		1B6CD4DF9288097896528F23 /* SoftwareFrameConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0730D5BF56FE64D970EFF5 /* SoftwareFrameConverter.swift */; };
 		1B7EFA979308CB4A48916E76 /* HLSManifestParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FFB6F14457657F97F1C7C4B /* HLSManifestParser.swift */; };
 		1B9334E0B9290F67948BB0FB /* PlaylistViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D577785289329CD20EC9026 /* PlaylistViewModel.swift */; };
+		1BF869FF5EFBDAD23B3FAA0C /* CueListCSV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1014F845DAE9262761BF71E8 /* CueListCSV.swift */; };
 		1C0C4E60C98650949822AAA9 /* FXLinkMarker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11E7044704479BB49C26165E /* FXLinkMarker.swift */; };
 		1C1C167194F12ECD9E64547D /* FXRGBShift.metal in Sources */ = {isa = PBXBuildFile; fileRef = F0C9A39627B75879A0DE1FC3 /* FXRGBShift.metal */; };
 		1C218A7DF10D9E9F41954811 /* FXPageControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E758FEC715B163C837BEA038 /* FXPageControls.swift */; };
@@ -290,6 +292,7 @@
 		4BB473622797E0D0335F14CA /* FXLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59B5CBD38D4C0DB6D1E6309C /* FXLibrary.swift */; };
 		4BBB654D3EDFCF527E0A0A85 /* FFmpegInProcessPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 132C281A8C2E7DAB3F595177 /* FFmpegInProcessPlayer.swift */; };
 		4BD8BDCF2F1EAFE51999D995 /* DeckLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 165510B4554663EEA8137B7B /* DeckLayoutTests.swift */; };
+		4C0ED07E0D6F34F254C230DA /* CueListWindowView+CSV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06D0A2FC1A6578B9DD9C63B6 /* CueListWindowView+CSV.swift */; };
 		4CA522C2737F671315B3B2E6 /* WebBrowserWaveformService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D797BB87A270CB9E6299D94C /* WebBrowserWaveformService.swift */; };
 		4D15CA87C7FFC328AA174665 /* AppDisplayLinkDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = D54FC5D7595970F7E869814D /* AppDisplayLinkDriver.swift */; };
 		4D15DB92FA3DC4664C7EDC6B /* HLSManifestParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FFB6F14457657F97F1C7C4B /* HLSManifestParser.swift */; };
@@ -755,6 +758,7 @@
 		C028FFE819CD69E7FD6CC2E9 /* WebBrowserWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90CE74277FE0E03F9DB56504 /* WebBrowserWindowController.swift */; };
 		C03477D156D1D117B1FC45E0 /* FXCountdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 746B894310D75790DB1B588E /* FXCountdown.swift */; };
 		C055C763E584BFC697FB991C /* MasterFaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA717245108D47BF017F1505 /* MasterFaderView.swift */; };
+		C0D6C206173E2FA448197E31 /* CueListCSVTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF9F437FB2740B08862FC9F9 /* CueListCSVTests.swift */; };
 		C11A3C76BA31B675E7DACDB6 /* CueListTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01C31E8A5E2AE0591F302C32 /* CueListTableView.swift */; };
 		C237C1FD92BA04F7CB34396E /* WallClockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51BB591A74899D214E4802E9 /* WallClockTests.swift */; };
 		C2833F4874F086C347450D56 /* WebVideoCommandBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B071DF666A2346EB6BD2FB5F /* WebVideoCommandBuilder.swift */; };
@@ -975,6 +979,7 @@
 		F4B87807137162624B72952D /* PlaylistSearchRowDataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8614E719938EE83F2CC84161 /* PlaylistSearchRowDataTests.swift */; };
 		F4DB3D89865297CF2403FEA1 /* thirty-minutes.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = AEE27C022B47546735F0DD19 /* thirty-minutes.mp4 */; };
 		F4E7F83ECD8349B4AD324EB6 /* XcodeDebugMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25FB22942B5D63C6A5E6578F /* XcodeDebugMode.swift */; };
+		F5035D5A064AD751EBA300E0 /* CueListCSV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1014F845DAE9262761BF71E8 /* CueListCSV.swift */; };
 		F51F7B5B17C3D5075FF4CC51 /* FXFontCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = CECE350A77E4BD99EE40061A /* FXFontCatalog.swift */; };
 		F5316D9929169186F7DF2333 /* FXPagePictures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41BD72F95F82F4C1FF24D49D /* FXPagePictures.swift */; };
 		F5392812C72C61CE4480E921 /* WebBrowserViewModel+Bookmarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A4FEB6C5A77CD90D853976B /* WebBrowserViewModel+Bookmarks.swift */; };
@@ -1114,6 +1119,7 @@
 		05914A92657851554C686548 /* WebBrowserCaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserCaptureService.swift; sourceTree = "<group>"; };
 		063AD0C4C4D0A33D9D64882A /* FXProcessorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXProcessorTests.swift; sourceTree = "<group>"; };
 		068A57F196D575BACEBCD4AE /* FXMappingWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXMappingWindowTests.swift; sourceTree = "<group>"; };
+		06D0A2FC1A6578B9DD9C63B6 /* CueListWindowView+CSV.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CueListWindowView+CSV.swift"; sourceTree = "<group>"; };
 		0773F0822B0F2FA2E92FB7D8 /* DeckRateFaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckRateFaderView.swift; sourceTree = "<group>"; };
 		07911A3AC27756D9530FAF37 /* FXFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXFeedback.swift; sourceTree = "<group>"; };
 		080DEE5EEDB7ECE91480C3A9 /* PlayerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewModel.swift; sourceTree = "<group>"; };
@@ -1132,6 +1138,7 @@
 		0ED6DEE32616EC06D0743136 /* FXTimeLeftTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXTimeLeftTests.swift; sourceTree = "<group>"; };
 		0F1D36589CA36629CCD5669F /* MediaLoadPreflightView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLoadPreflightView.swift; sourceTree = "<group>"; };
 		0FB7E4DBB745A5FB98C233B3 /* FXWebPageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXWebPageTests.swift; sourceTree = "<group>"; };
+		1014F845DAE9262761BF71E8 /* CueListCSV.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CueListCSV.swift; sourceTree = "<group>"; };
 		1034CFFC2BFDA90E93DB2478 /* PlaylistItemLocationCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistItemLocationCacheTests.swift; sourceTree = "<group>"; };
 		10C72C266F3D735D1677B170 /* core-long-gop-audio.mp4 */ = {isa = PBXFileReference; path = "core-long-gop-audio.mp4"; sourceTree = "<group>"; };
 		10DCEA9B205804DB5DBB6846 /* WebBrowserEffectPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserEffectPage.swift; sourceTree = "<group>"; };
@@ -1712,6 +1719,7 @@
 		EE90D532845FDCC21156BD7C /* WebBrowserSourcePickerPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebBrowserSourcePickerPanel.swift; sourceTree = "<group>"; };
 		EF1F8246B1C5383EE8ECD81D /* MediaLoadPreflight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLoadPreflight.swift; sourceTree = "<group>"; };
 		EF91A3FA4A85D6A674344C83 /* CueListLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CueListLibrary.swift; sourceTree = "<group>"; };
+		EF9F437FB2740B08862FC9F9 /* CueListCSVTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CueListCSVTests.swift; sourceTree = "<group>"; };
 		EFAC63DFE89C2CB9646D0E9B /* FXGlyphs.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = FXGlyphs.h; sourceTree = "<group>"; };
 		F0C9A39627B75879A0DE1FC3 /* FXRGBShift.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = FXRGBShift.metal; sourceTree = "<group>"; };
 		F2672B31B1F9132A2C0EB28B /* LayoutPresetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutPresetTests.swift; sourceTree = "<group>"; };
@@ -2050,6 +2058,7 @@
 				01C31E8A5E2AE0591F302C32 /* CueListTableView.swift */,
 				69D8F7C4038FF7E69BDB2308 /* CueListWindowController.swift */,
 				E44A98EE69637AC057839FD2 /* CueListWindowView.swift */,
+				06D0A2FC1A6578B9DD9C63B6 /* CueListWindowView+CSV.swift */,
 			);
 			path = CueList;
 			sourceTree = "<group>";
@@ -2262,6 +2271,7 @@
 		8FC40FE3821932808DBB67E8 /* CueList */ = {
 			isa = PBXGroup;
 			children = (
+				EF9F437FB2740B08862FC9F9 /* CueListCSVTests.swift */,
 				31EAE89372AFB6AA7FED72E1 /* CueListLibraryTests.swift */,
 				094C352FFB47CC27C57E1A24 /* CueListModelTests.swift */,
 				AABCC5B1DFE5C5546BE8D501 /* CueListWindowTests.swift */,
@@ -2288,6 +2298,7 @@
 				714EC35822B60301B2ED39A9 /* AudioDeviceSelection.swift */,
 				45374ADB384A532C3A29923F /* BeatGrid.swift */,
 				D9092E9B4944563D079CF978 /* CueList.swift */,
+				1014F845DAE9262761BF71E8 /* CueListCSV.swift */,
 				EF91A3FA4A85D6A674344C83 /* CueListLibrary.swift */,
 				9671D8858CDB65FD514051DA /* CueProgress.swift */,
 				CC969043D904A65967BCF05B /* Dashboard.swift */,
@@ -3429,10 +3440,12 @@
 				95AA1113B233B44246330C72 /* CueEditorView.swift in Sources */,
 				DC0C558542E6EF123E6DAA11 /* CueFiles.swift in Sources */,
 				7418625688EE3F426C828E00 /* CueList.swift in Sources */,
+				F5035D5A064AD751EBA300E0 /* CueListCSV.swift in Sources */,
 				40E8306F1EDE7F781825A5DA /* CueListLibrary.swift in Sources */,
 				A01942A545C5863C1CD82697 /* CueListModel.swift in Sources */,
 				21C0506A1FE90D4194ADBE1C /* CueListTableView.swift in Sources */,
 				89B9C321595A23D2CEE2F4F2 /* CueListWindowController.swift in Sources */,
+				4C0ED07E0D6F34F254C230DA /* CueListWindowView+CSV.swift in Sources */,
 				1C6BC25D8CDF8ABA013B7586 /* CueListWindowView.swift in Sources */,
 				6786604F072B17046D065FD5 /* CueProgress.swift in Sources */,
 				78D13D2B0614B888E5AE78F7 /* CueStage.swift in Sources */,
@@ -3866,6 +3879,8 @@
 				78233A3AE46DFBA0DCD9E12C /* CueEditorView.swift in Sources */,
 				95E69021FF167CB2138AC373 /* CueFiles.swift in Sources */,
 				BDDFF046CE4D0C5E79461177 /* CueList.swift in Sources */,
+				1BF869FF5EFBDAD23B3FAA0C /* CueListCSV.swift in Sources */,
+				C0D6C206173E2FA448197E31 /* CueListCSVTests.swift in Sources */,
 				D7D03B2311E7424B7C68410E /* CueListLibrary.swift in Sources */,
 				AA80895BE00060C00DAB64AB /* CueListLibraryTests.swift in Sources */,
 				0095735169CC830027A80F6E /* CueListModel.swift in Sources */,
@@ -3873,6 +3888,7 @@
 				C11A3C76BA31B675E7DACDB6 /* CueListTableView.swift in Sources */,
 				1D4A280374D7CCC964345AD8 /* CueListWindowController.swift in Sources */,
 				83C112CEB6CDACB1C0AB7FD6 /* CueListWindowTests.swift in Sources */,
+				01C9C70E9295382B20B70F41 /* CueListWindowView+CSV.swift in Sources */,
 				66F2A97CEE18E44BFF199190 /* CueListWindowView.swift in Sources */,
 				0BF6396FBC4305CBC85B25DA /* CueProgress.swift in Sources */,
 				6F7454F9CF2FCF81D27C7B95 /* CueStage.swift in Sources */,
