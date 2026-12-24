@@ -71,14 +71,14 @@ final class MiniDeckLayerOpacityView: DeckModelView {
             let mapping = store.displayString(for: action).map { " — \($0)" } ?? ""
             help = layersOn
                 ? "Layer opacity\(mapping) · Right-click to reset to 100"
-                : "Layer opacity\(mapping) · Master Layers is off, so this mini deck is not in Master Output"
+                : "Layer opacity\(mapping) · Layers is off, so this mini deck is not in Master Output"
         }
         if toolTip != help { toolTip = help }
 
         let enabled = layer.flatMap { master.waitingLayerLook(id: $0.id) } ?? layer?.enabled ?? true
         layerButton.isActive = enabled && layersOn && layer != nil
         layerButton.setSymbol(enabled ? "eye" : "eye.slash", pointSize: 11)
-        layerButton.help = !layersOn ? "Master Layers is off, so this mini deck is not in Master Output"
+        layerButton.help = !layersOn ? "Layers is off, so this mini deck is not in Master Output"
             : enabled ? "Hide Layer in Master Output" : "Show Layer in Master Output"
         needsLayout = true
     }

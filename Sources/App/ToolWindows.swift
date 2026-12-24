@@ -1,9 +1,9 @@
 import AppKit
 import Combine
 
-/// A tool window that opens from the Open menu and comes back at launch and with a layout, with an
-/// input mappings handler that works while it is closed too. `AppDelegate` and `WindowLayouts` go
-/// through `all`, so a new one is an entry there.
+/// A tool window that opens from the Open menu and a deck's More menu, and comes back at launch and
+/// with a layout, with an input mappings handler that works while it is closed too. `AppDelegate`
+/// and `WindowLayouts` go through `all`, so a new one is an entry there.
 ///
 /// Layers, Effects and the Dashboard are not here: Layers follows Master Output, Effects opens on a
 /// tab, and the Dashboard can have several windows.
@@ -12,6 +12,8 @@ final class ToolWindow {
     typealias Controller = ToolWindowController & RestorableWindowController
 
     let title: String
+    /// Its icon in a deck's More menu.
+    let symbol: String
     /// Where a layout keeps its frame.
     let layoutFrame: WritableKeyPath<WindowLayout, NSRect?>
     /// The mappings handler of the window's model. The model works without the window, from the
@@ -21,9 +23,10 @@ final class ToolWindow {
     /// Nil until first used. Its window was then never open, so there is nothing to save.
     private(set) var loaded: Controller?
 
-    private init(_ title: String, layoutFrame: WritableKeyPath<WindowLayout, NSRect?>,
+    private init(_ title: String, symbol: String, layoutFrame: WritableKeyPath<WindowLayout, NSRect?>,
                  midi: @escaping () -> MIDIViewModel?, controller: @escaping () -> Controller) {
         self.title = title
+        self.symbol = symbol
         self.layoutFrame = layoutFrame
         self.midi = midi
         self.makeController = controller
@@ -37,17 +40,17 @@ final class ToolWindow {
         return controller
     }
 
-    /// In the order they are restored, saved and listed in the Open menu.
+    /// In the order they are restored, saved and listed in the menus.
     static let all = [
-        ToolWindow(BeatClockWindowController.windowTitle, layoutFrame: \.bpmClock, midi: { BeatClockModel.shared.midi }) {
+        ToolWindow(BeatClockWindowController.windowTitle, symbol: "metronome", layoutFrame: \.bpmClock, midi: { BeatClockModel.shared.midi }) {
             BeatClockWindowController(model: .shared, showDisplayTiming: {
                 SettingsWindowController.shared.showWindow(section: .output)
             })
         },
-        ToolWindow(TimecodeWindowController.windowTitle, layoutFrame: \.timecode, midi: { TimecodeModel.shared.midi }) {
+        ToolWindow(TimecodeWindowController.windowTitle, symbol: "timer", layoutFrame: \.timecode, midi: { TimecodeModel.shared.midi }) {
             TimecodeWindowController(model: .shared)
         },
-        ToolWindow(CueListWindowController.windowTitle, layoutFrame: \.cueList, midi: { CueListModel.shared.midi }) {
+        ToolWindow(CueListWindowController.windowTitle, symbol: "list.number", layoutFrame: \.cueList, midi: { CueListModel.shared.midi }) {
             CueListWindowController(model: .shared, presets: .shared)
         },
     ]
