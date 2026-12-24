@@ -32,7 +32,7 @@ private final class PassthroughView: NSView {
 /// The Playlist window's content: sidebar, resize handle, and either the playlist pane
 /// or FastFind. The FastFind pane exists only while it is selected, as its search state
 /// (Quick Look, the library popover) belongs to one visit.
-final class PlaylistWindowView: NSView {
+final class PlaylistWindowView: HeaderMovedWindowView {
     let vm: PlaylistViewModel
     let sidebar: PlaylistSidebarView
     let content: PlaylistContentView
@@ -46,9 +46,6 @@ final class PlaylistWindowView: NSView {
     private(set) var fastFindView: PlaylistSearchView?
     private(set) var sidebarWidth: CGFloat = 180
     private weak var persistenceAlert: NSAlert?
-    private var subscriptions: Set<AnyCancellable> = []
-    private var needsReconcile = false
-    private var headerDrag = WindowHeaderDrag()
 
     init(vm: PlaylistViewModel) {
         self.vm = vm
@@ -70,15 +67,7 @@ final class PlaylistWindowView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var isFlipped: Bool { true }
-
     // MARK: Window Dragging from the Toolbars
-
-    /// Whether a point is in the toolbars across the top, the sidebar header and the pane's
-    /// toolbar, or the divider under them.
-    private func isInHeader(_ point: NSPoint) -> Bool {
-        point.y < PlaylistWindowLayout.toolbarHeight + 1
-    }
 
     /// Takes presses in the toolbars except on their buttons and the sidebar resize handle:
     /// the title, the sidebar header's spacer and the panes' free space come here, so this
@@ -89,33 +78,6 @@ final class PlaylistWindowView: NSView {
         if hit is PlaylistSidebarResizeHandle { return hit }
         if let control = hit as? NSControl, !((control as? NSTextField).map { !$0.isEditable } ?? false) { return hit }
         return self
-    }
-
-    /// Like the title bar, the toolbars take the first click on an inactive window.
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        guard let event else { return false }
-        return isInHeader(convert(event.locationInWindow, from: nil))
-    }
-
-    /// A Command-press moves the window without bringing it forward, as the title bar does.
-    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
-
-    /// The toolbars' free space moves the window as the title bar does, and a double-click
-    /// there runs the system's title-bar action.
-    override func mouseDown(with event: NSEvent) {
-        guard let window, isInHeader(convert(event.locationInWindow, from: nil)) else {
-            headerDrag.cancel()
-            return super.mouseDown(with: event)
-        }
-        headerDrag.mouseDown(with: event, in: window)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let window, headerDrag.mouseDragged(with: event, in: window) else { return super.mouseDragged(with: event) }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard headerDrag.mouseUp() else { return super.mouseUp(with: event) }
     }
 
     // MARK: Layout
@@ -163,17 +125,8 @@ final class PlaylistWindowView: NSView {
         vm.$persistenceErrorMessage.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
     }
 
-    private func setNeedsReconcile() {
-        guard !needsReconcile else { return }
-        needsReconcile = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.needsReconcile else { return }
-            self.reconcile()
-        }
-    }
-
-    func reconcile() {
-        needsReconcile = false
+    override func reconcile() {
+        super.reconcile()
         let showsSidebar = vm.isSidebarVisible
         if sidebar.isHidden == showsSidebar {
             // A rename in the sidebar is kept, as clicking elsewhere would keep it.

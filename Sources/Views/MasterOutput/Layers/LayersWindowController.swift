@@ -1,8 +1,8 @@
 import AppKit
 
-/// Manages the Master Layers floating tool window lifecycle and frame persistence.
+/// Manages the Master Layers floating tool window.
 @MainActor
-final class LayersWindowController: NSObject, NSWindowDelegate, RestorableWindowController {
+final class LayersWindowController: ToolWindowController, RestorableWindowController {
     nonisolated static let windowTitle = "Layers"
     nonisolated static let stateKey = "masterLayersWindowState"
     nonisolated static let lastFrameKey = "masterLayersLastWindowFrame"
@@ -12,11 +12,6 @@ final class LayersWindowController: NSObject, NSWindowDelegate, RestorableWindow
     let maxDecks: Int
     let onNewDeck: () -> Void
     let onNewMiniDeck: () -> Void
-    private var window: NSWindow?
-    private lazy var stateRecorder = WindowStateRecorder(
-        matching: { [weak self] in $0 === self?.window },
-        save: { [weak self] in self?.saveState() }
-    )
 
     init(viewModel: MasterOutputViewModel, maxDecks: Int = 4, onNewDeck: @escaping () -> Void = {},
          onNewMiniDeck: @escaping () -> Void = {}) {
@@ -24,97 +19,47 @@ final class LayersWindowController: NSObject, NSWindowDelegate, RestorableWindow
         self.maxDecks = maxDecks
         self.onNewDeck = onNewDeck
         self.onNewMiniDeck = onNewMiniDeck
-        super.init()
-    }
-
-    func restoreWindow(at frame: NSRect?) {
-        showWindow(frame: frame)
-    }
-
-    var openWindow: NSWindow? { window.flatMap { $0.isVisible || $0.isMiniaturized ? $0 : nil } }
-
-    func saveState() {
-        guard let w = window, w.isVisible || w.isMiniaturized else {
-            UserDefaults.standard.removeObject(forKey: Self.stateKey)
-            return
-        }
-        SavedWindowFrame.store(w.frame, forKey: Self.stateKey)
-        SavedWindowFrame.store(w.frame, forKey: Self.lastFrameKey)
+        super.init(stateKey: Self.stateKey, lastFrameKey: Self.lastFrameKey)
     }
 
     /// The content view, kept with the window across close/reopen (suspended while closed).
     var layersView: LayersWindowView? { window?.contentView as? LayersWindowView }
-    var isWindowOpen: Bool { window.map { $0.isVisible || $0.isMiniaturized } ?? false }
-    /// Frame the window had when it last closed, restored on the next `showWindow()`.
-    private(set) var lastClosedFrame: NSRect?
+    var isWindowOpen: Bool { openWindow != nil }
 
-    /// Shows the window. Opening, it goes to `frame` (launch restore), else where it last closed.
-    func showWindow(frame: NSRect? = nil) {
-        if let window, window.isVisible || window.isMiniaturized {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
+    /// Unlike the other tool windows it becomes key at launch too.
+    override func restoreWindow(at frame: NSRect?) {
+        present(at: frame, makeKey: true)
+    }
+
+    /// A window that is already open stays where it is.
+    override func present(at frame: NSRect?, makeKey: Bool) {
+        if let window = openWindow {
+            bringForward(window, makeKey: makeKey)
             return
         }
-
         // Reopening reuses the closed window: its view only needs to resume and catch up.
-        let target = window ?? makeWindow()
-        window = target
+        let window = loadWindow()
         layersView?.setUpdatesActive(true)
-        if let frame {
-            target.setFrame(frame, display: false)
-        } else if let frame = lastClosedFrame ?? SavedWindowFrame.load(forKey: Self.lastFrameKey),
-           SavedWindowFrame.isOnScreen(frame) {
-            target.setFrame(frame, display: false)
-        } else if !SavedWindowFrame.isOnScreen(target.frame) {
-            target.center()
-        }
-        target.makeKeyAndOrderFront(nil)
+        place(window, at: frame)
+        bringForward(window, makeKey: makeKey)
         stateRecorder.setNeedsSave()
     }
 
     /// Closes the Layers window if open (e.g. when Master Output closes).
     func closeWindow() {
-        guard let window, window.isVisible || window.isMiniaturized else { return }
-        window.close()
+        openWindow?.close()
     }
 
-    private func makeWindow() -> NSWindow {
-        let newWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 320),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        newWindow.title = Self.windowTitle
-        newWindow.titleVisibility = .hidden
-        newWindow.titlebarAppearsTransparent = true
-        newWindow.titlebarSeparatorStyle = .none
-        // Its header moves it, not the title bar.
-        WindowHeaderDrag.takeOverMoving(newWindow)
-        WindowChrome.hideZoomButton(newWindow)
-        newWindow.appearance = NSAppearance(named: .darkAqua)
-        newWindow.tabbingMode = .disallowed
-        newWindow.isReleasedWhenClosed = false
-        newWindow.isRestorable = false
-        newWindow.contentMinSize = Self.minimumContentSize
-        newWindow.contentView = LayersWindowView(viewModel: viewModel, maxDecks: maxDecks, onNewDeck: onNewDeck,
-                                                  onNewMiniDeck: onNewMiniDeck)
-        newWindow.delegate = self
-        newWindow.center()
-        return newWindow
+    override func makeWindow() -> NSWindow {
+        let window = WindowChrome.makeToolWindow(title: Self.windowTitle, contentSize: NSSize(width: 380, height: 320))
+        window.contentMinSize = Self.minimumContentSize
+        window.contentView = LayersWindowView(viewModel: viewModel, maxDecks: maxDecks, onNewDeck: onNewDeck,
+                                              onNewMiniDeck: onNewMiniDeck)
+        return window
     }
 
-    func windowWillClose(_ notification: Notification) {
-        if let frame = (notification.object as? NSWindow)?.frame ?? window?.frame {
-            lastClosedFrame = frame
-            SavedWindowFrame.store(frame, forKey: Self.lastFrameKey)
-        }
-        // The window is still visible inside `windowWillClose`, so clear its persisted
-        // open-window entry directly instead of calling `saveState()`. Not when quitting: AppKit
-        // closes every window after the save at quit (`AppTermination`).
-        if !AppTermination.hasBegun {
-            UserDefaults.standard.removeObject(forKey: Self.stateKey)
-        }
+    override func windowWillClose(_ notification: Notification) {
+        super.windowWillClose(notification)
         // A closed window must not keep reconciling the table on every view-model change.
         layersView?.setUpdatesActive(false)
         viewModel.savePersistentState()

@@ -15,6 +15,27 @@ enum WindowChrome {
     /// Height of the buttons and pickers in those headers, centered in them.
     static let headerControlHeight: CGFloat = 22
 
+    /// A tool window without content: BPM Clock, Timecode, Cue List, Layers or Effects.
+    @MainActor static func makeToolWindow(title: String, contentSize: NSSize, isResizable: Bool = true) -> NSWindow {
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        if isResizable { style.insert(.resizable) }
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: contentSize), styleMask: style,
+                              backing: .buffered, defer: false)
+        // The name shows in the header; the title stays set, hidden, for the Window menu.
+        window.title = title
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        // Its header moves it, not the title bar.
+        WindowHeaderDrag.takeOverMoving(window)
+        hideZoomButton(window)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.tabbingMode = .disallowed
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        return window
+    }
+
     /// Hides the zoom (green) button and turns native full screen off with it: with no button,
     /// full screen could be entered only by shortcut and not left by the title bar, and
     /// headers already lay out for the visible traffic lights. A header double-click still
