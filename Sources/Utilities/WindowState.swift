@@ -24,6 +24,13 @@ enum SavedWindowFrame {
     static func isOnScreen(_ frame: NSRect) -> Bool {
         NSScreen.screens.contains { $0.visibleFrame.intersects(frame) }
     }
+
+    /// `frame` grown to `minimum` from its top left. One saved before a window's minimum grew can
+    /// be smaller, and `NSWindow.setFrame` does not keep to the window's minimum.
+    static func grown(_ frame: NSRect, toAtLeast minimum: NSSize) -> NSRect {
+        let size = NSSize(width: max(frame.width, minimum.width), height: max(frame.height, minimum.height))
+        return NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
+    }
 }
 
 /// A window that a layout preset opens, closes and places.
@@ -80,7 +87,7 @@ extension LayoutWindowController {
         if window.isMiniaturized { window.deminiaturize(nil) }
         if !window.styleMask.contains(.fullScreen) {
             if SavedWindowFrame.isOnScreen(frame) {
-                window.setFrame(frame, display: true)
+                window.setFrame(SavedWindowFrame.grown(frame, toAtLeast: window.minSize), display: true)
             } else {
                 window.center()
             }

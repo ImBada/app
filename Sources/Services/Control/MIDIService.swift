@@ -207,8 +207,6 @@ final class MIDIService: ObservableObject {
     @MainActor
     private func createVirtualSource() {
         #if !VJDECK_TESTING
-        // Its only use so far is the BPM Clock's.
-        guard Ver2Features.isEnabled else { return }
         var source: MIDIEndpointRef = 0
         let status = MIDISourceCreateWithProtocol(midiClient, "VJDeck" as CFString, ._1_0, &source)
         guard status == noErr else {

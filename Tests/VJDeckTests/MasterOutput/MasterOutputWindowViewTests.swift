@@ -261,6 +261,17 @@ final class MasterOutputWindowViewTests: XCTestCase {
         XCTAssertFalse(view.toAButton.isActive)
     }
 
+    func testTheFXButtonHidesWhileFXIsDisabled() {
+        let view = makeView()
+        XCTAssertFalse(view.effectsButton.isHidden)
+        model.setFXDisabled(true)
+        nextTurn()
+        XCTAssertTrue(view.effectsButton.isHidden)
+        model.setFXDisabled(false)
+        nextTurn()
+        XCTAssertFalse(view.effectsButton.isHidden)
+    }
+
     // MARK: Layout
 
     /// The picture keeps its shape, and at the smallest size nothing lies over its neighbor.
@@ -276,15 +287,10 @@ final class MasterOutputWindowViewTests: XCTestCase {
             XCTAssertGreaterThan(view.crossfader.frame.width, 100)
 
             func shape(_ view: NSView) -> NSRect { view.alignmentRect(forFrame: view.frame) }
-            var bar = [view.deckAPopUp, view.toAButton, view.crossfader, view.toBButton, view.deckBPopUp]
-            var header = [view.blendModePill, view.fullscreenButton, view.mappingButton]
-            if Ver2Features.isEnabled {
-                bar.append(view.fadeLengthPill)
-                header.insert(contentsOf: [view.layersButton, view.effectsButton], at: 1)
-            }
+            let bar = [view.deckAPopUp, view.toAButton, view.crossfader, view.toBButton, view.deckBPopUp, view.fadeLengthPill]
+            let header = [view.blendModePill, view.layersButton, view.effectsButton, view.fullscreenButton, view.mappingButton]
             let subviews = view.subviews
             XCTAssertTrue((bar + header).allSatisfy(subviews.contains))
-            XCTAssertEqual(subviews.contains(view.fadeLengthPill), Ver2Features.isEnabled)
             for row in [bar, header] {
                 for (left, right) in zip(row, row.dropFirst()) {
                     XCTAssertLessThan(shape(left).maxX, shape(right).minX, "\(size): \(left) \(right)")

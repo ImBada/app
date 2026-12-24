@@ -353,8 +353,7 @@ final class BeatQuantizeTests: XCTestCase {
         XCTAssertEqual(quantizer.mode, .beat)
         quantizer.cycle()
         XCTAssertEqual(quantizer.mode, .bar)
-        // Without the BPM Clock's window it starts at Off: nothing there could turn it off.
-        XCTAssertEqual(BeatQuantizer(clock: clock, defaults: defaults).mode, Ver2Features.isEnabled ? .bar : .off)
+        XCTAssertEqual(BeatQuantizer(clock: clock, defaults: defaults).mode, .bar)
         var ran = false
         quantizer.wait(for: .master) { ran = true }
         quantizer.cycle()

@@ -73,9 +73,7 @@ final class BeatQuantizer {
     init(clock: BeatClock = .shared, defaults: UserDefaults = .standard) {
         self.clock = clock
         self.defaults = defaults
-        // Without the BPM Clock's window there is no button to turn it off with.
-        let saved = Ver2Features.isEnabled ? defaults.string(forKey: Self.modeKey) : nil
-        mode = saved.flatMap(Mode.init) ?? .off
+        mode = defaults.string(forKey: Self.modeKey).flatMap(Mode.init) ?? .off
     }
 
     var isOn: Bool { mode != .off }

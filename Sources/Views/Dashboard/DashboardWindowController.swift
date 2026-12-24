@@ -58,9 +58,7 @@ final class DashboardWindowController: ToolWindowController, LayoutWindowControl
     /// `frame` with room for the header, from its top left. One saved before the OFF | ON switch can
     /// be narrower, and `setFrame` does not keep to `contentMinSize`.
     static func atLeastMinimum(_ frame: NSRect) -> NSRect {
-        let minimum = DashboardWindowView.minimumSize
-        let size = NSSize(width: max(frame.width, minimum.width), height: max(frame.height, minimum.height))
-        return NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
+        SavedWindowFrame.grown(frame, toAtLeast: DashboardWindowView.minimumSize)
     }
 
     override func makeWindow() -> NSWindow {

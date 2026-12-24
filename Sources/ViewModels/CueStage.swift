@@ -137,9 +137,11 @@ final class CueStage: CueStaging {
         switch cue.target {
         case .deck(let number): return deckProblem(for: cue, on: number, after: earlier, isNear: isNear)
         case .master, .effects(.master):
+            if effects.isDisabled, cue.target != .master { return Self.fxDisabled }
             if let missing = effectsProblem(for: cue, after: earlier) { return missing }
             return master.isActive ? nil : "Master Output closed"
         case .effects(.deck(let number)):
+            if effects.isDisabled { return Self.fxDisabled }
             return decks[number] == nil ? "\(MiniDeckNumbers.title(for: number)) closed" : effectsProblem(for: cue, after: earlier)
         case .abLayer: return layersProblem
         case .layer(let deck):
@@ -150,6 +152,8 @@ final class CueStage: CueStaging {
             return master.regularLayer(forDeck: deck) != nil || hidesAB ? nil : "\(MiniDeckNumbers.title(for: deck)) is in A/B"
         }
     }
+
+    private static let fxDisabled = "FX is disabled in Settings"
 
     private var layersProblem: String? {
         guard master.isActive else { return "Master Output closed" }
@@ -174,7 +178,7 @@ final class CueStage: CueStaging {
             guard let id = cue.preset?.id else { return (FXChain(), nil) }
             if let preset = effects.presets?.preset(id: id) { return (preset.chain, preset.name) }
         }
-        // A closed deck's comes back with it.
+        // A closed deck's comes back with it, and while FX is disabled, all do later.
         return (effects.chain(for: scope) ?? effects.autosave?.chains[scope] ?? FXChain(), nil)
     }
 

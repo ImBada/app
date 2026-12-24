@@ -127,6 +127,27 @@ final class CueStageTests: XCTestCase {
         player.loadedVideoURL?.resolvingSymlinksInPath() == url.resolvingSymlinksInPath()
     }
 
+    // MARK: Disable FX
+
+    /// The effect cues say why they would not work and change nothing; Master's own still run.
+    func testEffectCuesDoNothingWhileFXIsDisabled() throws {
+        let deck = openDeck(1)
+        effects.set(FXChain([FXInstance(.blur, enabled: false)]), for: .deck(1))
+        let on = cue(.effects(.deck(1)), .on) { $0.effect = CueEffect(kindID: "blur", number: 1) }
+        let clear = cue(.effects(.master), .preset), off = cue(.master, .off)
+        XCTAssertNil(stage.problem(for: on, after: [], isNear: false))
+        effects.setDisabled(true)
+        for cue in [on, clear] { XCTAssertEqual(stage.problem(for: cue, after: [], isNear: false), "FX is disabled in Settings") }
+        XCTAssertNotEqual(stage.problem(for: off, after: [], isNear: false), "FX is disabled in Settings")
+        let now = CACurrentMediaTime()
+        stage.arm([on, clear, off], at: now)
+        XCTAssertEqual(stage.run([on, clear, off], at: now), [on.id, clear.id])
+        XCTAssertEqual(master.masterOpacity, 0)
+        effects.setDisabled(false)
+        XCTAssertEqual(deck.fxChain.effects.map(\.enabled), [false])
+        XCTAssertNil(stage.problem(for: on, after: [], isNear: false))
+    }
+
     // MARK: Master
 
     /// Frames that show at the cues' time have all of them, before the main thread's turn.

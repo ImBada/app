@@ -130,13 +130,14 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
                 exitFullscreen: { [weak self] in self?.exitFullscreen() }
             )
         )
-        window.minSize = MasterOutputWindowView.minSize
+        let minimum = MasterOutputWindowView.minSize
+        window.minSize = minimum
         window.delegate = self
         if let frame {
-            window.setFrame(frame, display: false)
+            window.setFrame(SavedWindowFrame.grown(frame, toAtLeast: minimum), display: false)
         } else if let frame = lastClosedFrame ?? SavedWindowFrame.load(forKey: Self.lastFrameKey),
            SavedWindowFrame.isOnScreen(frame) {
-            window.setFrame(frame, display: false)
+            window.setFrame(SavedWindowFrame.grown(frame, toAtLeast: minimum), display: false)
         } else {
             window.center()
         }

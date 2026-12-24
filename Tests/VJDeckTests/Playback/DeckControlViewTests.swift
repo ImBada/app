@@ -146,6 +146,23 @@ final class DeckControlViewTests: XCTestCase {
 
     // MARK: Controls row
 
+    func testControlsRowClosesUpWithoutTheFXButtonWhileFXIsDisabled() {
+        let player = makePlayer()
+        let row = makeRow(player)
+        XCTAssertFalse(row.effectsButton.isHidden)
+        player.setFXDisabled(true)
+        nextTurn()
+        row.layoutSubtreeIfNeeded()
+        XCTAssertTrue(row.effectsButton.isHidden)
+        XCTAssertEqual(shape(row.mappingButton).maxX, 300)
+        XCTAssertEqual(shape(row.syncButton).maxX, shape(row.lockButton).minX - 4)
+        player.setFXDisabled(false)
+        nextTurn()
+        row.layoutSubtreeIfNeeded()
+        XCTAssertFalse(row.effectsButton.isHidden)
+        XCTAssertEqual(shape(row.syncButton).maxX, shape(row.effectsButton).minX - 4)
+    }
+
     func testControlsRowFollowsLoopAndLockAndKeepsTheTrailingButtonsAtTheEdge() {
         let player = makePlayer()
         let row = makeRow(player)
@@ -153,14 +170,8 @@ final class DeckControlViewTests: XCTestCase {
         // Auto Sync, then the buttons that can't be mapped side by side, input mapping last.
         XCTAssertEqual(shape(row.mappingButton).maxX, 300)
         XCTAssertEqual(shape(row.lockButton).maxX, shape(row.mappingButton).minX - ToolbarButtonLook.spacing)
-        if Ver2Features.isEnabled {
-            XCTAssertEqual(shape(row.effectsButton).maxX, shape(row.lockButton).minX - ToolbarButtonLook.spacing)
-            XCTAssertEqual(shape(row.syncButton).maxX, shape(row.effectsButton).minX - 4)
-        } else {
-            // Release builds hold Effects back for ver2: Auto Sync sits right before the lock.
-            XCTAssertTrue(row.effectsButton.isHidden)
-            XCTAssertEqual(shape(row.syncButton).maxX, shape(row.lockButton).minX - 4)
-        }
+        XCTAssertEqual(shape(row.effectsButton).maxX, shape(row.lockButton).minX - ToolbarButtonLook.spacing)
+        XCTAssertEqual(shape(row.syncButton).maxX, shape(row.effectsButton).minX - 4)
         for button in [row.effectsButton, row.lockButton, row.mappingButton] {
             XCTAssertEqual(shape(button).size, ToolbarControlButton.size)
             XCTAssertEqual(button.borderWidth, 0)
@@ -843,15 +854,14 @@ final class DeckControlViewTests: XCTestCase {
         var shownWindow = 0, shownTab = 0
         row.actions.showWebBrowserWindow = { shownWindow += 1 }
         row.actions.showWebBrowser = { shownTab += 1 }
-        let more = row.moreButton.menuForPopUp()
         var effectsOpened = 0
         row.actions.showEffects = { effectsOpened += 1 }
-        let effects = row.moreButton.menuForPopUp().items.first { $0.title == "Effects" }
-        XCTAssertEqual(effects != nil, Ver2Features.isEnabled, "Release builds hold Effects back for ver2")
-        if let effects {
-            _ = (effects.target as? NSObject)?.perform(effects.action)
-            XCTAssertEqual(effectsOpened, 1, "Effects stay in More; their button is in the controls row")
-        }
+        let more = row.moreButton.menuForPopUp()
+        let effects = try XCTUnwrap(more.items.first { $0.title == "Effects" })
+        _ = (effects.target as? NSObject)?.perform(effects.action)
+        XCTAssertEqual(effectsOpened, 1, "Effects stay in More; their button is in the controls row")
+        player.setFXDisabled(true)
+        XCTAssertFalse(row.moreButton.menuForPopUp().items.contains { $0.title == "Effects" })
         let webBrowser = try XCTUnwrap(more.items.first { $0.title == "Web Browser" })
         _ = (webBrowser.target as? NSObject)?.perform(webBrowser.action)
         XCTAssertEqual(shownWindow, 1)
@@ -869,12 +879,8 @@ final class DeckControlViewTests: XCTestCase {
         let items = row.moreButton.menuForPopUp().items
         // An update of the app puts its own items first.
         let titles = items.map(\.title)
-        let listed = Array(titles[(try XCTUnwrap(titles.firstIndex(of: Ver2Features.isEnabled ? "Decks" : "New Deck")))...])
+        let listed = Array(titles[(try XCTUnwrap(titles.firstIndex(of: "Decks")))...])
         let browser = WebBrowserFeature.isEnabled ? ["Web Browser"] : []
-        guard Ver2Features.isEnabled else {
-            XCTAssertEqual(listed, ["New Deck", "Playlist"] + browser + ["Master Output", "", "Settings…"])
-            return
-        }
         XCTAssertEqual(listed, ["Decks", "New Deck", "New Mini Deck", "Media", "Playlist"] + browser
             + ["Output", "Effects", "Master Output", "Layers",
                "Control", "BPM Clock", "Timecode", "Dashboard", "", "Settings…"])

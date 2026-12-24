@@ -21,6 +21,26 @@ final class WindowStateTests: XCTestCase {
         XCTAssertNil(SavedWindowFrame.load(forKey: key))
     }
 
+    func testAFrameSmallerThanTheMinimumGrowsFromItsTopLeft() {
+        let small = NSRect(x: 40, y: 300, width: 480, height: 100)
+        let minimum = NSSize(width: 620, height: 160)
+        XCTAssertEqual(SavedWindowFrame.grown(small, toAtLeast: minimum), NSRect(x: 40, y: 240, width: 620, height: 160))
+        let large = NSRect(x: 40, y: 300, width: 700, height: 200)
+        XCTAssertEqual(SavedWindowFrame.grown(large, toAtLeast: minimum), large)
+    }
+
+    /// Master Output could be 480 pt wide up to 1.10, and a layout saved then still says so.
+    func testALayoutDoesNotShrinkAnOpenWindowBelowItsMinimum() throws {
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first, "No screen to place the window on").visibleFrame
+        let controller = OpenWindowController(window: makeWindow())
+        defer { controller.window.close() }
+        controller.window.minSize = NSSize(width: 620, height: 160)
+        controller.window.orderFront(nil)
+        let narrow = NSRect(x: screen.minX + 20, y: screen.minY + 40, width: 480, height: 310)
+        controller.applyLayout(frame: narrow)
+        XCTAssertEqual(controller.window.frame, NSRect(origin: narrow.origin, size: NSSize(width: 620, height: 310)))
+    }
+
     func testRequestsBeforeTheNextTurnSaveOnce() {
         var saves = 0
         let recorder = WindowStateRecorder(matching: { _ in false }, save: { saves += 1 })
@@ -107,4 +127,14 @@ final class WindowStateTests: XCTestCase {
     private func spinMainQueue(for interval: TimeInterval = 0.05) {
         RunLoop.main.run(until: Date().addingTimeInterval(interval))
     }
+}
+
+@MainActor
+private final class OpenWindowController: LayoutWindowController {
+    let window: NSWindow
+    var openWindow: NSWindow? { window }
+
+    init(window: NSWindow) { self.window = window }
+
+    func restoreWindow(at frame: NSRect?) {}
 }

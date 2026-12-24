@@ -95,7 +95,7 @@ final class DeckWindowRootView: DeckModelView {
             showEffects: { [weak player] in EffectsWindowController.shared.show(for: player?.syphonInstanceNumber) },
             showMasterOutput: { MasterOutputWindowController.shared.showWindow() },
             showMasterLayers: { LayersWindowController.showWithMasterOutput() },
-            toolWindows: ToolWindow.available.map { window in
+            toolWindows: ToolWindow.all.map { window in
                 .init(title: window.title, symbol: window.symbol, show: { window.controller.showWindow() })
             },
             showDashboard: { DashboardWindows.shared.showFront() },

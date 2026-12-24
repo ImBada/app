@@ -72,6 +72,7 @@ final class DeckTitleRowView: DeckModelView {
         webBrowserButton.isHidden = !WebBrowserFeature.isEnabled
         moreButton.updater = updater
         moreButton.actions = { [weak self] in self?.actions ?? Actions() }
+        moreButton.hasEffects = { [weak player] in player?.isFXDisabled != true }
         closeButton.button.target = self
         closeButton.button.action = #selector(closeWindow)
 
@@ -425,6 +426,8 @@ final class DeckInputMenuButton: ToolbarControlButton {
 final class DeckMoreMenuButton: ToolbarControlButton {
     var updater: AppUpdater?
     var actions: () -> DeckTitleRowView.Actions = { DeckTitleRowView.Actions() }
+    /// Whether it lists Effects: not while FX is disabled.
+    var hasEffects: () -> Bool = { true }
     private let badge = CALayer()
     var hasUpdate = false {
         didSet { badge.isHidden = !hasUpdate }
@@ -481,33 +484,25 @@ final class DeckMoreMenuButton: ToolbarControlButton {
             menu.addItem(.separator())
         }
         let actions = actions()
-        // Without the ver2 windows the list is short enough to need no headers.
-        func addHeader(_ title: String) {
-            if Ver2Features.isEnabled { menu.addItem(.sectionHeader(title: title)) }
-        }
-        addHeader("Decks")
+        menu.addItem(.sectionHeader(title: "Decks"))
         menu.addItem(item("New Deck", symbol: "plus.rectangle", perform: actions.newDeck))
-        if Ver2Features.isEnabled {
-            menu.addItem(item("New Mini Deck", symbol: "plus.rectangle.on.rectangle", perform: actions.newMiniDeck))
-        }
-        addHeader("Media")
+        menu.addItem(item("New Mini Deck", symbol: "plus.rectangle.on.rectangle", perform: actions.newMiniDeck))
+        menu.addItem(.sectionHeader(title: "Media"))
         menu.addItem(item("Playlist", symbol: "list.bullet", perform: actions.showPlaylist))
         if WebBrowserFeature.isEnabled {
             menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowserWindow))
         }
-        addHeader("Output")
-        if Ver2Features.isEnabled {
+        menu.addItem(.sectionHeader(title: "Output"))
+        if hasEffects() {
             menu.addItem(item("Effects", symbol: "slider.horizontal.3", perform: actions.showEffects))
         }
         menu.addItem(item("Master Output", symbol: "tv", perform: actions.showMasterOutput))
-        if Ver2Features.isEnabled {
-            menu.addItem(item("Layers", symbol: "square.3.layers.3d", perform: actions.showMasterLayers))
-            addHeader("Control")
-            for window in actions.toolWindows {
-                menu.addItem(item(window.title, symbol: window.symbol, perform: window.show))
-            }
-            menu.addItem(item("Dashboard", symbol: "dial.medium", perform: actions.showDashboard))
+        menu.addItem(item("Layers", symbol: "square.3.layers.3d", perform: actions.showMasterLayers))
+        menu.addItem(.sectionHeader(title: "Control"))
+        for window in actions.toolWindows {
+            menu.addItem(item(window.title, symbol: window.symbol, perform: window.show))
         }
+        menu.addItem(item("Dashboard", symbol: "dial.medium", perform: actions.showDashboard))
         menu.addItem(.separator())
         menu.addItem(item("Settings…", symbol: "gearshape", perform: actions.showSettings))
         return menu

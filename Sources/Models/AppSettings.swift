@@ -293,6 +293,16 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    // MARK: - Effects
+
+    /// Turns every effect off and hides the FX buttons and the Effects window. The chains are kept
+    /// (`FXMappingEngine.setDisabled`).
+    @Published var isFXDisabled: Bool = {
+        UserDefaults.standard.bool(forKey: "isFXDisabled")
+    }() {
+        didSet { UserDefaults.standard.set(isFXDisabled, forKey: "isFXDisabled") }
+    }
+
     // MARK: - Output
 
     /// What is behind the pictures of the decks, mini decks and Master Output.

@@ -339,9 +339,7 @@ final class MasterOutputViewModel: ObservableObject {
             state.fx = FXChainTurn(fxChain)
         }
         fader.show(crossfade)
-        // Without the ver2 buttons there is no way to set it back.
-        if Ver2Features.isEnabled,
-           case let beats = UserDefaults.standard.integer(forKey: Self.fadeBeatsKey), Self.fadeLengths.contains(beats) {
+        if case let beats = UserDefaults.standard.integer(forKey: Self.fadeBeatsKey), Self.fadeLengths.contains(beats) {
             fadeBeats = beats
         }
         self.quantizer.changes
@@ -497,6 +495,10 @@ final class MasterOutputViewModel: ObservableObject {
     private(set) var fxChain = FXChain()
     /// Whether an effect is on: the FX button is cyan.
     @Published private(set) var hasActiveFX = false
+    /// Settings' Disable FX: the chain is kept and draws nothing, and the window has no FX button.
+    @Published private(set) var isFXDisabled = false
+    /// What the renderers run.
+    private var drawnFXChain: FXChain { isFXDisabled ? FXChain() : fxChain }
     /// The sound its effects react to (#131), set by `FXAudioModel`.
     nonisolated let fxAudio = FXAudioListener()
 
@@ -514,6 +516,18 @@ final class MasterOutputViewModel: ObservableObject {
         fxChainSetCount += 1
         #endif
         fxChain = chain
+        drawFXChain(next: next)
+    }
+
+    func setFXDisabled(_ isDisabled: Bool) {
+        guard isDisabled != isFXDisabled else { return }
+        isFXDisabled = isDisabled
+        drawFXChain(next: nil)
+    }
+
+    private func drawFXChain(next: FXChainNext?) {
+        let chain = drawnFXChain
+        let next = isFXDisabled ? nil : next
         let active = !chain.steps.isEmpty
         if hasActiveFX != active { hasActiveFX = active }
         updateRenderState { $0.fx = FXChainTurn(chain, next: next) }
@@ -526,7 +540,7 @@ final class MasterOutputViewModel: ObservableObject {
     func attachFXRenderer(_ renderer: MasterMixerRenderer) {
         fxRenderers.removeAll { $0.value == nil || $0.value === renderer }
         fxRenderers.append(WeakRenderer(value: renderer))
-        renderer.prepareFX(for: fxChain, always: true)
+        renderer.prepareFX(for: drawnFXChain, always: true)
     }
 
     func setDeckA(_ number: Int?) {

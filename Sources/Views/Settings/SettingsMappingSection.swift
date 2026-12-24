@@ -12,6 +12,10 @@ struct SettingsMappingSectionView: View {
         return MappingSurface.all.first { $0.id == selectedDeck }?.category ?? .transport
     }
 
+    private var surfaces: [MappingSurface] {
+        MappingSurface.all.filter { $0.isAvailable && !(settings.isFXDisabled && $0.id == MIDIMappingStore.effectsDeck) }
+    }
+
     /// Deck 1 once the Dashboard profile that was picked is deleted.
     private var selection: Binding<Int> {
         Binding(get: { deckStore.deck }, set: { selectedDeck = $0 })
@@ -25,15 +29,11 @@ struct SettingsMappingSectionView: View {
                 Picker(selection: selection) {
                     ForEach(1...4, id: \.self) { Text("Deck \($0)").tag($0) }
                     Divider()
-                    if Ver2Features.isEnabled {
-                        ForEach(Array(MiniDeckNumbers.all), id: \.self) { Text(MiniDeckNumbers.title(for: $0)).tag($0) }
-                        Divider()
-                    }
-                    ForEach(MappingSurface.all.filter(\.isAvailable)) { Text($0.title).tag($0.id) }
-                    if Ver2Features.isEnabled {
-                        Divider()
-                        ForEach(dashboard.profiles, id: \.id) { Text($0.title).tag($0.id) }
-                    }
+                    ForEach(Array(MiniDeckNumbers.all), id: \.self) { Text(MiniDeckNumbers.title(for: $0)).tag($0) }
+                    Divider()
+                    ForEach(surfaces) { Text($0.title).tag($0.id) }
+                    Divider()
+                    ForEach(dashboard.profiles, id: \.id) { Text($0.title).tag($0.id) }
                 } label: {
                     Text("Mapping Target")
                     Text("Deck or surface the assignments below control")
