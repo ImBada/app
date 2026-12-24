@@ -43,7 +43,7 @@ final class MiniDeckController {
         let soundChanges: [AnyPublisher<Void, Never>] = [
             player.$needsSound.map { _ in () }.eraseToAnyPublisher(),
             player.$browserInputActive.map { _ in () }.eraseToAnyPublisher(),
-            player.$browserReferenceAudio.map { _ in () }.eraseToAnyPublisher(),
+            player.webSound.$referenceAudio.map { _ in () }.eraseToAnyPublisher(),
             player.$earlyAudioURL.map { _ in () }.eraseToAnyPublisher(),
             player.$fallbackAudioSourceURL.map { _ in () }.eraseToAnyPublisher(),
         ]
@@ -104,7 +104,7 @@ final class MiniDeckController {
     private func updateSound() {
         guard !player.browserInputActive else {
             dropLevels()
-            show(DeckSound(player.browserReferenceAudio?.levels))
+            show(DeckSound(player.webSound.referenceAudio?.levels))
             return
         }
         guard let url = player.earlyAudioURL ?? player.fallbackAudioSourceURL else {

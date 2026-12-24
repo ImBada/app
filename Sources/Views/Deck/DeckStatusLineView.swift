@@ -72,12 +72,12 @@ final class DeckStatusLineView: NSView {
         sync?.$state.sink(receiveValue: changed).store(in: &subscriptions)
         #if DEBUG
         sync?.$inputNotice.sink(receiveValue: changed).store(in: &subscriptions)
-        player.$browserWaveformDebugSource.sink(receiveValue: changed).store(in: &subscriptions)
+        player.webSound.$waveformDebugSource.sink(receiveValue: changed).store(in: &subscriptions)
         #endif
         player.$playbackRange.sink(receiveValue: changed).store(in: &subscriptions)
         player.$durationSeconds.sink(receiveValue: changed).store(in: &subscriptions)
         player.$browserInputActive.sink(receiveValue: changed).store(in: &subscriptions)
-        player.$isBrowserWaveformLoading.sink(receiveValue: changed).store(in: &subscriptions)
+        player.webSound.$isWaveformLoading.sink(receiveValue: changed).store(in: &subscriptions)
         player.playbackClock.changes.sink { [weak self] in self?.updateTime() }.store(in: &subscriptions)
     }
 
@@ -100,10 +100,10 @@ final class DeckStatusLineView: NSView {
         if let error = sync?.errorMessage { return .syncError(error) }
         if let notice, notice.isWarning { return .inputWarning(message: notice.message, detail: notice.detail) }
         if let range = player.playbackRangeFormatted { return .playbackRange(range) }
-        if player.browserInputActive && player.isBrowserWaveformLoading { return .analyzingWaveform }
+        if player.browserInputActive && player.webSound.isWaveformLoading { return .analyzingWaveform }
         if let notice { return .inputNote(message: notice.message, detail: notice.detail) }
         #if DEBUG
-        if player.browserInputActive, let source = player.browserWaveformDebugSource { return .debugSource(source) }
+        if player.browserInputActive, let source = player.webSound.waveformDebugSource { return .debugSource(source) }
         #endif
         return nil
     }

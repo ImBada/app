@@ -680,10 +680,10 @@ extension WebBrowserWaveformTests {
         XCTAssertNotNil(tab.detectedMedia, "A play-info message is not a media report")
 
         let deadline = Date().addingTimeInterval(3.0)
-        while deck.browserWaveformData == nil && Date() < deadline {
+        while deck.webSound.waveformData == nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(deck.browserWaveformData?.samples.count, 200)
+        XCTAssertEqual(deck.webSound.waveformData?.samples.count, 200)
         XCTAssertLessThan(Date().timeIntervalSince(start), 2.0, "Did not wait for yt-dlp")
         XCTAssertEqual(log.urls, [audioURL])
         #if DEBUG

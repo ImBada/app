@@ -46,7 +46,7 @@ final class DeckController: ObservableObject {
             baseRate = player.basePlaybackRate
             hotCues = player.hotCues
             loadedVideoURL = player.loadedVideoURL
-            browserSyncAudioURL = player.browserSyncAudioURL
+            browserSyncAudioURL = player.webSound.syncAudioURL
             isVideoLoaded = player.isVideoLoaded
             fallbackAudioSourceURL = player.fallbackAudioSourceURL
             earlyAudioURL = player.earlyAudioURL
@@ -95,7 +95,7 @@ final class DeckController: ObservableObject {
             player.$basePlaybackRate.map { _ in () }.eraseToAnyPublisher(),
             player.$hotCues.map { _ in () }.eraseToAnyPublisher(),
             player.$loadedVideoURL.map { _ in () }.eraseToAnyPublisher(),
-            player.$browserSyncAudioURL.map { _ in () }.eraseToAnyPublisher(),
+            player.webSound.$syncAudioURL.map { _ in () }.eraseToAnyPublisher(),
             player.$isVideoLoaded.map { _ in () }.eraseToAnyPublisher(),
             player.$fallbackAudioSourceURL.map { _ in () }.eraseToAnyPublisher(),
             player.$earlyAudioURL.map { _ in () }.eraseToAnyPublisher(),
@@ -104,13 +104,13 @@ final class DeckController: ObservableObject {
             .sink { [weak self] in self?.setNeedsReconcile() }
             .store(in: &subscriptions)
         // The grid the deck shows, for the BPM Clock: the routed tab's while one plays here.
-        Publishers.CombineLatest3(player.$browserInputActive, player.$browserWaveformData, waveform.$waveformData)
+        Publishers.CombineLatest3(player.$browserInputActive, player.webSound.$waveformData, waveform.$waveformData)
             .map { browserActive, browserData, fileData in (browserActive ? browserData : fileData)?.beatGrid }
             .removeDuplicates(by: ===)
             .sink { [weak player] in player?.shownBeatGrid = $0 }
             .store(in: &subscriptions)
         // And its sound's levels, for effects that react to it (#131).
-        Publishers.CombineLatest3(player.$browserInputActive, player.$browserReferenceAudio, waveform.$waveformData)
+        Publishers.CombineLatest3(player.$browserInputActive, player.webSound.$referenceAudio, waveform.$waveformData)
             .map { browserActive, browserAudio, fileData in
                 DeckSound(browserActive ? browserAudio?.levels : fileData?.detail)
             }
@@ -349,7 +349,7 @@ final class DeckController: ObservableObject {
 
     /// A file's audio went away. A routed web video's stays prepared.
     private func resetFileSyncAudio() {
-        guard player.browserSyncAudioURL == nil else { return }
+        guard player.webSound.syncAudioURL == nil else { return }
         sync.resetPreparedAudio()
     }
 }

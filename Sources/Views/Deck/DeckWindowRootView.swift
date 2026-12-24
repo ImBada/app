@@ -134,7 +134,7 @@ final class DeckWindowRootView: DeckModelView {
     /// The waveform a deck shows: the linked browser tab's while its input is active.
     private static func shownWaveform(player: PlayerViewModel,
                                       waveform: WaveformViewModel) -> AnyPublisher<WaveformData?, Never> {
-        Publishers.CombineLatest3(player.$browserInputActive, player.$browserWaveformData, waveform.$waveformData)
+        Publishers.CombineLatest3(player.$browserInputActive, player.webSound.$waveformData, waveform.$waveformData)
             .map { browserActive, browserData, fileData in browserActive ? browserData : fileData }
             .eraseToAnyPublisher()
     }
