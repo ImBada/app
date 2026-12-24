@@ -541,6 +541,7 @@ extension FXPageModel {
     static func webBrowser() -> FXPageModel {
         let model = FXPageModel(makeBrowser: WebBrowserEffectPage.init)
         model.openTabs = { WebBrowserWindowController.shared.openTabs }
+        model.openLivePage = { WebBrowserWindowController.shared.show($0) }
         // Where the audience sees them, else where the window in use is.
         model.screen = { MasterOutputWindowController.shared.outputScreen ?? NSScreen.main }
         return model

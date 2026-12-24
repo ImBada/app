@@ -10,7 +10,7 @@ protocol FXPageBrowser: AnyObject {
     func resize(width: Int, height: Int)
     /// Device pixels for a CSS pixel.
     func setDensity(_ density: Float)
-    /// Runs in the page now, and in each page loaded from then on.
+    /// Runs in the page and in each frame on it now, and in those loaded from then on.
     func setScript(_ script: String)
     func setMuted(_ isMuted: Bool)
     /// A hidden page goes on running and draws nothing.
@@ -18,6 +18,14 @@ protocol FXPageBrowser: AnyObject {
     /// Draws the page's next frame, where anything on it has changed.
     func draw()
     func close()
+
+    // For whoever uses the page (`FXLivePage`).
+    func goBack()
+    func goForward()
+    func stopLoading()
+    /// Whether the page has the keyboard.
+    func setFocused(_ isFocused: Bool)
+    func send(_ input: FXPageInput)
 }
 
 enum FXPageEvent {
@@ -26,6 +34,26 @@ enum FXPageEvent {
     case started
     /// The page could not be loaded, or its process ended.
     case failed(String)
+    case moved(String)
+    case titled(String)
+    case loading(Bool, canGoBack: Bool, canGoForward: Bool)
+    /// It asks for another window, after a click.
+    case wantsToOpen(String)
+
+    // For whoever uses the page. Rectangles are in its CSS pixels, from its top left.
+    case cursor(NSCursor)
+    case toolTip(String)
+    /// Whether typing goes to a text on the page.
+    case editing(Bool)
+    /// Where the letters are that an input method is composing.
+    case composing(at: CGRect)
+    /// The list of a pop-up menu, which is no part of the page's picture, or nil once it has closed.
+    case list(IOSurfaceRef?, at: CGRect)
+    /// The commands for a right click, nil for a line. `choose` must be called once, with nil for none.
+    case commands([FXPageCommand?], choose: (FXPageCommand?) -> Void)
+    case asks(FXPageQuestion)
+    /// The page that may have asked, or offered commands, is going.
+    case takesBackQuestion
 }
 
 /// Runs the web pages that effects show, each in a hidden browser of its own, and gives their
@@ -45,7 +73,9 @@ final class FXPageModel {
     var openTabs: @MainActor () -> [(title: String, address: String)] = { [] }
     /// The screen that the pages draw for: the one they are watched on.
     var screen: @MainActor () -> NSScreen? = { NSScreen.main }
-    /// Sent when a page fails, or no longer does.
+    /// Shows a page for somebody to use.
+    var openLivePage: @MainActor (FXLivePage) -> Void = { _ in }
+    /// Sent when a page fails, or no longer does, and when one opens or closes.
     let changes = PassthroughSubject<Void, Never>()
 
     private let store: FXPageStore
@@ -64,6 +94,7 @@ final class FXPageModel {
     private var turnsSinceScreenCheck = 0
     private var screenObserver: NSObjectProtocol?
 
+    @MainActor
     private final class Page {
         var page: FXWebPage
         var browser: FXPageBrowser?
@@ -79,10 +110,15 @@ final class FXPageModel {
         var failure: String?
         /// It loads anew, and what it still draws of the page before does not count.
         var waitsForStart = false
+        /// The page for somebody to use.
+        private(set) var live = FXLivePage()
 
-        init(_ page: FXWebPage, wake: @escaping @Sendable () -> Void) {
+        init(_ page: FXWebPage, in model: FXPageModel) {
             self.page = page
-            feed = FXPageFeed(wake: wake)
+            feed = FXPageFeed { [weak model] in DispatchQueue.main.async { model?.startDrawing() } }
+            live = FXLivePage(reload: { [weak self, weak model] in if let self { model?.reload(self) } },
+                              wake: { [weak model] in model?.startDrawing() })
+            live.update { ($0.address, $0.width, $0.height) = (page.address, page.width, page.height) }
         }
 
         /// A page that starts anew whenever its effect turns on must not show as it was before that.
@@ -139,13 +175,15 @@ final class FXPageModel {
                 change(page, to: use.page)
                 next[use.effect] = page
             } else {
-                let page = Page(use.page) { [weak self] in DispatchQueue.main.async { self?.startDrawing() } }
+                let page = Page(use.page, in: self)
                 open.append(page)
                 next[use.effect] = page
             }
         }
         leaving.merge(pages.filter { next[$0.key] == nil }) { $1 }
+        let opensOrCloses = Set(pages.keys) != Set(next.keys)
         pages = next
+        if opensOrCloses { changes.send() }
 
         for page in open {
             let shown = current.filter { next[$0.effect] === page }
@@ -154,6 +192,10 @@ final class FXPageModel {
             page.isOn = isOn
             page.isExpected = waiting.contains { $0.isOn && next[$0.effect] === page }
             page.updateBlank()
+            page.live.update {
+                $0.isOn = isOn
+                $0.scopes = uses.filter { $0.value.contains { next[$0.effect] === page } }.keys.sorted { $0.order < $1.order }
+            }
             if page.isMuted == isHeard {
                 page.isMuted = !isHeard
                 page.browser?.setMuted(!isHeard)
@@ -183,6 +225,7 @@ final class FXPageModel {
         for page in open where !pages.values.contains(where: { $0 === page }) {
             page.browser?.close()
             page.browser = nil
+            page.live.end()
         }
         open.removeAll { page in !pages.values.contains { $0 === page } }
         for page in open where page.browser == nil && page.failure == nil {
@@ -190,6 +233,7 @@ final class FXPageModel {
                 guard let self, let page, page.browser != nil else { return }
                 handle(event, of: page)
             }
+            page.live.attach(page.browser)
             if page.browser == nil { fail(page, "The web browser could not start.") }
         }
         startDrawing()
@@ -200,6 +244,7 @@ final class FXPageModel {
     private func change(_ page: Page, to next: FXWebPage) {
         let old = page.page
         page.page = next
+        page.live.update { ($0.width, $0.height) = (next.width, next.height) }
         guard let browser = page.browser else {
             page.failure = nil
             return
@@ -216,8 +261,10 @@ final class FXPageModel {
     private func load(_ page: Page, anew: Bool) {
         let hadFailed = page.failure != nil
         page.failure = nil
+        page.live.update { $0.failure = nil }
         page.waitsForStart = anew || hadFailed
         page.updateBlank()
+        page.live.takeBackQuestion()
         if anew, !hadFailed { page.browser?.reload() } else { page.browser?.load(page.page.address) }
         if hadFailed { changes.send() }
     }
@@ -231,13 +278,18 @@ final class FXPageModel {
             page.updateBlank()
         case .failed(let reason):
             fail(page, reason)
+        default:
+            break
         }
+        page.live.handle(event)
     }
 
     /// Nothing shows in place of a page that failed: not what Chromium says about it.
     private func fail(_ page: Page, _ reason: String) {
         page.failure = reason
         page.updateBlank()
+        page.live.forgetPicture()
+        page.live.update { $0.failure = reason }
         changes.send()
     }
 
@@ -246,16 +298,25 @@ final class FXPageModel {
 
     /// Loads the effect's page again, for every effect that shows it.
     func reload(_ effect: UUID) {
-        guard let page = pages[effect] else { return }
+        if let page = pages[effect] { reload(page) }
+    }
+
+    private func reload(_ page: Page) {
         guard page.browser != nil else {
             // It could not start.
             page.failure = nil
+            page.live.update { $0.failure = nil }
             page.updateBlank()
             changes.send()
             return setNeedsTurnEnd()
         }
-        if page.failure == nil { page.browser?.reload() } else { load(page, anew: true) }
+        guard page.failure == nil else { return load(page, anew: true) }
+        page.live.takeBackQuestion()
+        page.browser?.reload()
     }
+
+    /// The effect's page for somebody to use, nil while it is not open: its deck or Master is closed.
+    func livePage(of effect: UUID) -> FXLivePage? { pages[effect]?.live }
 
     // MARK: - Drawing
 
@@ -284,15 +345,23 @@ final class FXPageModel {
             guard let browser = page.browser else { continue }
             // For a while after the wait too: the outputs ask for it only with their next frame.
             if page.isExpected { page.expectedAt = now }
-            let isAsked = page.feed.wasAsked(since: now - Self.idleDelay) || page.expectedAt >= now - Self.idleDelay
+            let isShown = page.feed.wasAsked(since: now - Self.idleDelay)
+            let isAsked = isShown || page.expectedAt >= now - Self.idleDelay || page.live.isUsed
             if isAsked == page.isHidden {
                 page.isHidden = !isAsked
-                if !isAsked { page.feed.rest() }
+                if !isAsked {
+                    page.feed.rest()
+                    page.live.forgetPicture()
+                }
                 browser.setHidden(!isAsked)
             }
             guard isAsked else { continue }
             draws = true
-            if page.density.update(shown: page.feed.takeDensity(), width: page.page.width, height: page.page.height, at: now) {
+            let shown = page.feed.takeDensity(), used = page.live.density
+            // An output takes the picture a pixel here and there from one much finer than it shows, so its
+            // user may not have it as sharp as alone.
+            if page.density.update(shown: isShown ? max(shown, min(used, shown * 2)) : used,
+                                   width: page.page.width, height: page.page.height, at: now) {
                 browser.setDensity(page.density.value)
             }
             browser.draw()

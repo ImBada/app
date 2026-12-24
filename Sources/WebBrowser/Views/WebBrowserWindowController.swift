@@ -32,11 +32,14 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate, RestorableWi
         )
         super.init()
         // A closed window's tabs have no page to control (a minimized one still plays).
-        midiController.isEnabled = { [weak self] in self?.window != nil }
+        // An effect's page has no player to control either.
+        midiController.isEnabled = { [weak self] in self.map { $0.window != nil && $0.viewModel.selectedTab.livePage == nil } ?? false }
+        viewModel.onLastTabClosed = { [weak self] in self?.window?.close() }
         // Keys typed into a page's text field reach the page, not Deck or Browser mappings.
         MIDIViewModel.isTextEntryInWebPage = { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return false }
-            return self.viewModel.selectedTab.isEditingText
+            let tab = self.viewModel.selectedTab
+            return tab.livePage?.isTyping ?? tab.isEditingText
         }
         installMouseNavigationMonitor()
         installDeferredPageLoadMonitor()
@@ -171,7 +174,7 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate, RestorableWi
     var openTabs: [(title: String, address: String)] {
         guard isWindowOpen else { return [] }
         return viewModel.tabs.compactMap { tab in
-            guard let url = tab.currentURL, ["http", "https", "file"].contains(url.scheme?.lowercased()) else { return nil }
+            guard tab.livePage == nil, let url = tab.currentURL, ["http", "https", "file"].contains(url.scheme?.lowercased()) else { return nil }
             return (tab.title, url.absoluteString)
         }
     }
@@ -250,6 +253,13 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate, RestorableWi
 
         self.window = newWindow
         stateRecorder.setNeedsSave()
+    }
+
+    /// Opens an effect's page in a tab, to be used.
+    func show(_ page: FXLivePage) {
+        guard WebBrowserFeature.isEnabled else { return }
+        viewModel.openLivePage(page)
+        showWindow()
     }
 
     // MARK: - NSWindowDelegate

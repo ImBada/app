@@ -15,6 +15,11 @@ final class FXPageControlsTests: XCTestCase {
         func setHidden(_ isHidden: Bool) {}
         func draw() {}
         func close() {}
+        func goBack() {}
+        func goForward() {}
+        func stopLoading() {}
+        func setFocused(_ isFocused: Bool) {}
+        func send(_ input: FXPageInput) {}
     }
 
     private var pages: FXPageModel!
@@ -75,7 +80,7 @@ final class FXPageControlsTests: XCTestCase {
         window.setContentSize(EffectsWindowController.minimumContentSize)
         view.layoutSubtreeIfNeeded()
         XCTAssertEqual(view.rows[0].parameters.map(\.parameter.id),
-                       ["page", "pageSize", "place", "size", "transparent", "css", "sound", "turningOn"])
+                       ["page", "pageSize", "place", "size", "transparent", "scrollBars", "css", "sound", "turningOn"])
         for parameter in view.rows[0].parameters {
             XCTAssertGreaterThanOrEqual(parameter.control.frame.minX, FXLook.labelWidth, parameter.parameter.id)
             for part in parameter.control.subviews + [parameter.control] where part.superview === parameter {
@@ -85,11 +90,25 @@ final class FXPageControlsTests: XCTestCase {
         }
         let page: FXPageControl = try control("page")
         XCTAssertGreaterThan(page.field.frame.width, 200)
-        XCTAssertFalse(page.field.frame.intersects(page.reload.frame))
+        XCTAssertFalse(page.field.frame.intersects(page.use.frame))
+        XCTAssertFalse(page.use.frame.intersects(page.reload.frame))
         XCTAssertLessThanOrEqual(page.more.frame.maxX, page.bounds.maxX)
     }
 
     // MARK: Page
+
+    func testThePageOpensToBeUsed() throws {
+        let page: FXPageControl = try control("page")
+        var opened: [FXLivePage] = []
+        pages.openLivePage = { opened.append($0) }
+        XCTAssertFalse(page.use.isEnabled, "there is no page yet")
+        try type("example.com/chat", in: page.field)
+        XCTAssertTrue(page.use.isEnabled)
+        page.use.onPress()
+        XCTAssertEqual(opened.map(\.state.address), ["https://example.com/chat"])
+        try type("", in: page.field)
+        XCTAssertFalse(page.use.isEnabled)
+    }
 
     func testAnAddressGoesOutOnceItIsTyped() throws {
         let page: FXPageControl = try control("page")
@@ -340,7 +359,7 @@ final class FXPageControlsTests: XCTestCase {
         view.refreshMapping()
         view.layoutSubtreeIfNeeded()
         let marked = view.rows[0].parameters.filter { !$0.markers.isEmpty }.map(\.parameter.id)
-        XCTAssertEqual(marked, ["place", "size", "transparent", "sound", "turningOn"])
+        XCTAssertEqual(marked, ["place", "size", "transparent", "scrollBars", "sound", "turningOn"])
         let pad: FXPlacePad = try control("place")
         let halves = try parameter("place").markers.map(\.frame)
         XCTAssertEqual(halves.count, 2)

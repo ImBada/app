@@ -176,6 +176,9 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     private static let clockSeekGraceNs: UInt64 = 1_500_000_000
 
     weak var pageController: (any WebBrowserPageController)?
+    /// The effect's page that this tab shows, in place of a page of its own.
+    let livePage: FXLivePage?
+    var livePageObserver: AnyCancellable?
 
     var hasVideo: Bool {
         detectedMedia?.sourceMode == .video
@@ -194,9 +197,11 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     init(
         id: UUID = UUID(),
         initialURLString: String = WebBrowserURLResolver.homeURL.absoluteString,
-        title: String = "New Tab"
+        title: String = "New Tab",
+        livePage: FXLivePage? = nil
     ) {
         self.id = id
+        self.livePage = livePage
         self.urlText = initialURLString
         self.committedAddress = initialURLString
         self.title = title
