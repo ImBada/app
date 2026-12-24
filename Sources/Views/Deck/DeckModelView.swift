@@ -5,7 +5,8 @@ import Combine
 /// updates once on the next main-queue turn after any of them changes.
 class DeckModelView: NSView {
     var subscriptions: Set<AnyCancellable> = []
-    private var needsReconcile = false
+    /// Whether an update waits for the next turn.
+    var needsReconcile = false
 
     override var isFlipped: Bool { true }
 

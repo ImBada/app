@@ -18,25 +18,8 @@ final class EffectsWindowController: NSWindowController, RestorableWindowControl
 
     init(engine: FXMappingEngine) {
         model = EffectsViewModel(engine: engine)
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 580),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
-            backing: .buffered, defer: false
-        )
+        let window = WindowChrome.makeToolWindow(title: Self.windowTitle, contentSize: NSSize(width: 440, height: 580))
         super.init(window: window)
-        // The view draws the title beside the traffic lights, as the Layers window does. This one
-        // stays set, hidden, for the Window menu.
-        window.title = Self.windowTitle
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.titlebarSeparatorStyle = .none
-        // Its header moves it, not the title bar.
-        WindowHeaderDrag.takeOverMoving(window)
-        WindowChrome.hideZoomButton(window)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.tabbingMode = .disallowed
-        window.isReleasedWhenClosed = false
-        window.isRestorable = false
         window.contentMinSize = Self.minimumContentSize
         window.contentView = EffectsWindowView(model: model)
         window.center()
@@ -228,7 +211,7 @@ final class FXTabButton: RoundedControlButton {
     }
 }
 
-final class EffectsWindowView: NSView, NSMenuDelegate {
+final class EffectsWindowView: HeaderMovedWindowView, NSMenuDelegate {
     let model: EffectsViewModel
     /// The Layers window's header button size.
     private static let headerButtonSize = NSSize(width: 24, height: WindowChrome.headerControlHeight)
@@ -259,14 +242,12 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
     private let empty = NSTextField(labelWithString: "No effects")
     private(set) var picker: NSPopover?
     private(set) var rows: [FXRowView] = []
-    private var subscriptions: Set<AnyCancellable> = []
     private var needsMappingRefresh = false
     /// Chains that mapped values changed since the window last showed them.
     private var publishedScopes = Set<FXScope>()
     private var isChainValuesScheduled = false
     /// Whether each tab showed its "has effects" dot.
     private var shownActive: [FXScope: Bool] = [:]
-    override var isFlipped: Bool { true }
 
     init(model: EffectsViewModel) {
         self.model = model
@@ -865,46 +846,11 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
         }
     }
 
-    /// Whether a click lands in the header, the two rows above the list.
-    func isInHeader(_ point: NSPoint) -> Bool { point.y < scroll.frame.minY }
+    /// Whether a click lands in the header, the two rows above the list. The tab group's edge
+    /// passes its clicks up to here.
+    override func isInHeader(_ point: NSPoint) -> Bool { point.y < scroll.frame.minY }
 
-    /// The title and the hairlines take no presses: the header beneath moves the window.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === titleLabel || hit === headerSeparator || hit === separator ? self : hit
-    }
-
-    /// The title bar takes the first click on an inactive window, so the rest of the header
-    /// does too: coming from another app, a drag there moves the window at once instead of
-    /// only bringing it forward.
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        guard let event else { return false }
-        return isInHeader(convert(event.locationInWindow, from: nil))
-    }
-
-    /// A Command-press moves the window without bringing it forward, as the title bar does.
-    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
-
-    private var headerDrag = WindowHeaderDrag()
-
-    /// The header's free space, in both rows, moves the window as a title bar does, and a
-    /// double-click there runs the system's title-bar action. Controls take their own clicks;
-    /// the tab group's edge passes its clicks up to here.
-    override func mouseDown(with event: NSEvent) {
-        guard let window, isInHeader(convert(event.locationInWindow, from: nil)) else {
-            headerDrag.cancel()
-            return super.mouseDown(with: event)
-        }
-        headerDrag.mouseDown(with: event, in: window)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let window, headerDrag.mouseDragged(with: event, in: window) else { return super.mouseDragged(with: event) }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard headerDrag.mouseUp() else { return super.mouseUp(with: event) }
-    }
+    override var headerDecorations: [NSView] { [titleLabel, headerSeparator, separator] }
 
     override func layout() {
         super.layout()

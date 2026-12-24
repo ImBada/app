@@ -5,7 +5,7 @@ import Combine
 /// the list's settings; the next cues with the time left to them; the cues; and + , Armed, Go,
 /// what is wrong, and 🔗.
 @MainActor
-final class CueListWindowView: DeckModelView {
+final class CueListWindowView: HeaderMovedWindowView {
     static let defaultSize = NSSize(width: 460, height: 330)
     static let minimumSize = NSSize(width: 350, height: headerHeight + mainHeight + CueListTableView.headerHeight + 84 + footerHeight)
     /// The header and the hairline under it, as in the Layers window.
@@ -48,7 +48,6 @@ final class CueListWindowView: DeckModelView {
     private let mappingButton: InputMappingButton
 
     private var shownNext: UUID?
-    private var headerDrag = WindowHeaderDrag()
     private var occlusionObserver: NSObjectProtocol?
 
     init(model: CueListModel, presets: FXPresetLibrary?) {
@@ -413,38 +412,11 @@ final class CueListWindowView: DeckModelView {
         countdown.setRunning(false)
     }
 
-    // MARK: Moving from the header
-
-    private func isInHeader(_ point: NSPoint) -> Bool { point.y < Self.headerHeight }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        guard let event else { return false }
-        return isInHeader(convert(event.locationInWindow, from: nil))
-    }
-
-    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
-
-    /// The title and the header's hairline take no presses: the header beneath moves the window.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === titleLabel || hit === headerSeparator ? self : hit
-    }
+    override var headerDecorations: [NSView] { [titleLabel, headerSeparator] }
 
     override func mouseDown(with event: NSEvent) {
         editor.commitAndEndEditing()
-        guard let window, isInHeader(convert(event.locationInWindow, from: nil)) else {
-            headerDrag.cancel()
-            return super.mouseDown(with: event)
-        }
-        headerDrag.mouseDown(with: event, in: window)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let window, headerDrag.mouseDragged(with: event, in: window) else { return super.mouseDragged(with: event) }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard headerDrag.mouseUp() else { return super.mouseUp(with: event) }
+        super.mouseDown(with: event)
     }
 
     // MARK: Layout

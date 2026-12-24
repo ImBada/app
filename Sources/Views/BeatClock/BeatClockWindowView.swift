@@ -9,7 +9,7 @@ import Combine
 /// shows, drawn off the main thread for when each frame reaches the screen (`BeatClockBeatView`);
 /// the BPM and the tiles' run times move with a display link on the main thread.
 @MainActor
-final class BeatClockWindowView: DeckModelView {
+final class BeatClockWindowView: HeaderMovedWindowView {
     static let defaultWidth: CGFloat = 312
     /// The header fits the picker with all four decks.
     static let minimumWidth: CGFloat = 312
@@ -66,7 +66,6 @@ final class BeatClockWindowView: DeckModelView {
     private let quantizeButton: MappableControlButton
     private let mappingButton: InputMappingButton
 
-    private var headerDrag = WindowHeaderDrag()
     private var displayLink: CADisplayLink?
     private var occlusionObserver: NSObjectProtocol?
     private var shownStatus: BeatClockModel.Status?
@@ -288,40 +287,7 @@ final class BeatClockWindowView: DeckModelView {
                         display: true)
     }
 
-    // MARK: Moving from the header
-
-    private func isInHeader(_ point: NSPoint) -> Bool {
-        point.y < Self.headerHeight
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        guard let event else { return false }
-        return isInHeader(convert(event.locationInWindow, from: nil))
-    }
-
-    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
-
-    /// The title and the header's hairline take no presses: the header beneath moves the window.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === titleLabel || hit === headerSeparator ? self : hit
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let window, isInHeader(convert(event.locationInWindow, from: nil)) else {
-            headerDrag.cancel()
-            return super.mouseDown(with: event)
-        }
-        headerDrag.mouseDown(with: event, in: window)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let window, headerDrag.mouseDragged(with: event, in: window) else { return super.mouseDragged(with: event) }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard headerDrag.mouseUp() else { return super.mouseUp(with: event) }
-    }
+    override var headerDecorations: [NSView] { [titleLabel, headerSeparator] }
 
     // MARK: Layout
 

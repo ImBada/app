@@ -23,7 +23,7 @@ private final class MasterLayersTableView: NSTableView {
 /// Content view of the Master Layers window: titlebar mode switch & toolbar buttons,
 /// bypass notice, column header, and drag-reorderable layer tree table.
 @MainActor
-final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+final class LayersWindowView: HeaderMovedWindowView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     static let layerDragType = NSPasteboard.PasteboardType("com.bada.vjdeck.master-layer")
     private static let cellID = NSUserInterfaceItemIdentifier("MasterLayerRowView")
     private static let trafficLightInset = WindowChrome.trafficLightInset
@@ -73,16 +73,11 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var editingInitialName = ""
     private var dropTarget: (id: UUID, highlight: MasterLayerDropHighlight)?
     private var dropAtBottom = false
-    private var headerDrag = WindowHeaderDrag()
-    private var subscriptions: Set<AnyCancellable> = []
-    private var needsReconcile = false
     /// Number of `reconcile()` passes run; lets tests confirm a closed window stays idle.
     private(set) var reconcileCount = 0
 
     /// False while the window is closed: no view-model subscriptions and no table reloads.
     var isReceivingUpdates: Bool { !subscriptions.isEmpty }
-
-    override var isFlipped: Bool { true }
 
     init(viewModel: MasterOutputViewModel, maxDecks: Int = 4, onNewDeck: @escaping () -> Void = {},
          onNewMiniDeck: @escaping () -> Void = {}) {
@@ -236,17 +231,8 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
         viewModel.quantizer.changes.sink(receiveValue: refresh).store(in: &subscriptions)
     }
 
-    private func setNeedsReconcile() {
-        guard !needsReconcile else { return }
-        needsReconcile = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.needsReconcile else { return }
-            self.reconcile()
-        }
-    }
-
-    func reconcile() {
-        needsReconcile = false
+    override func reconcile() {
+        super.reconcile()
         reconcileCount += 1
         let stack = viewModel.layerStack
         modeSwitch.isOn = stack.isEnabled
@@ -311,41 +297,7 @@ final class LayersWindowView: NSView, NSTableViewDataSource, NSTableViewDelegate
         )
     }
 
-    // MARK: - Window Dragging from Header
-
-    private func isInHeader(_ point: NSPoint) -> Bool {
-        point.y < Self.headerHeight
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        guard let event else { return false }
-        return isInHeader(convert(event.locationInWindow, from: nil))
-    }
-
-    /// A Command-press moves the window without bringing it forward, as the title bar does.
-    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { WindowHeaderDrag.delaysOrdering(for: event, in: self) }
-
-    /// The title and the header's hairline take no presses: the header beneath moves the window.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === titleLabel || hit === headerSeparator ? self : hit
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let window, isInHeader(convert(event.locationInWindow, from: nil)) else {
-            headerDrag.cancel()
-            return super.mouseDown(with: event)
-        }
-        headerDrag.mouseDown(with: event, in: window)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let window, headerDrag.mouseDragged(with: event, in: window) else { return super.mouseDragged(with: event) }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard headerDrag.mouseUp() else { return super.mouseUp(with: event) }
-    }
+    override var headerDecorations: [NSView] { [titleLabel, headerSeparator] }
 
     // MARK: - Layout
 
