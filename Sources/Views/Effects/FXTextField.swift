@@ -15,6 +15,15 @@ final class FXTextField: NSView, NSTextFieldDelegate {
     /// that is not valid. It then goes out only when the editing ends, and one that is not valid
     /// brings back the text from before.
     var accept: ((String) -> String?)?
+    /// Set for a text that shows in a shorter form, which `accept` makes whole again.
+    var display: ((String) -> String)? {
+        didSet { textField.stringValue = shown(text) }
+    }
+    /// The fields that Tab and Shift-Tab go on to.
+    weak var next: FXTextField?
+    weak var previous: FXTextField?
+    /// How much of a typed text counts.
+    var maxLength = FXParameter.maxTextLength
     /// Option-Return starts a new line, which the field shows as a sign to stay on one line.
     private let takesLineBreaks: Bool
     static let lineBreak = "⏎"
@@ -84,6 +93,7 @@ final class FXTextField: NSView, NSTextFieldDelegate {
     }
 
     private func shown(_ text: String) -> String {
+        if let display { return display(text) }
         guard takesLineBreaks else { return text }
         return text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: Self.lineBreak)
     }
@@ -161,7 +171,7 @@ final class FXTextField: NSView, NSTextFieldDelegate {
     }
 
     private func send(_ typed: String) {
-        var text = String(typed.prefix(FXParameter.maxTextLength))
+        var text = String(typed.prefix(maxLength))
         if takesLineBreaks { text = text.replacingOccurrences(of: Self.lineBreak, with: "\n") }
         if let accept {
             guard let accepted = accept(text) else { return }
@@ -192,9 +202,16 @@ final class FXTextField: NSView, NSTextFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)),
-             #selector(NSResponder.insertBacktab(_:)):
+        case #selector(NSResponder.insertNewline(_:)):
             endEditing()
+            return true
+        case #selector(NSResponder.insertTab(_:)):
+            endEditing()
+            next?.beginEditing()
+            return true
+        case #selector(NSResponder.insertBacktab(_:)):
+            endEditing()
+            previous?.beginEditing()
             return true
         case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), #selector(NSResponder.insertLineBreak(_:)):
             guard takesLineBreaks else { return false }

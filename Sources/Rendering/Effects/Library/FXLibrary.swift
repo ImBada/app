@@ -34,7 +34,7 @@ extension FXDefinition {
         .rgbShift, .glitch, .timeGlitch, .vhs, .feedback, .echo, .strobe,
         // Scene
         .countdown, .clock, .timeLeft, .title,
-    ]
+    ] + (WebBrowserFeature.isEnabled ? [.browserSource] : [])
 
     static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
 }

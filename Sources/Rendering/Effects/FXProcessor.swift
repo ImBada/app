@@ -384,10 +384,11 @@ final class FXProcessor {
     /// Feedback shaders scale by `historyAge` rather than counting calls.
     /// `sources` holds the decks' pictures that steps read, by deck number. A
     /// step that reads `ownDeck` reads its own input instead, and one whose
-    /// deck has no picture is skipped.
+    /// deck has no picture is skipped. So is one that shows a web page without
+    /// a picture in `pages`, which holds them by effect.
     func process(input: MTLTexture, chain: FXChain, targetTimestamp: TimeInterval,
                  commandBuffer: MTLCommandBuffer, sources: [Int: MTLTexture] = [:],
-                 ownDeck: Int? = nil) -> MTLTexture {
+                 ownDeck: Int? = nil, pages: [UUID: FXPagePicture] = [:]) -> MTLTexture {
         producedAlpha = false
         isAwaitingText = false
         prepareHistory(for: chain)
@@ -453,6 +454,10 @@ final class FXProcessor {
             if let deck = step.sourceDeck(with: uniforms) {
                 guard let texture = deck == ownDeck ? source : sources[deck] else { continue }
                 picture = texture
+            }
+            if let page = step.page {
+                guard let shown = pages[page.id] else { continue }
+                picture = shown.texture
             }
             var frames: MTLTexture?
             if let history = step.frames {

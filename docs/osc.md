@@ -237,3 +237,11 @@ BPM Clock 창의 **Q**가 Beat나 Bar이면 이펙트의 `on`과 `preset`은 받
 |  |  | `outlineColor` | Outline color | 매핑하지 않음 (색) |
 |  |  | `glow` | Glow | 0 → 0%, 1 → 100% |
 |  |  | `dim` | Background dim | 0 → 0%, 1 → 100% |
+| Browser Source | `browser-source` | `page` | Page | 매핑하지 않음 (주소) |
+|  |  | `pageSize` | Page size | 매핑하지 않음 (페이지 크기) |
+|  |  | `place`, `place/x`, `place/y` | Place | 0–1 (X는 왼쪽→오른쪽, Y는 위→아래) |
+|  |  | `size` | Size | 0 → 5%, 1 → 200% |
+|  |  | `transparent` | Transparent | 켜기·끄기 |
+|  |  | `css` | Custom CSS | 매핑하지 않음 (CSS) |
+|  |  | `sound` | Sound | 켜기·끄기 |
+|  |  | `turningOn` | Turning on | 선택: 0 Keep running, 1 Reload page |

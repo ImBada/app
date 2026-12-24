@@ -376,7 +376,7 @@ final class FXMappingModelTests: XCTestCase {
     static func controls(of definition: FXDefinition) -> [FXControl] {
         [.on, .mix] + definition.parameters.flatMap { parameter -> [FXControl] in
             switch parameter.kind {
-            case .color, .text, .time, .font: return []
+            case .color, .text, .time, .font, .page, .pageSize, .css: return []
             case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
             default: return [.parameter(parameter.id)]
             }

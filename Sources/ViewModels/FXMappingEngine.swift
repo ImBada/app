@@ -33,6 +33,8 @@ final class FXMappingEngine {
     let autosave: FXChainAutosave?
     /// The sound each scope's effects react to (#131).
     let audio: FXAudioModel
+    /// The web pages that effects show. Nil in tests, previews and builds without the Web Browser.
+    let pages: FXPageModel?
     /// Sent after mapped values reach a chain, so the Effects window can show them.
     let published = PassthroughSubject<FXScope, Never>()
     /// Sent once a chain has other effects, or in another order.
@@ -117,6 +119,7 @@ final class FXMappingEngine {
     private var armedCues: [FXScope: ArmedCue] = [:]
     /// The app's engine follows the open decks (AppDelegate).
     var deckSubscription: AnyCancellable?
+    private var masterSubscription: AnyCancellable?
     private var lastPublishAt: UInt64 = 0
     #if VJDECK_TESTING
     private(set) var publishCount = 0
@@ -124,8 +127,10 @@ final class FXMappingEngine {
     #endif
 
     init(master: MasterOutputViewModel, liveInputsEnabled: Bool = true,
-         presets: FXPresetLibrary? = nil, autosave: FXChainAutosave? = nil, microphone: FXMicrophone? = nil) {
+         presets: FXPresetLibrary? = nil, autosave: FXChainAutosave? = nil, microphone: FXMicrophone? = nil,
+         pages: FXPageModel? = nil) {
         self.master = master
+        self.pages = pages
         self.presets = presets
         self.autosave = autosave
         audio = FXAudioModel(master: master, storage: autosave, microphone: microphone)
@@ -139,6 +144,18 @@ final class FXMappingEngine {
             // The engine starts before Master's window, so before its first frame.
             if let chain = autosave.chains[.master] { master.setFXChain(chain) }
         }
+        if pages != nil {
+            // Sent before the value is stored.
+            masterSubscription = master.$isActive.sink { [weak self] in self?.showPages(in: .master, isShown: $0) }
+        }
+    }
+
+    /// Gives the pages what the scope's chains show: its own, or `chain` that is about to take its
+    /// place, and the one that waits. Master's chain runs only while its window is open.
+    private func showPages(of chain: FXChain? = nil, in scope: FXScope, isShown: Bool = true) {
+        guard let pages else { return }
+        guard isShown, let chain = chain ?? self.chain(for: scope) else { return pages.set([], in: scope) }
+        pages.set(chain.pages, next: (nextChains[scope] ?? armedCues[scope]?.chain)?.pages ?? [], in: scope)
     }
 
     /// A deck's chain belongs to its number: a closing deck's chain is kept,
@@ -165,8 +182,10 @@ final class FXMappingEngine {
                 if let chain = autosave.chainToRestore(for: player, deck: number) { player.setFXChain(chain) }
             }
         }
+        let old = decks
         decks = players
         audio.updateDecks(players)
+        for number in Set(old.keys).union(players.keys) where old[number] !== players[number] { showPages(in: .deck(number)) }
         changed.send()
     }
 
@@ -188,6 +207,8 @@ final class FXMappingEngine {
         let isRestructured = self.chain(for: scope)?.structureVersion != chain.structureVersion
         let next = nextChains[scope].flatMap { next in quantizer.moment.map { FXChainNext(chain: next, moment: $0) } }
             ?? armedCues[scope].map { FXChainNext(chain: $0.chain, moment: $0.moment) }
+        // First, so that a page that is open already is there in the chain's first frame.
+        showPages(of: chain, in: scope, isShown: scope != .master || master.isActive)
         switch scope {
         case .deck(let number): decks[number]?.setFXChain(chain, next: next)
         case .master: master.setFXChain(chain, next: next)

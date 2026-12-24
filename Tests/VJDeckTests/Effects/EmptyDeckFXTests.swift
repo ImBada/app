@@ -111,6 +111,7 @@ final class EmptyDeckFXTests: XCTestCase {
                 settings[1][parameter.id] = .slider(range.lowerBound)
                 settings[2][parameter.id] = .slider(range.upperBound)
             }
+            if definition.webPage != nil { for index in settings.indices { settings[index]["page"] = .text("file:///page.html") } }
             for blend in (0...10).compactMap(FXBlendMode.init(rawValue:)) {
                 // Those that draw alone need only show it once: an extreme setting may hide them.
                 for (index, values) in settings.enumerated() where blend == .normal ? index == 0 || !definition.drawsAlone
@@ -123,7 +124,8 @@ final class EmptyDeckFXTests: XCTestCase {
                         let buffer = try XCTUnwrap(renderer.commandQueue.makeCommandBuffer())
                         let result = processor.process(input: input, chain: chain,
                                                        targetTimestamp: FXProcessor.timeEpoch + 100 + Double(tick) * 0.13,
-                                                       commandBuffer: buffer, sources: [2: other], ownDeck: 1)
+                                                       commandBuffer: buffer, sources: [2: other], ownDeck: 1,
+                                                       pages: [chain.effects[0].id: FXPagePicture(texture: other, revision: 1)])
                         buffer.commit()
                         buffer.waitUntilCompleted()
                         processor.waitForFrameRings()

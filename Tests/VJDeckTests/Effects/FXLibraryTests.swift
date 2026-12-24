@@ -86,8 +86,8 @@ final class FXLibraryTests: XCTestCase {
     private static func dataType(_ kind: FXParameter.Kind) -> MTLDataType {
         switch kind {
         // A text leaves its slot unused.
-        case .slider, .toggle, .dropdown, .text, .time, .font: return .float
-        case .point: return .float2
+        case .slider, .toggle, .dropdown, .text, .time, .font, .page, .css: return .float
+        case .point, .pageSize: return .float2
         case .color: return .float4
         }
     }

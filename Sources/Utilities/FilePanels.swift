@@ -38,6 +38,18 @@ enum FilePanels {
         return panel.urls
     }
 
+    /// A page of the user's own for an effect, starting in `folder`.
+    static func chooseHTMLFile(startingIn folder: URL?) -> URL? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.html]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = folder
+        panel.message = "Choose an HTML file to show"
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url
+    }
+
     static func chooseM3UToImport() -> URL? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [m3uType]

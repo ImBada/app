@@ -164,6 +164,15 @@ final class WebBrowserWindowController: NSObject, NSWindowDelegate, RestorableWi
 
     var isWindowOpen: Bool { window != nil }
 
+    /// The open tabs' titles and addresses, none while the window is closed.
+    var openTabs: [(title: String, address: String)] {
+        guard isWindowOpen else { return [] }
+        return viewModel.tabs.compactMap { tab in
+            guard let url = tab.currentURL, ["http", "https", "file"].contains(url.scheme?.lowercased()) else { return nil }
+            return (tab.title, url.absoluteString)
+        }
+    }
+
     /// `deferringPageLoad` (launch restore only) opens the window behind the key window with its page
     /// unloaded until the window is first used. Every other call is a request to use the browser and
     /// loads the page. `frame` (launch restore only) places the window; otherwise a new one is centered.

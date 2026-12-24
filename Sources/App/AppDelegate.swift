@@ -524,6 +524,17 @@ extension LayersWindowController {
 }
 
 @MainActor
+extension FXPageModel {
+    static func webBrowser() -> FXPageModel {
+        let model = FXPageModel(makeBrowser: WebBrowserEffectPage.init)
+        model.openTabs = { WebBrowserWindowController.shared.openTabs }
+        // Where the audience sees them, else where the window in use is.
+        model.screen = { MasterOutputWindowController.shared.outputScreen ?? NSScreen.main }
+        return model
+    }
+}
+
+@MainActor
 extension FXMappingEngine {
     /// Follows the app's decks and mini decks from launch, so effect mappings
     /// work before the Effects window first opens. Restores Master's saved
@@ -534,7 +545,8 @@ extension FXMappingEngine {
             presets: .shared,
             autosave: .shared,
             // Without the ver2 buttons nothing says it is on, nor turns it off.
-            microphone: Ver2Features.isEnabled ? FXMicrophone() : nil
+            microphone: Ver2Features.isEnabled ? FXMicrophone() : nil,
+            pages: WebBrowserFeature.isEnabled ? .webBrowser() : nil
         )
         engine.deckSubscription = MiniDeckRegistry.decksAndMiniDecks().sink { [weak engine] decks in
             engine?.updateDecks(decks)

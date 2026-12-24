@@ -13,8 +13,12 @@ final class EffectsViewModel {
     private(set) var targets: [Target] = [.master]
     private(set) var selection: Target = .master
     private(set) var expanded = Set<UUID>()
+    /// Effects whose field for a page's CSS is unfolded.
+    private(set) var unfoldedCSS = Set<UUID>()
     var reload: () -> Void = {}
     var updateMarkers: () -> Void = {}
+    /// After a row became taller or shorter, with the same controls.
+    var rowsDidResize: () -> Void = {}
     /// After an edit that keeps the rows, so the preset title can show "(edited)".
     var chainDidChange: () -> Void = {}
     /// After another tab is selected, by the user or because its deck went away.
@@ -267,6 +271,14 @@ final class EffectsViewModel {
     func toggleDisclosure(_ id: UUID) {
         if !expanded.insert(id).inserted { expanded.remove(id) }
         reload()
+    }
+
+    /// Unfolds or folds the field for the CSS of the effect's page. Returns whether it is unfolded.
+    func toggleCSS(_ id: UUID) -> Bool {
+        let isUnfolded = unfoldedCSS.insert(id).inserted
+        if !isUnfolded { unfoldedCSS.remove(id) }
+        rowsDidResize()
+        return isUnfolded
     }
 
     func update(_ id: UUID, _ change: (inout FXInstance) -> Void) {

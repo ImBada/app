@@ -20,6 +20,14 @@ struct FXParameter: Sendable {
         /// `FXFont.systemStyles`. Its value is a text, and its slot stays zero. Not mappable, and
         /// no automation moves it.
         case font(default: String)
+        /// The address of a web page the effect shows (`FXDefinition.webPage`), or empty. Its value is
+        /// a text, and its slot stays zero. Not mappable, and no automation moves it, nor the two below.
+        case page(default: String)
+        /// The size of the browser window that page is laid out for, whole CSS pixels each way
+        /// (`FXWebPage.sides`). Its value is a point.
+        case pageSize(default: SIMD2<Float>)
+        /// CSS added to that page. Its value is a text, and its slot stays zero.
+        case css(default: String)
     }
 
     enum ValueFormat: Sendable {
@@ -65,6 +73,8 @@ struct FXParameter: Sendable {
     var takesLineBreaks = false
     /// For a color whose effect draws it as clear as it is. The others ignore its alpha.
     var takesAlpha = false
+    /// Set for a point that is the middle of the effect's page: its pad shows the page as a box.
+    var box: FXPageBox? = nil
     var displayName: String { label ?? id.capitalized }
 
     // Resolve missing or incompatible preset values on edit, off the render thread.
@@ -89,8 +99,14 @@ struct FXParameter: Sendable {
             var point = fallback
             if case let .point(v) = value { point = v }
             return SIMD4(point.x, point.y, 0, 0)
-        case .text, .font:
+        case .text, .font, .page, .css:
             return .zero
+        case let .pageSize(fallback):
+            var size = fallback
+            if case let .point(v) = value, v.x.isFinite, v.y.isFinite { size = v }
+            size = (size.clamped(lowerBound: SIMD2(repeating: Float(FXWebPage.sides.lowerBound)),
+                                 upperBound: SIMD2(repeating: Float(FXWebPage.sides.upperBound)))).rounded(.toNearestOrAwayFromZero)
+            return SIMD4(size.x, size.y, 0, 0)
         case let .time(fallback):
             var seconds = fallback
             if case let .text(v) = value { seconds = Self.time(v) ?? fallback }
@@ -138,6 +154,21 @@ struct FXParameter: Sendable {
         guard case let .font(fallback) = kind else { return nil }
         guard case let .text(name) = value else { return fallback }
         return name
+    }
+
+    /// The longest address and the longest CSS a page takes.
+    static let maxAddressLength = 4096, maxCSSLength = 20_000
+
+    /// A page's address or CSS, resolved like `uniform(_:)`. Nil for other kinds.
+    func pageText(_ value: FXValue?) -> String? {
+        let fallback: String, limit: Int
+        switch kind {
+        case .page(let address): (fallback, limit) = (address, Self.maxAddressLength)
+        case .css(let css): (fallback, limit) = (css, Self.maxCSSLength)
+        default: return nil
+        }
+        guard case let .text(text) = value else { return fallback }
+        return String(text.prefix(limit))
     }
 }
 
@@ -319,6 +350,14 @@ struct FXDefinition: Sendable {
     /// it samples by frame UV. On its own deck, a step reads its input there.
     /// With no picture from that deck, the step is skipped.
     var sourceDeckWhen: (@Sendable (FXParameterValues) -> Int)? = nil
+
+    /// For effects that show a web page (Browser Source): the page, for the effect's set values. Nil
+    /// while it has no address, and the step is then skipped. The final fragment gets the page's
+    /// latest picture at texture 5, premultiplied BGRA with clear parts, which may be larger or
+    /// smaller than the page (`FXPageDensity`). Until the page has drawn one the step is skipped too.
+    var webPage: (@Sendable (FXInstance) -> FXWebPage.Use?)? = nil
+
+    func parameter(_ id: String) -> FXParameter? { parameters.first { $0.id == id } }
 
     /// The divisor when the scratch passes use it.
     var scratchDivisor: Int? { scratchFragments.isEmpty || pyramidTexelWhen != nil ? nil : divisor }

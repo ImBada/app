@@ -83,6 +83,9 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
         return lastClosedFrame ?? SavedWindowFrame.load(forKey: Self.lastFrameKey) ?? w.frame
     }
 
+    /// The screen Master is watched on: the fullscreen output's, else the window's.
+    var outputScreen: NSScreen? { fullscreenWindow?.screen ?? openWindow?.screen }
+
     var isWindowOpen: Bool { window.map { $0.isVisible || $0.isMiniaturized } ?? false }
 
     /// Opening the window next does not bring Layers back with it: a layout preset decides

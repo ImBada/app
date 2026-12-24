@@ -149,6 +149,10 @@ final class DeckFXOutput: @unchecked Sendable {
     private var revision: UInt64 = 0
     /// The other decks' pictures `result` was drawn with.
     private var pictureKeys: [Int: PictureKey] = [:]
+    /// The web pages that the effects show. Tests set their own.
+    var pageStore = FXPageStore.shared
+    /// The pages' pictures `result` was drawn with, by effect (`FXPagePicture.revision`).
+    private var pageKeys: [UUID: UInt64] = [:]
     /// Copy of the previous opaque frame saved right before a cyclic step
     /// overwrites it, so an alpha lane enabled mid-tick (or after idle
     /// release) can still read the exact picture the opaque pass used.
@@ -178,6 +182,7 @@ final class DeckFXOutput: @unchecked Sendable {
         var syphonFrameID: UInt64?
         var stillID: MediaRenderSourceID?
         var pictureKeys: [Int: PictureKey] = [:]
+        var pageKeys: [UUID: UInt64] = [:]
         var lastTime: TimeInterval = 0
         /// Latest timestamp processed by `processor`, kept distinct from
         /// tick-aligned `lastTime` so Feedback/history never runs backwards.
@@ -828,6 +833,8 @@ final class DeckFXOutput: @unchecked Sendable {
         let pictureKeys = pictures.mapValues {
             PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
         }
+        let pages = pagesLocked(for: frame, limit: limit)
+        let pageKeys = pages.mapValues(\.revision)
         let sameFrame = syphon == syphonFrameID && still == stillID && limit == resultLimit
             && (syphon != nil || still != nil || pixels === frame.pixelBuffer)
         // Effects see the upright source. The deck and Master canvases apply
@@ -837,7 +844,8 @@ final class DeckFXOutput: @unchecked Sendable {
         // when decks reading each other hand it newer pictures: the loop
         // steps once a tick, not once per window.
         if let result, resultVersion == chain.version, sameFrame,
-           sameTick || (pictureKeys == self.pictureKeys && !chain.isAnimated && !processor.isAwaitingText) {
+           sameTick || (pictureKeys == self.pictureKeys && pageKeys == self.pageKeys && !chain.isAnimated
+                        && !processor.isAwaitingText) {
             return reuseLocked(result, at: time)
         }
 
@@ -880,7 +888,7 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         let own = number.load(ordering: .relaxed)
         let texture = processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer,
-                                        sources: pictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own)
+                                        sources: pictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own, pages: pages)
         revision &+= 1
         result = Result(texture: texture, revision: revision, producesAlpha: isCanvas || processor.producedAlpha)
         resultVersion = chain.version
@@ -893,6 +901,7 @@ final class DeckFXOutput: @unchecked Sendable {
         syphonFrameID = syphon
         stillID = still
         self.pictureKeys = pictureKeys
+        self.pageKeys = pageKeys
         lastTime = time
         // When another display link steps a deck that reads other decks while
         // Layers is already using its alpha lane, step the lane with the same
@@ -905,6 +914,20 @@ final class DeckFXOutput: @unchecked Sendable {
                                   touchLastUsed: false, forceStep: true, into: buffer)
         }
         return result
+    }
+
+    /// The pictures of the pages the chain shows on this frame. Asking for them also keeps the pages drawing.
+    private func pagesLocked(for frame: Frame, limit: UInt64) -> [UUID: FXPagePicture] {
+        guard chain.showsPages else { return [:] }
+        let size: (width: Int, height: Int)
+        if let texture = frame.syphonTexture {
+            size = Self.inputSize(width: texture.width, height: texture.height, limit: limit)
+        } else if let pixels = frame.pixelBuffer {
+            size = Self.inputSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels), limit: limit)
+        } else {
+            size = Self.canvasSize(limit)
+        }
+        return pageStore.pictures(for: chain, width: size.width, height: size.height, device: renderer.device)
     }
 
     /// Makes what an idle release took again for `next`, which waits for a beat to take over
@@ -1037,10 +1060,13 @@ final class DeckFXOutput: @unchecked Sendable {
         let pictureKeys = effectivePictures.mapValues {
             PictureKey(texture: ObjectIdentifier($0.texture), revision: $0.revision)
         }
+        let pages = pagesLocked(for: frame, limit: limit)
+        let pageKeys = pages.mapValues(\.revision)
         let sameFrame = syphon == lane.syphonFrameID && still == lane.stillID && limit == lane.resultLimit
             && (syphon != nil || still != nil || lane.pixels === frame.pixelBuffer)
         if !forceStep, let result = lane.result, lane.resultVersion == chain.version, sameFrame,
-           sameTick || (pictureKeys == lane.pictureKeys && !chain.isAnimated && !lane.processor.isAwaitingText) {
+           sameTick || (pictureKeys == lane.pictureKeys && pageKeys == lane.pageKeys && !chain.isAnimated
+                        && !lane.processor.isAwaitingText) {
             lane.processor.noteActive(at: time)
             return result
         }
@@ -1069,7 +1095,8 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         let own = number.load(ordering: .relaxed)
         let texture = lane.processor.process(input: input, chain: chain, targetTimestamp: time, commandBuffer: buffer,
-                                             sources: effectivePictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own)
+                                             sources: effectivePictures.mapValues(\.texture), ownDeck: own == 0 ? nil : own,
+                                             pages: pages)
         revision &+= 1
         let result = Result(texture: texture, revision: revision, producesAlpha: lane.processor.producedAlpha)
         lane.result = result
@@ -1090,6 +1117,7 @@ final class DeckFXOutput: @unchecked Sendable {
         lane.syphonFrameID = syphon
         lane.stillID = still
         lane.pictureKeys = pictureKeys
+        lane.pageKeys = pageKeys
         lane.lastHistoryTime = max(lane.lastHistoryTime, time)
         lane.lastTime = syncedWithOpaqueTick ? min(time, lastTime) : time
         return result
