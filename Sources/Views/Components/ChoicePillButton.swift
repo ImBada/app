@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// The blend mode pill in Master Output's title row and the mini deck's, and Master's fade length:
-/// the current choice in monospaced text, as wide as the longest so the pill and its chevron hold
-/// still, and a click opens a menu of the choices with the current one checked.
+/// The blend mode pill in Master Output's title row, and its fade length; the mini deck has the
+/// AppKit `ChoicePillControlButton`. The current choice in monospaced text, as wide as the longest
+/// so the pill and its chevron hold still, and a click opens a menu of the choices with the current
+/// one checked.
 struct ChoicePillButton<Choice: Hashable>: View {
     /// What is chosen, dimmed before the choice; nil where the choices say it themselves.
     var label: String?
