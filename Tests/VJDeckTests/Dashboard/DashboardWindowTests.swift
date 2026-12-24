@@ -728,6 +728,38 @@ final class DashboardWindowTests: DashboardTestCase {
         XCTAssertEqual(again.item(withTitle: "Play/Pause")?.state, .on)
     }
 
+    /// The strip names the input of the selected control, whatever the control is called.
+    func testTheStripShowsTheInput() async throws {
+        setChain([FXInstance(.blur)])
+        let knob = addShown(.knob, [DashboardLink(target: radius(), from: 0, to: 0.1)], at: .init(x: 0, y: 0))
+        let button = addShown(.button, at: .init(x: 1, y: 0))
+        model.rename(knob, to: "CC 99")
+        try map(knob, cc: 21)
+        let input = view.strip.inputLabel
+        edit(knob)
+        XCTAssertFalse(input.isHidden)
+        XCTAssertEqual(input.stringValue, "CC 21 (Ch1) — All")
+
+        model.select([button])
+        await nextTurn()
+        XCTAssertEqual(input.stringValue, "Not mapped")
+        // Mapped meanwhile, as in Settings.
+        try map(button, note: 36)
+        XCTAssertTrue(midi.store.setMapping(MIDIMap(target: .dashboard(try control(button).mappingTarget), oscAddress: "/pad/1")))
+        await nextTurn()
+        XCTAssertEqual(input.stringValue, "Note 36 (Ch1) — All / OSC /pad/1")
+        view.strip.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(input.frame.minY, view.strip.nameField.frame.maxY)
+        XCTAssertLessThan(input.frame.maxY, view.strip.linkButton.frame.minY)
+
+        midi.store.removeMapping(for: .dashboard(try control(button).mappingTarget), kind: .midi)
+        await nextTurn()
+        XCTAssertEqual(input.stringValue, "OSC /pad/1")
+        model.select([knob, button])
+        await nextTurn()
+        XCTAssertTrue(input.isHidden)
+    }
+
     /// Dragging a link's end in the strip moves the effect along, and is one edit.
     func testALinksEndsAreDragged() throws {
         setChain([FXInstance(.blur)])
