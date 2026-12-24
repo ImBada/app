@@ -1,8 +1,7 @@
 import AppKit
 import Combine
 
-/// A borderless button on a rounded background that brightens under the pointer:
-/// the AppKit counterpart of the SwiftUI `MappableButton` look.
+/// A button without the system's bezel, on a rounded background that brightens under the pointer.
 class RoundedControlButton: NSButton {
     static let defaultSize = NSSize(width: 32, height: 26)
 
@@ -365,7 +364,7 @@ final class InputMappingButton: ToolbarControlButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
-/// The SwiftUI `MappableButton` in AppKit. Normally runs `perform`; in input mapping
+/// A bordered button that can be mapped. Normally runs `perform`; in input mapping
 /// mode a click picks the button's action for the next MIDI, OSC or key input.
 /// It follows the mapping store's `@Published` values and redraws on the next turn.
 final class MappableControlButton: RoundedControlButton {

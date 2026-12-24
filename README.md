@@ -269,7 +269,7 @@ xcodebuild -project VJDeck.xcodeproj -scheme VJDeck -configuration Debug \
 
 ## 구현 개요
 
-UI는 SwiftUI, 비디오 재생은 인프로세스 FFmpeg와 가능한 경우 VideoToolbox 가속을 사용합니다. Web Browser는 Chromium 기반 CEF로 페이지를 렌더링하고, 탭의 영상 프레임은 IOSurface를 통해 복사 없이 덱으로 넘깁니다. 정지 이미지와 PDF 페이지는 ImageIO/Core Graphics로 준비해 Metal 경로로 표시합니다. 덱과 Master Output의 화면 갱신은 `CADisplayLink`로 구동됩니다.
+UI는 대부분 AppKit이고, Web Browser와 설정 등 일부 화면은 SwiftUI입니다. 비디오 재생은 인프로세스 FFmpeg와 가능한 경우 VideoToolbox 가속을 사용합니다. Web Browser는 Chromium 기반 CEF로 페이지를 렌더링하고, 탭의 영상 프레임은 IOSurface를 통해 복사 없이 덱으로 넘깁니다. 정지 이미지와 PDF 페이지는 ImageIO/Core Graphics로 준비해 Metal 경로로 표시합니다. 덱과 Master Output의 화면 갱신은 `CADisplayLink`로 구동됩니다.
 
 오디오는 `PCMAudioEngine`의 `AVAudioSourceNode`에서 PCM을 재생하고, Master Tempo에는 Signalsmith Stretch를 사용합니다. 오디오 위치 매칭은 ShazamKit custom catalog가 맡고, 덱별 영상과 A/B 믹스는 Metal 및 Syphon으로 출력합니다.
 

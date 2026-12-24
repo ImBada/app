@@ -299,16 +299,7 @@ final class DeckRateTrackView: NSView {
         let store = midi.store
         let action = MIDIAction.playbackRate
         mappingOutline.showMappingOutline(for: action, store: store)
-        let help: String
-        if store.pendingAction == action {
-            help = "Move a MIDI CC or OSC control to assign..."
-        } else if store.isMappingMode {
-            help = "Click to assign MIDI CC/OSC → \(action.rawValue)"
-        } else if let mapping = store.displayString(for: action) {
-            help = "\(action.rawValue) — \(mapping)"
-        } else {
-            help = action.rawValue
-        }
+        let help = store.faderHelp(for: action)
         if toolTip != help { toolTip = help }
     }
 

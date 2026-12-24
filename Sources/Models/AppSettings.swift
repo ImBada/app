@@ -1,5 +1,5 @@
 import Combine
-import SwiftUI
+import Foundation
 
 struct AppSettingsSnapshot: Sendable {
     let normalizeAudio: Bool

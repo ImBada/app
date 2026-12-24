@@ -1,5 +1,4 @@
 import Cocoa
-import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {

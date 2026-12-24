@@ -67,7 +67,8 @@ final class MasterFade: Sendable {
 }
 
 /// Where the crossfader's knob is. A fade moves it every frame, so it is apart from
-/// `MasterOutputViewModel`, whose every change redraws the whole Master Output window.
+/// `MasterOutputViewModel`, whose `crossfade` follows only a few times a second: just the knob
+/// redraws at that rate.
 @MainActor
 final class MasterFaderPosition: ObservableObject {
     @Published fileprivate(set) var value: Float = 0.5

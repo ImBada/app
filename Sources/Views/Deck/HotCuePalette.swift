@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// The same slot colors are used by buttons, the overview, and the Metal waveform.
 /// Reserve red for the playhead, green for markers, and white for the CUE point.
@@ -20,13 +19,6 @@ enum HotCuePalette {
         colors[max(0, min(index, slotCount - 1))]
     }
 
-    static func color(for index: Int) -> Color {
-        let rgb = rgb(for: index)
-        return Color(red: Double(rgb.x), green: Double(rgb.y), blue: Double(rgb.z))
-    }
-}
-
-extension HotCuePalette {
     static func nsColor(for index: Int) -> NSColor {
         let rgb = rgb(for: index)
         return NSColor(srgbRed: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)

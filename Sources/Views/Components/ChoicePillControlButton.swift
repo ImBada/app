@@ -1,9 +1,9 @@
 import AppKit
 
-/// The SwiftUI `ChoicePillButton` in AppKit, for the mini deck's blend mode: the current choice in
-/// monospaced text on a quiet rounded fill, as wide as the longest so the pill and its chevron hold
-/// still. A click opens a menu of the choices with the current one checked. It can't be mapped, so
-/// it has no border.
+/// The blend mode of Master Output and of a mini deck, and Master Output's fade length: the current
+/// choice in monospaced text on a quiet rounded fill, as wide as the longest so the pill and its
+/// chevron hold still. A click opens a menu of the choices with the current one checked. It can't be
+/// mapped, so it has no border.
 final class ChoicePillControlButton<Choice: Equatable>: ToolbarControlButton {
     private let name: String?
     private let choices: [Choice]

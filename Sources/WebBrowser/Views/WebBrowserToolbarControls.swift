@@ -115,41 +115,6 @@ private struct ToolbarButtonBody: View {
     }
 }
 
-// MARK: - Pill Button
-
-/// A text control with a quiet rounded fill, like the routing row's source switch: for
-/// controls whose label is text, which a borderless toolbar button would leave unmarked.
-struct ToolbarPillButtonStyle: ButtonStyle {
-    var height: CGFloat = 24
-
-    func makeBody(configuration: Configuration) -> some View {
-        PillButtonBody(configuration: configuration, height: height)
-    }
-}
-
-private struct PillButtonBody: View {
-    let configuration: ButtonStyleConfiguration
-    let height: CGFloat
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.isToolbarMenuOpen) private var isMenuOpen
-    @State private var isHovering = false
-
-    private var fill: Color {
-        if configuration.isPressed || isMenuOpen { return Color.white.opacity(ToolbarButtonLook.pressedFillAlpha) }
-        return isHovering && isEnabled ? WebBrowserChromePalette.controlHover : WebBrowserChromePalette.control
-    }
-
-    var body: some View {
-        configuration.label
-            .foregroundColor(.white.opacity(isEnabled ? 0.8 : ToolbarButtonLook.disabledIconAlpha))
-            .padding(.horizontal, 8)
-            .frame(height: height)
-            .background(WebBrowserChromePalette.shape.fill(fill))
-            .contentShape(WebBrowserChromePalette.shape)
-            .onHover { isHovering = $0 }
-    }
-}
-
 // MARK: - Menu Button
 
 /// A button that pops up an AppKit menu below itself and stays lit while it is open, as the

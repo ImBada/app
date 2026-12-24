@@ -1,4 +1,4 @@
-import SwiftUI
+import AppKit
 import Metal
 import QuartzCore
 
@@ -66,29 +66,8 @@ final class MetalLayerView: NSView {
     }
 }
 
-struct VideoPreviewView: NSViewRepresentable {
-    let renderer: MetalRenderer?
-    @ObservedObject var playerViewModel: PlayerViewModel
-
-    func makeNSView(context: Context) -> MetalLayerView {
-        let view = MetalLayerView(frame: .zero)
-        view.metalLayer.device = renderer?.device
-        view.metalLayer.pixelFormat = .bgra8Unorm
-        view.metalLayer.framebufferOnly = false
-        context.coordinator.start(view: view)
-        return view
-    }
-
-    func updateNSView(_ nsView: MetalLayerView, context: Context) {}
-
-    static func dismantleNSView(_ nsView: MetalLayerView, coordinator: Coordinator) {
-        coordinator.stop()
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(playerViewModel: playerViewModel)
-    }
-
+/// Draws a deck's video into a `MetalLayerView`.
+enum VideoPreviewView {
     final class Coordinator {
         let playerViewModel: PlayerViewModel
         private var displayLink: AppDisplayLinkDriver?

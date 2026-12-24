@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 extension Notification.Name {
     static let showWaveformHint = Notification.Name("VJDeck.showWaveformHint")
