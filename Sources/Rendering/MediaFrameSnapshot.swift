@@ -14,6 +14,15 @@ struct MediaFrameSnapshot {
     /// False for an empty deck.
     var hasPicture: Bool { pixelBuffer != nil || syphonTexture != nil }
 
+    /// The picture may be transparent somewhere by itself: a still, a Syphon frame, or video with
+    /// alpha. Its color is premultiplied.
+    var carriesAlpha: Bool {
+        if syphonTexture != nil { return true }
+        guard let pixelBuffer else { return false }
+        if YUVPlanes.canHold(pixelBuffer) { return YUVPlanes.hasAlpha(pixelBuffer) }
+        return renderState.isStillImage || SoftwareFrameConverter.hasAlpha(pixelBuffer)
+    }
+
     /// Its effects may leave gaps that show what is behind the deck: a keyer, or any chain that
     /// draws on an empty deck. Known before drawing, without a lock.
     var mayShowWhatIsBehind: Bool {

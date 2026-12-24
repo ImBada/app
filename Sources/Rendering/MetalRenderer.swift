@@ -117,6 +117,10 @@ final class MetalRenderer {
     private let bgraPipelineState: MTLRenderPipelineState
     private let opaqueBGRAPipelineState: MTLRenderPipelineState
     private let yuvPipelineState: MTLRenderPipelineState
+    /// Premultiplied pictures over what the pass drew before.
+    private let overPipelineState: MTLRenderPipelineState
+    private let yuvOverPipelineState: MTLRenderPipelineState
+    private let checkerboardPipelineState: MTLRenderPipelineState
     private let atlasTilePipelineState: MTLRenderPipelineState
     private static let opaqueSwizzle = MTLTextureSwizzleChannels(red: .red, green: .green, blue: .blue, alpha: .one)
     private static let pixelFormatViewAttributes = [
@@ -128,6 +132,8 @@ final class MetalRenderer {
     /// Source-resolution transformed still, kept separate from YUV conversion.
     private var stillImageTexture: MTLTexture?
     private var stillImageCacheKey: StillImageCacheKey?
+    /// `makeOpaqueCopy`'s, reused.
+    private var opaqueCopyTexture: MTLTexture?
     private let stillImageLock = NSLock()
 
     // Web browser previews keep independent queues. Decks and Master share
@@ -153,7 +159,8 @@ final class MetalRenderer {
               let atlasTileVertex = library.makeFunction(name: "atlasTileVertex"),
               let bgraFragment = library.makeFunction(name: "videoQuadFragment"),
               let opaqueBGRAFragment = library.makeFunction(name: "videoQuadOpaqueFragment"),
-              let yuvFragment = library.makeFunction(name: "yuvToRGBFragment") else {
+              let yuvFragment = library.makeFunction(name: "yuvToRGBFragment"),
+              let checkerboardFragment = library.makeFunction(name: "checkerboardFragment") else {
             return nil
         }
 
@@ -174,6 +181,11 @@ final class MetalRenderer {
         yuvDesc.fragmentFunction = yuvFragment
         yuvDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
 
+        let checkerboardDesc = MTLRenderPipelineDescriptor()
+        checkerboardDesc.vertexFunction = vertexFunction
+        checkerboardDesc.fragmentFunction = checkerboardFragment
+        checkerboardDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+
         // Atlas tile pipeline (browser multi-source preview atlas)
         let atlasDesc = MTLRenderPipelineDescriptor()
         atlasDesc.vertexFunction = atlasTileVertex
@@ -185,6 +197,11 @@ final class MetalRenderer {
             self.opaqueBGRAPipelineState = try device.makeRenderPipelineState(descriptor: opaqueBGRADesc)
             self.yuvPipelineState = try device.makeRenderPipelineState(descriptor: yuvDesc)
             self.atlasTilePipelineState = try device.makeRenderPipelineState(descriptor: atlasDesc)
+            self.checkerboardPipelineState = try device.makeRenderPipelineState(descriptor: checkerboardDesc)
+            bgraDesc.colorAttachments[0].blendsPremultipliedOver()
+            self.overPipelineState = try device.makeRenderPipelineState(descriptor: bgraDesc)
+            yuvDesc.colorAttachments[0].blendsPremultipliedOver()
+            self.yuvOverPipelineState = try device.makeRenderPipelineState(descriptor: yuvDesc)
         } catch {
             print("Failed to create pipeline state: \(error)")
             return nil
@@ -246,6 +263,15 @@ final class MetalRenderer {
         return LeasedFrameTexture.holdingLease(texture, of: pixelBuffer)
     }
 
+    /// The texture as shaders see it over black: a premultiplied picture with alpha 1 everywhere.
+    /// No pass, but a blit still copies the alpha it has.
+    static func opaqueView(of texture: MTLTexture) -> MTLTexture? {
+        texture.makeTextureView(
+            pixelFormat: texture.pixelFormat, textureType: .type2D, levels: 0..<1, slices: 0..<1,
+            swizzle: opaqueSwizzle
+        )
+    }
+
     /// Swizzled BGRA texture view with alpha forced to 1, so deck sources enter
     /// the premultiplied FX chain opaque with no extra GPU pass.
     func opaqueTexture(from pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache? = nil) -> MTLTexture? {
@@ -262,10 +288,7 @@ final class MetalRenderer {
 
         guard status == kCVReturnSuccess, let cvTex = cvTexture,
               let texture = CVMetalTextureGetTexture(cvTex),
-              let view = texture.makeTextureView(
-                  pixelFormat: .bgra8Unorm, textureType: .type2D, levels: 0..<1, slices: 0..<1,
-                  swizzle: Self.opaqueSwizzle
-              ) else { return nil }
+              let view = Self.opaqueView(of: texture) else { return nil }
         // Already a new object per call: it can own the frame's lease itself.
         LeasedFrameTexture.attachLease(of: pixelBuffer, to: view)
         return view
@@ -302,6 +325,16 @@ final class MetalRenderer {
         return SIMD2<Float>(textureAspect / viewAspect, 1.0)
     }
 
+    /// What a premultiplied picture leaves of what its pass drew before it.
+    enum PictureBlending {
+        /// Nothing: its transparent parts are transparent in the target.
+        case replace
+        /// Nothing, and black shows through its transparent parts.
+        case opaque
+        /// What its transparent parts show.
+        case over
+    }
+
     func encodeRender(
         encoder: MTLRenderCommandEncoder,
         texture: MTLTexture,
@@ -309,7 +342,7 @@ final class MetalRenderer {
         flipped: Bool = false,
         transform: MediaRenderTransform = .identity,
         contentMode: MediaContentMode = .fit,
-        opaque: Bool = false
+        blending: PictureBlending = .replace
     ) {
         let scale = Self.presentationScale(
             textureSize: SIMD2<Float>(Float(texture.width), Float(texture.height)),
@@ -322,14 +355,19 @@ final class MetalRenderer {
             flipped: flipped,
             transform: transform
         )
-        encoder.setRenderPipelineState(opaque ? opaqueBGRAPipelineState : bgraPipelineState)
+        let pipeline = switch blending {
+        case .replace: bgraPipelineState
+        case .opaque: opaqueBGRAPipelineState
+        case .over: overPipelineState
+        }
+        encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
         encoder.setFragmentTexture(texture, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
     }
 
     func encodeYUVRender(encoder: MTLRenderCommandEncoder, planes: YUVPlanes, viewSize: CGSize,
-                         contentMode: MediaContentMode = .fit) {
+                         contentMode: MediaContentMode = .fit, blending: PictureBlending = .opaque) {
         let scale = Self.presentationScale(
             textureSize: SIMD2<Float>(Float(planes.y.width), Float(planes.y.height)),
             viewSize: SIMD2<Float>(Float(viewSize.width), Float(viewSize.height)),
@@ -339,9 +377,9 @@ final class MetalRenderer {
             transform: SIMD4<Float>(scale.x, scale.y, 0, 1),
             viewport: SIMD4<Float>(Float(viewSize.width / max(viewSize.height, 1)), 0, 0, 0)
         )
-        encoder.setRenderPipelineState(yuvPipelineState)
+        encoder.setRenderPipelineState(blending == .over ? yuvOverPipelineState : yuvPipelineState)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-        planes.bind(to: encoder)
+        planes.bind(to: encoder, keepsAlpha: blending != .opaque)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
     }
 
@@ -411,6 +449,48 @@ final class MetalRenderer {
         return rpd
     }
 
+    /// Starts drawing a view. A transparent background shows as a checkerboard, which the picture
+    /// drawn next goes `over`.
+    private func makeViewEncoder(for drawable: CAMetalDrawable, background: OutputBackground,
+                                 in commandBuffer: MTLCommandBuffer) -> MTLRenderCommandEncoder? {
+        let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: Self.renderPassDescriptor(for: drawable))
+        guard background == .transparent, let encoder else { return encoder }
+        var uniforms = VideoVertexUniforms.identity
+        var size = Self.checkerboardSquare
+        encoder.setRenderPipelineState(checkerboardPipelineState)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
+        encoder.setFragmentBytes(&size, length: MemoryLayout<Float>.size, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        return encoder
+    }
+
+    /// The side of a deck view's checkerboard square, in pixels.
+    private static let checkerboardSquare: Float = 16
+
+    /// A copy of a Syphon frame, upright and over black, to publish: Syphon copies a frame that is
+    /// already the way up it wants with its alpha. The copy is reused: the display link's only.
+    func makeOpaqueCopy(ofSyphonFrame source: MTLTexture, into buffer: MTLCommandBuffer) -> MTLTexture? {
+        if opaqueCopyTexture?.width != source.width || opaqueCopyTexture?.height != source.height {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: source.width, height: source.height, mipmapped: false
+            )
+            descriptor.usage = [.renderTarget, .shaderRead]
+            descriptor.storageMode = .private
+            opaqueCopyTexture = device.makeTexture(descriptor: descriptor)
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = opaqueCopyTexture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let copy = opaqueCopyTexture, let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        encodeRender(encoder: encoder, texture: source, viewSize: CGSize(width: source.width, height: source.height),
+                     flipped: true, blending: .opaque)
+        encoder.endEncoding()
+        return copy
+    }
+
+    func releaseOpaqueCopy() { opaqueCopyTexture = nil }
+
     /// A transparent texture, for the one frame that clears a Syphon output.
     func makeClearTexture(width: Int, height: Int, into buffer: MTLCommandBuffer) -> MTLTexture? {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
@@ -429,20 +509,19 @@ final class MetalRenderer {
         return texture
     }
 
-    func clearDrawable(_ drawable: CAMetalDrawable) {
-        let rpd = Self.renderPassDescriptor(for: drawable)
+    func clearDrawable(_ drawable: CAMetalDrawable, background: OutputBackground = .black) {
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return }
+              let encoder = makeViewEncoder(for: drawable, background: background, in: commandBuffer) else { return }
         encoder.endEncoding()
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }
 
-    func render(texture: MTLTexture, toDrawable drawable: CAMetalDrawable, viewSize: CGSize) {
-        let rpd = Self.renderPassDescriptor(for: drawable)
+    func render(texture: MTLTexture, toDrawable drawable: CAMetalDrawable, viewSize: CGSize,
+                background: OutputBackground = .black) {
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return }
-        encodeRender(encoder: encoder, texture: texture, viewSize: viewSize)
+              let encoder = makeViewEncoder(for: drawable, background: background, in: commandBuffer) else { return }
+        encodeRender(encoder: encoder, texture: texture, viewSize: viewSize, blending: background.viewBlending)
         encoder.endEncoding()
         commandBuffer.present(drawable)
         commandBuffer.commit()
@@ -468,18 +547,19 @@ final class MetalRenderer {
         viewSize: CGSize,
         flipped: Bool = false,
         transform: MediaRenderTransform = .identity,
+        background: OutputBackground = .black,
         into buffer: MTLCommandBuffer? = nil
     ) -> MTLCommandBuffer? {
         guard let commandBuffer = buffer ?? commandQueue.makeCommandBuffer() else { return nil }
         guard let drawable else { return commandBuffer }
-        let rpd = Self.renderPassDescriptor(for: drawable)
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return nil }
+        guard let encoder = makeViewEncoder(for: drawable, background: background, in: commandBuffer) else { return nil }
         encodeRender(
             encoder: encoder,
             texture: texture,
             viewSize: viewSize,
             flipped: flipped,
-            transform: transform
+            transform: transform,
+            blending: background.viewBlending
         )
         encoder.endEncoding()
         commandBuffer.present(drawable)
@@ -497,6 +577,7 @@ final class MetalRenderer {
         transform: MediaRenderTransform,
         sourceID: MediaRenderSourceID,
         contentMode: MediaContentMode = .fit,
+        background: OutputBackground = .black,
         into buffer: MTLCommandBuffer? = nil
     ) -> (MTLCommandBuffer, MTLTexture)? {
         stillImageLock.lock()
@@ -561,15 +642,15 @@ final class MetalRenderer {
         }
 
         guard let drawable else { return (commandBuffer, stillImageTexture) }
-        let drawablePass = Self.renderPassDescriptor(for: drawable)
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: drawablePass) else {
+        guard let encoder = makeViewEncoder(for: drawable, background: background, in: commandBuffer) else {
             return nil
         }
         encodeRender(
             encoder: encoder,
             texture: stillImageTexture,
             viewSize: viewSize,
-            contentMode: contentMode
+            contentMode: contentMode,
+            blending: background.viewBlending
         )
         encoder.endEncoding()
 
@@ -587,20 +668,21 @@ final class MetalRenderer {
 
     /// Draws YUV straight into the drawable, for when nothing needs the
     /// full-size BGRA frame that `renderYUVAndGetTexture` makes for Syphon.
-    func renderYUV(planes: YUVPlanes, toDrawable drawable: CAMetalDrawable, viewSize: CGSize) -> MTLCommandBuffer? {
-        let rpd = Self.renderPassDescriptor(for: drawable)
+    func renderYUV(planes: YUVPlanes, toDrawable drawable: CAMetalDrawable, viewSize: CGSize,
+                   background: OutputBackground = .black) -> MTLCommandBuffer? {
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return nil }
-        encodeYUVRender(encoder: encoder, planes: planes, viewSize: viewSize)
+              let encoder = makeViewEncoder(for: drawable, background: background, in: commandBuffer) else { return nil }
+        encodeYUVRender(encoder: encoder, planes: planes, viewSize: viewSize, blending: background.viewBlending)
         encoder.endEncoding()
         commandBuffer.present(drawable)
         return commandBuffer
     }
 
-    /// Without a drawable, only the BGRA frame. The caller must commit the buffer. Nil when the frame
-    /// cannot be converted.
+    /// Without a drawable, only the BGRA frame, which has the alpha the video has. The caller must commit
+    /// the buffer. Nil when the frame cannot be converted.
     func renderYUVAndGetTexture(from pixelBuffer: CVPixelBuffer, toDrawable drawable: CAMetalDrawable?,
-                                viewSize: CGSize) -> (MTLCommandBuffer, MTLTexture)? {
+                                viewSize: CGSize,
+                                background: OutputBackground = .black) -> (MTLCommandBuffer, MTLTexture)? {
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
 
         // Pass 1: YUV → BGRA offscreen
@@ -624,7 +706,7 @@ final class MetalRenderer {
                 var uniforms = VideoVertexUniforms.identity
                 encoder.setRenderPipelineState(yuvPipelineState)
                 encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.size, index: 0)
-                planes.bind(to: encoder)
+                planes.bind(to: encoder, keepsAlpha: true)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
                 encoder.endEncoding()
                 offscreen.converted(pixelBuffer)
@@ -634,9 +716,8 @@ final class MetalRenderer {
 
         // Pass 2: BGRA to drawable
         guard let drawable else { return (commandBuffer, texture) }
-        let rpd = Self.renderPassDescriptor(for: drawable)
-        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) {
-            encodeRender(encoder: encoder, texture: texture, viewSize: viewSize)
+        if let encoder = makeViewEncoder(for: drawable, background: background, in: commandBuffer) {
+            encodeRender(encoder: encoder, texture: texture, viewSize: viewSize, blending: background.viewBlending)
             encoder.endEncoding()
         }
 
@@ -683,4 +764,21 @@ final class MetalRenderer {
             CVMetalTextureCacheFlush(cache, 0)
         }
     }
+}
+
+extension MTLRenderPipelineColorAttachmentDescriptor {
+    /// Draws premultiplied color over what the target has.
+    func blendsPremultipliedOver() {
+        isBlendingEnabled = true
+        sourceRGBBlendFactor = .one
+        sourceAlphaBlendFactor = .one
+        destinationRGBBlendFactor = .oneMinusSourceAlpha
+        destinationAlphaBlendFactor = .oneMinusSourceAlpha
+    }
+}
+
+private extension OutputBackground {
+    /// How a picture goes on this background in a view. A view ignores the alpha it is drawn with:
+    /// `.replace` shows black through transparent parts.
+    var viewBlending: MetalRenderer.PictureBlending { self == .transparent ? .over : .replace }
 }

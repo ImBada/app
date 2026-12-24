@@ -14,6 +14,8 @@ final class MetalLayerView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
+        // Transparent pictures show black, never the desktop, whatever alpha is drawn.
+        metalLayer.isOpaque = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -77,7 +79,12 @@ enum VideoPreviewView {
         private let invalidationLock = NSLock()
         private var throttle = DisplayLinkFrameThrottle()
         private static let frameInterval: Double = 1.0 / 60.0
-        private var presentedEmptyFrame = false
+        /// What the view shows of an empty deck, which needs no redraw until that changes.
+        private struct EmptyFrame: Equatable {
+            let size: CGSize
+            let background: OutputBackground
+        }
+        private var presentedEmptyFrame: EmptyFrame?
         private let stats = FrameStats.make("Deck preview")
         private let latency = PresentationLatency(name: "Deck video")
         private let drawables = DrawableSource()
@@ -145,7 +152,8 @@ enum VideoPreviewView {
                 guard !isInvalidated(), let layer = metalLayer else { return }
 
                 let frameOutput = playerViewModel.frameOutput
-                if presentedEmptyFrame && !frameOutput.hasPreviewContent {
+                let emptyFrame = EmptyFrame(size: layer.drawableSize, background: frameOutput.background)
+                if presentedEmptyFrame == emptyFrame && !frameOutput.hasPreviewContent {
                     return
                 }
 
@@ -157,7 +165,7 @@ enum VideoPreviewView {
                 guard throttle.shouldRender(at: now, interval: Self.frameInterval) else { return }
 
                 let hasContent = frameOutput.hasPreviewContent
-                if !hasContent && presentedEmptyFrame {
+                if !hasContent && presentedEmptyFrame == emptyFrame {
                     return
                 }
 
@@ -165,7 +173,7 @@ enum VideoPreviewView {
                 let inWindow = frameOutput.renderToLayer(layer, targetTimestamp: targetTimestamp,
                                                          drawables: drawables, latency: latency, stats: stats)
                 // A covered window can miss the empty frame: draw it once there is a drawable.
-                presentedEmptyFrame = !hasContent && inWindow
+                presentedEmptyFrame = !hasContent && inWindow ? emptyFrame : nil
             }
         }
     }

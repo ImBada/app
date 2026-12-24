@@ -9,7 +9,7 @@ import Synchronization
 ///
 /// A deck without a picture draws a chain that needs none (`FXChain.drawsAlone`), such as Title, on
 /// a transparent canvas of Master's size. The result keeps that alpha for every view, in the one
-/// lane: `AlphaLane` is for pictures, which the deck's own view shows opaque.
+/// lane: `AlphaLane` is for pictures, while the background is black.
 final class DeckFXOutput: @unchecked Sendable {
     typealias Frame = MediaFrameSnapshot
 
@@ -97,6 +97,9 @@ final class DeckFXOutput: @unchecked Sendable {
     /// While the deck's Syphon output has a receiver, the chain runs at the
     /// source size, which that output sends.
     private let keepsSourceSize = Atomic<Bool>(false)
+    /// The background is transparent (`OutputBackground`): the chain runs on a picture's own alpha for
+    /// every view, and nothing needs `AlphaLane`. Otherwise it runs on the picture over black.
+    private let keepsSourceAlpha = Atomic<Bool>(false)
 
     private let renderer: MetalRenderer
     /// Its own: a deck without effects draws its frames through the
@@ -146,6 +149,8 @@ final class DeckFXOutput: @unchecked Sendable {
     private var resultVersion: UInt64?
     /// The input size limit `result` was drawn with, as `sizeLimit`.
     private var resultLimit: UInt64 = 0
+    /// Whether `result` was drawn from a picture with its alpha.
+    private var resultKeepsAlpha = false
     private var revision: UInt64 = 0
     /// The other decks' pictures `result` was drawn with.
     private var pictureKeys: [Int: PictureKey] = [:]
@@ -160,11 +165,11 @@ final class DeckFXOutput: @unchecked Sendable {
     private var loopSnapshotResult: Result?
     private var loopSnapshotTime: TimeInterval = 0
 
-    /// Master Layers composites a still's or Syphon frame's own alpha, so for
-    /// it the chain runs on that alpha. Everything else (the deck view,
-    /// Layers OFF, decks reading this one) keeps the opaque input, and the
-    /// two never share a result: the lane has its own processor, history,
-    /// conversion texture and cache. Its processor shares the deck's clocks,
+    /// Master Layers composites a picture's own alpha (`MediaFrameSnapshot.carriesAlpha`),
+    /// so for it the chain runs on that alpha. With a black background,
+    /// everything else (the deck view, Layers OFF, decks reading this one)
+    /// keeps the opaque input, and the two never share a result: the lane has
+    /// its own processor, history, conversion texture and cache. Its processor shares the deck's clocks,
     /// so a Strobe flashes in step with the deck view however late Layers
     /// started, and gets every chain edit the deck's does (`applyLocked`).
     /// Made on first use, and dropped once unused for
@@ -235,7 +240,7 @@ final class DeckFXOutput: @unchecked Sendable {
         processor = FXProcessor(loader: pipelineLoader, audio: audio)
         conversionPass.colorAttachments[0].loadAction = .dontCare
         conversionPass.colorAttachments[0].storeAction = .store
-        // For an empty deck's canvas, the one pass that clears.
+        // For the passes that clear: an empty deck's canvas, and pictures with their alpha.
         conversionPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         // A deck restored at launch may draw no frame until an effect turns on.
         pipelineLoader.whenFinished { [weak self] in
@@ -253,6 +258,11 @@ final class DeckFXOutput: @unchecked Sendable {
     /// Called by the deck's display link with whether its Syphon output has a receiver.
     func setKeepsSourceSize(_ keeps: Bool) {
         keepsSourceSize.store(keeps, ordering: .relaxed)
+    }
+
+    /// Called when the background changes. Takes effect with the next frame.
+    func setKeepsSourceAlpha(_ keeps: Bool) {
+        keepsSourceAlpha.store(keeps, ordering: .relaxed)
     }
 
     private var sizeLimit: UInt64 {
@@ -474,8 +484,9 @@ final class DeckFXOutput: @unchecked Sendable {
 
     /// Encodes an arbitrary set of deck frames together under one consistent lock order,
     /// also resolving any decks read by their effects or by Master's chain (`decks`).
-    /// `preservingAlpha` (Master Layers) runs a still's or Syphon frame's chain
-    /// on its own alpha (`AlphaLane`). Pictures for readers stay opaque.
+    /// `preservingAlpha` (Master Layers) runs the chain of a picture that has
+    /// alpha on it (`AlphaLane`), also with a black background, where pictures
+    /// for readers stay opaque.
     /// `byMasterAt`: Master draws them, now; each deck drawn notes it
     /// (`noteDrawnByMaster`), the decks read included.
     static func encode(
@@ -674,7 +685,7 @@ final class DeckFXOutput: @unchecked Sendable {
         /// frame was handed out, and the next frame reads the one drawn now.
         var loopedBack: Set<ObjectIdentifier> = []
         /// Subset of `loopedBack` read by a deck whose frame can use an alpha
-        /// lane (Syphon or BGRA still): only those need a pre-overwrite copy.
+        /// lane: only those need a pre-overwrite copy.
         var loopedBackForAlpha: Set<ObjectIdentifier> = []
         var used = false
         func sourcePictures(for output: DeckFXOutput) -> [Int: Result] {
@@ -822,6 +833,7 @@ final class DeckFXOutput: @unchecked Sendable {
             if isCanvas { forgetPictureLocked() }
         }
         let limit = isCanvas ? coverSize.load(ordering: .relaxed) : chain.magnifies ? 0 : sizeLimit
+        let keepsAlpha = keepsSourceAlpha.load(ordering: .relaxed) && frame.carriesAlpha
         if let result, time < lastTime, chain.keepsHistory,
            resultVersion == chain.version, limit == resultLimit {
             return reuseLocked(result, at: time)
@@ -836,6 +848,7 @@ final class DeckFXOutput: @unchecked Sendable {
         let pages = pagesLocked(for: frame, limit: limit)
         let pageKeys = pages.mapValues(\.revision)
         let sameFrame = syphon == syphonFrameID && still == stillID && limit == resultLimit
+            && keepsAlpha == resultKeepsAlpha
             && (syphon != nil || still != nil || pixels === frame.pixelBuffer)
         // Effects see the upright source. The deck and Master canvases apply
         // the still transform afterwards and key their caches on it, so a
@@ -851,20 +864,24 @@ final class DeckFXOutput: @unchecked Sendable {
 
         let input: MTLTexture
         if let texture = frame.syphonTexture {
-            guard let upright = convert(texture, flipped: true, limit: limit, at: time, into: buffer) else { return nil }
+            guard let upright = convert(texture, flipped: true, keepsAlpha: keepsAlpha, limit: limit,
+                                        at: time, into: buffer) else { return nil }
             input = upright
         } else if let pixels = frame.pixelBuffer {
             if YUVPlanes.canHold(pixels) {
                 guard let planes = renderer.yuvPlanes(from: pixels, cache: textureCache),
-                      let bgra = convert(planes.y, planes: planes, limit: limit, at: time, into: buffer) else { return nil }
+                      let bgra = convert(planes.y, planes: planes, keepsAlpha: keepsAlpha, limit: limit,
+                                         at: time, into: buffer) else { return nil }
                 input = bgra
             } else {
-                guard let bgra = renderer.opaqueTexture(from: pixels, cache: textureCache) else { return nil }
+                guard let bgra = keepsAlpha ? renderer.texture(from: pixels, cache: textureCache)
+                    : renderer.opaqueTexture(from: pixels, cache: textureCache) else { return nil }
                 let size = Self.inputSize(width: bgra.width, height: bgra.height, limit: limit)
                 if size == (bgra.width, bgra.height) {
                     input = bgra
                 } else {
-                    guard let smaller = convert(bgra, limit: limit, at: time, into: buffer) else { return nil }
+                    guard let smaller = convert(bgra, keepsAlpha: keepsAlpha, limit: limit,
+                                                at: time, into: buffer) else { return nil }
                     input = smaller
                 }
             }
@@ -893,6 +910,7 @@ final class DeckFXOutput: @unchecked Sendable {
         result = Result(texture: texture, revision: revision, producesAlpha: isCanvas || processor.producedAlpha)
         resultVersion = chain.version
         resultLimit = limit
+        resultKeepsAlpha = keepsAlpha
         pixels = frame.pixelBuffer
         if frame.sourceID?.loadID != loadID {
             loadID = frame.sourceID?.loadID
@@ -954,16 +972,8 @@ final class DeckFXOutput: @unchecked Sendable {
         _ = takePreparedConversion(width: size.width, height: size.height, mipmapped: next.mipmappedTextures)
     }
 
-    /// Sources whose alpha Master Layers composites: Syphon frames and BGRA
-    /// stills (premultiplied by `StillImageDecoder`). Video stays opaque.
-    static func keepsAlpha(_ frame: Frame) -> Bool {
-        if frame.syphonTexture != nil { return true }
-        guard frame.renderState.isStillImage, let pixels = frame.pixelBuffer else { return false }
-        return !YUVPlanes.canHold(pixels)
-    }
-
     private func usesAlphaLaneLocked(for frame: Frame, preservingAlpha: Bool) -> Bool {
-        preservingAlpha && !chain.steps.isEmpty && Self.keepsAlpha(frame)
+        preservingAlpha && !chain.steps.isEmpty && !keepsSourceAlpha.load(ordering: .relaxed) && frame.carriesAlpha
     }
 
     /// Copies `previous` before `processor.process` overwrites its texture so
@@ -1076,6 +1086,11 @@ final class DeckFXOutput: @unchecked Sendable {
             guard let upright = convertKeepingAlpha(texture, flipped: true, limit: limit, lane: lane,
                                                     into: buffer) else { return nil }
             input = upright
+        } else if let pixels = frame.pixelBuffer, YUVPlanes.canHold(pixels) {
+            guard let planes = renderer.yuvPlanes(from: pixels, cache: textureCache),
+                  let bgra = convertKeepingAlpha(planes.y, planes: planes, flipped: false, limit: limit, lane: lane,
+                                                 into: buffer) else { return nil }
+            input = bgra
         } else if let pixels = frame.pixelBuffer, let bgra = renderer.texture(from: pixels, cache: textureCache) {
             let size = Self.inputSize(width: bgra.width, height: bgra.height, limit: limit)
             if size == (bgra.width, bgra.height) {
@@ -1124,8 +1139,8 @@ final class DeckFXOutput: @unchecked Sendable {
     }
 
     /// `convert` for the alpha lane: the same flip and shrink, keeping alpha.
-    private func convertKeepingAlpha(_ source: MTLTexture, flipped: Bool, limit: UInt64, lane: AlphaLane,
-                                     into buffer: MTLCommandBuffer) -> MTLTexture? {
+    private func convertKeepingAlpha(_ source: MTLTexture, planes: YUVPlanes? = nil, flipped: Bool, limit: UInt64,
+                                     lane: AlphaLane, into buffer: MTLCommandBuffer) -> MTLTexture? {
         let (width, height) = Self.inputSize(width: source.width, height: source.height, limit: limit)
         let mipmapped = chain.mipmappedTextures
         if lane.conversion?.width != width || lane.conversion?.height != height
@@ -1137,9 +1152,8 @@ final class DeckFXOutput: @unchecked Sendable {
         }
         guard let conversion = lane.conversion,
               let encoder = buffer.makeRenderCommandEncoder(descriptor: lane.conversionPass) else { return nil }
-        renderer.encodeRender(encoder: encoder, texture: source, viewSize: CGSize(width: width, height: height),
-                              flipped: flipped, contentMode: .fill)
-        encoder.endEncoding()
+        encodeConversion(of: source, planes: planes, flipped: flipped, keepsAlpha: true,
+                         size: CGSize(width: width, height: height), encoder: encoder)
         return conversion
     }
 
@@ -1155,23 +1169,29 @@ final class DeckFXOutput: @unchecked Sendable {
 
     /// YUV and upside-down Syphon frames need a normalization pass, and so
     /// does a BGRA frame larger than the limit. The pass also shrinks to it.
-    private func convert(_ source: MTLTexture, planes: YUVPlanes? = nil, flipped: Bool = false, limit: UInt64,
-                         at time: TimeInterval, into buffer: MTLCommandBuffer) -> MTLTexture? {
+    private func convert(_ source: MTLTexture, planes: YUVPlanes? = nil, flipped: Bool = false, keepsAlpha: Bool,
+                         limit: UInt64, at time: TimeInterval, into buffer: MTLCommandBuffer) -> MTLTexture? {
         let (width, height) = Self.inputSize(width: source.width, height: source.height, limit: limit)
         guard makeConversion(width: width, height: height, at: time), let conversion,
-              let encoder = conversionEncoder(clearing: false, into: buffer) else { return nil }
-        // Fill: a rounded size can differ from the source aspect by a
-        // fraction of a texel, and the pass leaves uncovered texels undefined.
-        let size = CGSize(width: width, height: height)
+              let encoder = conversionEncoder(clearing: keepsAlpha, into: buffer) else { return nil }
+        encodeConversion(of: source, planes: planes, flipped: flipped, keepsAlpha: keepsAlpha,
+                         size: CGSize(width: width, height: height), encoder: encoder)
+        return conversion
+    }
+
+    /// Fill: a rounded size can differ from the source aspect by a fraction of a texel, and the pass
+    /// may leave uncovered texels undefined.
+    private func encodeConversion(of source: MTLTexture, planes: YUVPlanes?, flipped: Bool, keepsAlpha: Bool,
+                                  size: CGSize, encoder: MTLRenderCommandEncoder) {
+        let blending: MetalRenderer.PictureBlending = keepsAlpha ? .replace : .opaque
         if let planes {
             renderer.encodeYUVRender(encoder: encoder, planes: planes, viewSize: size,
-                                     contentMode: .fill)
+                                     contentMode: .fill, blending: blending)
         } else {
             renderer.encodeRender(encoder: encoder, texture: source, viewSize: size, flipped: flipped,
-                                  contentMode: .fill, opaque: true)
+                                  contentMode: .fill, blending: blending)
         }
         encoder.endEncoding()
-        return conversion
     }
 
     /// An empty deck's input: `conversion`, transparent.

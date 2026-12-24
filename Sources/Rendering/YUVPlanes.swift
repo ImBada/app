@@ -1,7 +1,8 @@
 import CoreVideo
 import Metal
 
-/// A decoded frame's luma and chroma textures, for `yuvToRGBFragment`.
+/// A decoded frame's luma and chroma textures, for `yuvToRGBFragment`. The luma texture of a frame
+/// with alpha has that in green.
 struct YUVPlanes {
     let y: MTLTexture
     let uv: MTLTexture
@@ -17,6 +18,7 @@ struct YUVPlanes {
         var isFullRange = false
         /// Alpha, luma and both chroma samples of a pixel together, rather
         /// than luma in one plane and chroma, of any size, in another.
+        /// VideoToolbox gives this only for video that has alpha.
         var isPacked = false
 
         /// The YUV formats FFmpeg has VideoToolbox decode to.
@@ -55,6 +57,11 @@ struct YUVPlanes {
         Layout(CVPixelBufferGetPixelFormatType(pixelBuffer)) != nil
     }
 
+    /// Whether the frame is one of these and has alpha.
+    static func hasAlpha(_ pixelBuffer: CVPixelBuffer) -> Bool {
+        Layout(CVPixelBufferGetPixelFormatType(pixelBuffer))?.isPacked == true
+    }
+
     init?(_ pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache) {
         guard let layout = Layout(CVPixelBufferGetPixelFormatType(pixelBuffer)) else { return nil }
         self.layout = layout
@@ -81,9 +88,9 @@ struct YUVPlanes {
                     swizzle: MTLTextureSwizzleChannels(red: red, green: green, blue: .zero, alpha: .one)
                 )
             }
-            // Alpha, luma, Cb and Cr. The deck shows video as opaque.
+            // Alpha, luma, Cb and Cr.
             guard let packed = texture(.rgba16Unorm, width: width, height: height, plane: 0),
-                  let y = component(.green, .zero, of: packed),
+                  let y = component(.green, .red, of: packed),
                   let uv = component(.blue, .alpha, of: packed) else { return nil }
             self.y = y
             self.uv = uv
@@ -97,13 +104,16 @@ struct YUVPlanes {
         }
     }
 
-    func bind(to encoder: MTLRenderCommandEncoder) {
+    /// `keepsAlpha`: a picture with alpha is drawn premultiplied by it, and otherwise over black.
+    func bind(to encoder: MTLRenderCommandEncoder, keepsAlpha: Bool) {
         encoder.setFragmentTexture(y, index: 0)
         encoder.setFragmentTexture(uv, index: 1)
         var levels = levels
         encoder.setFragmentBytes(&levels, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
         var matchesBrowser: Int32 = matchesBrowser ? 1 : 0
         encoder.setFragmentBytes(&matchesBrowser, length: MemoryLayout<Int32>.size, index: 1)
+        var alphaMode: Int32 = !layout.isPacked ? 0 : keepsAlpha ? 1 : 2
+        encoder.setFragmentBytes(&alphaMode, length: MemoryLayout<Int32>.size, index: 2)
     }
 
     /// Luma offset and scale, then chroma offset and scale. They turn what the

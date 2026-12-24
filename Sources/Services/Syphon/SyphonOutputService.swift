@@ -91,6 +91,13 @@ final class SyphonOutputService {
         releaseNumber()
     }
 
+    /// Sends an upright premultiplied frame: with its transparency, or over black.
+    func publishFrame(texture: MTLTexture, on background: OutputBackground, commandBuffer: MTLCommandBuffer) {
+        // Syphon draws a frame that it has to flip, so the view's alpha counts.
+        guard let frame = background == .transparent ? texture : MetalRenderer.opaqueView(of: texture) else { return }
+        publishFrame(texture: frame, commandBuffer: commandBuffer, flipped: true)
+    }
+
     func publishFrame(texture: MTLTexture, commandBuffer: MTLCommandBuffer, flipped: Bool = false) {
         guard let server = currentServer() else { return }
         let region = NSRect(x: 0, y: 0, width: texture.width, height: texture.height)

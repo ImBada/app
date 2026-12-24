@@ -386,6 +386,7 @@ final class EmptyDeckFXTests: XCTestCase {
     @MainActor
     func testAnEmptiedDeckClearsItsSyphonOutputOnce() throws {
         let deck = PlayerViewModel()
+        deck.frameOutput.setBackground(.transparent)
         let tab = UUID()
         defer {
             deck.cleanup()

@@ -1,7 +1,9 @@
+import Accelerate
 import CoreVideo
 
 /// Turns pictures a software decoder gave, in whatever pixel format, into the
 /// BGRA ones the deck draws. Each decoding thread has its own.
+/// A picture with alpha comes out premultiplied and marked (`hasAlpha`).
 final class SoftwareFrameConverter {
     private let width: Int
     private let height: Int
@@ -9,6 +11,14 @@ final class SoftwareFrameConverter {
     /// The width, height, pixel format, color space and range `context` takes.
     private var source: (Int32, Int32, Int32, UInt32, Bool) = (0, 0, 0, 0, false)
     private var pool: CVPixelBufferPool?
+
+    private static let alphaAttachmentKey = "VJDeckPictureHasAlpha" as CFString
+
+    /// Whether the BGRA picture is one of a video that has alpha. Others are opaque, whatever their
+    /// fourth byte is.
+    static func hasAlpha(_ pixelBuffer: CVPixelBuffer) -> Bool {
+        CVBufferCopyAttachment(pixelBuffer, alphaAttachmentKey, nil) != nil
+    }
 
     init(width: Int, height: Int) {
         self.width = width
@@ -76,6 +86,36 @@ final class SoftwareFrameConverter {
         let target: [UnsafeMutablePointer<UInt8>?] = [base.assumingMemoryBound(to: UInt8.self), nil, nil, nil]
         let targetStrides = [Int32(CVPixelBufferGetBytesPerRow(pixelBuffer)), 0, 0, 0]
         sws_scale(context, planes, strides, 0, frame.pointee.height, target, targetStrides)
+        if Self.carriesAlpha(AVPixelFormat(rawValue: newSource.2)) {
+            Self.premultiply(base, bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer), width: width, height: height,
+                             isStraight: frame.pointee.alpha_mode == AVALPHA_MODE_STRAIGHT)
+            CVBufferSetAttachment(pixelBuffer, Self.alphaAttachmentKey, kCFBooleanTrue, .shouldNotPropagate)
+        } else {
+            // The pool gives buffers again with what was attached to them.
+            CVBufferRemoveAttachment(pixelBuffer, Self.alphaAttachmentKey)
+        }
         return pixelBuffer
+    }
+
+    /// Only a plane of its own counts, as ProRes 4444 and FFV1 have. 32-bit RGB may leave its fourth
+    /// byte unused, as in uncompressed AVI: a picture with zeros there would vanish.
+    private static func carriesAlpha(_ format: AVPixelFormat) -> Bool {
+        let needed = UInt64(AV_PIX_FMT_FLAG_ALPHA) | UInt64(AV_PIX_FMT_FLAG_PLANAR)
+        return av_pix_fmt_desc_get(format).map { $0.pointee.flags & needed == needed } == true
+    }
+
+    /// Unless the file says that its color is not multiplied by its alpha, it counts as multiplied, as
+    /// macOS takes video with alpha. Colors above their alpha, which a file made otherwise has, are cut
+    /// to it, as `yuvToRGBFragment` does: what the alpha hides stays hidden.
+    private static func premultiply(_ base: UnsafeMutableRawPointer, bytesPerRow: Int, width: Int, height: Int,
+                                    isStraight: Bool) {
+        var picture = vImage_Buffer(data: base, height: vImagePixelCount(height), width: vImagePixelCount(width),
+                                    rowBytes: bytesPerRow)
+        // Both take alpha as the last byte, which it is in BGRA too.
+        if isStraight {
+            vImagePremultiplyData_RGBA8888(&picture, &picture, vImage_Flags(kvImageNoFlags))
+        } else {
+            vImageClipToAlpha_RGBA8888(&picture, &picture, vImage_Flags(kvImageNoFlags))
+        }
     }
 }
