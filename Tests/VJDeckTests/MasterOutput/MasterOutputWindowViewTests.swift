@@ -88,6 +88,48 @@ final class MasterOutputWindowViewTests: XCTestCase {
         XCTAssertEqual(view.blendModePill.selection, MasterBlendMode.allCases[1])
     }
 
+    /// The button in a window of its own: a release build leaves it out of the header.
+    private func makeLayersButton() -> (button: MasterLayersButton, window: NSWindow) {
+        let button = MasterLayersButton()
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: button.intrinsicContentSize), styleMask: .borderless,
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        button.frame = NSRect(origin: .zero, size: button.intrinsicContentSize)
+        window.contentView = button
+        windows.append(window)
+        return (button, window)
+    }
+
+    /// The pointer can leave while the right-click menu is open, which the button never hears.
+    func testTheLayersButtonDimsWhenItsMenuClosesWithThePointerAway() throws {
+        let (button, window) = makeLayersButton()
+        let resting = button.fillColor
+        // Off every screen, so the pointer is not over it.
+        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        let event = try event(.leftMouseDown, .zero, in: button)
+        button.mouseEntered(with: event)
+        XCTAssertTrue(button.isHovering)
+        XCTAssertNotEqual(button.fillColor, resting)
+        button.didCloseMenu(try XCTUnwrap(button.menu(for: event)), with: event)
+        XCTAssertFalse(button.isHovering)
+        XCTAssertEqual(button.fillColor, resting)
+    }
+
+    /// Right-clicked from another app the button is not lit, and there it would not hear the pointer leave.
+    func testTheLayersButtonDoesNotLightUpWhenItsMenuCloses() throws {
+        let (button, window) = makeLayersButton()
+        // Under the pointer, wherever it is.
+        let pointer = NSEvent.mouseLocation
+        window.setFrameOrigin(NSPoint(x: pointer.x - window.frame.width / 2, y: pointer.y - window.frame.height / 2))
+        let event = try event(.leftMouseDown, .zero, in: button)
+        button.updateHoverFromPointer()
+        XCTAssertTrue(button.isHovering)
+        button.mouseExited(with: event)
+        XCTAssertFalse(button.isHovering)
+        button.didCloseMenu(try XCTUnwrap(button.menu(for: event)), with: event)
+        XCTAssertFalse(button.isHovering)
+    }
+
     /// The screen in use is checked and ends the output, as "Exit Fullscreen" does.
     func testTheFullscreenMenuGoesToAScreenAndBack() throws {
         let screen = try XCTUnwrap(model.availableScreens.first)
