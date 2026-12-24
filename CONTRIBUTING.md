@@ -54,6 +54,14 @@ install it when VJDeck quits or from Settings →
 General → Restart to Update, after a confirmation that playback will stop.
 Other locations, missing zip assets, and failed automatic updates show a manual
 download link in Settings. Development Release builds are never replaced.
+With Settings → General → Automatic Updates off, a new version is only offered as
+that manual download. The Stable channel takes GitHub's latest release; the Beta
+channel takes the highest version among all releases, prereleases included, and
+skips a beta without a zip for that kind of Mac. A build whose version has a
+suffix (`1.11.0-b4`) is a beta build and always on the Beta channel. In an
+Applications folder it also saves that channel, so switching back to Stable is
+up to the user once a stable version is installed.
+Betas order as `1.11.0-b4` < `1.11.0-b10` < `1.11.0`.
 When a release lists its parts in `VJDeck-VERSION-components.json`, the update
 downloads the slim zip, which leaves out the Chromium Embedded Framework and
 Deno, and copies each part from the installed app when its code directory hash

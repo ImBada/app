@@ -90,14 +90,49 @@ final class AppUpdater: ObservableObject {
     @Published private(set) var availableRelease: Release?
     @Published private(set) var isDownloading = false
     @Published private(set) var updateMessage: String?
-    private var checking = false
+    /// Off: a new version is still looked for, but only offered as a manual download.
+    @Published private(set) var updatesAutomatically: Bool
+    /// Always Beta in a beta build, whose newest fixes matter more than the choice made before it.
+    @Published private(set) var channel: UpdateChannel
+    let currentVersion: String
+    /// The version has a suffix, e.g. 1.11.0-b4.
+    let isBetaBuild: Bool
+
+    nonisolated static let updatesAutomaticallyKey = "automaticUpdates"
+    nonisolated static let channelKey = "updateChannel"
+
+    private let defaults: UserDefaults
+    private let steps: Steps
+    /// The running or last check.
+    private var check: Task<Void, Never>?
     private var relaunchAfterInstall = false
     private var installerStarted = false
+
+    init(
+        defaults: UserDefaults = .standard,
+        currentVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
+        isInstalled: Bool = isSupportedInstallLocation(Bundle.main.bundleURL),
+        steps: Steps = .live
+    ) {
+        self.defaults = defaults
+        self.currentVersion = currentVersion
+        self.steps = steps
+        isBetaBuild = !Self.isStableVersion(currentVersion)
+        updatesAutomatically = defaults.object(forKey: Self.updatesAutomaticallyKey) as? Bool ?? true
+        if isBetaBuild {
+            channel = .beta
+            // Saved, so the stable version that follows stays on Beta until the user switches back.
+            // A beta only opened from its DMG shares these settings with the installed copy, which
+            // must not follow it.
+            if isInstalled { defaults.set(UpdateChannel.beta.rawValue, forKey: Self.channelKey) }
+        } else {
+            channel = defaults.string(forKey: Self.channelKey).flatMap(UpdateChannel.init) ?? .stable
+        }
+    }
 
     var readyVersion: String? { pending?.version }
     var availableVersion: String? { availableRelease?.version }
     var isRestartingToUpdate: Bool { relaunchAfterInstall }
-    var currentVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
     nonisolated static var cacheDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -123,57 +158,133 @@ final class AppUpdater: ObservableObject {
         }
     }
 
-    private var canReplaceInstalledApp: Bool {
+    private static var canReplaceInstalledApp: Bool {
         let bundle = Bundle.main.bundleURL
-        return Self.isSupportedInstallLocation(bundle)
+        return isSupportedInstallLocation(bundle)
             && FileManager.default.isWritableFile(atPath: bundle.deletingLastPathComponent().path)
-            && FileManager.default.isExecutableFile(atPath: Self.swapTool(in: bundle).path)
+            && FileManager.default.isExecutableFile(atPath: swapTool(in: bundle).path)
+    }
+
+    /// What a check does outside this class, replaced in tests.
+    struct Steps {
+        var isEnabled: @MainActor () -> Bool
+        var latestRelease: (UpdateChannel) async throws -> Release?
+        var canReplaceInstalledApp: @MainActor () -> Bool
+        /// The version whose last installation failed.
+        var failedVersion: @MainActor () -> String?
+        var download: (_ release: Release, _ fullZip: Release.Asset) async throws -> PendingInstall
+
+        static let live = Steps(
+            isEnabled: { enabledByDefault || UserDefaults.standard.bool(forKey: forceCheckKey) },
+            latestRelease: { try await fetchLatestRelease(on: $0) },
+            canReplaceInstalledApp: { AppUpdater.canReplaceInstalledApp },
+            failedVersion: { AppUpdater.failedVersion(at: failureFile) },
+            download: { release, fullZip in
+                try await downloadUpdate(
+                    release,
+                    fullZip: fullZip,
+                    installed: Bundle.main.bundleURL,
+                    bundleIdentifier: Bundle.main.bundleIdentifier ?? "",
+                    cache: cacheDirectory
+                )
+            }
+        )
     }
 
     func checkOnLaunch() {
-        let defaults = UserDefaults.standard
-        let forced = defaults.bool(forKey: Self.forceCheckKey)
-        guard !checking, pending == nil else { return }
-        checking = true
-        Task {
-            defer { checking = false; isDownloading = false }
-            let target = Bundle.main.bundleURL
-            await Task.detached(priority: .utility) {
-                Self.cleanupAbandonedUpdates(in: Self.cacheDirectory, beside: target)
-            }.value
-            guard Self.enabledByDefault || forced else { return }
+        guard check == nil else { return }
+        startCheck(afterCleanup: true)
+    }
+
+    func setUpdatesAutomatically(_ on: Bool) {
+        guard on != updatesAutomatically else { return }
+        updatesAutomatically = on
+        defaults.set(on, forKey: Self.updatesAutomaticallyKey)
+        checkAgain()
+    }
+
+    /// A beta build stays on Beta until a stable version is installed.
+    func setChannel(_ newChannel: UpdateChannel) {
+        guard newChannel != channel, !isBetaBuild else { return }
+        channel = newChannel
+        defaults.set(newChannel.rawValue, forKey: Self.channelKey)
+        checkAgain()
+    }
+
+    /// Drops what the previous settings found, a finished download too, and checks with the new ones.
+    private func checkAgain() {
+        // The installer already works on the download.
+        guard !installerStarted else { return }
+        check?.cancel()
+        if let pending { Self.discard(pending) }
+        pending = nil
+        availableRelease = nil
+        updateMessage = nil
+        isDownloading = false
+        startCheck(afterCleanup: false)
+    }
+
+    private func startCheck(afterCleanup: Bool) {
+        check = Task {
+            if afterCleanup {
+                let target = Bundle.main.bundleURL
+                await Task.detached(priority: .utility) {
+                    Self.cleanupAbandonedUpdates(in: Self.cacheDirectory, beside: target)
+                }.value
+            }
+            guard !Task.isCancelled, steps.isEnabled() else { return }
             do {
-                guard let release = try await Self.fetchLatestRelease(), !release.prerelease, !release.draft,
-                      Self.isVersion(release.version, newerThan: currentVersion) else { return }
-                availableRelease = release
-                updateMessage = nil
-                guard canReplaceInstalledApp else {
-                    updateMessage = "Download the new version and move VJDeck to Applications."
-                    return
-                }
-                guard let asset = release.zipAsset else {
-                    updateMessage = "This version is available as a manual download."
-                    return
-                }
-                if Self.failedVersion(at: Self.failureFile) == release.version {
-                    updateMessage = "Automatic installation failed. Download this version to install it manually."
-                    return
-                }
-                isDownloading = true
-                pending = try await Self.downloadUpdate(
-                    release,
-                    fullZip: asset,
-                    installed: target,
-                    bundleIdentifier: Bundle.main.bundleIdentifier ?? "",
-                    cache: Self.cacheDirectory
-                )
-                NSLog("AppUpdater: %@ is ready to install", release.version)
+                try await findUpdate()
             } catch {
+                // A newer check owns the state now.
+                guard !Task.isCancelled else { return }
+                isDownloading = false
                 if availableRelease != nil {
                     updateMessage = "Automatic download failed. You can download this version manually."
                 }
                 NSLog("AppUpdater: %@", error.localizedDescription)
             }
+        }
+    }
+
+    private func findUpdate() async throws {
+        let latest = try await steps.latestRelease(channel)
+        try Task.checkCancellation()
+        guard let release = latest, Self.isVersion(release.version, newerThan: currentVersion) else { return }
+        availableRelease = release
+        updateMessage = nil
+        guard updatesAutomatically else {
+            updateMessage = "Automatic updates are off. Download this version to install it manually."
+            return
+        }
+        guard steps.canReplaceInstalledApp() else {
+            updateMessage = "Download the new version and move VJDeck to Applications."
+            return
+        }
+        guard let asset = release.zipAsset else {
+            updateMessage = "This version is available as a manual download."
+            return
+        }
+        if steps.failedVersion() == release.version {
+            updateMessage = "Automatic installation failed. Download this version to install it manually."
+            return
+        }
+        isDownloading = true
+        let downloaded = try await steps.download(release, asset)
+        guard !Task.isCancelled else {
+            Self.discard(downloaded)
+            return
+        }
+        pending = downloaded
+        isDownloading = false
+        NSLog("AppUpdater: %@ is ready to install", release.version)
+    }
+
+    /// Removes a download that will not be installed, off the main thread. If VJDeck quits first,
+    /// the next launch removes it.
+    private nonisolated static func discard(_ download: PendingInstall) {
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: download.workDirectory)
         }
     }
 
@@ -194,7 +305,7 @@ final class AppUpdater: ObservableObject {
     @discardableResult
     func installPendingUpdateOnTermination() -> Bool {
         guard let pending, !installerStarted else { return true }
-        guard canReplaceInstalledApp else {
+        guard steps.canReplaceInstalledApp() else {
             updateMessage = "Automatic installation is unavailable. Download this version to install it manually."
             self.pending = nil
             try? FileManager.default.removeItem(at: pending.workDirectory)
@@ -366,19 +477,6 @@ final class AppUpdater: ObservableObject {
         (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The latest published release, or nil when the repository has none (404).
-    nonisolated static func fetchLatestRelease() async throws -> Release? {
-        guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest") else { return nil }
-        var request = URLRequest(url: url)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.timeoutInterval = 15
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
-        if status == 404 { return nil }
-        guard status == 200 else { throw UpdateError.http(status, url) }
-        return try JSONDecoder().decode(Release.self, from: data)
-    }
-
     /// Downloads the zip into `work`, unpacks it, and checks bundle ID, version, and signature.
     nonisolated static func download(
         _ asset: Release.Asset,
@@ -456,24 +554,5 @@ final class AppUpdater: ObservableObject {
             }, onStdoutLine: { _ in }
         )
         guard output.terminationStatus == 0 else { throw UpdateError.command(executable.lastPathComponent, output.stderr) }
-    }
-
-    /// Numeric stable versions only. Missing parts count as zero (1.5 == 1.5.0).
-    nonisolated static func isVersion(_ candidate: String, newerThan current: String) -> Bool {
-        func components(_ version: String) -> [Int]? {
-            let parts = version.split(separator: ".", omittingEmptySubsequences: false)
-            var result: [Int] = []
-            for part in parts {
-                guard !part.isEmpty, part.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }), let value = Int(part) else { return nil }
-                result.append(value)
-            }
-            return result.isEmpty ? nil : result
-        }
-        guard let a = components(candidate), let b = components(current) else { return false }
-        for i in 0..<max(a.count, b.count) {
-            let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
-            if x != y { return x > y }
-        }
-        return false
     }
 }

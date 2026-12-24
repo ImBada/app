@@ -281,37 +281,7 @@ struct SettingsView: View {
                 }
             }
 
-            if let version = updater.availableVersion {
-                Section("Software Update") {
-                    LabeledContent {
-                        HStack(spacing: 8) {
-                            if updater.readyVersion != nil {
-                                Button("Restart to Update") {
-                                    updater.restartToUpdate()
-                                }
-                                .buttonStyle(.borderedProminent)
-                            } else if updater.isDownloading {
-                                // The download installs itself; the release page is only for manual installs.
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Button("Download") {
-                                    updater.openDownloadPage()
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-                        }
-                    } label: {
-                        Text("VJDeck \(version)")
-                        Text(
-                            updater.readyVersion != nil
-                                ? "Downloaded. Installs when you quit VJDeck."
-                                : updater.isDownloading ? "Downloading update…"
-                                : updater.updateMessage ?? "A new version is available."
-                        )
-                    }
-                }
-            }
+            SettingsUpdateSection(updater: updater)
         }
         .formStyle(.grouped)
     }

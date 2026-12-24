@@ -37,6 +37,8 @@ then remove abandoned downloads and staging without touching the installed app.
 helper tool (standing in for CEF and Deno) to cover reusing identical installed
 parts without their quarantine, downloading changed, missing, or modified
 parts, rejecting parts from another build, and falling back to the full zip.
+`AppUpdaterChannelTests` covers which release each channel picks, the forced Beta
+channel of a beta build, and what a settings change does to a check or download.
 Release script tests use temporary git repositories
 and mocked build/GitHub commands; they never publish an actual release.
 
