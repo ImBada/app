@@ -316,7 +316,7 @@ final class WebBrowserViewModel: ObservableObject {
         guard tabs.count > 1 else { return false }
 
         let closing = tabs[idx]
-        closing.resetWaveformState()
+        closing.analysis.resetWaveformState()
         closing.pauseAllMedia()
         disconnectDecks(boundTo: id)
         captureService.removeTab(id)
@@ -335,7 +335,7 @@ final class WebBrowserViewModel: ObservableObject {
     func closeOtherTabs(keeping id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         for tab in tabs where tab.id != id {
-            tab.resetWaveformState()
+            tab.analysis.resetWaveformState()
             tab.pauseAllMedia()
             disconnectDecks(boundTo: tab.id)
             captureService.removeTab(tab.id)
@@ -462,7 +462,7 @@ final class WebBrowserViewModel: ObservableObject {
         isPageLoadDeferred = false
         dormantTabIDs = []
         for tab in tabs {
-            tab.resetWaveformState()
+            tab.analysis.resetWaveformState()
         }
         let remembered = selectedTab.currentURL?.absoluteString
             ?? UserDefaults.standard.string(forKey: Self.lastURLKey)
@@ -534,8 +534,8 @@ final class WebBrowserViewModel: ObservableObject {
         if let previous = tab.currentURL, !Self.isSameMediaPage(previous, url) {
             tab.resetCueState()
             tab.holdCueIdentity(whileReporting: tab.detectedMedia)
-            tab.clearObservedManifests()
-            tab.resetWaveformState()
+            tab.analysis.clearObservedManifests()
+            tab.analysis.resetWaveformState()
         }
         tab.currentURL = url
         tab.committedAddress = urlString
@@ -590,9 +590,9 @@ final class WebBrowserViewModel: ObservableObject {
         tab.clearAudioIndicator()
         tab.isEditingText = false
         tab.resetCueState()
-        tab.clearObservedManifests()
-        tab.clearObservedPlayInfos()
-        tab.resetWaveformState()
+        tab.analysis.clearObservedManifests()
+        tab.analysis.clearObservedPlayInfos()
+        tab.analysis.resetWaveformState()
         tab.clearActiveSpeedNudge()
         tab.resetCaptureGeometryCache()
         captureService.clearSource(for: tabID)
@@ -635,7 +635,7 @@ final class WebBrowserViewModel: ObservableObject {
                 tab.detectedMedia = nil
             }
             tab.clearPlaybackClockSample()
-            tab.resetWaveformState()
+            tab.analysis.resetWaveformState()
             if tab.isPreviewAtlasActive || !tab.detectedSources.isEmpty {
                 tab.stopDetectedSourcePreview(captureService: captureService)
             }
@@ -914,7 +914,7 @@ final class WebBrowserViewModel: ObservableObject {
 
     private func resetAllTabWaveforms() {
         for tab in tabs {
-            tab.resetWaveformState()
+            tab.analysis.resetWaveformState()
             tab.discardSavedCueState()
         }
     }
@@ -982,7 +982,7 @@ final class WebBrowserViewModel: ObservableObject {
             observedAt: Date()
         )
         guard manifest.kind != nil else { return }
-        tab.recordObservedManifest(manifest)
+        tab.analysis.recordObservedManifest(manifest)
         refreshWaveformAnalysis(for: tab)
     }
 
@@ -1022,12 +1022,12 @@ final class WebBrowserViewModel: ObservableObject {
         // Page state describes only the page it was read on; an API response may be a preload.
         if !BilibiliPlayInfoParser.isPlayURLAPI(sourceURL), playInfo.match(for: pageURL) == nil { return }
         guard BilibiliPlayInfoParser.parse(data: body) != nil else { return }
-        tab.recordObservedPlayInfo(playInfo)
+        tab.analysis.recordObservedPlayInfo(playInfo)
         refreshWaveformAnalysis(for: tab)
     }
 
     private func refreshWaveformAnalysis(for tab: WebBrowserTab) {
-        tab.updateWaveformAnalysis(
+        tab.analysis.updateWaveformAnalysis(
             isRoutedToDeck: routedTabIDs.contains(tab.id),
             service: waveformService
         )
@@ -1036,7 +1036,7 @@ final class WebBrowserViewModel: ObservableObject {
     private func refreshAllTabWaveformAnalyses() {
         let routed = routedTabIDs
         for tab in tabs {
-            tab.updateWaveformAnalysis(
+            tab.analysis.updateWaveformAnalysis(
                 isRoutedToDeck: routed.contains(tab.id),
                 service: waveformService
             )

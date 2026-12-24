@@ -101,7 +101,7 @@ final class DeckWindowRootView: DeckModelView {
         rateFader.onStepTempo = { [weak deck, weak player] doubling in
             guard let deck, let player else { return }
             if player.browserInputActive {
-                player.linkedBrowserTab?.stepBeatGridTempo(doubling: doubling)
+                player.linkedBrowserTab?.analysis.stepBeatGridTempo(doubling: doubling)
             } else {
                 deck.waveform.stepBeatGridTempo(doubling: doubling)
             }

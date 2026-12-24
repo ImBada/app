@@ -64,7 +64,7 @@ final class WebBrowserSPANavigationTests: XCTestCase {
         let vm = WebBrowserViewModel(captureService: WebBrowserCaptureService.shared)
         let tab = vm.selectedTab
         vm.handleAddressChange("https://www.nicovideo.jp/watch/sm47119286?rf=nvpc&ra=related_content", for: tab.id)
-        tab.recordObservedManifest(WebBrowserObservedManifest(
+        tab.analysis.recordObservedManifest(WebBrowserObservedManifest(
             url: url("https://delivery.domand.nicovideo.jp/hlsbid/x/playlists/variants/v.m3u8"),
             mimeType: "application/vnd.apple.mpegurl",
             body: Data("#EXTM3U\n".utf8),
@@ -73,9 +73,9 @@ final class WebBrowserSPANavigationTests: XCTestCase {
         ))
 
         vm.handleAddressChange("https://www.nicovideo.jp/watch/sm47119286", for: tab.id)
-        XCTAssertEqual(tab.observedManifests.count, 1)
+        XCTAssertEqual(tab.analysis.observedManifests.count, 1)
 
         vm.handleAddressChange("https://www.nicovideo.jp/watch/sm47117220", for: tab.id)
-        XCTAssertTrue(tab.observedManifests.isEmpty)
+        XCTAssertTrue(tab.analysis.observedManifests.isEmpty)
     }
 }

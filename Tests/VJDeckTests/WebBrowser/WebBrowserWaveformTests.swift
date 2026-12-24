@@ -568,7 +568,7 @@ final class WebBrowserWaveformTests: XCTestCase {
         while deck.browserWaveformData == nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
-        let revAfterLoad = tab.waveformRevision
+        let revAfterLoad = tab.analysis.waveformRevision
         XCTAssertGreaterThan(revAfterLoad, 0)
 
         // Fragment jump (#t=1) and minor duration jitter (2.0 -> 2.1) must keep waveform intact.
@@ -582,7 +582,7 @@ final class WebBrowserWaveformTests: XCTestCase {
         ], for: tab.id)
         try? await Task.sleep(for: .milliseconds(40))
 
-        XCTAssertEqual(tab.waveformRevision, revAfterLoad)
+        XCTAssertEqual(tab.analysis.waveformRevision, revAfterLoad)
         XCTAssertNotNil(deck.browserWaveformData)
     }
 
@@ -907,26 +907,26 @@ final class WebBrowserWaveformTests: XCTestCase {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         report(blob: "blob:https://example.com/first")
         let deadline = Date().addingTimeInterval(3.0)
-        while tab.waveformData == nil && Date() < deadline {
+        while tab.analysis.waveformData == nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertNotNil(tab.waveformData)
+        XCTAssertNotNil(tab.analysis.waveformData)
 
         // Same <video>, same duration, new MSE blob: a different stream, so analysis restarts.
-        let revBeforeSwap = tab.waveformRevision
+        let revBeforeSwap = tab.analysis.waveformRevision
         report(blob: "blob:https://example.com/second")
-        XCTAssertGreaterThan(tab.waveformRevision, revBeforeSwap)
+        XCTAssertGreaterThan(tab.analysis.waveformRevision, revBeforeSwap)
 
         let swapDeadline = Date().addingTimeInterval(3.0)
-        while tab.waveformData == nil && Date() < swapDeadline {
+        while tab.analysis.waveformData == nil && Date() < swapDeadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertNotNil(tab.waveformData)
+        XCTAssertNotNil(tab.analysis.waveformData)
 
         // Clearing the cache drops the waveform the open tab (and its Decks) are showing.
         service.clearSessionCache()
-        XCTAssertNil(tab.waveformData)
-        XCTAssertFalse(tab.isLoadingWaveform)
+        XCTAssertNil(tab.analysis.waveformData)
+        XCTAssertFalse(tab.analysis.isLoadingWaveform)
     }
 
     // MARK: - Review Hardening: yt-dlp Subprocess

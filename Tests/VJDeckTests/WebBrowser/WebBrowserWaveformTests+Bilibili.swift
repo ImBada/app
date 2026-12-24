@@ -642,7 +642,7 @@ extension WebBrowserWaveformTests {
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(probe.lock.withLock { probe.calls }, 1)
-        XCTAssertTrue(tab.isLoadingWaveform)
+        XCTAssertTrue(tab.analysis.isLoadingWaveform)
 
         // Another page's __playinfo__ and invalid JSON are dropped. The next video's preload is kept
         // for later but leaves the running analysis alone.
@@ -669,14 +669,14 @@ extension WebBrowserWaveformTests {
             urlString: Self.bilibiliAPIURL(bvid: "BV1yy411c7mE", extra: "&gaia_source=pre-load").absoluteString,
             for: tab.id
         )
-        XCTAssertEqual(tab.observedPlayInfos.count, 1)
-        XCTAssertTrue(tab.applicablePlayInfos(for: URL(string: page)!).isEmpty)
-        XCTAssertTrue(tab.isLoadingWaveform)
+        XCTAssertEqual(tab.analysis.observedPlayInfos.count, 1)
+        XCTAssertTrue(tab.analysis.applicablePlayInfos(for: URL(string: page)!).isEmpty)
+        XCTAssertTrue(tab.analysis.isLoadingWaveform)
 
         // The page's own __playinfo__ restarts the running yt-dlp analysis on the browser path.
         let start = Date()
         browser.handleTrackerMessage(["type": "bilibiliPlayInfo", "pageURL": page, "json": playInfoJSON], for: tab.id)
-        XCTAssertEqual(tab.observedPlayInfos.count, 2)
+        XCTAssertEqual(tab.analysis.observedPlayInfos.count, 2)
         XCTAssertNotNil(tab.detectedMedia, "A play-info message is not a media report")
 
         let deadline = Date().addingTimeInterval(3.0)
@@ -687,33 +687,33 @@ extension WebBrowserWaveformTests {
         XCTAssertLessThan(Date().timeIntervalSince(start), 2.0, "Did not wait for yt-dlp")
         XCTAssertEqual(log.urls, [audioURL])
         #if DEBUG
-        XCTAssertEqual(tab.waveformDebugSource?.hasPrefix("WF: Bilibili"), true)
+        XCTAssertEqual(tab.analysis.waveformDebugSource?.hasPrefix("WF: Bilibili"), true)
         #endif
 
         // SPA navigation (autoplay) to the preloaded video: the player asks for nothing new, and the
         // preload is used. (The address change alone may already start an analysis with the previous
         // media report; it takes the same path.)
         browser.handleAddressChange(nextPage, for: tab.id)
-        XCTAssertNil(tab.waveformData)
-        XCTAssertEqual(tab.observedPlayInfos.count, 2)
-        XCTAssertEqual(tab.applicablePlayInfos(for: URL(string: nextPage)!).count, 1)
+        XCTAssertNil(tab.analysis.waveformData)
+        XCTAssertEqual(tab.analysis.observedPlayInfos.count, 2)
+        XCTAssertEqual(tab.analysis.applicablePlayInfos(for: URL(string: nextPage)!).count, 1)
         reportMedia("blob:https://www.bilibili.com/2", duration: 3.0)
         let nextDeadline = Date().addingTimeInterval(3.0)
-        while tab.waveformData == nil && Date() < nextDeadline {
+        while tab.analysis.waveformData == nil && Date() < nextDeadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(tab.waveformData?.samples.count, 200)
+        XCTAssertEqual(tab.analysis.waveformData?.samples.count, 200)
         XCTAssertEqual(log.urls.first, audioURL)
         XCTAssertEqual(Set(log.urls.dropFirst()), [nextAudioURL])
         XCTAssertEqual(log.all.last?.headers["Referer"], nextPage)
         XCTAssertEqual(probe.lock.withLock { probe.calls }, 1, "yt-dlp did not run again")
         #if DEBUG
-        XCTAssertEqual(tab.waveformDebugSource?.hasPrefix("WF: Bilibili"), true)
+        XCTAssertEqual(tab.analysis.waveformDebugSource?.hasPrefix("WF: Bilibili"), true)
         #endif
 
         // A new document starts over.
         browser.handleNavigationStart(for: tab.id)
-        XCTAssertTrue(tab.observedPlayInfos.isEmpty)
+        XCTAssertTrue(tab.analysis.observedPlayInfos.isEmpty)
     }
 }
 

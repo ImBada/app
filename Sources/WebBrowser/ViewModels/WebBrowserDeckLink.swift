@@ -90,6 +90,7 @@ final class WebBrowserDeckLink {
     let clock: WebBrowserDeckClock
     private let onChange: (State) -> Void
     private var tabCancellable: AnyCancellable?
+    private var analysisCancellable: AnyCancellable?
     private var timeCancellable: AnyCancellable?
     private var isRefreshScheduled = false
 
@@ -126,6 +127,10 @@ final class WebBrowserDeckLink {
         tabCancellable = tab.objectWillChange.sink { [weak self] _ in
             self?.scheduleRefresh()
         }
+        // The waveform, audio and beat grid publish on their own; a turn's changes are one refresh.
+        analysisCancellable = tab.analysis.objectWillChange.sink { [weak self] _ in
+            self?.scheduleRefresh()
+        }
         // The tab does not publish a change of `currentTime` alone; the clock anchor needs it.
         timeCancellable = tab.mediaTime.objectWillChange.sink { [weak self] _ in
             self?.scheduleRefresh()
@@ -137,6 +142,8 @@ final class WebBrowserDeckLink {
         tab?.detachDeckClock(clock)
         tabCancellable?.cancel()
         tabCancellable = nil
+        analysisCancellable?.cancel()
+        analysisCancellable = nil
         timeCancellable?.cancel()
         timeCancellable = nil
         stopNudgeScrub()
@@ -177,13 +184,13 @@ final class WebBrowserDeckLink {
         next.hotCues = tab.hotCues
         next.markers = tab.markers
         next.playbackRange = tab.playbackRange
-        next.waveformData = hasVideo ? tab.waveformData : nil
-        next.waveformRevision = hasVideo ? tab.waveformRevision : 0
-        next.isLoadingWaveform = hasVideo && tab.isLoadingWaveform
-        next.referenceAudio = hasVideo ? tab.referenceAudio : nil
-        next.beatGrid = hasVideo ? tab.beatGrid : nil
+        next.waveformData = hasVideo ? tab.analysis.waveformData : nil
+        next.waveformRevision = hasVideo ? tab.analysis.waveformRevision : 0
+        next.isLoadingWaveform = hasVideo && tab.analysis.isLoadingWaveform
+        next.referenceAudio = hasVideo ? tab.analysis.referenceAudio : nil
+        next.beatGrid = hasVideo ? tab.analysis.beatGrid : nil
         #if DEBUG
-        next.waveformDebugSource = hasVideo ? tab.waveformDebugSource : nil
+        next.waveformDebugSource = hasVideo ? tab.analysis.waveformDebugSource : nil
         #endif
 
         if pendingScrubSeek != nil, tab.seekSerial != pendingScrubSeekSerial {
