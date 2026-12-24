@@ -41,6 +41,20 @@ final class MasterOutputViewModelLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testMasterHasActiveFXWhileAnEffectIsOn() {
+        let restoreState = Self.isolateMasterOutputState()
+        defer { restoreState() }
+        let master = MasterOutputViewModel()
+        XCTAssertFalse(master.hasActiveFX)
+        var chain = FXChain([FXInstance(.invert)])
+        master.setFXChain(chain)
+        XCTAssertTrue(master.hasActiveFX)
+        chain.effects[0].enabled = false
+        master.setFXChain(chain)
+        XCTAssertFalse(master.hasActiveFX)
+    }
+
+    @MainActor
     func testDeckRegistrationRemovalAndRenderStateSession() {
         let restoreState = Self.isolateMasterOutputState()
         defer { restoreState() }

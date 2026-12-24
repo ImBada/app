@@ -141,7 +141,18 @@ struct MasterOutputView: View {
         .fixedSize()
     }
 
-    /// Title, blend mode and Layers, then fullscreen output and input mapping at the trailing
+    /// Opens the Effects window on the Master tab; cyan while an effect is on, as on a deck.
+    private var effectsButton: some View {
+        Button {
+            EffectsWindowController.shared.show(for: nil)
+        } label: {
+            Text("FX").font(.system(size: 11, weight: .bold))
+        }
+        .buttonStyle(WebBrowserToolbarButtonStyle(isActive: viewModel.hasActiveFX, height: Self.controlHeight))
+        .help("Effects (⌘E)")
+    }
+
+    /// Title, blend mode and Layers, then Effects, fullscreen output and input mapping at the trailing
     /// edge. None of them can be mapped, so they are borderless toolbar buttons. Free space
     /// moves the window, and a double-click there runs the system's title-bar action.
     private var titleRow: some View {
@@ -169,6 +180,8 @@ struct MasterOutputView: View {
             }
 
             Spacer(minLength: 0)
+
+            if Ver2Features.isEnabled { effectsButton }
 
             ToolbarMenuButton(
                 style: WebBrowserToolbarButtonStyle(isActive: viewModel.isFullscreen, height: Self.controlHeight),
