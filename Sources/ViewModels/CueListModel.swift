@@ -446,6 +446,13 @@ final class CueListModel {
 
     func selectList(_ id: UUID) { changeList { library.select(id) } }
     func addList(named name: String) throws { try changeList { try library.add(named: name, source: timecode.source) } }
+    /// Adds cues from a file as a list of their own, set as this one is.
+    func importList(named name: String, cues: [Cue]) {
+        var imported = CueList(name: name, source: list.source, cues: cues)
+        imported.dayStart = list.dayStart
+        imported.loadAhead = list.loadAhead
+        changeList { library.add(imported) }
+    }
     func deleteList() { changeList { library.delete(library.selectedID) } }
 
     func renameList(to name: String) throws {

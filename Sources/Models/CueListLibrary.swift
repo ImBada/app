@@ -49,6 +49,22 @@ final class CueListLibrary {
         write()
     }
 
+    /// Adds a list read from a file and selects it. A taken name gets a number: no list is replaced.
+    func add(_ list: CueList) {
+        var list = list
+        let name = list.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = name.isEmpty ? "Imported List" : name
+        list.name = base
+        var number = 2
+        while case .taken? = problem(with: list.name) {
+            list.name = "\(base) \(number)"
+            number += 1
+        }
+        lists.append(list)
+        selectedID = list.id
+        write()
+    }
+
     func rename(_ id: UUID, to name: String) throws {
         if let problem = problem(with: name, renaming: id) { throw problem }
         guard let index = lists.firstIndex(where: { $0.id == id }) else { return }

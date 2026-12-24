@@ -9,6 +9,8 @@ enum CueTarget: Hashable, Sendable {
     case effects(FXScope)
 
     static let deckNumbers = 1...4
+    static let all: [CueTarget] = deckNumbers.map { .deck($0) } + [.master, .abLayer]
+        + (Array(deckNumbers) + Array(MiniDeckNumbers.all)).map { .layer($0) } + FXScope.all.map { .effects($0) }
 
     /// As the file has it: never change these.
     var path: String {
@@ -82,17 +84,34 @@ enum CueLength: Hashable, Sendable {
 
 /// A local media file a cue opens, kept as a bookmark like a playlist's.
 struct CueFile: Codable, Hashable, Sendable {
+    /// Empty for a file that was not there: it is looked for at `path`.
     let bookmark: Data
     /// With its extension.
     let name: String
+    /// Only without a bookmark.
+    private(set) var path: String?
 
     init(url: URL) throws {
         bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         name = url.lastPathComponent
     }
 
+    /// A file that is not there now, such as one on a disk that is not connected.
+    init(missing url: URL) {
+        bookmark = Data()
+        name = url.lastPathComponent
+        path = url.path
+    }
+
+    /// Where the file is, or was when it is gone. Reads the disk: not for the main thread.
+    var lastKnownPath: String {
+        resolve()?.path ?? path
+            ?? URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: bookmark)?.path ?? name
+    }
+
     /// Where the file is now; nil when it is gone. Reads the disk: not for the main thread.
     func resolve() -> URL? {
+        if let path { return FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil }
         var isStale = false
         guard let url = try? URL(resolvingBookmarkData: bookmark, options: .withoutMounting, relativeTo: nil,
                                  bookmarkDataIsStale: &isStale),

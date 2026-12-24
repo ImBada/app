@@ -703,6 +703,45 @@ final class CueListWindowTests: XCTestCase {
         XCTAssertEqual(view.table.rows.map(\.cue.name), ["cue"])
     }
 
+    func testTheMenuEndsWithTheCSVCommands() {
+        XCTAssertEqual(view.listPopup.itemTitles, ["List 1", "", "New List…", "Rename…", "Delete…", "", "Import CSV…", "Export CSV…"])
+        view.lockButton.onPress()
+        lay()
+        // The lock is for the list there is: neither changes it.
+        XCTAssertEqual(view.listPopup.itemArray.filter { !$0.isSeparatorItem && !$0.isEnabled }.map(\.title), ["Rename…", "Delete…"])
+    }
+
+    func testAnImportIsANewListAndSaysWhatIsLeftOut() throws {
+        model.setSource(.timeOfDay)
+        model.setLoadAhead(20)
+        add("cue", at: 5)
+        let file = url.deletingLastPathComponent().appendingPathComponent("List 1.csv")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        func importFile(_ text: String, until isDone: () -> Bool) throws {
+            try Data(text.utf8).write(to: file)
+            view.importCSV(from: file)
+            let deadline = Date(timeIntervalSinceNow: 10)
+            while !isDone(), Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+            XCTAssertTrue(isDone())
+            lay()
+        }
+        try importFile("Time,Target,Action,Name\n00:00:02:00,Master,On,two\n00:00:01:00,Master,On,one\nx,Master,On,none") { view.csvAlert != nil }
+        XCTAssertEqual(view.csvAlert?.messageText, "Imported 2 of 3 Cues")
+        XCTAssertEqual(view.listPopup.titleOfSelectedItem, "List 1 2")
+        XCTAssertEqual(view.table.rows.map(\.cue.name), ["one", "two"])
+        XCTAssertEqual(model.list.source, .timeOfDay)
+        XCTAssertEqual(model.list.loadAhead, 20)
+        XCTAssertEqual(model.library.lists[0].cues.map(\.name), ["cue"])
+        view.csvAlert = nil
+
+        // Nothing to say: no sheet. Only the first row: an empty list.
+        try importFile("Time,Target,Action") { model.library.lists.count == 3 }
+        XCTAssertNil(view.csvAlert)
+        // No cue at all: no list.
+        try importFile("Time,Target,Action\nx,Master,On") { view.csvAlert != nil }
+        XCTAssertEqual(model.library.lists.count, 3)
+    }
+
     func testTheSettingsChangeTheList() {
         let settings = CueListSettingsController(model: model)
         _ = settings.view

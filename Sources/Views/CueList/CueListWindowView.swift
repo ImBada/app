@@ -20,7 +20,7 @@ final class CueListWindowView: HeaderMovedWindowView {
     private static let toolSize = NSSize(width: 24, height: WindowChrome.headerControlHeight)
 
     let model: CueListModel
-    private let presets: FXPresetLibrary?
+    let presets: FXPresetLibrary?
 
     private let titleLabel = NSTextField(labelWithString: CueListWindowController.windowTitle)
     let listPopup = NSPopUpButton.effects(pullsDown: false, font: .systemFont(ofSize: 11, weight: .semibold))
@@ -47,6 +47,9 @@ final class CueListWindowView: HeaderMovedWindowView {
     // A plain label, unlike the passive ones: it shows a tooltip.
     let problemsLabel = NSTextField(labelWithString: "")
     private let mappingButton: InputMappingButton
+
+    /// What an import or export had to say, while it shows.
+    var csvAlert: NSAlert?
 
     private var shownNext: UUID?
     private var occlusionObserver: NSObjectProtocol?
@@ -313,29 +316,36 @@ final class CueListWindowView: HeaderMovedWindowView {
 
     // MARK: The lists
 
-    private enum ListCommand: Int, CaseIterable {
-        case new, rename, delete
+    private enum ListCommand {
+        case new, rename, delete, importCSV, exportCSV
+
+        /// In the menu's order, below the lists; nil is a separator.
+        static let menu: [ListCommand?] = [.new, .rename, .delete, nil, .importCSV, .exportCSV]
 
         var title: String {
             switch self {
             case .new: return "New List…"
             case .rename: return "Rename…"
             case .delete: return "Delete…"
+            case .importCSV: return "Import CSV…"
+            case .exportCSV: return "Export CSV…"
             }
         }
+
+        var editsList: Bool { self == .rename || self == .delete }
     }
 
     private func showLists() {
         let lists = model.library.lists
-        let titles = lists.map(\.name) + [""] + ListCommand.allCases.map(\.title)
+        let titles = lists.map(\.name) + [""] + ListCommand.menu.map { $0?.title ?? "" }
         if listPopup.itemTitles != titles {
             listPopup.removeAllItems()
             for title in titles {
                 listPopup.menu?.addItem(title.isEmpty ? .separator() : NSMenuItem(title: title, action: nil, keyEquivalent: ""))
             }
         }
-        for command in [ListCommand.rename, .delete] {
-            listPopup.item(at: lists.count + 1 + command.rawValue)?.isEnabled = !model.isLocked
+        for (index, command) in ListCommand.menu.enumerated() where command?.editsList == true {
+            listPopup.item(at: lists.count + 1 + index)?.isEnabled = !model.isLocked
         }
         listPopup.selectItem(at: lists.firstIndex { $0.id == model.list.id } ?? 0)
         listPopup.toolTip = model.list.name
@@ -349,7 +359,8 @@ final class CueListWindowView: HeaderMovedWindowView {
         showLists()
         if lists.indices.contains(index) {
             model.selectList(lists[index].id)
-        } else if let command = ListCommand(rawValue: index - lists.count - 1) {
+        } else if case let place = index - lists.count - 1, ListCommand.menu.indices.contains(place),
+                  let command = ListCommand.menu[place] {
             run(command)
         }
         reconcile()
@@ -357,8 +368,12 @@ final class CueListWindowView: HeaderMovedWindowView {
 
     private func run(_ command: ListCommand) {
         guard let window else { return }
+        // The sheets take keys.
+        MIDIMappingStore.stopWaitingForInput()
         let list = model.list
         switch command {
+        case .importCSV: showImportPanel(in: window)
+        case .exportCSV: showExportPanel(in: window)
         case .new:
             let sheet = FXPresetNameSheet(title: "New Cue List", confirm: "Create", name: "", placeholder: "List Name", kind: "list",
                                           problem: { [library = model.library] in library.problem(with: $0) })
