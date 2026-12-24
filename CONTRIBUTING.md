@@ -116,7 +116,7 @@ CI runs the full suite on every push by itself; it does not replace this run.
   accessibility roles, labels, actions, or keyboard activation for them, and do
   not treat missing support as a bug or a regression in reviews.
 - A border on a button means it can be mapped to MIDI, OSC or keys. Mappable
-  buttons are bordered (`MappableControlButton`, SwiftUI `MappableButton`);
+  buttons are bordered (`MappableControlButton`);
   buttons that can't be mapped are borderless toolbar buttons
   (`ToolbarControlButton`, SwiftUI `WebBrowserToolbarButton`), wherever they
   sit. Over video, an unmappable button may keep a dark backing for contrast,

@@ -15,7 +15,7 @@ enum WindowChrome {
     /// Height of the buttons and pickers in those headers, centered in them.
     static let headerControlHeight: CGFloat = 22
 
-    /// A tool window without content: BPM Clock, Timecode, Cue List, Layers or Effects.
+    /// A tool window without content: Master Output, Layers, Effects, BPM Clock, Timecode, Cue List or Dashboard.
     @MainActor static func makeToolWindow(title: String, contentSize: NSSize, isResizable: Bool = true) -> NSWindow {
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         if isResizable { style.insert(.resizable) }

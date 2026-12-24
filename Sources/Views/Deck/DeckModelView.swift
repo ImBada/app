@@ -104,8 +104,8 @@ final class DeckPanelBackgroundView: NSView {
         shape.lineWidth = lineWidth
     }
 
-    /// Outlines a fader in input mapping mode, as the SwiftUI `MappableFader` did: hidden
-    /// outside mapping mode, orange while waiting for input, green once mapped.
+    /// Outlines a fader in input mapping mode: hidden outside mapping mode, orange while
+    /// waiting for input, green once mapped.
     func showMappingOutline(for action: MIDIAction, store: MIDIMappingStore) {
         isHidden = !store.isMappingMode
         guard store.isMappingMode else { return }
@@ -123,5 +123,14 @@ final class DeckPanelBackgroundView: NSView {
         super.layout()
         shape.frame = bounds
         shape.path = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
+}
+
+extension MIDIMappingStore {
+    /// A mappable fader's tooltip: its action with what it is mapped to, or what to do in input mapping mode.
+    func faderHelp(for action: MIDIAction) -> String {
+        if pendingAction == action { return "Move a MIDI CC or OSC control to assign..." }
+        if isMappingMode { return "Click to assign MIDI CC/OSC → \(action.rawValue)" }
+        return displayString(for: action).map { "\(action.rawValue) — \($0)" } ?? action.rawValue
     }
 }

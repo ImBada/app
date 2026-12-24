@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import Combine
 
 @MainActor
@@ -16,6 +15,9 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
     /// display renders its own frames too.
     private var renderer: MasterMixerRenderer?
     private var syphonService: SyphonOutputService?
+    /// The pictures in the window and in the fullscreen output, each stopped when its window closes.
+    private var preview: MasterPreviewView?
+    private var fullscreenPreview: MasterPreviewView?
 
     nonisolated static let stateKey = "masterOutputWindowState"
     private static let lastFrameKey = "masterOutputLastWindowFrame"
@@ -116,35 +118,19 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
             syphonService = service
         }
 
-        let contentView = MasterOutputView(
-            viewModel: viewModel,
-            renderer: renderer,
-            syphonService: syphonService!,
-            midi: midiViewModel
+        let window = WindowChrome.makeToolWindow(title: Self.windowTitle, contentSize: NSSize(width: 960, height: 580))
+        let preview = MasterPreviewView(viewModel: viewModel, renderer: renderer, syphonService: syphonService!)
+        self.preview = preview
+        window.contentView = MasterOutputWindowView(
+            viewModel: viewModel, midi: midiViewModel, preview: preview,
+            actions: .init(
+                openLayers: { LayersWindowController.shared.showWindow() },
+                openEffects: { EffectsWindowController.shared.show(for: nil) },
+                goFullscreen: { [weak self] in self?.goFullscreen(on: $0) },
+                exitFullscreen: { [weak self] in self?.exitFullscreen() }
+            )
         )
-
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 960, height: 580),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        // The title row fills the title bar beside the traffic lights, as in the Layers window.
-        // The title stays set (hidden) for the Window menu.
-        window.title = Self.windowTitle
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.titlebarSeparatorStyle = .none
-        // Its header moves it, not the title bar.
-        WindowHeaderDrag.takeOverMoving(window)
-        WindowChrome.hideZoomButton(window)
-        // The fade length takes its width from the crossfader, which stays as long as without it.
-        // The content asks for that width: once the window shows, the hosting view sets the
-        // window's `minSize` from it.
-        let minWidth: CGFloat? = Ver2Features.isEnabled ? 620 : nil
-        window.contentView = NSHostingView(rootView: contentView.frame(minWidth: minWidth).preferredColorScheme(.dark))
-        window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: minWidth ?? 480, height: 310)
+        window.minSize = MasterOutputWindowView.minSize
         window.delegate = self
         if let frame {
             window.setFrame(frame, display: false)
@@ -186,28 +172,11 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
         fsWindow.backgroundColor = .black
         fsWindow.hasShadow = false
         applyFullscreenOutputWindowPolicy(to: fsWindow)
-        let hostingView = NSHostingView(rootView:
-            MasterPreviewView(
-                viewModel: viewModel,
-                renderer: renderer,
-                syphonService: syphonService,
-                kind: .output
-            )
-            .ignoresSafeArea()
-            .background(Color.black)
-        )
-        let container = FullscreenContainerView(exitAction: { [weak self] in
+        let preview = MasterPreviewView(viewModel: viewModel, renderer: renderer, syphonService: syphonService, kind: .output)
+        fullscreenPreview = preview
+        fsWindow.contentView = FullscreenContainerView(preview: preview, exitAction: { [weak self] in
             self?.exitFullscreen()
         })
-        container.addSubview(hostingView)
-        hostingView.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            hostingView.topAnchor.constraint(equalTo: container.topAnchor),
-            hostingView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            hostingView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            hostingView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-        ])
-        fsWindow.contentView = container
         fsWindow.isReleasedWhenClosed = false
         fsWindow.setFrame(screen.frame, display: true)
         fsWindow.makeKeyAndOrderFront(nil)
@@ -221,11 +190,12 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
         guard let fsWin = fullscreenWindow else { return }
         fullscreenWindow = nil
         viewModel.fullscreenDisplayID = nil
-        // Order out, then drop the content so dismantleNSView ends the output's
-        // render session now: until it ends, the output stays the renderer's
-        // leader and the preview and Syphon get no new frames. Close after a
-        // short delay so a display link callback in flight finishes.
+        // Order out, then end the output's render session now: until it ends, the
+        // output stays the renderer's leader and the preview and Syphon get no new
+        // frames. Close after a short delay so a display link callback in flight finishes.
         fsWin.orderOut(nil)
+        fullscreenPreview?.stop()
+        fullscreenPreview = nil
         fsWin.contentView = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             fsWin.close()
@@ -284,10 +254,11 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
         viewModel.deactivate()
         syphonService?.stop()
         syphonService = nil
-        // Drop the content, as a deck window does, so dismantleNSView ends the
-        // preview's render session. The closed window is kept, and its display
+        // End the preview's render session: the closed window is kept, and its display
         // link would otherwise keep rendering into it, holding Master's effect
         // textures. `showWindow` makes a new window and view.
+        preview?.stop()
+        preview = nil
         (notification.object as? NSWindow)?.contentView = nil
     }
 
@@ -350,16 +321,24 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
     }
 }
 
-/// NSView that shows a right-click context menu with "Exit Fullscreen".
-private class FullscreenContainerView: NSView {
-    let exitAction: () -> Void
+/// Master's picture over the whole output, with a right-click menu that has "Exit Fullscreen".
+private final class FullscreenContainerView: NSView {
+    private let preview: NSView
+    private let exitAction: () -> Void
 
-    init(exitAction: @escaping () -> Void) {
+    init(preview: NSView, exitAction: @escaping () -> Void) {
+        self.preview = preview
         self.exitAction = exitAction
         super.init(frame: .zero)
+        addSubview(preview)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        preview.frame = bounds
+    }
 
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()

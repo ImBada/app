@@ -3,7 +3,8 @@ import Combine
 import XCTest
 
 /// The windows whose header stands in for their title bar: Playlist, BPM Clock, Timecode, Cue
-/// List, Dashboard, Layers and Effects. What of the header takes a press, and what the press does.
+/// List, Dashboard, Layers, Master Output and Effects. What of the header takes a press, and what
+/// the press does.
 @MainActor
 final class WindowHeaderViewTests: XCTestCase {
     private static let suite = "WindowHeaderViewTests"
@@ -77,6 +78,8 @@ final class WindowHeaderViewTests: XCTestCase {
             ("Cue List", CueListWindowView(model: makeCueList(), presets: nil)),
             ("Dashboard", DashboardWindowView(model: makeDashboard())),
             ("Layers", LayersWindowView(viewModel: MasterOutputViewModel())),
+            ("Master Output", MasterOutputWindowView(viewModel: MasterOutputViewModel(), midi: MIDIViewModel(deck: 5, liveInputsEnabled: false),
+                                                     preview: NSView(), actions: .init())),
         ] as [(String, NSView)] {
             subjects.append(Subject(name: name, view: view, window: place(view), free: NSPoint(x: 10, y: 17),
                                     below: NSPoint(x: 4, y: 45)))

@@ -1,10 +1,10 @@
-import SwiftUI
+import AppKit
 import Metal
 import QuartzCore
 
-/// Metal-rendered preview for the Master Output mixer.
-/// Follows the same CADisplayLink + CAMetalLayer pattern as VideoPreviewView.
-struct MasterPreviewView: NSViewRepresentable {
+/// Master's picture, drawn by the display link into a Metal layer that fills the view.
+/// Follows the same CADisplayLink + CAMetalLayer pattern as the deck's preview.
+final class MasterPreviewView: DeckModelView {
     enum Kind {
         /// The Master Output window. Its display link keeps running while the
         /// window is minimized or on an inactive Space, so Syphon keeps going.
@@ -15,47 +15,46 @@ struct MasterPreviewView: NSViewRepresentable {
         case output
     }
 
-    let viewModel: MasterOutputViewModel
-    let renderer: MasterMixerRenderer
-    let syphonService: SyphonOutputService
-    var kind: Kind = .preview
-    @ObservedObject private var settings = AppSettings.shared
+    let metalView = MetalLayerView(frame: .zero)
+    private let settings = AppSettings.shared
+    private let driver: Coordinator
 
-    func makeNSView(context: Context) -> MetalLayerView {
-        let view = MetalLayerView(frame: .zero)
-        view.metalLayer.device = renderer.device
-        view.metalLayer.pixelFormat = .bgra8Unorm
-        view.metalLayer.framebufferOnly = false
-        view.fixedDrawableSize = true
-        view.metalLayer.drawableSize = Self.drawableSize(for: settings)
-        context.coordinator.updateFrameRate(settings.masterFrameRate)
-        context.coordinator.start(view: view)
-        return view
+    /// It draws from now until `stop()`.
+    init(viewModel: MasterOutputViewModel, renderer: MasterMixerRenderer, syphonService: SyphonOutputService,
+         kind: Kind = .preview) {
+        driver = Coordinator(viewModel: viewModel, renderer: renderer, syphonService: syphonService, kind: kind)
+        super.init(frame: .zero)
+        metalView.metalLayer.device = renderer.device
+        metalView.metalLayer.pixelFormat = .bgra8Unorm
+        metalView.metalLayer.framebufferOnly = false
+        metalView.fixedDrawableSize = true
+        addSubview(metalView)
+        observe(settings.$masterResolution)
+        observe(settings.$masterFrameRate)
+        reconcile()
+        driver.start(view: metalView)
     }
 
-    func updateNSView(_ nsView: MetalLayerView, context: Context) {
-        let drawableSize = Self.drawableSize(for: settings)
-        if nsView.metalLayer.drawableSize != drawableSize {
-            nsView.metalLayer.drawableSize = drawableSize
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Ends the render session, now rather than when the view goes: until it ends, this view can
+    /// stay the renderer's leader, and the other view and Syphon get no new frames.
+    func stop() {
+        driver.stop()
+    }
+
+    override func reconcile() {
+        super.reconcile()
+        let drawableSize = CGSize(width: settings.masterWidth, height: settings.masterResolution)
+        if metalView.metalLayer.drawableSize != drawableSize {
+            metalView.metalLayer.drawableSize = drawableSize
         }
-        context.coordinator.updateFrameRate(settings.masterFrameRate)
+        driver.updateFrameRate(settings.masterFrameRate)
     }
 
-    static func dismantleNSView(_ nsView: MetalLayerView, coordinator: Coordinator) {
-        coordinator.stop()
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            viewModel: viewModel,
-            renderer: renderer,
-            syphonService: syphonService,
-            kind: kind
-        )
-    }
-
-    private static func drawableSize(for settings: AppSettings) -> CGSize {
-        CGSize(width: settings.masterWidth, height: settings.masterResolution)
+    override func layout() {
+        super.layout()
+        metalView.frame = bounds
     }
 
     final class Coordinator {

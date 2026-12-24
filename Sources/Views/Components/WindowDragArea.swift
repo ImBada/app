@@ -15,7 +15,7 @@ struct WindowDragArea<Content: View>: View {
 }
 
 /// Background for a SwiftUI header's free space (Settings, the Web Browser's toolbar, tab
-/// strip and routing row, Master Output's title row): drags the window and snaps it, and a
+/// strip and routing row): drags the window and snaps it, and a
 /// double-click runs the system's title-bar action, through `WindowHeaderDrag`. It takes the
 /// first click, so a drag coming from another app moves the window at once, as the title bar
 /// did.
