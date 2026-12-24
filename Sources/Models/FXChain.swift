@@ -214,7 +214,8 @@ struct FXInstance: Identifiable, Codable, Sendable {
         kindID == other.kindID && enabled == other.enabled && mix == other.mix && blendMode == other.blendMode
             && definition.parameters.allSatisfy { $0.uniform(parameters[$0.id]) == $0.uniform(other.parameters[$0.id])
                 && $0.text(parameters[$0.id]) == $0.text(other.parameters[$0.id])
-                && $0.font(parameters[$0.id]) == $0.font(other.parameters[$0.id]) }
+                && $0.font(parameters[$0.id]) == $0.font(other.parameters[$0.id])
+                && $0.pageText(parameters[$0.id]) == $0.pageText(other.parameters[$0.id]) }
             && automations == other.automations && patterns == other.patterns && snaps == other.snaps
             && keptUnread == other.keptUnread
     }
@@ -282,6 +283,8 @@ struct FXChain: Codable, Sendable {
         let pyramidTexel: Float?
         /// The deck whose picture the step reads (`FXDefinition.sourceDeckWhen`), at the set values.
         let sourceDeck: Int?
+        /// Set for effects that show a web page (`FXDefinition.webPage`).
+        let page: Page?
         /// Set for effects that read past inputs (`FXDefinition.frames`).
         let frames: Frames?
         /// Set for effects that draw a text (`FXDefinition.textLookup`).
@@ -360,6 +363,15 @@ struct FXChain: Codable, Sendable {
             return uniforms
         }
 
+        struct Page: Equatable, Sendable {
+            /// The effect's instance ID, which its page's pictures are found by (`FXPageStore`).
+            let id: UUID
+            /// The page's size, in CSS pixels.
+            let size: SIMD2<Float>
+            /// The largest it is shown, where 1 just fits in the frame.
+            let scale: Float
+        }
+
         struct Text: Equatable, Sendable {
             /// The effect's instance ID, which owns the text's texture.
             let id: UUID
@@ -427,6 +439,8 @@ struct FXChain: Codable, Sendable {
     private(set) var frameIDs: [UUID] = []
     /// What the effects write, enabled or not, so that it is there when one turns on.
     private(set) var texts: [Text] = []
+    /// The web pages the effects show, enabled or not, so that they are there when one turns on.
+    private(set) var pages: [FXWebPage.Use] = []
 
     struct Text: Equatable, Sendable {
         let kindID: String
@@ -450,6 +464,9 @@ struct FXChain: Codable, Sendable {
     /// Some running step feeds on earlier frames, its own previous output or
     /// past inputs, so it must get frames in playback order.
     var keepsHistory: Bool { needsPreviousFrame || !historySignature.frameStepIDs.isEmpty }
+
+    /// Some running step shows a web page.
+    var showsPages: Bool { steps.contains { $0.page != nil } }
 
     /// Each view draws the chain for when its own screen shows it, so what moves with the beat
     /// or the sound changes on it in all of them. Other chains draw once for every view. So do
@@ -489,6 +506,7 @@ struct FXChain: Codable, Sendable {
             return Text(kindID: effect.kindID, text: text.map { Step.Text(id: effect.id, content: $0) },
                         glyphs: glyphs.map { Step.Text(id: effect.id, content: $0) })
         }
+        pages = effects.compactMap { effect in effect.definition.webPage?(effect) }
         historySignature.historyIDs.removeAll(keepingCapacity: true)
         historySignature.frameStepIDs.removeAll(keepingCapacity: true)
         historySignature.clockIDs.removeAll(keepingCapacity: true)
@@ -500,6 +518,9 @@ struct FXChain: Codable, Sendable {
             var automations = effect.stepAutomations
             // An automated Mix runs the step whenever it rises above 0.
             guard (effect.automationCurve(for: .mix)?.band.upperBound ?? effect.mix) > 0 else { continue }
+            let page = definition.webPage.map { $0(effect) }
+            // Without an address there is nothing to show.
+            if case .some(nil) = page { continue }
             // A period in beats, for the parameter that can be set so.
             var cycleBeats: Double?
             var frameBeats: Double?
@@ -569,6 +590,10 @@ struct FXChain: Codable, Sendable {
                               // The finest any value needs; a moving step works its level out each frame.
                               pyramidTexel: definition.pyramidTexelWhen.flatMap { when in samples.map(when).min() },
                               sourceDeck: definition.sourceDeckWhen?(values),
+                              page: page.flatMap { $0 }.map { use in
+                                  Step.Page(id: effect.id, size: SIMD2(Float(use.page.width), Float(use.page.height)),
+                                            scale: samples.map(use.scale).max() ?? 1)
+                              },
                               frames: definition.frames.map {
                                   Step.Frames(id: effect.id, capacity: $0.capacity, interval: $0.interval(values),
                                               taps: $0.taps?(values) ?? [], beats: frameBeats)

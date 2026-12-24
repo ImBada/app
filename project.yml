@@ -360,7 +360,7 @@ targets:
     # Left out: app entry points (App/), views and view-only state (Views/ except the AppKit
     # playlist views, the AppKit deck and mini deck views, the BPM Clock, Timecode, Cue List and Dashboard windows, the audio output picker, control buttons, the header that moves its window, the segmented picker and the choice pill with the toolbar controls it uses, and the seek bar time views in
     # WebBrowser/Views), and
-    # anything that calls into CEF (WebBrowser/CEF/*.mm, WebBrowserBrowsingData), since the test
+    # anything that calls into CEF (WebBrowser/CEF/*.mm, WebBrowserBrowsingData, WebBrowserEffectPage), since the test
     # bundle does not link libcef. A new file in an included folder must build without those.
     sources:
       - path: Tests
@@ -416,6 +416,7 @@ targets:
       - path: Sources/WebBrowser/Services
         excludes:
           - WebBrowserBrowsingData.swift
+          - WebBrowserEffectPage.swift
       - path: Sources/WebBrowser/ViewModels
       - path: Sources/WebBrowser/Views/WebBrowserToolbarControls.swift
       - path: Sources/WebBrowser/Views/WebBrowserSeekTimeViews.swift

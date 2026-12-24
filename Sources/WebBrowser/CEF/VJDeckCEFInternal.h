@@ -99,6 +99,8 @@ CefRefPtr<CefResourceRequestHandler> CreateMediaObserverRequestHandler(
 void CloseAllTabClients();
 /// Drops the registry of live tab clients once shutdown has pumped their closes.
 void ForgetTabClients();
+/// Closes every page that effects show (before CefShutdown). VJDeckCEFSource.mm.
+void CloseAllSourceClients();
 
 // MARK: - Browsing Data (VJDeckCEFBrowsingData.mm)
 

@@ -305,6 +305,11 @@ final class EffectsWindowView: HeaderMovedWindowView, NSMenuDelegate {
         audioSource.isHidden = true
         [titleLabel, presets, audioSource, add, automate, mapping, headerSeparator, tabGroup, separator, scroll, empty].forEach { addSubview($0) }
         model.reload = { [weak self] in self?.reload() }
+        model.rowsDidResize = { [weak self] in
+            guard let self else { return }
+            needsLayout = true
+            rows.forEach { $0.needsLayout = true }
+        }
         model.automationModeDidChange = { [weak self] in self?.showAutomationMode() }
         model.audioDidChange = { [weak self] in self?.showAudioSource() }
         model.automationDidChange = { [weak self] in

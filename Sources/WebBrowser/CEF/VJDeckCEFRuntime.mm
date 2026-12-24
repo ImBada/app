@@ -361,6 +361,7 @@ void WakeMessagePumpHeartbeat() {
 
     // Close any still-open tabs & OSR mirrors before CefShutdown().
     CloseAllTabClients();
+    CloseAllSourceClients();
     FinishAllDevToolsRunners();
 
     if (g_inDoWork.load()) {

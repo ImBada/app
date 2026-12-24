@@ -103,26 +103,30 @@ inline float fxLuma(float3 rgb) {
 // Multi-pass effects also get the original at 1. Feedback reads history at 2.
 // Every fragment can read its definition's lookup texture at 3, and an effect
 // with FXDefinition.frames reads its stored frames at 4 (FXFrames). Displace
-// reads another deck's picture at 5 (FXDefinition.sourceDeckWhen). An effect with
-// a text reads its texture at 6 (FXDefinition.textLookup). One with numbers in a chosen
+// reads another deck's picture at 5 (FXDefinition.sourceDeckWhen), and Browser
+// Source its web page (FXDefinition.webPage). An effect with a text reads its texture at 6 (FXDefinition.textLookup). One with numbers in a chosen
 // font reads their sheet at 3 instead (FXDefinition.glyphLookup).
-// Only the final fragment calls this helper. Fold wet alpha into the blend
+// Only the final fragment calls fxBlend. Fold wet alpha into the blend
 // equations so only dry RGB needs unpremultiplication, even for a keyer.
 // What an effect draws beyond the picture's own coverage, such as Title on an
 // empty deck, has nothing to blend with there and keeps its color.
-inline float4 fxBlend(float4 dry, float4 wet, constant FXUniforms &u) {
+inline float4 fxBlended(float4 dry, float4 wet, uint blendMode) {
     float3 plain = wet.rgb;
-    switch (u.blendMode) {
+    switch (blendMode) {
         case 1: wet.rgb = min(wet.rgb + fxStraight(dry) * wet.a, float3(wet.a)); break;
         case 2: wet.rgb *= fxStraight(dry); break;
         case 3: wet.rgb += fxStraight(dry) * (wet.a - wet.rgb); break;
         case 0: break;
         default: // The shared modes do not fold: they need straight wet RGB too.
-            wet.rgb = blendColor(int(u.blendMode), saturate(fxStraight(dry)), saturate(fxStraight(wet))) * wet.a;
+            wet.rgb = blendColor(int(blendMode), saturate(fxStraight(dry)), saturate(fxStraight(wet))) * wet.a;
             break;
     }
-    if (u.blendMode != 0 && wet.a > dry.a) wet.rgb = mix(plain, wet.rgb, dry.a / wet.a);
-    return mix(dry, wet, u.mix);
+    if (blendMode != 0 && wet.a > dry.a) wet.rgb = mix(plain, wet.rgb, dry.a / wet.a);
+    return wet;
+}
+
+inline float4 fxBlend(float4 dry, float4 wet, constant FXUniforms &u) {
+    return mix(dry, fxBlended(dry, wet, u.blendMode), u.mix);
 }
 
 // Effects with FXDefinition.frames read their past inputs through these. The

@@ -76,6 +76,7 @@ xcrun swiftc -O -swift-version 5 -target arm64-apple-macos15.4 \
   "$repo_root/Sources/Models/FXPattern.swift" \
   "$repo_root/Sources/Models/FXPresetFiles.swift" \
   "$repo_root/Sources/Models/FXPresets.swift" \
+  "$repo_root/Sources/Models/FXWebPage.swift" \
   "$repo_root/Sources/Models/AudioBand.swift" \
   "$repo_root/Sources/Models/BeatGrid.swift" \
   "$repo_root/Sources/Models/MiniDeckNumbers.swift" \
@@ -89,9 +90,12 @@ xcrun swiftc -O -swift-version 5 -target arm64-apple-macos15.4 \
   "${effects[@]}" \
   "$repo_root/Sources/Rendering/Effects/FXDistanceField.swift" \
   "$repo_root/Sources/Rendering/Effects/FXFont.swift" \
+  "$repo_root/Sources/Rendering/Effects/FXPagePictures.swift" \
   "$repo_root/Sources/Rendering/Effects/FXPipelines.swift" \
   "$repo_root/Sources/Rendering/Effects/FXProcessor.swift" \
   "$repo_root/Sources/Rendering/Effects/FXTextTexture.swift" \
+  "$repo_root/Sources/Utilities/Ver2Features.swift" \
+  "$repo_root/Sources/WebBrowser/ViewModels/WebBrowserURLResolver.swift" \
   "$repo_root/scripts/fx-bench/main.swift" \
   -o "$app/Contents/MacOS/FXBench"
 

@@ -243,6 +243,10 @@ private final class FXPreviewRenderer {
         let lead = Self.lead(definition)
         if lead > 0 { offsets.append(-lead) }
         offsets.append(contentsOf: shown)
+        var pages: [UUID: FXPagePicture] = [:]
+        if definition.webPage != nil {
+            pages[showcase.instance.id] = FXPagePicture(texture: try Self.page(device: device), revision: 1)
+        }
         var kept: [MTLTexture] = []
         for index in offsets.indices {
             let offset = offsets[index]
@@ -251,7 +255,7 @@ private final class FXPreviewRenderer {
             // An effect that reads a deck reads the sample's own deck.
             let result = processor.process(input: input, chain: chain,
                                            targetTimestamp: FXProcessor.timeEpoch + Self.time + offset,
-                                           commandBuffer: buffer, ownDeck: Self.deck)
+                                           commandBuffer: buffer, ownDeck: Self.deck, pages: pages)
             // The first frame only starts allocating the stored frames.
             if index == 0 && moving { processor.waitForFrameRings() }
             let isLast = index == offsets.count - 1
@@ -311,6 +315,9 @@ private final class FXPreviewRenderer {
         case FXDefinition.timeLeft.id:
             // An hour and a second left at 10:09:58, so most digits change.
             return (FXInstance(definition, parameters: ["until": .text("11:09:59"), "minus": .toggle(true)]), 1)
+        case "browser-source":
+            // `page` over the sample, as large as leaves some of that around it.
+            return (FXInstance(definition, parameters: ["page": .text("file:///page.html"), "size": .slider(0.74)]), 1)
         default:
             return (FXInstance(definition), 1)
         }
@@ -335,6 +342,44 @@ private final class FXPreviewRenderer {
             .cropped(to: frame)
         context.render(image, to: texture, commandBuffer: buffer, bounds: frame,
                        colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        return texture
+    }
+
+    /// What Browser Source shows: a browser window with a page of a heading, a picture and some lines,
+    /// clear around its corners.
+    private static func page(device: MTLDevice) throws -> MTLTexture {
+        let width = 1280, height = 720
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info))
+        func fill(_ rect: CGRect, radius: CGFloat = 0, _ color: NSColor) {
+            context.setFillColor(color.cgColor)
+            context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.fillPath()
+        }
+        func gray(_ white: CGFloat) -> NSColor { NSColor(srgbRed: white, green: white, blue: white, alpha: 1) }
+        // From the bottom up, as Core Graphics counts.
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        context.addPath(CGPath(roundedRect: bounds, cornerWidth: 56, cornerHeight: 56, transform: nil))
+        context.clip()
+        fill(bounds, gray(0.98))
+        fill(CGRect(x: 0, y: 584, width: 1280, height: 136), gray(0.84))
+        for (index, color) in [NSColor(srgbRed: 1, green: 0.37, blue: 0.34, alpha: 1), NSColor(srgbRed: 1, green: 0.74, blue: 0.18, alpha: 1),
+                               NSColor(srgbRed: 0.16, green: 0.79, blue: 0.25, alpha: 1)].enumerated() {
+            fill(CGRect(x: 52 + index * 76, y: 624, width: 52, height: 52), radius: 26, color)
+        }
+        fill(CGRect(x: 320, y: 616, width: 900, height: 72), radius: 36, gray(1))
+        fill(CGRect(x: 72, y: 440, width: 620, height: 84), radius: 16, gray(0.16))
+        for (index, length) in [500, 560, 420, 520].enumerated() {
+            fill(CGRect(x: 72, y: 340 - index * 88, width: length, height: 44), radius: 16, gray(0.68))
+        }
+        fill(CGRect(x: 768, y: 76, width: 440, height: 448), radius: 32, NSColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 1))
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = .shaderRead
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: try XCTUnwrap(context.data),
+                        bytesPerRow: width * 4)
         return texture
     }
 

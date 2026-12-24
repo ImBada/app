@@ -312,6 +312,26 @@ It draws in one pass that samples its text twice. Medians in the first run:
 A text or font is set on a background queue. In an optimized build, changing the font took
 11–12 ms for Clock's and Time Left's characters and 28 ms for Countdown's digits and text.
 
+### Added later: Browser Source
+
+Measured on 2026-12-24 at about 21:20 with the command given for Clock, with a still picture
+as the page, while other builds ran. It draws in one pass that samples the page once. GPU
+medians: 0.21 ms at 1080p and 0.43 ms at 4K, against 0.21 and 0.51 for Invert, 0.45 and 0.96
+for Title and 0.89 and 1.19 for Glow. Encoding and committing took 0.03 and 0.06 ms of CPU
+time (medians).
+
+The page itself costs more than drawing it. Chromium renders it in processes of its own, at
+most 60 times a second, and only while the effect is in an open deck's chain, or in Master's
+while Master Output is open. Memory of all processes with a simple animated page at
+1920 × 1080, by a separate program with the app's CEF code: 284 MB with one page, most of it
+Chromium itself, then 366, 428 and 491 MB with two, three and four. Effects with the same
+page and settings share one.
+
+A page's picture arrives a few milliseconds after it was asked for, not always in time for
+the next frame. The effect therefore draws the newest picture that had arrived when the page
+was last asked for one. All readers get the same picture, at even intervals, up to about a
+frame later than the page made it.
+
 ## Preset switches
 
 Loading a preset replaces the whole chain in one snapshot. The pipelines are

@@ -136,8 +136,14 @@ func draw(_ chain: FXChain, with processor: FXProcessor, inputs: [MTLTexture], c
             let picture = inputs[(frameOffset + index + inputs.count / 2) % inputs.count]
             for deck in 1...4 { sources[deck] = picture }
         }
+        // So does one that shows a web page (Browser Source), as the page's picture.
+        var pages: [UUID: FXPagePicture] = [:]
+        for step in chain.steps {
+            guard let page = step.page else { continue }
+            pages[page.id] = FXPagePicture(texture: inputs[(frameOffset + index + inputs.count / 2) % inputs.count], revision: 0)
+        }
         _ = processor.process(input: inputs[(frameOffset + index) % inputs.count], chain: chain,
-                              targetTimestamp: time, commandBuffer: commandBuffer, sources: sources)
+                              targetTimestamp: time, commandBuffer: commandBuffer, sources: sources, pages: pages)
         group.enter()
         commandBuffer.addCompletedHandler { buffer in
             let gpu = (buffer.gpuEndTime - buffer.gpuStartTime) * 1000
@@ -197,7 +203,8 @@ func sysctl(_ name: String) -> String {
 }
 
 let cases = FXDefinition.all.map { definition -> (FXDefinition, FXChain) in
-    let chain = FXChain([FXInstance(definition)])
+    // Without an address there is no page to show.
+    let chain = FXChain([FXInstance(definition, parameters: definition.webPage == nil ? [:] : ["page": .text("file:///page.html")])])
     if chain.steps.isEmpty { fail("\(definition.displayName) does nothing at its defaults") }
     return (definition, chain)
 }

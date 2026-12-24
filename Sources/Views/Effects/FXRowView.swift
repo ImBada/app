@@ -176,6 +176,12 @@ final class FXRowView: NSView {
         showAutomation(of: effect)
         [title, disclosure, enabled, mix, blend, remove].forEach { addSubview($0) }
         parameters.forEach { addSubview($0) }
+        // The place pad shows and sets what other parameters do.
+        if parameters.contains(where: { $0.parameter.box != nil }) {
+            for parameter in parameters {
+                parameter.didChange = { [weak self, weak parameter] in self?.showParameters(except: parameter) }
+            }
+        }
         showWaiting()
     }
 
@@ -223,6 +229,11 @@ final class FXRowView: NSView {
         showAutomation(of: effect)
         showBlend(effect.blendMode)
         for parameter in parameters { parameter.show(effect) }
+    }
+
+    private func showParameters(except changed: FXParameterView?) {
+        guard let effect = model.chain.effects.first(where: { $0.id == id }) else { return }
+        for parameter in parameters where parameter !== changed { parameter.show(effect) }
     }
 
     // MARK: Automation

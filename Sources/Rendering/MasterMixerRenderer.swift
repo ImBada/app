@@ -80,6 +80,8 @@ final class MasterMixerRenderer {
     let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let fxProcessor: FXProcessor
+    /// The web pages that Master's effects show. Tests set their own.
+    var pageStore = FXPageStore.shared
     #if VJDECK_TESTING
     var fxEncoderCount: Int { fxProcessor.encoderCount }
     private(set) var conversionCount = 0
@@ -388,7 +390,9 @@ final class MasterMixerRenderer {
                                             at: targetTimestamp)
             }
             processed = fxProcessor.process(input: composite, chain: fxChain, targetTimestamp: targetTimestamp,
-                                            commandBuffer: commandBuffer, sources: pictures)
+                                            commandBuffer: commandBuffer, sources: pictures,
+                                            pages: pageStore.pictures(for: fxChain, width: composite.width, height: composite.height,
+                                                                      device: device))
             // `fxProcessor.process` rotated Feedback / frame-history textures on the CPU side;
             // the GPU pass writing them must still commit even if the final drawable pass fails.
             if fxChain.keepsHistory {

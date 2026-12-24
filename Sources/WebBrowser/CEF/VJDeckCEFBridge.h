@@ -137,4 +137,37 @@ typedef NS_OPTIONS(NSUInteger, VJDeckCEFBrowsingData) {
 - (void)close;
 @end
 
+/// A web page that effects show over the picture (`FXPageModel`): a browser without a window, drawn on
+/// a transparent background. It starts hidden. Main thread only, as are its blocks.
+@interface VJDeckCEFSource : NSObject
+/// The page has drawn a picture, premultiplied BGRA. The browser draws into this surface again two or
+/// three pictures on, even while it is held.
+@property (nonatomic, copy, nullable) void (^onDraw)(IOSurfaceRef surface);
+/// Another page has taken the place of the one before.
+@property (nonatomic, copy, nullable) void (^onStart)(void);
+/// The page could not be loaded, or its process ended, with the reason.
+@property (nonatomic, copy, nullable) void (^onFail)(NSString *reason);
+
+/// `script` runs in each page as it starts and once it has loaded. `density` is the number of device
+/// pixels for a CSS pixel. Nil when Chromium cannot start.
+- (nullable instancetype)initWithURLString:(NSString *)urlString
+                                    script:(NSString *)script
+                                     width:(NSInteger)width
+                                    height:(NSInteger)height
+                                   density:(float)density
+                                     muted:(BOOL)muted;
+- (void)loadURLString:(NSString *)urlString;
+- (void)reload;
+- (void)resizeToWidth:(NSInteger)width height:(NSInteger)height;
+- (void)setDensity:(float)density;
+/// Also runs it in the page that is there.
+- (void)setScript:(NSString *)script;
+- (void)setAudioMuted:(BOOL)muted;
+/// A hidden page goes on running and draws nothing.
+- (void)setHidden:(BOOL)hidden;
+/// Has the page draw its next frame. One on which nothing has changed draws none.
+- (void)draw;
+- (void)close;
+@end
+
 NS_ASSUME_NONNULL_END

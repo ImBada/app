@@ -310,8 +310,13 @@ private final class FXSliderCell: NSSliderCell {
 }
 
 /// A 16:9 pad, the shape of the picture it moves things in.
-final class FXPointPad: NSView {
-    static let size = NSSize(width: 112, height: 63)
+class FXPointPad: NSView {
+    class var size: NSSize { NSSize(width: 112, height: 63) }
+    /// Room around the pad that belongs to the view.
+    class var margin: CGFloat { 0 }
+    /// How many parts the grid's lines make each way.
+    class var divisions: Int { 4 }
+    var padRect: NSRect { bounds.insetBy(dx: Self.margin, dy: Self.margin) }
     var point: SIMD2<Float> { didSet { needsDisplay = true } }
     /// Automations of each axis (#130, #131), and where they move the point now.
     private var automations: [FXAutomation?] = [nil, nil]
@@ -329,29 +334,25 @@ final class FXPointPad: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
+        let pad = padRect
+        let shape = NSBezierPath(roundedRect: pad.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
         NSColor.black.withAlphaComponent(0.4).setFill()
         shape.fill()
         NSGraphicsContext.saveGraphicsState()
         shape.addClip()
         NSColor.white.withAlphaComponent(0.06).setFill()
-        for n in 1...3 {
-            NSRect(x: round(bounds.width * CGFloat(n) / 4), y: 0, width: 1, height: bounds.height).fill()
-            NSRect(x: 0, y: round(bounds.height * CGFloat(n) / 4), width: bounds.width, height: 1).fill()
+        for n in 1..<Self.divisions {
+            let part = CGFloat(n) / CGFloat(Self.divisions)
+            NSRect(x: pad.minX + round(pad.width * part), y: pad.minY, width: 1, height: pad.height).fill()
+            NSRect(x: pad.minX, y: pad.minY + round(pad.height * part), width: pad.width, height: 1).fill()
         }
-        let x = round(CGFloat(point.x) * (bounds.width - 1))
-        let y = round(CGFloat(point.y) * (bounds.height - 1))
-        NSColor.systemCyan.withAlphaComponent(0.55).setFill()
-        NSRect(x: x, y: 0, width: 1, height: bounds.height).fill()
-        NSRect(x: 0, y: y, width: bounds.width, height: 1).fill()
-        NSColor.systemCyan.setFill()
-        NSBezierPath(ovalIn: NSRect(x: x - 3, y: y - 3, width: 7, height: 7)).fill()
+        drawPoint()
         if isAutomated {
             let curves = self.curves
             let xs = curves[0]?.band ?? point.x...point.x
             let ys = curves[1]?.band ?? point.y...point.y
-            func px(_ v: Float) -> CGFloat { round(CGFloat(v) * (bounds.width - 1)) }
-            func py(_ v: Float) -> CGFloat { round(CGFloat(v) * (bounds.height - 1)) }
+            func px(_ v: Float) -> CGFloat { pad.minX + round(CGFloat(v) * (pad.width - 1)) }
+            func py(_ v: Float) -> CGFloat { pad.minY + round(CGFloat(v) * (pad.height - 1)) }
             let band = NSRect(x: px(xs.lowerBound) - 3, y: py(ys.lowerBound) - 3,
                               width: px(xs.upperBound) - px(xs.lowerBound) + 7, height: py(ys.upperBound) - py(ys.lowerBound) + 7)
             NSColor.systemCyan.withAlphaComponent(0.14).setFill()
@@ -366,6 +367,18 @@ final class FXPointPad: NSView {
         NSGraphicsContext.restoreGraphicsState()
         NSColor.white.withAlphaComponent(0.1).setStroke()
         shape.stroke()
+    }
+
+    /// The set point: a dot with lines through it.
+    func drawPoint() {
+        let pad = padRect
+        let x = pad.minX + round(CGFloat(point.x) * (pad.width - 1))
+        let y = pad.minY + round(CGFloat(point.y) * (pad.height - 1))
+        NSColor.systemCyan.withAlphaComponent(0.55).setFill()
+        NSRect(x: x, y: pad.minY, width: 1, height: pad.height).fill()
+        NSRect(x: pad.minX, y: y, width: pad.width, height: 1).fill()
+        NSColor.systemCyan.setFill()
+        NSBezierPath(ovalIn: NSRect(x: x - 3, y: y - 3, width: 7, height: 7)).fill()
     }
 
     /// The automations of x and y, nil for none or one that is off.
@@ -399,9 +412,20 @@ final class FXPointPad: NSView {
     override func mouseDown(with event: NSEvent) { mouseDragged(with: event) }
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        point = SIMD2(Float(min(1, max(0, p.x / bounds.width))), Float(min(1, max(0, p.y / bounds.height))))
+        move(to: SIMD2(Float(min(1, max(0, p.x / bounds.width))), Float(min(1, max(0, p.y / bounds.height)))))
+    }
+
+    /// Sends the point a drag has reached.
+    final func move(to point: SIMD2<Float>) {
+        guard point != self.point else { return }
+        self.point = point
         changed(point)
     }
+}
+
+/// Made before the view whose control calls it.
+private final class FXChangeRelay {
+    var didChange: () -> Void = {}
 }
 
 final class FXParameterView: NSView {
@@ -425,7 +449,23 @@ final class FXParameterView: NSView {
     private let effectID: UUID
     /// The pattern (#241) of a checkbox or dropdown, against its set value.
     private var pattern: FXPatternCurve?
-    var height: CGFloat { control is FXPointPad ? FXPointPad.size.height + 9 : 24 }
+    private let relay: FXChangeRelay
+    /// After the control has changed the effect, for controls that show the same value.
+    var didChange: () -> Void {
+        get { relay.didChange }
+        set { relay.didChange = newValue }
+    }
+    var height: CGFloat {
+        switch control {
+        case let pad as FXPointPad:
+            let type = type(of: pad)
+            return type.size.height + max(9, type.margin * 2 + 2)
+        case let css as FXCSSControl:
+            return css.isOpen ? 24 + FXCSSControl.gap + FXCSSControl.editorHeight : 24
+        default:
+            return 24
+        }
+    }
 
     init(parameter: FXParameter, effect: FXInstance, model: EffectsViewModel,
          target: @escaping (FXControl) -> FXMappingTarget) {
@@ -435,8 +475,11 @@ final class FXParameterView: NSView {
         self.target = target
         self.model = model
         effectID = id
+        let relay = FXChangeRelay()
+        self.relay = relay
         let send: (FXValue) -> Void = { value in
             model.update(id) { $0.parameters[key] = value }
+            relay.didChange()
         }
         change = send
         label = NSTextField(labelWithString: parameter.displayName)
@@ -467,9 +510,18 @@ final class FXParameterView: NSView {
             let readout = self.readout
             let point = SIMD2(value.x, value.y)
             Self.show(point, in: readout)
-            control = FXPointPad(point: point) {
+            let changed: (SIMD2<Float>) -> Void = {
                 Self.show($0, in: readout)
                 send(.point($0))
+            }
+            if let box = parameter.box, case .slider(let scales, _)? = effect.definition.parameter(box.size)?.kind {
+                let shown = Self.box(box, of: effect)
+                control = FXPlacePad(point: point, page: shown.page, scale: shown.scale, scales: scales, scaled: { scale in
+                    model.update(id) { $0.parameters[box.size] = .slider(scale) }
+                    relay.didChange()
+                }, changed: changed)
+            } else {
+                control = FXPointPad(point: point, changed: changed)
             }
         case .text:
             control = FXTextField(text: parameter.text(effect.parameters[key]) ?? "", takesLineBreaks: parameter.takesLineBreaks,
@@ -487,6 +539,21 @@ final class FXParameterView: NSView {
                 // The others show a time.
                 return effect.definition.text(effect.parameters)?.string ?? "12:34:56"
             }, willOpen: willType, changed: { send(.text($0)) })
+        case .page:
+            control = FXPageControl(address: parameter.pageText(effect.parameters[key]) ?? "", effect: id,
+                                    pages: model.engine.pages, willEdit: willType, changed: { send(.text($0)) })
+        case .pageSize:
+            control = FXPageSizeControl(size: SIMD2(value.x, value.y), willEdit: willType, changed: { send(.point($0)) })
+        case .css:
+            let css = FXCSSControl(css: parameter.pageText(effect.parameters[key]) ?? "", willEdit: willType,
+                                   changed: { send(.text($0)) })
+            css.isOpen = model.unfoldedCSS.contains(id)
+            css.toggle = { [weak css] in
+                guard let css else { return }
+                css.isOpen = model.toggleCSS(id)
+                if css.isOpen { css.editor.beginEditing() }
+            }
+            control = css
         }
         super.init(frame: .zero)
         if let control = control as? NSControl { control.target = self }
@@ -529,17 +596,17 @@ final class FXParameterView: NSView {
         switch parameter.kind {
         case .slider, .toggle, .dropdown: return [.parameter(parameter.id)]
         case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
-        case .color, .text, .time, .font: return []
+        case .color, .text, .time, .font, .page, .pageSize, .css: return []
         }
     }
 
     /// The controls an input or the Dashboard can move: the control itself, or each axis. Not
-    /// colors, texts, times and fonts.
+    /// colors, texts, times, fonts and what sets a web page.
     private var mappableControls: [FXControl] {
         switch parameter.kind {
         case .slider, .toggle, .dropdown: return [.parameter(parameter.id)]
         case .point: return FXAxis.allCases.map { .axis(parameter.id, $0) }
-        case .color, .text, .time, .font: return []
+        case .color, .text, .time, .font, .page, .pageSize, .css: return []
         }
     }
 
@@ -550,6 +617,15 @@ final class FXParameterView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
+
+    /// The size of the page a place pad shows, and how large it shows.
+    private static func box(_ box: FXPageBox, of effect: FXInstance) -> (page: SIMD2<Float>, scale: Float) {
+        func value(_ id: String) -> SIMD4<Float> {
+            effect.definition.parameter(id)?.uniform(effect.parameters[id]) ?? .one
+        }
+        let page = value(box.pageSize)
+        return (SIMD2(page.x, page.y), value(box.size).x)
+    }
 
     private static func show(_ point: SIMD2<Float>, in readout: NSTextField) {
         readout.stringValue = String(format: "X  %.2f\nY  %.2f", point.x, point.y)
@@ -574,6 +650,10 @@ final class FXParameterView: NSView {
         case let slider as FXSlider:
             slider.show(value.x)
         case let pad as FXPointPad:
+            if let pad = pad as? FXPlacePad, let box = parameter.box {
+                let shown = Self.box(box, of: effect)
+                pad.show(page: shown.page, scale: shown.scale)
+            }
             let point = SIMD2(value.x, value.y)
             guard pad.point != point else { return }
             pad.point = point
@@ -584,6 +664,12 @@ final class FXParameterView: NSView {
             field.show(parameter.text(effect.parameters[parameter.id]) ?? FXParameter.timeText(Int(value.x)))
         case let font as FXFontControl:
             font.show(parameter.font(effect.parameters[parameter.id]) ?? "")
+        case let page as FXPageControl:
+            page.show(parameter.pageText(effect.parameters[parameter.id]) ?? "")
+        case let size as FXPageSizeControl:
+            size.show(SIMD2(value.x, value.y))
+        case let css as FXCSSControl:
+            css.show(parameter.pageText(effect.parameters[parameter.id]) ?? "")
         case let well as NSColorWell:
             let color = Self.color(value)
             if well.color != color {
@@ -603,8 +689,10 @@ final class FXParameterView: NSView {
         if button.state != state { button.state = state }
     }
 
-    /// Covers the control with mapping markers in input mapping mode. Colors, texts, times and fonts are not mappable.
+    /// Covers the control with mapping markers in input mapping mode. Colors, texts, times, fonts and what sets a
+    /// web page are not mappable.
     func showMapping(_ midi: MIDIViewModel) {
+        defer { markersDidChange() }
         guard midi.isMappingMode else {
             markers.forEach { $0.isHidden = true }
             return
@@ -623,6 +711,7 @@ final class FXParameterView: NSView {
 
     /// Covers the control while the Dashboard links one of its controls.
     func showLinking() {
+        defer { markersDidChange() }
         let isLinking = model.isLinking
         if isLinking, linkMarkers.isEmpty, let dashboard = model.dashboard, !mappableControls.isEmpty {
             linkMarkers = mappableControls.map { FXLinkMarker(target: target($0), dashboard: dashboard) }
@@ -632,6 +721,10 @@ final class FXParameterView: NSView {
         for marker in linkMarkers {
             if isLinking { marker.refresh() } else { marker.isHidden = true }
         }
+    }
+
+    private func markersDidChange() {
+        (control as? FXPlacePad)?.isCovered = (markers as [NSView] + automationMarkers + linkMarkers).contains { !$0.isHidden }
     }
 
     // MARK: Automation
@@ -686,6 +779,7 @@ final class FXParameterView: NSView {
 
     /// Covers the controls that can move with the beat with markers in automation mode.
     func showAutomationMode(_ isOn: Bool, effect: FXInstance?) {
+        defer { markersDidChange() }
         guard isOn else {
             automationMarkers.forEach { $0.isHidden = true }
             return
@@ -724,7 +818,7 @@ final class FXParameterView: NSView {
         let x = FXLook.controlX
         label.frame = NSRect(x: 0, y: 5, width: FXLook.labelWidth, height: 14)
         switch control {
-        case is FXTextField, is FXFontControl:
+        case is FXTextField, is FXFontControl, is FXPageControl, is FXPageSizeControl:
             control.frame = NSRect(x: x, y: 3, width: bounds.width - x, height: FXLook.controlHeight)
         case is FXSlider:
             control.frame = NSRect(x: x, y: 3, width: bounds.width - x, height: 18)
@@ -739,10 +833,13 @@ final class FXParameterView: NSView {
         case is NSColorWell:
             control.frame = NSRect(x: x, y: 4, width: 36, height: 16)
             readout.frame = NSRect(x: x + 44, y: 5, width: 96, height: 14)
-        case is FXPointPad:
-            let pad = NSRect(origin: NSPoint(x: x, y: 4), size: FXPointPad.size)
-            control.frame = pad
-            readout.frame = NSRect(x: pad.maxX + 8, y: 4, width: 64, height: 30)
+        case is FXCSSControl:
+            control.frame = NSRect(x: x, y: 3, width: bounds.width - x, height: bounds.height - 6)
+        case let point as FXPointPad:
+            let type = type(of: point)
+            let pad = NSRect(origin: NSPoint(x: x, y: max(4, type.margin)), size: type.size)
+            control.frame = pad.insetBy(dx: -type.margin, dy: -type.margin)
+            readout.frame = NSRect(x: pad.maxX + 8, y: pad.minY, width: min(64, bounds.width - pad.maxX - 8), height: 30)
             // X on the left half, Y on the right.
             let half = floor(pad.width / 2)
             let halves = [NSRect(x: pad.minX, y: pad.minY, width: half - 1, height: pad.height),
