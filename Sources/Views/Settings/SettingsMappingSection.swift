@@ -62,7 +62,7 @@ private struct MIDIMappingTargetDevicePicker: View {
     @ObservedObject private var midiService = MIDIService.shared
 
     private var availableDevices: [MIDIDeviceOption] {
-        midiDeviceOptions(from: midiService.availableSources)
+        MIDIDeviceOption.all(from: midiService.availableSources)
     }
 
     var body: some View {
@@ -103,7 +103,7 @@ private struct MIDIMappingAssignmentsSection: View {
     let category: MIDIAction.Category
 
     private var availableDevices: [MIDIDeviceOption] {
-        midiDeviceOptions(from: midiService.availableSources)
+        MIDIDeviceOption.all(from: midiService.availableSources)
     }
 
     var body: some View {
@@ -121,22 +121,6 @@ private struct MIDIMappingAssignmentsSection: View {
             Text("New MIDI assignments use the selected target device; existing assignments can be changed individually.")
         }
     }
-}
-
-private struct MIDIDeviceOption: Identifiable {
-    let id: Int32
-    let name: String
-}
-
-private func midiDeviceOptions(from sources: [MIDIDeviceInfo]) -> [MIDIDeviceOption] {
-    let sourcesByID = Dictionary(
-        grouping: sources.filter { $0.uniqueID != MIDIMap.allDevicesID },
-        by: \.uniqueID
-    )
-    return sourcesByID.compactMap { id, matchingSources in
-        matchingSources.first.map { MIDIDeviceOption(id: id, name: $0.name) }
-    }
-    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 }
 
 /// Effect assignments, learned with the Effects window's link button.
@@ -163,7 +147,7 @@ private struct FXMappingAssignmentsSection: View {
                 FXMappingRow(
                     target: target,
                     store: store,
-                    availableDevices: midiDeviceOptions(from: midiService.availableSources)
+                    availableDevices: MIDIDeviceOption.all(from: midiService.availableSources)
                 )
             }
         } header: {
@@ -201,7 +185,7 @@ private struct DashboardMappingAssignmentsSection: View {
                 FXMappingRow(
                     target: .dashboard(target),
                     store: store,
-                    availableDevices: midiDeviceOptions(from: midiService.availableSources)
+                    availableDevices: MIDIDeviceOption.all(from: midiService.availableSources)
                 )
             }
         } header: {
@@ -278,14 +262,7 @@ private struct FXMappingRow: View {
 
                     if map.isMIDI {
                         Picker("Device", selection: deviceBinding(map)) {
-                            Text(MIDIMap.allDevicesName).tag(MIDIMap.allDevicesID)
-                            ForEach(availableDevices) { device in
-                                Text(device.name).tag(device.id)
-                            }
-                            if map.deviceID != MIDIMap.allDevicesID,
-                               !availableDevices.contains(where: { $0.id == map.deviceID }) {
-                                Text("\(map.deviceName) (Disconnected)").tag(map.deviceID)
-                            }
+                            ForEach(map.deviceChoices(among: availableDevices)) { Text($0.name).tag($0.id) }
                         }
                         .labelsHidden()
                         .controlSize(.small)
@@ -336,14 +313,7 @@ private struct FXMappingRow: View {
     private func deviceBinding(_ map: MIDIMap) -> Binding<Int32> {
         Binding(
             get: { map.deviceID },
-            set: { deviceID in
-                var next = map
-                next.deviceID = deviceID
-                next.deviceName = deviceID == MIDIMap.allDevicesID
-                    ? MIDIMap.allDevicesName
-                    : availableDevices.first { $0.id == deviceID }?.name ?? map.deviceName
-                store.setMapping(next)
-            }
+            set: { store.setMapping(map.limited(to: $0, among: availableDevices)) }
         )
     }
 
@@ -404,16 +374,7 @@ private struct MIDIMappingRow: View {
 
                             if map.isMIDI {
                                 Picker("Device", selection: deviceBinding(for: map)) {
-                                    Text(MIDIMap.allDevicesName)
-                                        .tag(MIDIMap.allDevicesID)
-                                    ForEach(availableDevices) { device in
-                                        Text(device.name).tag(device.id)
-                                    }
-                                    if map.deviceID != MIDIMap.allDevicesID,
-                                       !availableDevices.contains(where: { $0.id == map.deviceID }) {
-                                        Text("\(map.deviceName) (Disconnected)")
-                                            .tag(map.deviceID)
-                                    }
+                                    ForEach(map.deviceChoices(among: availableDevices)) { Text($0.name).tag($0.id) }
                                 }
                                 .labelsHidden()
                                 .controlSize(.small)

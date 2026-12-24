@@ -81,6 +81,8 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
 
         observe(model.changes)
         observe(model.midi.dashboardMappingChanges)
+        // The strip's menu of devices.
+        observe(MIDIService.shared.$availableSources)
         model.valueChanges.sink { [weak self] in self?.setNeedsValues() }.store(in: &subscriptions)
         reconcile()
     }

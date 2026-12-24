@@ -213,7 +213,8 @@ final class DashboardWindowTests: DashboardTestCase {
         try drag(cell(1, 1))
         XCTAssertEqual(profile.controls.map(\.kind), [.button])
         XCTAssertEqual(profile.controls.map(\.place), [.init(x: 1, y: 1)])
-        XCTAssertEqual(try controlView(profile.controls[0].id).look.title, "Note 36")
+        XCTAssertEqual(try controlView(profile.controls[0].id).look.title, "Note 36 (G1, Ch1)")
+        XCTAssertEqual(try controlView(profile.controls[0].id).look.shortTitle, "Note 36")
         XCTAssertEqual(model.waiting?.cell, .init(x: 2, y: 1))
         XCTAssertFalse(view.strip.waitingBar.isHidden)
         XCTAssertEqual(view.strip.waitingBar.text, "Touch a control on your controller")
@@ -728,36 +729,119 @@ final class DashboardWindowTests: DashboardTestCase {
         XCTAssertEqual(again.item(withTitle: "Play/Pause")?.state, .on)
     }
 
-    /// The strip names the input of the selected control, whatever the control is called.
-    func testTheStripShowsTheInput() async throws {
+    /// The strip names the inputs of the selected control, whatever the control is called.
+    func testTheStripShowsTheInputs() async throws {
         setChain([FXInstance(.blur)])
         let knob = addShown(.knob, [DashboardLink(target: radius(), from: 0, to: 0.1)], at: .init(x: 0, y: 0))
         let button = addShown(.button, at: .init(x: 1, y: 0))
         model.rename(knob, to: "CC 99")
         try map(knob, cc: 21)
-        let input = view.strip.inputLabel
+        let inputs = view.strip.inputs
         edit(knob)
-        XCTAssertFalse(input.isHidden)
-        XCTAssertEqual(input.stringValue, "CC 21 (Ch1) — All")
+        XCTAssertFalse(inputs.isHidden)
+        XCTAssertEqual(inputs.rows.map(\.label.stringValue), ["CC 21 (Ch1)"])
+        XCTAssertEqual(inputs.rows[0].devicePopup.titleOfSelectedItem, "All")
 
         model.select([button])
         await nextTurn()
-        XCTAssertEqual(input.stringValue, "Not mapped")
+        XCTAssertTrue(inputs.rows.isEmpty)
         // Mapped meanwhile, as in Settings.
         try map(button, note: 36)
+        await nextTurn()
+        XCTAssertEqual(view.strip.nameField.textField.placeholderAttributedString?.string, "Note 36 (Ch1)", "named as the input is shown")
         XCTAssertTrue(midi.store.setMapping(MIDIMap(target: .dashboard(try control(button).mappingTarget), oscAddress: "/pad/1")))
         await nextTurn()
-        XCTAssertEqual(input.stringValue, "Note 36 (Ch1) — All / OSC /pad/1")
+        XCTAssertEqual(inputs.rows.map(\.label.stringValue), ["Note 36 (Ch1)", "OSC /pad/1"])
+        XCTAssertEqual(inputs.rows.map(\.devicePopup.isHidden), [false, true], "only MIDI has devices")
         view.strip.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThanOrEqual(input.frame.minY, view.strip.nameField.frame.maxY)
-        XCTAssertLessThan(input.frame.maxY, view.strip.linkButton.frame.minY)
+        XCTAssertGreaterThanOrEqual(inputs.frame.minY, view.strip.nameField.frame.maxY)
+        XCTAssertLessThan(inputs.frame.maxY, view.strip.linkButton.frame.minY)
+        XCTAssertLessThanOrEqual(inputs.rows[1].frame.maxY, inputs.bounds.maxY)
 
-        midi.store.removeMapping(for: .dashboard(try control(button).mappingTarget), kind: .midi)
+        inputs.rows[0].removeButton.performClick(nil)
         await nextTurn()
-        XCTAssertEqual(input.stringValue, "OSC /pad/1")
+        XCTAssertEqual(inputs.rows.map(\.label.stringValue), ["OSC /pad/1"])
+        model.undoManager.undo()
+        await nextTurn()
+        XCTAssertEqual(inputs.rows.map(\.label.stringValue), ["Note 36 (Ch1)", "OSC /pad/1"])
+        model.undoManager.redo()
+        await nextTurn()
+        XCTAssertEqual(inputs.rows.map(\.label.stringValue), ["OSC /pad/1"])
+        // Used by something else since, it stays there.
+        model.undoManager.undo()
+        model.undoManager.redo()
+        try map(addShown(.button, at: .init(x: 2, y: 0)), note: 36)
+        model.undoManager.undo()
+        XCTAssertEqual(midi.store.mappings(for: .dashboard(try control(button).mappingTarget)).map(\.kind), [.osc])
+
         model.select([knob, button])
         await nextTurn()
-        XCTAssertTrue(input.isHidden)
+        XCTAssertTrue(inputs.isHidden)
+    }
+
+    /// The strip limits a MIDI input to a device, as Settings does.
+    func testTheStripChoosesTheDevice() async throws {
+        let service = MIDIService.shared, sources = service.availableSources
+        defer { service.availableSources = sources }
+        service.availableSources = [MIDIDeviceInfo(endpointRef: 2, name: "X1", uniqueID: 43),
+                                    MIDIDeviceInfo(endpointRef: 1, name: "Test", uniqueID: 42)]
+        let knob = addShown(.knob, at: .init(x: 0, y: 0))
+        try map(knob, cc: 21)
+        edit(knob)
+        let popup = try XCTUnwrap(view.strip.inputs.rows.first).devicePopup
+        XCTAssertEqual(popup.itemTitles, ["All", "Test", "X1"])
+        func choose(_ index: Int) {
+            popup.selectItem(at: index)
+            popup.sendAction(popup.action, to: popup.target)
+        }
+        func device() throws -> String? { midi.store.mappings(for: .dashboard(try control(knob).mappingTarget)).first?.deviceDisplayName }
+
+        choose(2)
+        XCTAssertEqual(try device(), "X1")
+        cc(21, 127)
+        XCTAssertEqual(try control(knob).value, 0, "another device does not turn it")
+        // Its own choice stays there without the device.
+        service.availableSources = []
+        await nextTurn()
+        XCTAssertEqual(popup.itemTitles, ["All", "X1 (Disconnected)"])
+        XCTAssertEqual(popup.titleOfSelectedItem, "X1 (Disconnected)")
+
+        choose(0)
+        XCTAssertEqual(try device(), "All")
+        cc(21, 127)
+        XCTAssertEqual(try control(knob).value, 1)
+        model.undoManager.undo()
+        XCTAssertEqual(try device(), "X1")
+        model.undoManager.undo()
+        XCTAssertEqual(try device(), "All")
+        await nextTurn()
+        XCTAssertEqual(popup.titleOfSelectedItem, "All")
+
+        // Undone, only the device goes back: Settings set the encoding since.
+        service.availableSources = [MIDIDeviceInfo(endpointRef: 1, name: "Test", uniqueID: 42)]
+        await nextTurn()
+        choose(1)
+        var input = try XCTUnwrap(midi.store.mappings(for: .dashboard(try control(knob).mappingTarget)).first)
+        XCTAssertEqual(input.deviceDisplayName, "Test")
+        input.relativeMode = .binaryOffset
+        XCTAssertTrue(midi.store.setMapping(input))
+        model.undoManager.undo()
+        input = try XCTUnwrap(midi.store.mappings(for: .dashboard(try control(knob).mappingTarget)).first)
+        XCTAssertEqual(input.relativeMode, .binaryOffset)
+        XCTAssertEqual(input.deviceDisplayName, "All")
+        // Removed there, it stays so.
+        await nextTurn()
+        choose(1)
+        input = try XCTUnwrap(midi.store.mappings(for: .dashboard(try control(knob).mappingTarget)).first)
+        XCTAssertEqual(input.deviceDisplayName, "Test")
+        midi.store.removeMapping(for: input.target, kind: .midi)
+        model.undoManager.undo()
+        XCTAssertNil(try device())
+    }
+
+    func testDevicesOfTheSameNameKeepTheirPlaces() {
+        let sources = (1...8).map { MIDIDeviceInfo(endpointRef: UInt32($0), name: "X1", uniqueID: Int32($0)) }
+        for _ in 0..<50 { XCTAssertEqual(MIDIDeviceOption.all(from: sources.shuffled()).map(\.id), Array(1...8)) }
     }
 
     /// Dragging a link's end in the strip moves the effect along, and is one edit.

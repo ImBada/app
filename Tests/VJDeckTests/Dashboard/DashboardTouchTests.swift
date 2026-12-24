@@ -124,7 +124,7 @@ final class DashboardTouchTests: DashboardTestCase {
         XCTAssertEqual(places, (0..<16).map { DashboardPlace(x: $0 % 8, y: $0 / 8) })
         XCTAssertEqual(inputs, (21...28).map { "CC \($0)" } + (36...43).map { "Note \($0)" })
         XCTAssertEqual(model.waiting?.cell, DashboardPlace(x: 0, y: 2))
-        XCTAssertEqual(model.title(of: profile.controls[0]), "CC 21", "eight knobs called Knob would look the same")
+        XCTAssertEqual(model.title(of: profile.controls[0]), "CC 21 (G1, Ch1)", "eight knobs called Knob would look the same")
 
         let knob = profile.controls[1], pad = profile.controls[8]
         setChain([FXInstance(.blur, enabled: false)])
