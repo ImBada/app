@@ -116,7 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // forwards unhandled key events while CefDoMessageLoopWork() runs). Shutting CEF down there
         // would tear it down under its own stack, so ask again once that work has returned.
         if VJDeckCEFRuntime.isRunningMessageLoopWork() {
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+            // Not a block of the main queue: MIDI and OSC would wait for the dialog's answer.
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated { NSApp.terminate(nil) }
+            }
             return .terminateCancel
         }
         #endif

@@ -1,5 +1,5 @@
+import AppKit
 import Combine
-import Foundation
 
 /// One deck's models and the wiring between them: MIDI actions and LED feedback, Auto Sync
 /// following playback, the waveform's cached cues, the sync audio, and the deck's place in the
@@ -16,6 +16,8 @@ final class DeckController: ObservableObject {
     private var observed: Observed?
     private var needsReconcile = false
     private(set) var isStarted = false
+    /// From a mapped Open File's press until its panel has closed.
+    private var isOpeningFile = false
 
     /// The values the deck reacts to when they change.
     private struct Observed: Equatable {
@@ -193,7 +195,19 @@ final class DeckController: ObservableObject {
             if !player.isStillImage { player.isLooping.toggle() }
         case .muteToggle:
             if !player.isStillImage { player.isMuted.toggle() }
-        case .openFile: player.openFile()
+        case .openFile:
+            // Not from the main queue, where MIDI and OSC come in: they would wait for the panel to
+            // close. So a second press can come while it is open, and must not open another. A press
+            // while a menu is open waits for that to close.
+            guard !isOpeningFile, NSApp?.modalWindow == nil else { return }
+            isOpeningFile = true
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    defer { self.isOpeningFile = false }
+                    if self.isStarted { self.player.openFile() }
+                }
+            }
         case .autoSync:
             guard DeckAutoSync.canToggle(player: player, sync: sync) else { return }
             DeckAutoSync.toggle(player: player, sync: sync)

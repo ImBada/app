@@ -444,10 +444,12 @@ final class PlayerViewModel: ObservableObject {
         isMediaChangeBlockedNoticeVisible = false
     }
 
+    /// Asks for the file to open; tests answer it themselves. Runs until the panel closes.
+    var chooseMediaFile: (_ videoOnly: Bool) -> URL? = { FilePanels.chooseMediaFile(videoOnly: $0) }
+
     /// `videoOnly` is a mini deck's: no images or PDFs.
     func openFile(videoOnly: Bool = false) {
-        guard permitMediaChangeOrPresentNotice(),
-              let url = FilePanels.chooseMediaFile(videoOnly: videoOnly) else { return }
+        guard permitMediaChangeOrPresentNotice(), let url = chooseMediaFile(videoOnly) else { return }
         loadVideo(url: url)
     }
 
