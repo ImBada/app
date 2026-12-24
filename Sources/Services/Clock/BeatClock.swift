@@ -28,11 +28,16 @@ final class BeatClock: @unchecked Sendable {
         let bpm: Double
     }
 
-    private let state: OSAllocatedUnfairLock<Source>
+    private struct State {
+        var source: Source
+        var generation = 0
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
 
     init(now: CFTimeInterval = CACurrentMediaTime()) {
         let timeline = BeatTimeline(bpm: Self.defaultBPM, anchorTime: now, beatAtAnchor: 0)
-        state = OSAllocatedUnfairLock(initialState: .free(timeline))
+        state = OSAllocatedUnfairLock(initialState: State(source: .free(timeline)))
     }
 
     /// The beats and BPM where the music is at `time` (`CACurrentMediaTime` seconds): what is
@@ -59,11 +64,20 @@ final class BeatClock: @unchecked Sendable {
     var currentBeats: Double { reading(at: CACurrentMediaTime()).beats }
 
     var source: Source {
-        state.withLock { $0 }
+        state.withLock { $0.source }
+    }
+
+    /// Goes up each time the source is set, so a jump of the beat can be told from the followed
+    /// deck's own (a loop, a seek). Safe from any thread.
+    var generation: Int {
+        state.withLock { $0.generation }
     }
 
     func setSource(_ source: Source) {
-        state.withLock { $0 = source }
+        state.withLock {
+            $0.source = source
+            $0.generation += 1
+        }
     }
 
     /// Runs free from `time` on at the BPM and beat it has there: following a deck, as if the

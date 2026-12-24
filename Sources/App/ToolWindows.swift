@@ -60,7 +60,8 @@ extension BeatClockModel {
     static let shared = BeatClockModel(
         master: MasterOutputWindowController.shared.viewModel,
         decks: PlaylistViewModel.shared.$activeDecks.eraseToAnyPublisher(),
-        midi: MIDIViewModel(deck: MIDIMappingStore.clockDeck)
+        midi: MIDIViewModel(deck: MIDIMappingStore.clockDeck),
+        midiClock: .shared
     )
 }
 

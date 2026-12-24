@@ -1,4 +1,5 @@
 import Foundation
+import AVFAudio
 import CoreMIDI
 
 /// MIDI device info
@@ -34,6 +35,13 @@ final class MIDIService: ObservableObject {
     private var outputPort: MIDIPortRef = 0
     private var hasLoggedOutputPortFailure = false
     private var isSetup = false
+
+    /// The port other apps see as "VJDeck", for what the app sends of its own (MIDI Clock).
+    /// Written on the main thread; the clock's queue sends from it.
+    private var virtualSource: MIDIEndpointRef = 0
+    private let virtualSourceLock = NSLock()
+    /// Kept the same so apps find the port they were set to again: "VJDk".
+    private static let virtualSourceUniqueID: Int32 = 0x564A_446B
 
     @Published var availableSources: [MIDIDeviceInfo] = []
 
@@ -116,6 +124,7 @@ final class MIDIService: ObservableObject {
         }
 
         _ = ensureOutputPort()
+        createVirtualSource()
 
         isSetup = true
         refreshSources()
@@ -135,6 +144,10 @@ final class MIDIService: ObservableObject {
         let oldOutputPort = outputPort
         let oldInputPort = inputPort
         let oldClient = midiClient
+        virtualSourceLock.lock()
+        let oldVirtualSource = virtualSource
+        virtualSource = 0
+        virtualSourceLock.unlock()
         outputPort = 0
         inputPort = 0
         midiClient = 0
@@ -150,7 +163,58 @@ final class MIDIService: ObservableObject {
 
         if oldOutputPort != 0 { MIDIPortDispose(oldOutputPort) }
         if oldInputPort != 0 { MIDIPortDispose(oldInputPort) }
+        if oldVirtualSource != 0 { MIDIEndpointDispose(oldVirtualSource) }
         if oldClient != 0 { MIDIClientDispose(oldClient) }
+    }
+
+    @MainActor
+    private func createVirtualSource() {
+        #if !VJDECK_TESTING
+        // Its only use so far is the BPM Clock's.
+        guard Ver2Features.isEnabled else { return }
+        var source: MIDIEndpointRef = 0
+        let status = MIDISourceCreateWithProtocol(midiClient, "VJDeck" as CFString, ._1_0, &source)
+        guard status == noErr else {
+            print("[MIDI] Failed to create the VJDeck port: \(status)")
+            return
+        }
+        // Taken while another copy of the app runs; the system's own ID stays then.
+        MIDIObjectSetIntegerProperty(source, kMIDIPropertyUniqueID, Self.virtualSourceUniqueID)
+        MIDIObjectSetIntegerProperty(source, kMIDIPropertyTransmitsClock, 1)
+        virtualSourceLock.lock()
+        virtualSource = source
+        virtualSourceLock.unlock()
+        #endif
+    }
+
+    /// Sends MIDI Clock messages from the VJDeck port, each delivered at its time. Safe from any
+    /// thread.
+    func sendClock(_ events: [MIDIClockStream.Event]) {
+        // Held while sending, so `stop` doesn't dispose the port meanwhile.
+        virtualSourceLock.lock()
+        defer { virtualSourceLock.unlock() }
+        guard virtualSource != 0 else { return }
+        Self.withClockEventList(events) { eventList in
+            let status = MIDIReceivedEventList(virtualSource, eventList)
+            if status != noErr { print("[MIDI] Failed to send MIDI Clock: \(status)") }
+        }
+    }
+
+    /// `events` as Core MIDI takes them, in as many lists as they need.
+    static func withClockEventList(_ events: [MIDIClockStream.Event], _ body: (UnsafePointer<MIDIEventList>) -> Void) {
+        // 16 bytes a message.
+        let size = 1024
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<MIDIEventList>.alignment)
+        defer { buffer.deallocate() }
+        let list = buffer.assumingMemoryBound(to: MIDIEventList.self)
+        for start in stride(from: 0, to: events.count, by: 32) {
+            var packet = MIDIEventListInit(list, ._1_0)
+            for event in events[start..<min(start + 32, events.count)] {
+                var word = MIDI1UPSystemCommon(0, event.message.rawValue, 0, 0)
+                packet = MIDIEventListAdd(list, size, packet, AVAudioTime.hostTime(forSeconds: event.time), 1, &word)
+            }
+            body(list)
+        }
     }
 
     /// Send a MIDI message back to a device for LED feedback.
@@ -352,6 +416,8 @@ final class MIDIService: ObservableObject {
         let sourceCount = MIDIGetNumberOfSources()
         for index in 0..<sourceCount {
             let source = MIDIGetSource(index)
+            // The app's own port is listed too.
+            if source == virtualSource { continue }
             let name = Self.endpointName(source)
             var uniqueID: Int32 = 0
             let idStatus = MIDIObjectGetIntegerProperty(
