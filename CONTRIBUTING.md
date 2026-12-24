@@ -8,8 +8,9 @@ FFmpeg build from [vjdeck/ffmpeg](https://github.com/vjdeck/ffmpeg) releases int
 ignored `.ffmpeg/`, and pinned yt-dlp and Deno binaries and their licenses into
 ignored `.web-tools/`. The Syphon binaries are tracked in `Frameworks/`.
 
-Before proposing a change, run the checks in [docs/testing.md](docs/testing.md). If you
-edit `project.yml`, run `xcodegen generate` and include the generated
+Run the full test suite only once the final review is done, right before the
+merge; see [Tests in a pull request](#tests-in-a-pull-request). If you edit
+`project.yml`, run `xcodegen generate` and include the generated
 `VJDeck.xcodeproj` changes in the same commit. Do not commit `.ffmpeg/`,
 `.web-tools/`, `.build/`, or other local build products.
 
@@ -91,6 +92,23 @@ were mirrored there, and its latest release (v1.9.0) moves those copies to a
 version that checks `vjdeck/app`; later releases are published only to
 `vjdeck/app`. Never delete that v1.9.0 release or create a repository at the
 old path, or those copies stop receiving updates.
+
+## Tests in a pull request
+
+- Do not run the full test suite before the maintainer's final review is
+  finished. Run it right before the merge, on the commit that will be merged
+  (after the rebase onto `main`), with the commands in
+  [docs/testing.md](docs/testing.md).
+- If a change affects other features, run only the tests for that change ahead of
+  time, with `-only-testing:VJDeckTests/<class>`.
+- If the full suite fails, fix it, run the tests for the fix, have the fix
+  reviewed, and run the full suite again before merging.
+- Every pull request body has the test checklist from the
+  [pull request template](.github/PULL_REQUEST_TEMPLATE.md). GitHub fills it in on
+  the web; with `gh pr create --body`, copy it in. Check the full suite box only
+  after the run, with its commit and result. Do not merge while it is unchecked.
+
+CI runs the full suite on every push by itself; it does not replace this run.
 
 ## Implementation principles
 

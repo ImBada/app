@@ -1,5 +1,9 @@
 # Testing
 
+In a pull request, run the full suite only after the final review, right before
+the merge. Until then, run only the tests for a change that affects other
+features. See [Tests in a pull request](../CONTRIBUTING.md#tests-in-a-pull-request).
+
 Start in a clean checkout on Apple Silicon with the requirements in
 [README.md](../README.md#빌드). Run from the repository root:
 
