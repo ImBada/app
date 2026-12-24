@@ -40,9 +40,9 @@ didFailNavigationWithError:(NSString *)errorDescription
 /// Implementations must tolerate being called off the main thread.
 - (void)cefTab:(NSUUID *)tabID didReceiveZeroCopyIOSurface:(IOSurfaceRef)surface;
 /// A frame of the tab's active <video> from the engine export (VJDeck's CEF build), delivered on
-/// CEF's capture thread, never the main thread. The pixel buffer (BGRA, IOSurface-backed) carries
-/// the frame lease: Chromium reuses the buffer only after the last reference is released, so keep
-/// only the latest frames. `captureTimestamp` (microseconds since the export's first frame) follows the
+/// CEF's capture thread, never the main thread. The pixel buffer (IOSurface-backed) is BGRA or
+/// the decoder's own NV12 picture, and may change from frame to frame. It carries the frame lease:
+/// Chromium reuses the buffer only after the last reference is released, so keep only the latest frames. `captureTimestamp` (microseconds since the export's first frame) follows the
 /// display grid of the compositor that drew the frame. Must return quickly.
 - (void)cefTab:(NSUUID *)tabID
     didReceiveExportedVideoFrame:(CVPixelBufferRef)pixelBuffer
