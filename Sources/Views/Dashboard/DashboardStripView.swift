@@ -141,8 +141,10 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
                 .init(choice: .hold, title: "Hold", help: "At the on values while held, then back to the values from before"),
             ], selection: control.mode)
             inputs.update(model.midi.store.mappings(for: .dashboard(control.mappingTarget)), devices: model.devices)
-            hintLabel.stringValue = control.links.isEmpty ? "Choose what it works here, or click a control in Effects"
-                : "or click a control in Effects"
+            let hasEffects = !model.engine.isDisabled
+            hintLabel.stringValue = control.links.isEmpty
+                ? "Choose what it works here" + (hasEffects ? ", or click a control in Effects" : "")
+                : hasEffects ? "or click a control in Effects" : ""
         } else {
             namedID = nil
             hintLabel.stringValue = count > 1 ? "Drag one of them to move them together"
@@ -197,7 +199,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
         let menu = NSMenu()
         for scope in FXScope.all {
             let chain = model.engine.chain(for: scope)
-            if case .deck(let number) = scope, MiniDeckNumbers.isMini(number), chain == nil { continue }
+            if case .deck(let number) = scope, MiniDeckNumbers.isMini(number), model.engine.decks[number] == nil { continue }
             let submenu = NSMenu()
             addAppControls(of: scope.surface, for: control, to: submenu)
             let count = submenu.numberOfItems

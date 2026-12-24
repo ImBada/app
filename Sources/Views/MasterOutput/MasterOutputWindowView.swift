@@ -13,7 +13,7 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
     }
 
     /// The fade length takes its width from the crossfader, which stays as long as without it.
-    static let minSize = NSSize(width: Ver2Features.isEnabled ? 620 : 480, height: 160)
+    static let minSize = NSSize(width: 620, height: 160)
 
     private static let controlHeight = WindowChrome.headerControlHeight
     private static let toolSize = NSSize(width: ToolbarButtonLook.width, height: controlHeight)
@@ -116,12 +116,9 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
             self.fullscreenButton.popUp(menu, at: NSPoint(x: shape.maxX - menu.size.width, y: shape.maxY + 4))
         }
 
-        for view in [headerBackground, headerHairline, titleLabel, blendModePill, fullscreenButton, mappingButton] {
+        for view in [headerBackground, headerHairline, titleLabel, blendModePill, layersButton, effectsButton,
+                     fullscreenButton, mappingButton] {
             addSubview(view)
-        }
-        if Ver2Features.isEnabled {
-            addSubview(layersButton)
-            addSubview(effectsButton)
         }
     }
 
@@ -136,10 +133,9 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
         fadeSeparator.wantsLayer = true
         fadeSeparator.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.15).cgColor
 
-        for view in [deckALabel, deckAPopUp, toAButton, crossfader, toBButton, deckBPopUp, deckBLabel] { addSubview(view) }
-        if Ver2Features.isEnabled {
-            addSubview(fadeSeparator)
-            addSubview(fadeLengthPill)
+        for view in [deckALabel, deckAPopUp, toAButton, crossfader, toBButton, deckBPopUp, deckBLabel,
+                     fadeSeparator, fadeLengthPill] {
+            addSubview(view)
         }
     }
 
@@ -147,6 +143,7 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
         observe(viewModel.$blendMode)
         observe(viewModel.$layerStack.map(\.isEnabled).removeDuplicates())
         observe(viewModel.$hasActiveFX)
+        observe(viewModel.$isFXDisabled)
         observe(viewModel.$fullscreenDisplayID)
         // The fader follows the value itself.
         observe(viewModel.$masterOpacity.map { $0 > 0 }.removeDuplicates())
@@ -163,6 +160,7 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
         super.reconcile()
         blendModePill.selection = viewModel.blendMode
         layersButton.isActive = viewModel.isLayersModeEnabled
+        effectsButton.isHidden = viewModel.isFXDisabled
         effectsButton.isActive = viewModel.hasActiveFX
         effectsButton.setText("FX", font: .systemFont(ofSize: 11, weight: .bold),
                               color: viewModel.hasActiveFX ? .systemCyan : .white.withAlphaComponent(ToolbarButtonLook.iconAlpha))
@@ -310,14 +308,11 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
         let faderLeft = x + button.width + Self.barGap
 
         x = bounds.width - Self.barPadding
-        if Ver2Features.isEnabled {
-            x -= fadeLengthPill.size.width
-            place(fadeLengthPill, x: x, size: fadeLengthPill.size)
-            x -= Self.barGap + 1
-            place(fadeSeparator, x: x, size: NSSize(width: 1, height: 20))
-            x -= Self.barGap
-        }
-        x -= labelWidth
+        x -= fadeLengthPill.size.width
+        place(fadeLengthPill, x: x, size: fadeLengthPill.size)
+        x -= Self.barGap + 1
+        place(fadeSeparator, x: x, size: NSSize(width: 1, height: 20))
+        x -= Self.barGap + labelWidth
         placeLabel(deckBLabel, centeredIn: NSRect(x: x, y: midY, width: labelWidth, height: 0))
         x -= 4 + Self.deckPopUpWidth
         placePopUp(deckBPopUp, x: x)

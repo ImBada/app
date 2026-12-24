@@ -137,6 +137,8 @@ final class PlayerViewModel: ObservableObject {
     /// The sound its effects react to (#131), set by `FXAudioModel`.
     nonisolated let fxAudio = FXAudioListener()
     @Published private(set) var hasActiveFX = false
+    /// Settings' Disable FX: the chain is kept and draws nothing, and the deck has no FX button.
+    @Published private(set) var isFXDisabled = false
     private var syphonRetireObserver: Any?
 
     // Web Browser live input (pinned to a specific tab ID)
@@ -2177,9 +2179,20 @@ final class PlayerViewModel: ObservableObject {
         fxChainSetCount += 1
         #endif
         fxChain = chain
+        drawFXChain(next: next)
+    }
+
+    func setFXDisabled(_ isDisabled: Bool) {
+        guard isDisabled != isFXDisabled else { return }
+        isFXDisabled = isDisabled
+        drawFXChain(next: nil)
+    }
+
+    private func drawFXChain(next: FXChainNext?) {
+        let chain = isFXDisabled ? FXChain() : fxChain
         let active = !chain.steps.isEmpty
         if hasActiveFX != active { hasActiveFX = active }
-        frameOutput.setFXChain(chain, next: next)
+        frameOutput.setFXChain(chain, next: isFXDisabled ? nil : next)
     }
 
     /// Lets other decks' effects (Displace) read this deck as Deck `number`,

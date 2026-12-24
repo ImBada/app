@@ -32,8 +32,7 @@ final class MIDIClockOutput: ObservableObject {
          send: @escaping @Sendable ([MIDIClockStream.Event]) -> Void) {
         sender = MIDIClockSender(clock: clock, send: send)
         self.defaults = defaults
-        // Builds without the BPM Clock don't have the setting either.
-        isOn = Ver2Features.isEnabled && (defaults.object(forKey: Self.isOnKey) as? Bool ?? true)
+        isOn = defaults.object(forKey: Self.isOnKey) as? Bool ?? true
         offset = Self.clamped(defaults.double(forKey: Self.offsetKey))
         sender.setOffset(offset)
         if isOn { startSending() }

@@ -94,7 +94,7 @@ xcrun swiftc -O -swift-version 5 -target arm64-apple-macos15.4 \
   "$repo_root/Sources/Rendering/Effects/FXPipelines.swift" \
   "$repo_root/Sources/Rendering/Effects/FXProcessor.swift" \
   "$repo_root/Sources/Rendering/Effects/FXTextTexture.swift" \
-  "$repo_root/Sources/Utilities/Ver2Features.swift" \
+  "$repo_root/Sources/Utilities/WebBrowserFeature.swift" \
   "$repo_root/Sources/WebBrowser/ViewModels/WebBrowserURLResolver.swift" \
   "$repo_root/scripts/fx-bench/main.swift" \
   -o "$app/Contents/MacOS/FXBench"

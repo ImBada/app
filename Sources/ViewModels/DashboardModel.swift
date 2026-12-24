@@ -77,6 +77,7 @@ final class DashboardModel {
         midi.onDashboard = { [weak self] target, event, input in self?.receive(event, for: target.id, from: input) }
         engine.changed.merge(with: engine.quantizer.changes, app.changes)
             .sink { [weak self] in self?.valueChanges.send() }.store(in: &subscriptions)
+        engine.availabilityChanged.sink { [weak self] in self?.changes.send() }.store(in: &subscriptions)
         // What loads a preset goes by its name.
         engine.presets?.$presets.dropFirst()
             .sink { [weak self] _ in self?.changes.send() }.store(in: &subscriptions)

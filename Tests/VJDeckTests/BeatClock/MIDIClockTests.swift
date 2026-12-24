@@ -338,7 +338,6 @@ final class MIDIClockOutputTests: XCTestCase {
     }
 
     func testItSendsFromTheStartAndStopsTheReceiver() throws {
-        try XCTSkipUnless(Ver2Features.isEnabled)
         let sent = OSAllocatedUnfairLock<[MIDIClockStream.Event]>(initialState: [])
         let now = CACurrentMediaTime()
         let clock = BeatClock(now: now)
@@ -371,7 +370,6 @@ final class MIDIClockOutputTests: XCTestCase {
 
     /// Its own offset comes on top of automation's, so receivers move with VJDeck's effects.
     func testTheTicksMoveWithAutomationAndTheirOwnOffset() throws {
-        try XCTSkipUnless(Ver2Features.isEnabled)
         let sent = OSAllocatedUnfairLock<[MIDIClockStream.Event]>(initialState: [])
         let now = CACurrentMediaTime()
         let clock = BeatClock(now: now, automationOffset: -0.02)
@@ -405,7 +403,7 @@ final class MIDIClockOutputTests: XCTestCase {
         // Quitting stops the receivers but not the setting.
         output.stopForTermination()
         let next = MIDIClockOutput(clock: clock, defaults: defaults) { _ in }
-        XCTAssertEqual(next.isOn, Ver2Features.isEnabled)
+        XCTAssertTrue(next.isOn)
         XCTAssertEqual(next.offset, -0.025)
         next.setOn(false)
         XCTAssertFalse(MIDIClockOutput(clock: clock, defaults: defaults) { _ in }.isOn)

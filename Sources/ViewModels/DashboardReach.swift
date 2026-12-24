@@ -7,13 +7,17 @@ struct DashboardReach {
     let engine: FXMappingEngine
     let app: AppControls
 
+    private static let fxDisabled = "FX is disabled in Settings"
+
     /// Why the target does nothing now; nil when it is there.
     func absence(of target: DashboardTarget) -> String? {
         switch target {
-        case .effect(let target): return engine.value(of: target) == nil ? "Not in the chain now" : nil
+        case .effect(let target):
+            return engine.isDisabled ? Self.fxDisabled : engine.value(of: target) == nil ? "Not in the chain now" : nil
         case .app(let target): return app.absence(of: target)
         case .preset(let target):
-            return engine.presets?.preset(id: target.id) == nil ? "The preset is gone"
+            return engine.isDisabled ? Self.fxDisabled
+                : engine.presets?.preset(id: target.id) == nil ? "The preset is gone"
                 : engine.chain(for: target.scope) == nil ? "Not open now" : nil
         }
     }

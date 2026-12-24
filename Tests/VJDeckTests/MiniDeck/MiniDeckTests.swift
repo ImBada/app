@@ -371,6 +371,18 @@ final class MiniDeckTests: XCTestCase {
                                       midi: MIDIViewModel(deck: number, liveInputsEnabled: false))
         defer { deck.player.cleanup() }
         let root = MiniDeckWindowRootView(deck: deck, master: MasterOutputViewModel())
+        // The rate bar takes the FX button's place while FX is disabled.
+        root.frame = NSRect(origin: .zero, size: MiniDeckWindowRootView.minimumSize)
+        root.layoutSubtreeIfNeeded()
+        let rateWidth = root.rateBar.frame.width, mappingFrame = root.mappingButton.frame
+        deck.player.setFXDisabled(true)
+        root.reconcile()
+        root.layoutSubtreeIfNeeded()
+        XCTAssertTrue(root.effectsButton.isHidden)
+        XCTAssertGreaterThan(root.rateBar.frame.width, rateWidth)
+        XCTAssertEqual(root.mappingButton.frame, mappingFrame)
+        deck.player.setFXDisabled(false)
+        root.reconcile()
         for size in [MiniDeckWindowRootView.minimumSize, MiniDeckWindowRootView.defaultSize, NSSize(width: 600, height: 300)] {
             root.frame = NSRect(origin: .zero, size: size)
             root.layoutSubtreeIfNeeded()

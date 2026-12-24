@@ -20,7 +20,7 @@ enum WindowLayouts {
             webBrowser: WebBrowserWindowController.shared.layoutFrame
         )
         for window in ToolWindow.all { layout[keyPath: window.layoutFrame] = window.loaded?.layoutFrame }
-        if Ver2Features.isEnabled { layout.dashboards = DashboardWindows.shared.layout }
+        layout.dashboards = DashboardWindows.shared.layout
         return layout
     }
 
@@ -40,7 +40,7 @@ enum WindowLayouts {
         endMapping(releasingHeldInputs: true)
 
         // While editing, a Dashboard window is larger than its saved size.
-        if Ver2Features.isEnabled { Dashboards.shared.endEditing() }
+        Dashboards.shared.endEditing()
 
         // The preset's single windows open or move first; the others close last.
         let playlist = PlaylistWindowController.shared
@@ -94,7 +94,7 @@ enum WindowLayouts {
         if let deckB, reopened.contains(deckB) { master.viewModel.setDeckB(deckB) }
 
         // After the decks, so the saved tab finds its deck.
-        if layout.effects != nil {
+        if layout.effects != nil, !AppSettings.shared.isFXDisabled {
             EffectsWindowController.shared.applyLayout(frame: layout.effects, tab: layout.effectsTab)
         } else {
             EffectsWindowController.loaded?.applyLayout(frame: nil, tab: nil)
@@ -104,17 +104,17 @@ enum WindowLayouts {
         if layout.masterOutput == nil { master.applyLayout(frame: nil) }
         if layout.webBrowser == nil { browser.applyLayout(frame: nil) }
         for window in ToolWindow.all {
-            if Ver2Features.isEnabled, let frame = layout[keyPath: window.layoutFrame] {
+            if let frame = layout[keyPath: window.layoutFrame] {
                 window.controller.applyLayout(frame: frame)
             } else {
                 window.loaded?.applyLayout(frame: nil)
             }
         }
-        if Ver2Features.isEnabled { DashboardWindows.shared.applyLayout(layout.openDashboards) }
+        DashboardWindows.shared.applyLayout(layout.openDashboards)
     }
 
     private static var toolWindowHandlers: [MIDIViewModel] {
-        ToolWindow.available.compactMap { $0.midi() } + (Ver2Features.isEnabled ? Dashboards.shared.handlers : [])
+        ToolWindow.all.compactMap { $0.midi() } + Dashboards.shared.handlers
     }
 
     /// Ends input learning wherever it waits, so the alerts' keys and the mappings about to change

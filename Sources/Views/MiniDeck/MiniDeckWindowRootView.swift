@@ -101,6 +101,7 @@ final class MiniDeckWindowRootView: DeckModelView {
         observe(player.$isVideoLoaded)
         observe(player.$isStillImage)
         observe(player.$hasActiveFX)
+        observe(player.$isFXDisabled)
         observe(player.mediaLoadPreflight.$state)
         reconcile()
     }
@@ -132,6 +133,7 @@ final class MiniDeckWindowRootView: DeckModelView {
 
         loopButton.isEnabled = !isStill
         loopButton.isActive = player.isLooping
+        effectsButton.isHidden = player.isFXDisabled
         effectsButton.isActive = player.hasActiveFX
         effectsButton.setText("FX", font: .systemFont(ofSize: 10, weight: .bold),
                               color: player.hasActiveFX ? .systemCyan : .white.withAlphaComponent(0.86))
@@ -199,9 +201,13 @@ final class MiniDeckWindowRootView: DeckModelView {
         place(playButton, width: size.width, height: size.height, gap: 3)
         place(restartButton, width: size.width, height: size.height, gap: 5)
         place(loopButton, width: toolbarSize.width, height: toolbarSize.height, gap: 4)
-        let rateWidth = max(40, padding + width - x - 4 - toolbarSize.width * 2 - ToolbarButtonLook.spacing)
+        // The rate bar takes the FX button's place while that is hidden.
+        let effectsWidth = effectsButton.isHidden ? 0 : toolbarSize.width + ToolbarButtonLook.spacing
+        let rateWidth = max(40, padding + width - x - 4 - effectsWidth - toolbarSize.width)
         place(rateBar, width: rateWidth, height: MiniDeckRateBarView.height, gap: 4)
-        place(effectsButton, width: toolbarSize.width, height: toolbarSize.height, gap: ToolbarButtonLook.spacing)
+        if !effectsButton.isHidden {
+            place(effectsButton, width: toolbarSize.width, height: toolbarSize.height, gap: ToolbarButtonLook.spacing)
+        }
         place(mappingButton, width: toolbarSize.width, height: toolbarSize.height, gap: 0)
     }
 

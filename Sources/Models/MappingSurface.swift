@@ -21,12 +21,9 @@ struct MappingSurface: Identifiable {
         MappingSurface(id: MIDIMappingStore.masterDeck, title: "Master", category: .master),
         MappingSurface(id: MIDIMappingStore.browserDeck, title: "Browser", category: .browser,
                        isAvailable: WebBrowserFeature.isEnabled),
-        MappingSurface(id: MIDIMappingStore.effectsDeck, title: "FX", category: nil, isAvailable: Ver2Features.isEnabled),
-        MappingSurface(id: MIDIMappingStore.clockDeck, title: "BPM Clock", category: .clock,
-                       isAvailable: Ver2Features.isEnabled),
-        MappingSurface(id: MIDIMappingStore.timecodeDeck, title: "Timecode", category: .timecode,
-                       isAvailable: Ver2Features.isEnabled),
-        MappingSurface(id: MIDIMappingStore.cueListDeck, title: "Cue List", category: .cueList,
-                       isAvailable: Ver2Features.isEnabled),
+        MappingSurface(id: MIDIMappingStore.effectsDeck, title: "FX", category: nil),
+        MappingSurface(id: MIDIMappingStore.clockDeck, title: "BPM Clock", category: .clock),
+        MappingSurface(id: MIDIMappingStore.timecodeDeck, title: "Timecode", category: .timecode),
+        MappingSurface(id: MIDIMappingStore.cueListDeck, title: "Cue List", category: .cueList),
     ]
 }

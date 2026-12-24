@@ -177,6 +177,10 @@ struct SettingsView: View {
         } message: {
             Text(clearCacheConfirmationMessage)
         }
+        .onChange(of: settings.isFXDisabled) { _, isDisabled in
+            // The mapping section no longer lists it.
+            if isDisabled, selectedDeck == MIDIMappingStore.effectsDeck { selectedDeck = 1 }
+        }
         .onChange(of: settings.webVideoCacheLimitGB) { _, _ in
             enforceWebVideoCacheLimit()
         }
@@ -269,6 +273,13 @@ struct SettingsView: View {
 
     private var generalSection: some View {
         Form {
+            Section("Advanced Features") {
+                Toggle(isOn: $settings.isFXDisabled) {
+                    Text("Disable FX")
+                    Text("Turns off every effect and hides the FX buttons. Your effects come back when you turn this off.")
+                }
+            }
+
             Section("Help") {
                 LabeledContent {
                     Button("Show Tutorial") {
@@ -297,15 +308,13 @@ struct SettingsView: View {
                     Text("Range")
                     Text("How far the Deck rate fader reaches from 0%")
                 }
-                if Ver2Features.isEnabled {
-                    Picker(selection: $settings.miniDeckPlaybackRateRangePercent) {
-                        ForEach(DeckPlaybackRate.rangeOptions, id: \.self) { percent in
-                            Text(Self.rateRangeLabel(percent)).tag(percent)
-                        }
-                    } label: {
-                        Text("Mini Deck Range")
-                        Text("How far a mini deck's rate bar reaches from 0%")
+                Picker(selection: $settings.miniDeckPlaybackRateRangePercent) {
+                    ForEach(DeckPlaybackRate.rangeOptions, id: \.self) { percent in
+                        Text(Self.rateRangeLabel(percent)).tag(percent)
                     }
+                } label: {
+                    Text("Mini Deck Range")
+                    Text("How far a mini deck's rate bar reaches from 0%")
                 }
             }
 
@@ -437,48 +446,46 @@ struct SettingsView: View {
             } header: {
                 Text("Display Timing")
             } footer: {
-                Text("Video, waveforms\(Ver2Features.isEnabled ? " and the BPM Clock" : "") are drawn for the moment each frame reaches the screen, measured as they draw; web tab video shows as the page draws it. If beats still show after you hear them, raise the offset (+); if before, lower it (−).")
+                Text("Video, waveforms and the BPM Clock are drawn for the moment each frame reaches the screen, measured as they draw; web tab video shows as the page draws it. If beats still show after you hear them, raise the offset (+); if before, lower it (−).")
             }
 
-            if Ver2Features.isEnabled {
-                Section {
-                    LabeledContent("Offset") {
-                        HStack(spacing: 10) {
-                            SteppedSlider(value: automationOffsetMsBinding, in: -100...100, step: 1)
-                                .frame(width: 200)
-                            Text(Self.offsetText(settings.automationOffset))
-                                .font(.body.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 66, alignment: .trailing)
-                        }
+            Section {
+                LabeledContent("Offset") {
+                    HStack(spacing: 10) {
+                        SteppedSlider(value: automationOffsetMsBinding, in: -100...100, step: 1)
+                            .frame(width: 200)
+                        Text(Self.offsetText(settings.automationOffset))
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 66, alignment: .trailing)
                     }
-                } header: {
-                    Text("Automation Timing")
-                } footer: {
-                    Text("Effects that follow the beat or the sound, Quantize and MIDI Clock act this long before (−) or after (+) the beat is heard. A little early looks on the beat. The BPM Clock window stays with the sound.")
                 }
+            } header: {
+                Text("Automation Timing")
+            } footer: {
+                Text("Effects that follow the beat or the sound, Quantize and MIDI Clock act this long before (−) or after (+) the beat is heard. A little early looks on the beat. The BPM Clock window stays with the sound.")
+            }
 
-                Section {
-                    Toggle(isOn: Binding(get: { midiClock.isOn }, set: { midiClock.setOn($0) })) {
-                        Text("Send MIDI Clock")
-                        Text("Other apps follow the BPM Clock through the MIDI port “VJDeck”")
-                    }
-                    LabeledContent("Extra Offset") {
-                        HStack(spacing: 10) {
-                            SteppedSlider(value: midiClockOffsetMsBinding, in: -100...100, step: 1)
-                                .frame(width: 200)
-                            Text(Self.offsetText(midiClock.offset))
-                                .font(.body.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 66, alignment: .trailing)
-                        }
-                    }
-                    .disabled(!midiClock.isOn)
-                } header: {
-                    Text("MIDI Clock")
-                } footer: {
-                    Text("MIDI Clock moves with Automation Timing. If the receiving app is still behind VJDeck’s effects, lower the extra offset (−); if ahead, raise it (+). An app opened after VJDeck may wait for Start: turn this off and on to send it again.")
+            Section {
+                Toggle(isOn: Binding(get: { midiClock.isOn }, set: { midiClock.setOn($0) })) {
+                    Text("Send MIDI Clock")
+                    Text("Other apps follow the BPM Clock through the MIDI port “VJDeck”")
                 }
+                LabeledContent("Extra Offset") {
+                    HStack(spacing: 10) {
+                        SteppedSlider(value: midiClockOffsetMsBinding, in: -100...100, step: 1)
+                            .frame(width: 200)
+                        Text(Self.offsetText(midiClock.offset))
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 66, alignment: .trailing)
+                    }
+                }
+                .disabled(!midiClock.isOn)
+            } header: {
+                Text("MIDI Clock")
+            } footer: {
+                Text("MIDI Clock moves with Automation Timing. If the receiving app is still behind VJDeck’s effects, lower the extra offset (−); if ahead, raise it (+). An app opened after VJDeck may wait for Start: turn this off and on to send it again.")
             }
         }
         .formStyle(.grouped)

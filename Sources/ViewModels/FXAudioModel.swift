@@ -12,7 +12,7 @@ final class FXAudioModel {
     private let master: MasterOutputViewModel
     /// Keeps the tabs' choices between launches; nil in tests and previews.
     private let storage: FXChainAutosave?
-    /// Nil where tabs cannot choose it: tests, previews and builds without the ver2 windows.
+    /// Nil where tabs cannot choose it: tests and previews.
     let microphone: FXMicrophone?
     private let now: () -> CFTimeInterval
     /// Whether the scope's chain has a control set to react to the sound.

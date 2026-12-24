@@ -19,8 +19,7 @@ final class MIDIMappingTests: XCTestCase {
         XCTAssertEqual(surfaces.map { String(localized: $0.title) },
                        ["Playlist", "Master", "Browser", "FX", "BPM Clock", "Timecode", "Cue List"])
         XCTAssertEqual(surfaces.map(\.category), [.playlist, .master, .browser, nil, .clock, .timecode, .cueList])
-        let ver2 = Ver2Features.isEnabled
-        XCTAssertEqual(surfaces.map(\.isAvailable), [true, true, WebBrowserFeature.isEnabled, ver2, ver2, ver2, ver2])
+        XCTAssertEqual(surfaces.map(\.isAvailable), [true, true, WebBrowserFeature.isEnabled, true, true, true, true])
         // Decks and mini decks have the other two; a new category needs its surface.
         XCTAssertEqual(Set(surfaces.compactMap(\.category)), Set(MIDIAction.Category.allCases).subtracting([.transport, .miniDeck]))
     }

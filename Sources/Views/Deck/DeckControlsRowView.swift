@@ -79,7 +79,6 @@ final class DeckControlsRowView: DeckModelView {
         hotCueButton.onPress = { [weak self] in self?.onToggleHotCues() }
         effectsButton.toolTip = "Effects (⌘E)"
         effectsButton.onPress = { [weak self] in self?.onShowEffects() }
-        effectsButton.isHidden = !Ver2Features.isEnabled
         lockButton.onPress = { [weak player] in player?.toggleMediaLoadLock() }
         syncButton.addSubview(syncIcon)
 
@@ -102,6 +101,7 @@ final class DeckControlsRowView: DeckModelView {
         observe(player.$isLooping)
         observe(player.$isMediaLoadLocked)
         observe(player.$hasActiveFX)
+        observe(player.$isFXDisabled)
         observe(player.$isVideoLoaded)
         observe(player.$durationSeconds)
         // Only whether a range is set changes the Auto Sync help, not each drag of its brackets.
@@ -145,6 +145,7 @@ final class DeckControlsRowView: DeckModelView {
         loopButton.contentTintColor = player.isLooping ? .systemCyan : .white.withAlphaComponent(0.5)
 
         hotCueButton.isExpanded = isHotCueExpanded
+        effectsButton.isHidden = player.isFXDisabled
         effectsButton.isActive = player.hasActiveFX
         effectsButton.setText("FX", font: .systemFont(ofSize: 11, weight: .bold),
                               color: player.hasActiveFX ? .systemCyan : .white.withAlphaComponent(ToolbarButtonLook.iconAlpha))
@@ -165,8 +166,8 @@ final class DeckControlsRowView: DeckModelView {
         needsLayout = true
     }
 
-    /// The narrowest the row can be with nothing overlapping. A still image or PDF adds the
-    /// reset button, and a PDF its page controls in place of CUE and loop.
+    /// The narrowest the row can be with nothing overlapping, its FX button shown or not.
+    /// A still image or PDF adds the reset button, and a PDF its page controls in place of CUE and loop.
     static func minimumWidth(isPDF: Bool, isStillImage: Bool = true, pdfPageCount: Int = 1) -> CGFloat {
         let button = RoundedControlButton.defaultSize.width
         // Play, reset, then the page controls or CUE and loop, then the hot cue chevron.
@@ -191,10 +192,12 @@ final class DeckControlsRowView: DeckModelView {
     }
     private static var pageLabelWidths: [Int: CGFloat] = [:]
 
-    /// Auto Sync, then Effects (Debug builds only), the lock and input mapping side by side as in a toolbar.
-    private static let toolbarButtonCount: CGFloat = Ver2Features.isEnabled ? 3 : 2
-    static let trailingWidth = RoundedControlButton.defaultSize.width + spacing
-        + ToolbarControlButton.size.width * toolbarButtonCount + ToolbarButtonLook.spacing * (toolbarButtonCount - 1)
+    /// Auto Sync, then Effects, the lock and input mapping side by side as in a toolbar.
+    private static let trailingWidth = trailingWidth(toolbarButtons: 3)
+    private static func trailingWidth(toolbarButtons count: Int) -> CGFloat {
+        RoundedControlButton.defaultSize.width + spacing
+            + ToolbarControlButton.size.width * CGFloat(count) + ToolbarButtonLook.spacing * CGFloat(count - 1)
+    }
 
     override func layout() {
         super.layout()
@@ -222,10 +225,11 @@ final class DeckControlsRowView: DeckModelView {
         place(hotCueButton, width: 18)
 
         // A spacer at least 4 points wide, with the row's spacing either side, comes first.
-        x = max(x + Self.spacing * 2, bounds.width - Self.trailingWidth)
+        let toolbarButtons = [effectsButton, lockButton, mappingButton].filter { !$0.isHidden }
+        x = max(x + Self.spacing * 2, bounds.width - Self.trailingWidth(toolbarButtons: toolbarButtons.count))
         place(syncButton, width: size.width)
         let toolbar = ToolbarControlButton.size.width
-        for (index, button) in [effectsButton, lockButton, mappingButton].filter({ !$0.isHidden }).enumerated() {
+        for (index, button) in toolbarButtons.enumerated() {
             if index > 0 { x += ToolbarButtonLook.spacing - Self.spacing }
             place(button, width: toolbar)
         }

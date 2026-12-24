@@ -642,7 +642,7 @@ final class DashboardWindowTests: DashboardTestCase {
         XCTAssertEqual(added.place, .init(x: 0, y: 0, width: 1, height: 3))
         // On/Off can only have a button.
         XCTAssertNil(try item(effects.rows[0].enabled).submenu)
-        // A window without a Dashboard, as before ver2, offers none.
+        // A window without a Dashboard offers none.
         let other = EffectsWindowController(engine: engine)
         defer { other.window?.close() }
         other.show(for: 1)
@@ -683,6 +683,25 @@ final class DashboardWindowTests: DashboardTestCase {
         ])
         try choose(view.strip.linkMenu()?.items[0].submenu?.items[0])
         XCTAssertEqual(try control(knob).links.count, 2, "chosen again, it is unlinked")
+    }
+
+    /// With FX disabled nothing of the effects is offered, and an open mini deck still is.
+    func testTheStripOffersNoEffectsWhileFXIsDisabled() throws {
+        let mini = PlayerViewModel(miniDeckNumber: 101)
+        players.append(mini)
+        engine.updateDecks([1: players[0], 2: players[1], 101: mini])
+        setChain([FXInstance(.blur)])
+        let knob = addShown(.knob, [DashboardLink(target: radius(), from: 0, to: 0.1)], at: .init(x: 0, y: 0))
+        edit(knob)
+        XCTAssertNil(model.reach.absence(of: .effect(radius())))
+        engine.setDisabled(true)
+        XCTAssertEqual(model.reach.absence(of: .effect(radius())), "FX is disabled in Settings")
+        let menu = try XCTUnwrap(view.strip.linkMenu())
+        XCTAssertEqual(menu.items.first { $0.title == "Deck 1" }?.submenu?.items.map(\.title), ["Volume", "Rate Fader"])
+        XCTAssertTrue(menu.items.contains { $0.title == "Mini 1" })
+        engine.setDisabled(false)
+        XCTAssertNil(model.reach.absence(of: .effect(radius())))
+        XCTAssertEqual(try control(knob).links.count, 1)
     }
 
     /// A button's menu has everything, and presets.

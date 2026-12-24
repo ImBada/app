@@ -1,4 +1,5 @@
 import Cocoa
+import Combine
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -40,8 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = FXMappingEngine.shared
         // The beat clock follows the decks, the cues run, and the mappings of these and the
         // timecode work, with their windows closed too.
-        for window in ToolWindow.available { _ = window.midi() }
-        if Ver2Features.isEnabled { _ = Dashboards.shared }
+        for window in ToolWindow.all { _ = window.midi() }
+        _ = Dashboards.shared
 
         NSWindow.allowsAutomaticWindowTabbing = false
         let mainMenu = makeMainMenu()
@@ -50,9 +51,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Edit menu that exists when the main menu is assigned, so the hidden Edit menu goes in afterwards.
         StandardEditMenu.install(in: mainMenu)
 
+        fxSubscription = AppSettings.shared.$isFXDisabled.sink { [weak self] in self?.setFXDisabled($0) }
         restoreWindows()
         hasRestoredWindows = true
         importPresetFiles([])
+    }
+
+    private var fxSubscription: AnyCancellable?
+
+    /// Settings' Disable FX: with it on, nothing opens the Effects window. Each deck and Master hides
+    /// its own FX button.
+    private func setFXDisabled(_ isDisabled: Bool) {
+        effectsMenuItem.isHidden = isDisabled
+        // First, so that its input mapping and automation modes end with it.
+        if isDisabled { EffectsWindowController.loaded?.applyLayout(frame: nil) }
+        FXMappingEngine.shared.setDisabled(isDisabled)
     }
 
     /// Reopens the windows that were open at the last quit, all in this main-queue turn so they
@@ -72,12 +85,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             LayersWindowController.shared.restoreIfNeeded()
         }
         // Built only when it comes back: a launch without it skips building the window.
-        if SavedWindowFrame.load(forKey: EffectsWindowController.stateKey) != nil {
+        if !AppSettings.shared.isFXDisabled, SavedWindowFrame.load(forKey: EffectsWindowController.stateKey) != nil {
             EffectsWindowController.shared.restoreIfNeeded()
         }
         WebBrowserWindowController.shared.restoreIfNeeded()
-        for window in ToolWindow.available { window.controller.restoreIfNeeded() }
-        if Ver2Features.isEnabled { DashboardWindows.shared.restore() }
+        for window in ToolWindow.all { window.controller.restoreIfNeeded() }
+        DashboardWindows.shared.restore()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -99,6 +112,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard hasRestoredWindows, !pendingPresetFiles.isEmpty else { return }
         let files = pendingPresetFiles
         pendingPresetFiles = []
+        guard !AppSettings.shared.isFXDisabled else {
+            let alert = NSAlert()
+            alert.messageText = "FX is disabled"
+            alert.informativeText = "To import effect presets, turn off Disable FX in Settings → General, then open the files again."
+            alert.runModal()
+            return
+        }
         EffectsWindowController.shared.importPresets(files)
     }
 
@@ -157,19 +177,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WebBrowserWindowController.shared.saveState()
         EffectsWindowController.loaded?.saveState()
         for window in ToolWindow.all { window.loaded?.saveState() }
-        if Ver2Features.isEnabled { DashboardWindows.shared.saveState() }
+        DashboardWindows.shared.saveState()
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
         PlaylistStore.flushPendingWrites()
         // Hold buttons still down give back the state from before their press, and mapped
-        // values not yet published belong in the saved chains.
-        if Ver2Features.isEnabled {
-            // A name still being typed counts.
-            Dashboards.shared.endEditing()
-            Dashboards.shared.releaseAll()
-            DashboardStore.shared.flush()
-        }
+        // values not yet published belong in the saved chains. A name still being typed counts.
+        Dashboards.shared.endEditing()
+        Dashboards.shared.releaseAll()
+        DashboardStore.shared.flush()
         FXMappingEngine.shared.midi.cancelMapping()
         FXMappingEngine.shared.flush()
         FXChainAutosave.shared.flush()
@@ -272,11 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// before it, or a default) grows down to it.
     static func setFrame(_ frame: NSRect, of window: NSWindow, minimum: NSSize) {
         window.minSize = minimum
-        var frame = frame
-        frame.size.width = max(frame.width, minimum.width)
-        frame.origin.y -= max(0, minimum.height - frame.height)
-        frame.size.height = max(frame.height, minimum.height)
-        window.setFrame(frame, display: false)
+        window.setFrame(SavedWindowFrame.grown(frame, toAtLeast: minimum), display: false)
     }
 
     /// The key window with `identifier`, else the frontmost visible one: where a new one opens beside.
@@ -411,28 +424,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let openMenu = NSMenu(title: "Open")
         openMenu.addItem(menuItem("New Deck", action: #selector(openNewDeck), key: "n"))
-        if Ver2Features.isEnabled {
-            openMenu.addItem(menuItem("New Mini Deck", action: #selector(openNewMiniDeck), key: "N"))
-        }
+        openMenu.addItem(menuItem("New Mini Deck", action: #selector(openNewMiniDeck), key: "N"))
         openMenu.addItem(menuItem("Playlist", action: #selector(openPlaylist), key: "p"))
-        if Ver2Features.isEnabled {
-            openMenu.addItem(menuItem("Effects", action: #selector(openEffects), key: "e"))
-        }
+        openMenu.addItem(effectsMenuItem)
         openMenu.addItem(menuItem("Master Output", action: #selector(openMasterOutput), key: "m"))
-        if Ver2Features.isEnabled {
-            openMenu.addItem(menuItem("Layers", action: #selector(openMasterLayers), key: "l"))
-        }
+        openMenu.addItem(menuItem("Layers", action: #selector(openMasterLayers), key: "l"))
         if WebBrowserFeature.isEnabled {
             openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
         }
-        for window in ToolWindow.available {
+        for window in ToolWindow.all {
             let item = menuItem(window.title, action: #selector(openToolWindow(_:)), key: "")
             item.representedObject = window
             openMenu.addItem(item)
         }
-        if Ver2Features.isEnabled {
-            openMenu.addItem(menuItem("Dashboard", action: #selector(openDashboard), key: ""))
-        }
+        openMenu.addItem(menuItem("Dashboard", action: #selector(openDashboard), key: ""))
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openItem.submenu = openMenu
         mainMenu.addItem(openItem)
@@ -451,6 +456,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private lazy var layoutMenu = LayoutMenuController()
+    /// Hidden while Disable FX is on, and its shortcut then does nothing.
+    private lazy var effectsMenuItem = menuItem("Effects", action: #selector(openEffects), key: "e")
 
     private func menuItem(_ title: String, action: Selector, key: String) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -515,7 +522,7 @@ extension EffectsWindowController {
     /// Built on first use.
     static var shared: EffectsWindowController {
         if let instance { return instance }
-        let controller = EffectsWindowController(engine: .shared, dashboards: Ver2Features.isEnabled ? .shared : nil)
+        let controller = EffectsWindowController(engine: .shared, dashboards: .shared)
         instance = controller
         return controller
     }
@@ -562,9 +569,9 @@ extension FXMappingEngine {
             master: MasterOutputWindowController.shared.viewModel,
             presets: .shared,
             autosave: .shared,
-            // Without the ver2 buttons nothing says it is on, nor turns it off.
-            microphone: Ver2Features.isEnabled ? FXMicrophone() : nil,
-            pages: WebBrowserFeature.isEnabled ? .webBrowser() : nil
+            microphone: FXMicrophone(),
+            pages: WebBrowserFeature.isEnabled ? .webBrowser() : nil,
+            isDisabled: AppSettings.shared.isFXDisabled
         )
         engine.deckSubscription = MiniDeckRegistry.decksAndMiniDecks().sink { [weak engine] decks in
             engine?.updateDecks(decks)

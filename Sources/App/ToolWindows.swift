@@ -54,9 +54,6 @@ final class ToolWindow {
             CueListWindowController(model: .shared, presets: .shared)
         },
     ]
-
-    /// Those this build has: none before ver2.
-    static var available: [ToolWindow] { Ver2Features.isEnabled ? all : [] }
 }
 
 @MainActor

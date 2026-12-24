@@ -117,6 +117,10 @@ final class FXMappingEngine {
         let moment: BeatMoment
     }
     private var armedCues: [FXScope: ArmedCue] = [:]
+    /// Whether no chain is there (`setDisabled`).
+    private(set) var isDisabled: Bool
+    /// Sent after `isDisabled` has changed.
+    let availabilityChanged = PassthroughSubject<Void, Never>()
     /// The app's engine follows the open decks (AppDelegate).
     var deckSubscription: AnyCancellable?
     private var masterSubscription: AnyCancellable?
@@ -128,8 +132,10 @@ final class FXMappingEngine {
 
     init(master: MasterOutputViewModel, liveInputsEnabled: Bool = true,
          presets: FXPresetLibrary? = nil, autosave: FXChainAutosave? = nil, microphone: FXMicrophone? = nil,
-         pages: FXPageModel? = nil) {
+         pages: FXPageModel? = nil, isDisabled: Bool = false) {
         self.master = master
+        self.isDisabled = isDisabled
+        master.setFXDisabled(isDisabled)
         self.pages = pages
         self.presets = presets
         self.autosave = autosave
@@ -140,7 +146,7 @@ final class FXMappingEngine {
         midi.onUnmappedOSC = { [weak self] message in self?.receiveFixedOSC(message) }
         audio.listens = { [weak self] scope in self?.chain(for: scope)?.listensForSound == true }
         if let autosave {
-            autosave.liveChain = { [weak self] scope in self?.chain(for: scope) }
+            autosave.liveChain = { [weak self] scope in self?.keptChain(for: scope) }
             // The engine starts before Master's window, so before its first frame.
             if let chain = autosave.chains[.master] { master.setFXChain(chain) }
         }
@@ -165,15 +171,10 @@ final class FXMappingEngine {
         // here to take the state from before the press: its release would find no chain, and
         // the held value would be saved for the number.
         let leaving = Set(decks.compactMap { number, player in players[number] === player ? nil : FXScope.deck(number) })
-        for press in presses.keys where leaving.contains(press.target.scope) { endHold(press) }
-        flush()
         // So does what waits for a beat on it.
-        for scope in leaving {
-            for id in (waitingOn.removeValue(forKey: scope) ?? [:]).keys { quantizer.cancel(.effect(scope, id)) }
-            if waitingPresets.removeValue(forKey: scope) != nil { quantizer.cancel(.preset(scope)) }
-            nextChains[scope] = nil
-            armedCues[scope] = nil
-        }
+        settle(leaving)
+        // Before a new player gets its chain.
+        for player in players.values { player.setFXDisabled(isDisabled) }
         if let autosave {
             for (number, player) in decks where players[number] !== player {
                 autosave.remember(player.fxChain, for: .deck(number))
@@ -189,7 +190,53 @@ final class FXMappingEngine {
         changed.send()
     }
 
-    func chain(for scope: FXScope) -> FXChain? {
+    /// Ends what is held or waits on those chains, and publishes what is not yet.
+    private func settle(_ scopes: Set<FXScope>) {
+        for press in presses.keys where scopes.contains(press.target.scope) { endHold(press) }
+        flush()
+        for scope in scopes {
+            for id in (waitingOn.removeValue(forKey: scope) ?? [:]).keys { quantizer.cancel(.effect(scope, id)) }
+            if waitingPresets.removeValue(forKey: scope) != nil { quantizer.cancel(.preset(scope)) }
+            nextChains[scope] = nil
+            armedCues[scope] = nil
+        }
+    }
+
+    // MARK: - Disable FX
+
+    /// Settings' Disable FX. No chain is there while it is on, as if its deck were closed: nothing
+    /// draws, listens to sound or opens a web page, and no input, cue or window reaches one. The
+    /// decks and Master keep theirs as they are, which come back once it is off.
+    func setDisabled(_ isDisabled: Bool) {
+        guard isDisabled != self.isDisabled else { return }
+        let scopes = decks.keys.map(FXScope.deck) + [.master]
+        if isDisabled {
+            midi.cancelMapping()
+            settle(Set(scopes))
+            // The cues' editor still lists their effects, as it does a closed deck's.
+            for scope in scopes { keptChain(for: scope).map { autosave?.remember($0, for: scope) } }
+        }
+        self.isDisabled = isDisabled
+        for scope in scopes {
+            // First, as in `set(_:for:)`.
+            showPages(in: scope, isShown: scope != .master || master.isActive)
+            switch scope {
+            case .deck(let number): decks[number]?.setFXDisabled(isDisabled)
+            case .master: master.setFXDisabled(isDisabled)
+            }
+            audio.chainDidChange(for: scope)
+            restructured.send(scope)
+            published.send(scope)
+        }
+        changed.send()
+        availabilityChanged.send()
+    }
+
+    /// Nil while the scope's deck is closed, or FX is disabled.
+    func chain(for scope: FXScope) -> FXChain? { isDisabled ? nil : keptChain(for: scope) }
+
+    /// The scope's chain, FX disabled or not.
+    private func keptChain(for scope: FXScope) -> FXChain? {
         switch scope {
         case .deck(let number): return decks[number]?.fxChain
         case .master: return master.fxChain
@@ -199,6 +246,7 @@ final class FXMappingEngine {
     /// Publishes a chain built from the latest one. Call `flush()` first, as
     /// the Effects window does, so pending mapped values are part of it.
     func set(_ chain: FXChain, for scope: FXScope) {
+        guard !isDisabled else { return }
         // An edit made while something waits stays once the wait is over.
         nextChains[scope] = chainAfterWait(from: chain, in: scope)
         if let armed = armedCues[scope], armed.loaded == nil {
