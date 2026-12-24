@@ -4,6 +4,7 @@
 #import "VJDeckCEFInternal.h"
 #import "VJDeckCEFVideoExport.h"
 #import "VJDeckCookieScope.h"
+#import "VJDeckSystemZoneStandIn.h"
 #import <objc/runtime.h>
 
 using namespace vjdeck::cef;
@@ -291,7 +292,9 @@ void WakeMessagePumpHeartbeat() {
 
     if (!g_libraryLoader) {
         g_libraryLoader = new CefScopedLibraryLoader();
-        if (!g_libraryLoader->LoadInMain()) {
+        __block bool isLoaded = false;
+        VJDeckWithSystemZoneStandIn(^{ isLoaded = g_libraryLoader->LoadInMain(); });
+        if (!isLoaded) {
             NSLog(@"[VJDeckCEF] Failed to load Chromium Embedded Framework.framework");
             delete g_libraryLoader;
             g_libraryLoader = nullptr;

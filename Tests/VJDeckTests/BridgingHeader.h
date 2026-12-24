@@ -5,6 +5,7 @@
 #import "SignalsmithStretchBridge.h"
 #import "AVAudioEngineExceptionGuard.h"
 #import "VJDeckCookieScope.h"
+#import "VJDeckSystemZoneStandIn.h"
 #import "VJDeckCEFTransitionType.h"
 #import "VJDeckCEFVideoExportPolicy.h"
 #import "VJDeckMediaPageIdentity.h"
