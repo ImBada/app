@@ -7,6 +7,7 @@ struct FXBrowserSourceParameters {
     FX_SLOT float2 place;
     FX_SLOT float size;
     FX_SLOT float transparent;
+    FX_SLOT float scrollBars;
     FX_SLOT float css;
     FX_SLOT float sound;
     FX_SLOT float turningOn;

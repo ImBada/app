@@ -13,6 +13,8 @@ struct FXWebPage: Equatable, Sendable {
     var height: Int
     /// The page's own background is cleared.
     var isTransparent = true
+    /// Hidden ones still scroll.
+    var showsScrollBars = false
     var css = ""
     /// The effect the page belongs to, for one that loads it anew whenever it turns on: another
     /// effect with the same page must not see it start again.
@@ -68,39 +70,53 @@ extension FXWebPage {
         return Self.address(from: short) == address ? short : address
     }
 
-    /// Runs in the page as it starts and once it has loaded, and again when a style changes: adds
-    /// the CSS after the page's own. Where the page's security policy turns such an element away,
-    /// a constructed sheet takes its place, which cannot import others.
+    /// Runs in the page and in each frame on it as they start and once they have loaded, and again when
+    /// a style changes: adds the CSS after their own. A frame only gets what hides its scroll bars.
+    /// Where a security policy turns such an element away, a constructed sheet takes its place, which
+    /// cannot import others.
     var script: String {
         let clear = "html, body { background: transparent !important; }\n"
-        let style = (isTransparent ? clear : "") + css
-        let encoded = (try? JSONEncoder().encode(style)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+        // An element does not take this from the one around it.
+        let bars = showsScrollBars ? "" : "* { scrollbar-width: none !important; }\n"
+        func encoded(_ style: String) -> String {
+            (try? JSONEncoder().encode(style)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+        }
         return """
-        (css => {
-          const apply = () => {
-            let style = document.getElementById('vjdeck-style');
-            if (!style) {
-              style = document.createElement('style');
-              style.id = 'vjdeck-style';
-              document.documentElement.append(style);
-            }
-            if (style.textContent !== css) style.textContent = css;
-            const others = document.adoptedStyleSheets.filter(sheet => sheet !== window.__vjdeckSheet);
-            if (style.sheet) {
-              if (window.__vjdeckSheet) document.adoptedStyleSheets = others;
+        ((page, css, frame) => {
+          const own = window.__vjdeckStyle ??= {};
+          // The set CSS in an element of its own: an @import counts only at the start of one.
+          const texts = window === top ? [page, css] : [frame];
+          own.apply = () => {
+            if (!document.documentElement) return;
+            const id = index => 'vjdeck-style-' + index;
+            if (!texts.some(text => text) && !document.getElementById(id(0)) && !own.sheet) return;
+            const styles = texts.map((text, index) => {
+              let style = document.getElementById(id(index));
+              if (!style) {
+                style = document.createElement('style');
+                style.id = id(index);
+                document.documentElement.append(style);
+              }
+              if (style.textContent !== text) style.textContent = text;
+              return style;
+            });
+            const others = document.adoptedStyleSheets.filter(sheet => sheet !== own.sheet);
+            if (styles.every(style => style.sheet)) {
+              if (own.sheet) document.adoptedStyleSheets = others;
+              own.sheet = null;
               return;
             }
-            window.__vjdeckSheet = new CSSStyleSheet();
-            window.__vjdeckSheet.replaceSync(css);
-            document.adoptedStyleSheets = [...others, window.__vjdeckSheet];
+            own.sheet = new CSSStyleSheet();
+            own.sheet.replaceSync(texts.join(''));
+            document.adoptedStyleSheets = [...others, own.sheet];
           };
-          if (document.documentElement) return apply();
-          new MutationObserver((_, observer) => {
-            if (!document.documentElement) return;
-            observer.disconnect();
-            apply();
-          }).observe(document, { childList: true });
-        })(\(encoded));
+          if (!own.observer) {
+            // A document that has only begun, and one that is written anew later.
+            own.observer = new MutationObserver(() => own.apply());
+            own.observer.observe(document, { childList: true });
+          }
+          own.apply();
+        })(\(encoded((isTransparent ? clear : "") + bars)), \(encoded(css)), \(encoded(bars)));
         """
     }
 }

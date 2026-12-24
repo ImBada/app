@@ -81,6 +81,11 @@ struct WebBrowserTabItemView: View {
                 .controlSize(.mini)
                 .scaleEffect(0.8)
                 .frame(width: 16, height: 16)
+        } else if tab.livePage != nil {
+            Image(systemName: "pip")
+                .font(.system(size: 12, weight: .regular))
+                .foregroundColor(.cyan)
+                .frame(width: 16, height: 16)
         } else if let pageURL {
             WebBrowserFaviconView(
                 store: WebBrowserFaviconStore.shared,
@@ -180,7 +185,7 @@ struct WebBrowserTabItemView: View {
     @ViewBuilder
     private var tabContextMenuItems: some View {
         Button("Reload Tab", action: onReload)
-        Button("Duplicate Tab", action: onDuplicate)
+        if tab.livePage == nil { Button("Duplicate Tab", action: onDuplicate) }
         if canClose {
             Divider()
             Button("Close Tab", action: onClose)

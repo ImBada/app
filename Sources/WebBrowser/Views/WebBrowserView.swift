@@ -47,6 +47,8 @@ struct WebBrowserView: View {
         .animation(.easeInOut(duration: 0.16), value: viewModel.showHistorySidebar)
         .onChange(of: viewModel.selectedTabID) { _, _ in
             isAddressBarFocused = false
+            // Its button is not there, nor are the controls to map.
+            if livePage != nil { midi.cancelMapping() }
         }
         .onChange(of: viewModel.addressBarFocusTrigger) { _, _ in
             applyPendingAddressBarFocus()
@@ -65,6 +67,9 @@ struct WebBrowserView: View {
             perform(command)
         }
     }
+
+    /// The effect's page that the selected tab shows.
+    private var livePage: FXLivePage? { viewModel.selectedTab.livePage }
 
     private func applyPendingAddressBarFocus() {
         guard controlActiveState == .key, viewModel.takeAddressBarFocusRequest() else { return }
@@ -85,11 +90,15 @@ struct WebBrowserView: View {
                     } else {
                         WebBrowserTabHostView(
                             viewModel: viewModel,
-                            tabs: viewModel.tabs,
+                            tabs: viewModel.tabs.filter { $0.livePage == nil },
                             selectedTabID: viewModel.selectedTabID,
                             liveTabIDs: viewModel.liveCompositingTabIDs,
                             dormantTabIDs: viewModel.dormantTabIDs
                         )
+                    }
+
+                    if let livePage {
+                        WebBrowserLivePageView(page: livePage).id(livePage.id)
                     }
 
                     if let error = viewModel.navigationError {
@@ -139,8 +148,10 @@ struct WebBrowserView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
 
-            Divider().overlay(WebBrowserChromePalette.separator)
-            WebBrowserPlaybackBar(tab: viewModel.selectedTab, midi: midi)
+            if livePage == nil {
+                Divider().overlay(WebBrowserChromePalette.separator)
+                WebBrowserPlaybackBar(tab: viewModel.selectedTab, midi: midi)
+            }
         }
         .background(WebBrowserChromePalette.background)
     }
@@ -155,7 +166,16 @@ struct WebBrowserView: View {
                 leadingInset: hasTitlebar ? Self.trafficLightsInset : Self.chromeInset
             )
             tabBar
-            captureRoutingBar
+            if let livePage {
+                WebBrowserLivePageBar(page: livePage)
+                    .id(livePage.id)
+                    .frame(height: Self.tabHeight)
+                    .padding(.horizontal, Self.chromeInset)
+                    .padding(.bottom, Self.chromeInset)
+                    .background(WindowDragBackground())
+            } else {
+                captureRoutingBar
+            }
         }
         .background(WebBrowserChromePalette.background)
         .overlay(alignment: .bottom) {
@@ -228,35 +248,39 @@ struct WebBrowserView: View {
     /// submitted stays in the field for the next focus instead of passing for the loaded page.
     private func addressBar(height: CGFloat) -> some View {
         let committedAddress = viewModel.selectedTab.committedAddress
-        let showsDisplayAddress = !isAddressBarFocused && !committedAddress.isEmpty
+        // The effect sets the address of its page.
+        let isEditable = livePage == nil
+        let showsDisplayAddress = !isEditable || !isAddressBarFocused && !committedAddress.isEmpty
         return HStack(spacing: 6) {
             Image(systemName: addressBarIcon)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(.white.opacity(0.6))
                 .frame(width: 18, height: 18)
                 .contentShape(Rectangle())
-                .onTapGesture { isAddressBarFocused = true }
+                .onTapGesture { isAddressBarFocused = isEditable }
 
             ZStack(alignment: .leading) {
-                TextField(
-                    "Search or enter address",
-                    text: Binding(
-                        get: { viewModel.urlText },
-                        set: { viewModel.urlText = $0 }
+                if isEditable {
+                    TextField(
+                        "Search or enter address",
+                        text: Binding(
+                            get: { viewModel.urlText },
+                            set: { viewModel.urlText = $0 }
+                        )
                     )
-                )
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .foregroundColor(.white.opacity(0.92))
-                .focused($isAddressBarFocused)
-                .opacity(showsDisplayAddress ? 0 : 1)
-                .onChange(of: isAddressBarFocused) { _, focused in
-                    viewModel.isEditingAddressBar = focused
-                }
-                .onSubmit {
-                    viewModel.isEditingAddressBar = false
-                    viewModel.loadInputURL()
-                    isAddressBarFocused = false
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .foregroundColor(.white.opacity(0.92))
+                    .focused($isAddressBarFocused)
+                    .opacity(showsDisplayAddress ? 0 : 1)
+                    .onChange(of: isAddressBarFocused) { _, focused in
+                        viewModel.isEditingAddressBar = focused
+                    }
+                    .onSubmit {
+                        viewModel.isEditingAddressBar = false
+                        viewModel.loadInputURL()
+                        isAddressBarFocused = false
+                    }
                 }
 
                 if showsDisplayAddress {
@@ -267,7 +291,8 @@ struct WebBrowserView: View {
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
-                        .onTapGesture { isAddressBarFocused = true }
+                        .onTapGesture { isAddressBarFocused = isEditable }
+                        .help(isEditable ? "" : "The page of a Browser Source effect, which sets its address")
                 }
             }
 
@@ -532,7 +557,7 @@ struct WebBrowserView: View {
     /// covers accessibility clients.
     private var deferredPagePlaceholder: some View {
         Button {
-            viewModel.startDeferredPageLoad()
+            viewModel.askForPage()
         } label: {
             VStack(spacing: 8) {
                 Image(systemName: "globe")

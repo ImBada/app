@@ -8,6 +8,8 @@ final class FXPageControl: NSView {
     let field: FXTextField
     let reload = ToolbarControlButton(symbol: "arrow.clockwise", pointSize: 10, weight: .semibold,
                                       size: FXPageControl.buttonSize)
+    let use = ToolbarControlButton(symbol: "arrow.up.forward.square", pointSize: 10, weight: .semibold,
+                                   size: FXPageControl.buttonSize)
     let more = ToolbarControlButton(symbol: "chevron.down", pointSize: 9, weight: .semibold,
                                     size: FXPageControl.buttonSize)
     private let effect: UUID
@@ -37,7 +39,7 @@ final class FXPageControl: NSView {
         field.display = FXWebPage.shown
         field.textField.placeholderString = "Address or HTML file"
         field.toolTip = "Click to type a web address, or the path of an HTML file"
-        for button in [reload, more] {
+        for button in [use, reload, more] {
             button.cornerRadius = 4
             button.restingTint = Self.tint
         }
@@ -45,12 +47,16 @@ final class FXPageControl: NSView {
             guard let self else { return }
             self.pages?.reload(self.effect)
         }
+        use.onPress = { [weak self] in
+            guard let self, let pages, let page = pages.livePage(of: self.effect) else { return }
+            pages.openLivePage(page)
+        }
         more.toolTip = "Take a page from the Web Browser, or an HTML file"
         more.onPress = { [weak self] in
             guard let self else { return }
             more.popUp(makeMenu(), at: NSPoint(x: 0, y: more.bounds.maxY + 3))
         }
-        [field, reload, more].forEach(addSubview)
+        [field, use, reload, more].forEach(addSubview)
         failures = pages?.changes.sink { [weak self] in self?.showState() }
         showState()
     }
@@ -62,7 +68,8 @@ final class FXPageControl: NSView {
         let size = Self.buttonSize
         more.frame = NSRect(origin: NSPoint(x: bounds.width - size.width, y: 0), size: size)
         reload.frame = NSRect(origin: NSPoint(x: more.frame.minX - 2 - size.width, y: 0), size: size)
-        field.frame = NSRect(x: 0, y: 0, width: max(0, reload.frame.minX - 4), height: bounds.height)
+        use.frame = NSRect(origin: NSPoint(x: reload.frame.minX - 2 - size.width, y: 0), size: size)
+        field.frame = NSRect(x: 0, y: 0, width: max(0, use.frame.minX - 4), height: bounds.height)
     }
 
     /// Shows an address set elsewhere, such as by a preset, without sending it back.
@@ -84,6 +91,9 @@ final class FXPageControl: NSView {
     private func showState() {
         let failure = pages?.failure(of: effect)
         reload.isEnabled = pages != nil && !address.isEmpty
+        use.isEnabled = pages?.livePage(of: effect) != nil
+        use.toolTip = use.isEnabled || address.isEmpty ? "Click and type on the page, in the Web Browser"
+            : "The page opens with its deck, or with Master Output"
         reload.restingTint = failure == nil ? Self.tint : .systemOrange
         reload.toolTip = failure.map { "The page does not show: \($0)\nClick to try again." } ?? "Load the page again"
     }

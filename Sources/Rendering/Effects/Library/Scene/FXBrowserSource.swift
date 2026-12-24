@@ -12,6 +12,7 @@ extension FXDefinition {
             // The page's own background is cleared. The switches from here on act on the page itself,
             // which no pattern moves.
             FXParameter(id: "transparent", kind: .toggle(default: true), label: "Transparent", automatable: false),
+            FXParameter(id: "scrollBars", kind: .toggle(default: false), label: "Scroll bars", automatable: false),
             FXParameter(id: "css", kind: .css(default: ""), label: "Custom CSS"),
             FXParameter(id: "sound", kind: .toggle(default: false), label: "Sound", automatable: false),
             FXParameter(id: "turningOn", kind: .dropdown(options: ["Keep running", "Reload page"], default: "Keep running"),
@@ -23,7 +24,8 @@ extension FXDefinition {
             return FXWebPage.Use(
                 effect: effect.id,
                 page: FXWebPage(address: address, width: Int(size.x), height: Int(size.y),
-                                isTransparent: effect.uniform("transparent").x != 0, css: effect.pageText("css") ?? "",
+                                isTransparent: effect.uniform("transparent").x != 0,
+                                showsScrollBars: effect.uniform("scrollBars").x != 0, css: effect.pageText("css") ?? "",
                                 owner: effect.uniform("turningOn").x == 0 ? nil : effect.id),
                 isOn: effect.enabled, hasSound: effect.uniform("sound").x != 0, sizeParameter: "size"
             )

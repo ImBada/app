@@ -137,19 +137,68 @@ typedef NS_OPTIONS(NSUInteger, VJDeckCEFBrowsingData) {
 - (void)close;
 @end
 
-/// A web page that effects show over the picture (`FXPageModel`): a browser without a window, drawn on
-/// a transparent background. It starts hidden. Main thread only, as are its blocks.
-@interface VJDeckCEFSource : NSObject
+/// What a page has done, on the main thread. Rectangles are in the page's CSS pixels, from its top left.
+@protocol VJDeckCEFSourceDelegate <NSObject>
 /// The page has drawn a picture, premultiplied BGRA. The browser draws into this surface again two or
 /// three pictures on, even while it is held.
-@property (nonatomic, copy, nullable) void (^onDraw)(IOSurfaceRef surface);
+- (void)sourceDidDraw:(IOSurfaceRef)surface;
 /// Another page has taken the place of the one before.
-@property (nonatomic, copy, nullable) void (^onStart)(void);
+- (void)sourceDidStart;
 /// The page could not be loaded, or its process ended, with the reason.
-@property (nonatomic, copy, nullable) void (^onFail)(NSString *reason);
+- (void)sourceDidFail:(NSString *)reason;
 
-/// `script` runs in each page as it starts and once it has loaded. `density` is the number of device
-/// pixels for a CSS pixel. Nil when Chromium cannot start.
+- (void)sourceDidMoveToURLString:(NSString *)urlString;
+- (void)sourceDidChangeTitle:(NSString *)title;
+- (void)sourceIsLoading:(BOOL)isLoading canGoBack:(BOOL)canGoBack canGoForward:(BOOL)canGoForward;
+/// The page asks for another window.
+- (void)sourceWantsToOpenURLString:(NSString *)urlString;
+
+// For whoever uses the page.
+- (void)sourceDidChangeCursor:(NSCursor *)cursor;
+- (void)sourceDidChangeToolTip:(NSString *)toolTip;
+/// Whether typing goes to a text on the page.
+- (void)sourceIsEditingText:(BOOL)isEditing;
+/// Where the letters are that an input method is composing.
+- (void)sourceDidPlaceComposition:(NSRect)rect;
+/// The list of a pop-up menu, which is no part of the page's picture, or nil once it has closed.
+- (void)sourceDidDrawList:(nullable IOSurfaceRef)surface at:(NSRect)rect;
+/// The commands for a right click, by their number and nil for a line. `choose` must be called once, with
+/// the number of one of them, or with -1.
+- (void)sourceOffersCommands:(NSArray<NSDictionary<NSString *, id> *> *)commands choose:(void (^)(NSInteger command))choose;
+/// The page stands still until it has its answer, which must come once. `text` is what it suggests where it
+/// asks for a text, else nil.
+- (void)sourceAsks:(NSString *)question
+              text:(nullable NSString *)text
+         canCancel:(BOOL)canCancel
+            answer:(void (^)(BOOL isOK, NSString *text))answer;
+/// The page that may have asked is going, and with it what it has asked.
+- (void)sourceTakesBackItsQuestion;
+@end
+
+typedef NS_ENUM(NSInteger, VJDeckCEFKeyPhase) {
+    VJDeckCEFKeyPhaseDown,
+    /// The letter that the key types.
+    VJDeckCEFKeyPhaseCharacter,
+    VJDeckCEFKeyPhaseUp,
+} NS_SWIFT_NAME(VJDeckCEFSource.KeyPhase);
+
+typedef NS_ENUM(NSInteger, VJDeckCEFEdit) {
+    VJDeckCEFEditUndo,
+    VJDeckCEFEditRedo,
+    VJDeckCEFEditCut,
+    VJDeckCEFEditCopy,
+    VJDeckCEFEditPaste,
+    VJDeckCEFEditDelete,
+    VJDeckCEFEditSelectAll,
+} NS_SWIFT_NAME(VJDeckCEFSource.Edit);
+
+/// A web page that effects show over the picture (`FXPageModel`): a browser without a window, drawn on
+/// a transparent background. It starts hidden. Main thread only.
+@interface VJDeckCEFSource : NSObject
+@property (nonatomic, weak, nullable) id<VJDeckCEFSourceDelegate> delegate;
+
+/// `script` runs in each page, and in each frame on it, as it starts and once it has loaded.
+/// `density` is the number of device pixels for a CSS pixel. Nil when Chromium cannot start.
 - (nullable instancetype)initWithURLString:(NSString *)urlString
                                     script:(NSString *)script
                                      width:(NSInteger)width
@@ -157,7 +206,11 @@ typedef NS_OPTIONS(NSUInteger, VJDeckCEFBrowsingData) {
                                    density:(float)density
                                      muted:(BOOL)muted;
 - (void)loadURLString:(NSString *)urlString;
+/// Back to the address that was set, wherever the page has gone since.
 - (void)reload;
+- (void)goBack;
+- (void)goForward;
+- (void)stopLoading;
 - (void)resizeToWidth:(NSInteger)width height:(NSInteger)height;
 - (void)setDensity:(float)density;
 /// Also runs it in the page that is there.
@@ -168,6 +221,25 @@ typedef NS_OPTIONS(NSUInteger, VJDeckCEFBrowsingData) {
 /// Has the page draw its next frame. One on which nothing has changed draws none.
 - (void)draw;
 - (void)close;
+
+// Using the page. Points are in its CSS pixels, from its top left.
+
+/// Whether the page has the keyboard.
+- (void)setFocused:(BOOL)focused;
+/// Any mouse event. One that says that the pointer has left ends what it was over.
+- (void)sendMouse:(NSEvent *)event at:(NSPoint)point;
+- (void)sendScroll:(NSEvent *)event at:(NSPoint)point;
+- (void)sendKey:(NSEvent *)event phase:(VJDeckCEFKeyPhase)phase;
+/// Types a text, in place of the one being composed if there is one.
+- (void)insertText:(NSString *)text;
+/// The letters that an input method is composing. `selection` is within them.
+- (void)composeText:(NSString *)text selection:(NSRange)selection;
+/// Keeps the letters being composed as they are.
+- (void)finishComposing;
+- (void)cancelComposing;
+- (void)edit:(VJDeckCEFEdit)edit;
+/// Runs once, in the frame that has the keyboard.
+- (void)runScript:(NSString *)script;
 @end
 
 NS_ASSUME_NONNULL_END

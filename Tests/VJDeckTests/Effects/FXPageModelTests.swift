@@ -6,9 +6,10 @@ import XCTest
 @MainActor
 final class FXPageModelTests: XCTestCase {
     /// Stands in for a hidden Chromium browser.
-    private final class Browser: FXPageBrowser {
+    final class Browser: FXPageBrowser {
         var page: FXWebPage
         var calls: [String] = []
+        var inputs: [FXPageInput] = []
         let send: @MainActor (FXPageEvent) -> Void
 
         init(_ page: FXWebPage, send: @escaping @MainActor (FXPageEvent) -> Void) {
@@ -31,6 +32,11 @@ final class FXPageModelTests: XCTestCase {
         func setHidden(_ isHidden: Bool) { calls.append(isHidden ? "hide" : "show") }
         func draw() { calls.append("draw") }
         func close() { calls.append("close") }
+        func goBack() { calls.append("back") }
+        func goForward() { calls.append("forward") }
+        func stopLoading() { calls.append("stop") }
+        func setFocused(_ isFocused: Bool) { calls.append(isFocused ? "focus" : "blur") }
+        func send(_ input: FXPageInput) { inputs.append(input) }
     }
 
     private var browsers: [Browser] = []
@@ -145,6 +151,8 @@ final class FXPageModelTests: XCTestCase {
         let browser = browsers[0]
         try draw(browser)
         _ = browser.taken()
+        set([effect("https://example.com/", ["scrollBars": .toggle(true)], id: one.id)])
+        XCTAssertEqual(browser.taken(), ["script"], "without loading again")
         set([effect("https://example.com/", ["css": .text("p {}")], id: one.id)])
         XCTAssertEqual(browser.taken(), ["script"])
         set([effect("https://example.com/", ["css": .text("p {}"), "pageSize": .point(SIMD2(800, 600))], id: one.id)])
@@ -218,11 +226,11 @@ final class FXPageModelTests: XCTestCase {
     // MARK: Failing
 
     func testAFailedPageShowsNothingAndSaysWhy() throws {
-        let subscription = model.changes.sink { self.changes += 1 }
-        defer { subscription.cancel() }
         let one = effect()
         set([one])
         model.endTurn()
+        let subscription = model.changes.sink { self.changes += 1 }
+        defer { subscription.cancel() }
         let browser = browsers[0]
         try draw(browser)
         XCTAssertNil(model.failure(of: one.id))

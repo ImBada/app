@@ -94,12 +94,17 @@ final class WebBrowserViewModel: ObservableObject {
     /// placeholder and no tab creates its Chromium browser, so launching VJDeck never starts
     /// Chromium (about 1 GB and its helper processes) on its own.
     @Published private(set) var isPageLoadDeferred = false
+    /// The page waits until somebody asks for it (`askForPage`), whatever else is done in the window: a key
+    /// may be meant for a deck, and a click for another tab.
+    private(set) var isPageLoadDeferredUntilAsked = false
     /// Tabs restored from the previous session that have not loaded yet. Such a tab creates no
     /// Chromium browser until it is selected, routed to a Deck or reloaded from its menu
     /// (WebBrowserTabHostView), like a restored background tab in Chrome.
     @Published private(set) var dormantTabIDs: Set<UUID> = []
 
     var isEditingAddressBar = false
+    /// The last tab is an effect's page that has closed: the window goes with it.
+    var onLastTabClosed: () -> Void = {}
     let captureService: WebBrowserCaptureService
     let waveformService: WebBrowserWaveformService
     /// Where each tab's visits go (`WebBrowserTab.visitRecorder`); nil records nothing.
@@ -244,8 +249,11 @@ final class WebBrowserViewModel: ObservableObject {
     /// Deck-routed tab running, since that hold belongs to the Deck.
     func selectTab(_ id: UUID, fromDeck: Bool = false) {
         guard tabs.contains(where: { $0.id == id }) else { return }
+        askForPage()
         if selectedTabID != id {
             let previousTab = selectedTab
+            // Not loaded yet: it waits until it is selected again, and does not start to play behind this one.
+            if previousTab.pageController == nil { dormantTabIDs.insert(previousTab.id) }
             if !fromDeck || deckNumbers(for: previousTab.id).isEmpty {
                 previousTab.endSpeedNudge()
                 previousTab.cueRelease()
@@ -276,9 +284,19 @@ final class WebBrowserViewModel: ObservableObject {
         selectTab(tabs[(idx - 1 + tabs.count) % tabs.count].id)
     }
 
+    /// Adds a tab that shows an effect's page.
+    func append(_ tab: WebBrowserTab) {
+        tabs.append(tab)
+    }
+
+    /// The tabs that have no browser yet get one only once they are selected.
+    func deferUnloadedTabs() {
+        dormantTabIDs.formUnion(tabs.filter { $0.pageController == nil }.map(\.id))
+    }
+
     @discardableResult
     func duplicateTab(_ id: UUID) -> WebBrowserTab? {
-        guard let source = tabs.first(where: { $0.id == id }) else { return nil }
+        guard let source = tabs.first(where: { $0.id == id }), source.livePage == nil else { return nil }
         let url = source.currentURL ?? WebBrowserURLResolver.resolve(source.urlText)
         let copy = WebBrowserTab(
             initialURLString: url?.absoluteString ?? WebBrowserURLResolver.homeURL.absoluteString,
@@ -316,6 +334,7 @@ final class WebBrowserViewModel: ObservableObject {
         guard tabs.count > 1 else { return false }
 
         let closing = tabs[idx]
+        if selectedTabID == id, closing.livePage != nil { leaveLivePage(at: idx) }
         closing.analysis.resetWaveformState()
         closing.pauseAllMedia()
         disconnectDecks(boundTo: id)
@@ -356,6 +375,12 @@ final class WebBrowserViewModel: ObservableObject {
     }
 
     func load(url: URL) {
+        // An effect's page is where the effect says.
+        guard selectedTab.livePage == nil else {
+            openNewTab(url: url)
+            return
+        }
+        askForPage()
         UserDefaults.standard.set(url.absoluteString, forKey: Self.lastURLKey)
         selectedTab.visitRecorder?.userStartedNavigation()
         selectedTab.load(url: url)
@@ -364,7 +389,9 @@ final class WebBrowserViewModel: ObservableObject {
     /// The tab menu's Reload. A restored tab that has not loaded yet loads now, in the background.
     func reloadTab(_ id: UUID) {
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
-        startDeferredPageLoad()
+        // The selected tab, which waits, would load along with it. Selecting this one leaves it waiting.
+        if isPageLoadDeferredUntilAsked, id != selectedTabID { return selectTab(id) }
+        askForPage()
         if dormantTabIDs.contains(id), tab.pageController == nil {
             dormantTabIDs.remove(id)
         } else {
@@ -374,7 +401,10 @@ final class WebBrowserViewModel: ObservableObject {
 
     func goBack() { selectedTab.goBack() }
     func goForward() { selectedTab.goForward() }
-    func reloadOrStop() { selectedTab.reloadOrStop() }
+    func reloadOrStop() {
+        guard !isPageLoadDeferred else { return askForPage() }
+        selectedTab.reloadOrStop()
+    }
     func togglePlayPause() { selectedTab.togglePlayPause() }
     func toggleMute() { selectedTab.toggleMute() }
     func setVolume(_ value: Double) { selectedTab.setVolume(value) }
@@ -414,7 +444,8 @@ final class WebBrowserViewModel: ObservableObject {
     /// The tabs in order, each at the address it last committed: a submitted address that is still
     /// loading, or the saved one of a tab that never loaded.
     var savedSession: SavedSession {
-        SavedSession(
+        let tabs = tabs.filter { $0.livePage == nil }
+        return SavedSession(
             tabs: tabs.map { tab in
                 let address = tab.committedAddress.isEmpty
                     ? (tab.currentURL?.absoluteString ?? "")
@@ -448,23 +479,31 @@ final class WebBrowserViewModel: ObservableObject {
         return session
     }
 
-    func deferPageLoad() {
+    func deferPageLoad(untilAsked: Bool = false) {
         isPageLoadDeferred = true
+        isPageLoadDeferredUntilAsked = untilAsked
     }
 
     /// Lets the tabs create their browsers; the first use of a restored window calls this.
     func startDeferredPageLoad() {
-        guard isPageLoadDeferred else { return }
+        guard isPageLoadDeferred, !isPageLoadDeferredUntilAsked else { return }
         isPageLoadDeferred = false
     }
 
+    /// Somebody wants to see the selected tab's page, or another in its place.
+    func askForPage() {
+        isPageLoadDeferredUntilAsked = false
+        startDeferredPageLoad()
+    }
+
     func resetSessionState() {
-        isPageLoadDeferred = false
+        askForPage()
         dormantTabIDs = []
         for tab in tabs {
             tab.analysis.resetWaveformState()
         }
-        let remembered = selectedTab.currentURL?.absoluteString
+        let last = selectedTab.livePage == nil ? selectedTab : tabs.last { $0.livePage == nil }
+        let remembered = last?.currentURL?.absoluteString
             ?? UserDefaults.standard.string(forKey: Self.lastURLKey)
         let lastURL = remembered?.isEmpty == false ? remembered! : WebBrowserURLResolver.homeURL.absoluteString
         let cleanTab = WebBrowserTab(initialURLString: lastURL, title: "Web Browser")
@@ -476,7 +515,7 @@ final class WebBrowserViewModel: ObservableObject {
     }
 
     func registerAllTabsWithCaptureService() {
-        for tab in tabs {
+        for tab in tabs where tab.livePage == nil {
             captureService.registerTab(tab.id, title: tab.title)
         }
     }
@@ -849,8 +888,9 @@ final class WebBrowserViewModel: ObservableObject {
     /// - If `deckNumber` is already bound to the selected tab: disconnects `deckNumber`.
     /// - If `deckNumber` is unbound OR bound to another tab: binds `deckNumber` to the selected tab.
     func toggleDeckRouting(_ deckNumber: Int) {
-        guard let deck = PlaylistViewModel.shared.activeDecks[deckNumber] else { return }
+        guard selectedTab.livePage == nil, let deck = PlaylistViewModel.shared.activeDecks[deckNumber] else { return }
         let targetTab = selectedTab
+        askForPage()
 
         if deck.browserInputActive && deck.browserInputTabID == targetTab.id {
             deck.disconnectBrowserInput()

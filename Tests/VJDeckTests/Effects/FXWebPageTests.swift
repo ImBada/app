@@ -49,15 +49,17 @@ final class FXWebPageTests: XCTestCase {
         let plain = effect()
         let use = try XCTUnwrap(FXChain([plain]).pages.first)
         XCTAssertEqual(use.page, FXWebPage(address: "https://example.com/", width: 1920, height: 1080))
+        XCTAssertFalse(use.page.showsScrollBars)
         XCTAssertEqual(use.effect, plain.id)
         XCTAssertTrue(use.isOn)
         XCTAssertFalse(use.hasSound)
 
-        let set = effect(["pageSize": .point(SIMD2(480, 720)), "transparent": .toggle(false), "css": .text("p {}"),
+        let set = effect(["pageSize": .point(SIMD2(480, 720)), "transparent": .toggle(false),
+                          "scrollBars": .toggle(true), "css": .text("p {}"),
                           "sound": .toggle(true), "turningOn": .dropdown("Reload page")], enabled: false)
         let other = try XCTUnwrap(FXChain([set]).pages.first, "also while it is off")
         XCTAssertEqual(other.page, FXWebPage(address: "https://example.com/", width: 480, height: 720, isTransparent: false,
-                                             css: "p {}", owner: set.id))
+                                             showsScrollBars: true, css: "p {}", owner: set.id))
         XCTAssertFalse(other.isOn)
         XCTAssertTrue(other.hasSound)
     }
@@ -99,6 +101,7 @@ final class FXWebPageTests: XCTestCase {
         }
         XCTAssertTrue(changed("page", .text("https://example.com/2")))
         XCTAssertTrue(changed("css", .text("b")))
+        XCTAssertTrue(changed("scrollBars", .toggle(true)))
         XCTAssertTrue(changed("pageSize", .point(SIMD2(800, 600))))
         XCTAssertFalse(changed("pageSize", .point(SIMD2(1920, 1080))))
         let stored = try JSONDecoder().decode(FXInstance.self, from: JSONEncoder().encode(base))
@@ -123,11 +126,25 @@ final class FXWebPageTests: XCTestCase {
         var page = FXWebPage(address: "https://example.com/", width: 800, height: 600, css: "p::after { content: \"</style>\\\"\"; }\n")
         XCTAssertTrue(page.script.contains("background: transparent !important"))
         page.isTransparent = false
+        page.showsScrollBars = true
+        XCTAssertFalse(page.script.contains("background: transparent"))
+        XCTAssertEqual(try styles(of: page), ["", page.css, ""])
+    }
+
+    func testScrollBarsAreHiddenOnThePageAndInItsFrames() throws {
+        var page = FXWebPage(address: "https://example.com/", width: 800, height: 600, isTransparent: false, css: "p {}")
+        let hidden = "* { scrollbar-width: none !important; }\n"
+        XCTAssertEqual(try styles(of: page), [hidden, "p {}", hidden], "apart from the CSS, which may begin with an @import")
+        page.isTransparent = true
+        XCTAssertEqual(try styles(of: page)[2], hidden, "a frame keeps its background")
+    }
+
+    /// What the script adds to the page by itself and as its CSS, and to each frame on it.
+    private func styles(of page: FXWebPage) throws -> [String] {
         let script = page.script
-        XCTAssertFalse(script.contains("background: transparent"))
-        // As a JSON text, which is one of JavaScript's too.
+        // As JSON texts, which are JavaScript's too.
         let start = try XCTUnwrap(script.range(of: "})(", options: .backwards)).upperBound
         let end = try XCTUnwrap(script.range(of: ");", options: .backwards)).lowerBound
-        XCTAssertEqual(try JSONDecoder().decode(String.self, from: Data(script[start..<end].utf8)), page.css)
+        return try JSONDecoder().decode([String].self, from: Data("[\(script[start..<end])]".utf8))
     }
 }
