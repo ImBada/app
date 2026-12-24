@@ -35,6 +35,25 @@ final class DashboardModel {
     /// Edits since edit mode was turned on.
     let undoManager = UndoManager()
 
+    /// Edit mode makes a control of each input that is touched on a controller (#336).
+    struct Waiting {
+        /// Where the next one goes.
+        var cell: DashboardPlace
+        /// They fill these row by row: from the cell that was clicked to the window's edge.
+        let columns: Range<Int>
+        /// A touched input that something else uses. It moves here only when told to.
+        var taken: TakenInput?
+    }
+    struct TakenInput {
+        let map: MIDIMap
+        let users: [MIDIMappingStore.InputUser]
+    }
+    private(set) var waiting: Waiting?
+    /// What a knob or fader that is touched becomes: they send the same.
+    private(set) var touchedKind = DashboardControl.Kind.knob
+    /// An input was touched while waiting, and is about to do something here.
+    var onTouch: () -> Void = {}
+
     private struct Press {
         var sources: Set<Source>
         /// What a Hold button's press took, whatever the button links to by the release.
@@ -63,6 +82,10 @@ final class DashboardModel {
             .sink { [weak self] _ in self?.changes.send() }.store(in: &subscriptions)
         midi.store.$isMappingMode.filter { $0 }
             .sink { [weak self] _ in self?.setEditing(false) }.store(in: &subscriptions)
+        midi.onTouch = { [weak self] in self?.touched($0) }
+        // Another window can end the waiting, as it learns an input itself.
+        midi.store.$isWaitingForTouch.filter { !$0 }
+            .sink { [weak self] _ in self?.endWaiting() }.store(in: &subscriptions)
     }
 
     var controls: [DashboardControl] { profile.controls }
@@ -80,6 +103,15 @@ final class DashboardModel {
     }
 
     // MARK: - What the controls show
+
+    /// What a control goes by without a name of its own: the first thing it works, or before it is
+    /// linked the input that works it.
+    func defaultTitle(of control: DashboardControl) -> String {
+        guard control.links.isEmpty else { return control.defaultTitle }
+        return midi.store.mappings(for: .dashboard(control.mappingTarget)).first?.shortInput ?? control.defaultTitle
+    }
+
+    func title(of control: DashboardControl) -> String { control.name.isEmpty ? defaultTitle(of: control) : control.name }
 
     /// Where a knob or fader stands, 0–1. With one link it follows the linked control, whoever
     /// moves it; with more it stays where it was put.
@@ -215,6 +247,7 @@ final class DashboardModel {
         } else {
             selection = []
             undoManager.removeAllActions()
+            stopWaiting()
         }
         endEdit()
         changes.send()
@@ -240,16 +273,20 @@ final class DashboardModel {
         add(kind, linking: .effect(target))
     }
 
+    /// The cells of a new control: a fader is three high, or as high as fits in its cell's column.
+    private func place(for kind: DashboardControl.Kind, at cell: (x: Int, y: Int)) -> DashboardPlace? {
+        (kind == .fader ? [3, 2, 1] : [1]).lazy.map { DashboardPlace(x: cell.x, y: cell.y, height: $0) }
+            .first { [controls] in controls.isFree($0) }
+    }
+
     /// Adds a control and selects it, in edit mode. Without a cell it goes where there is room.
     @discardableResult
     func add(_ kind: DashboardControl.Kind, at cell: (x: Int, y: Int)? = nil,
              linking target: DashboardTarget? = nil) -> UUID? {
-        // A fader is three cells high, or as high as fits in its cell's column.
-        let heights = kind == .fader ? [3, 2, 1] : [1]
-        let place = if let cell {
-            heights.lazy.map { DashboardPlace(x: cell.x, y: cell.y, height: $0) }.first { [controls] in controls.isFree($0) }
+        let place: DashboardPlace? = if let cell {
+            place(for: kind, at: cell)
         } else {
-            controls.firstFree(height: heights[0], columns: visibleColumns())
+            controls.firstFree(height: kind == .fader ? 3 : 1, columns: visibleColumns())
         }
         guard let place, controls.isFree(place) else { return nil }
         setEditing(true)
@@ -363,12 +400,12 @@ final class DashboardModel {
         }
     }
 
-    private func edit(selecting ids: Set<UUID>? = nil, gesture: String? = nil,
+    private func edit(selecting ids: Set<UUID>? = nil, gesture: String? = nil, taking input: TakenInput? = nil,
                       _ change: (inout [DashboardControl]) -> Void) {
         var next = controls
         change(&next)
         guard next != controls else { return }
-        if gesture == nil || gesture != openEdit { registerUndo() }
+        if gesture == nil || gesture != openEdit { registerUndo(taking: input) }
         openEdit = gesture
         apply(next, selecting: ids ?? selection)
     }
@@ -379,7 +416,79 @@ final class DashboardModel {
         profile.set(next)
         midi.store.removeDashboardMappings(of: gone)
         selection = isEditing ? ids.intersection(next.map(\.id)) : []
+        if let waiting, !next.isFree(waiting.cell) {
+            if let cell = next.nextFree(after: waiting.cell, in: waiting.columns) {
+                self.waiting?.cell = cell
+            } else {
+                stopWaiting()
+            }
+        }
         changes.send()
+    }
+
+    // MARK: Touching a controller
+
+    /// Makes a control of each input that is touched from now on: one in this cell, and the next ones
+    /// in the free cells after it, up to column `end`.
+    func startWaiting(at cell: (x: Int, y: Int), upTo end: Int) {
+        let place = DashboardPlace(x: cell.x, y: cell.y)
+        guard isEditing, controls.isFree(place) else { return }
+        waiting = Waiting(cell: place, columns: cell.x..<max(end, cell.x + 1))
+        midi.waitForTouch()
+        changes.send()
+    }
+
+    func stopWaiting() {
+        midi.stopWaitingForTouch()
+        endWaiting()
+    }
+
+    private func endWaiting() {
+        guard waiting != nil else { return }
+        waiting = nil
+        changes.send()
+    }
+
+    func setTouchedKind(_ kind: DashboardControl.Kind) {
+        guard kind != .button, kind != touchedKind else { return }
+        touchedKind = kind
+        changes.send()
+    }
+
+    /// `map` is for a control that is made here, if it is a new input.
+    private func touched(_ map: MIDIMap) {
+        guard waiting != nil else { return }
+        onTouch()
+        waiting?.taken = nil
+        if let id = midi.store.sortedMappings.first(where: { $0.conflicts(with: map) })?.dashboard?.id {
+            select([id])
+            revealSelection()
+            changes.send()
+            return
+        }
+        let users = midi.store.otherUsers(of: map)
+        guard users.isEmpty else {
+            waiting?.taken = TakenInput(map: map, users: users)
+            changes.send()
+            return
+        }
+        make(map)
+    }
+
+    /// Makes a control of the touched input that something else uses, and takes it from there.
+    func moveInputHere() {
+        guard let taken = waiting?.taken else { return }
+        waiting?.taken = nil
+        make(taken.map, taking: TakenInput(map: taken.map, users: midi.store.otherUsers(of: taken.map)))
+    }
+
+    private func make(_ map: MIDIMap, taking input: TakenInput? = nil) {
+        guard let cell = waiting?.cell, let target = map.dashboard else { return }
+        let kind = target.isButton ? .button : touchedKind
+        guard let place = place(for: kind, at: (cell.x, cell.y)) else { return }
+        edit(selecting: [target.id], taking: input) { $0.append(DashboardControl(id: target.id, kind: kind, place: place)) }
+        midi.store.setMapping(map)
+        revealSelection()
     }
 
     // MARK: Undo
@@ -391,16 +500,19 @@ final class DashboardModel {
         /// Where each control stood, and the value of everything they link to.
         let positions: [UUID: Float]
         let values: [DashboardTarget: Float]
+        let waiting: Waiting?
+        /// The input that the edit took from something else.
+        let taken: TakenInput?
     }
 
-    private func registerUndo() {
+    private func registerUndo(taking input: TakenInput? = nil) {
         // Added from the Effects window outside edit mode, there is nothing to undo it with.
         guard isEditing else { return }
         var values: [DashboardTarget: Float] = [:]
         for link in controls.flatMap(\.links) { values[link.target] = reach.value(of: link.target) }
         let snapshot = Snapshot(controls: controls, selection: selection, maps: midi.store.sortedMappings,
                                 positions: Dictionary(uniqueKeysWithValues: controls.map { ($0.id, shownValue(of: $0)) }),
-                                values: values)
+                                values: values, waiting: waiting, taken: input)
         undoManager.beginUndoGrouping()
         undoManager.registerUndo(withTarget: self) { model in
             MainActor.assumeIsolated { model.restore(snapshot) }
@@ -409,8 +521,13 @@ final class DashboardModel {
     }
 
     private func restore(_ snapshot: Snapshot) {
-        registerUndo()
+        registerUndo(taking: snapshot.taken)
         endEdit()
+        // The next touch goes where the one that is undone went.
+        if waiting != nil, var before = snapshot.waiting {
+            before.taken = nil
+            waiting = before
+        }
         let now = Dictionary(uniqueKeysWithValues: controls.map { ($0.id, $0) })
         var moved: [(target: DashboardTarget, value: Float, control: UUID)] = []
         apply(snapshot.controls.map { control in
@@ -438,5 +555,25 @@ final class DashboardModel {
             guard let target = map.dashboard, now[target.id] == nil, midi.store.isInputFree(map) else { continue }
             midi.store.setMapping(map)
         }
+        if let taken = snapshot.taken { moveBack(taken, maps: snapshot.maps) }
+    }
+
+    /// An input that was taken goes back to what used it as that is undone, and comes here again as it
+    /// is redone. Not where either has a new input, or the input something new.
+    private func moveBack(_ taken: TakenInput, maps: [MIDIMap]) {
+        guard let id = taken.map.dashboard?.id else { return }
+        guard profile.control(id) != nil else {
+            for user in taken.users {
+                guard let store = MIDIMappingStore.shared[user.deck], store.isInputFree(user.map),
+                      !store.mappings(for: user.map.target).contains(where: { $0.kind == user.map.kind }) else { continue }
+                store.setMapping(user.map)
+            }
+            return
+        }
+        guard let map = maps.first(where: { $0.dashboard?.id == id && $0.conflicts(with: taken.map) }),
+              midi.store.otherUsers(of: map).allSatisfy({ user in
+                  taken.users.contains { $0.deck == user.deck && $0.map.target == user.map.target }
+              }) else { return }
+        midi.store.setMapping(map)
     }
 }

@@ -131,7 +131,7 @@ enum WindowLayouts {
         handlers += toolWindowHandlers
         handlers += AppDelegate.deckWindows().compactMap { ($0.contentView as? DeckWindowRootView)?.deck.midi }
         handlers += MiniDeckWindows.all().compactMap { ($0.contentView as? MiniDeckWindowRootView)?.deck.midi }
-        for handler in handlers where releasingHeldInputs || handler.isMappingMode {
+        for handler in handlers where releasingHeldInputs || handler.isMappingMode || handler.store.isWaitingForTouch {
             handler.cancelMapping()
         }
     }

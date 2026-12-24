@@ -209,6 +209,17 @@ extension [DashboardControl] {
         return DashboardPlace(x: 0, y: extent.rows, width: width, height: height)
     }
 
+    /// The first free cell after `cell` in its row and then in the ones below, within `columns`.
+    func nextFree(after cell: DashboardPlace, in columns: Range<Int>) -> DashboardPlace? {
+        for y in cell.y..<Self.gridLimit {
+            for x in columns where y > cell.y || x > cell.x {
+                let place = DashboardPlace(x: x, y: y)
+                if isFree(place) { return place }
+            }
+        }
+        return nil
+    }
+
     /// Where controls dragged together would land.
     struct Landing: Equatable {
         /// Each dragged control's place.
