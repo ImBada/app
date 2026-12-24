@@ -108,7 +108,7 @@ final class DashboardControlView: NSView {
     /// Reads what it shows again, and redraws if that changed.
     func update() {
         // A knob's value changes in the store while the edits stay the same.
-        let control = model.store.control(control.id) ?? control
+        let control = model.profile.control(control.id) ?? control
         self.control = control
         var look = Look(kind: control.kind, title: control.title)
         look.isIdle = !control.links.contains { model.reach.isThere($0.target) }

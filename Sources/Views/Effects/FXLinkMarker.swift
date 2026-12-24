@@ -1,23 +1,23 @@
 import AppKit
 
-/// While a control of the Dashboard is being edited (#132), covers an effect control that it can
+/// While a control of a Dashboard is being edited (#132), covers an effect control that it can
 /// move, like an input mapping marker in purple: a click links the two, or takes the link away.
 /// One that is linked shows the Dashboard control's name.
 final class FXLinkMarker: RoundedControlButton {
     let mappingTarget: FXMappingTarget
-    private let dashboard: DashboardModel
+    private let dashboards: Dashboards
     private(set) var isLinked = false
 
-    init(target: FXMappingTarget, dashboard: DashboardModel) {
+    init(target: FXMappingTarget, dashboards: Dashboards) {
         mappingTarget = target
-        self.dashboard = dashboard
+        self.dashboards = dashboards
         super.init(frame: .zero)
         bordersInside = true
         cornerRadius = 4
         cell?.lineBreakMode = .byTruncatingTail
-        onPress = { [weak self] in
-            guard let self, let control = dashboard.linkingControl else { return }
-            dashboard.toggleLink(to: .effect(target), of: control.id)
+        onPress = {
+            guard let model = dashboards.linking, let control = model.linkingControl else { return }
+            model.toggleLink(to: .effect(target), of: control.id)
         }
         refresh()
     }
@@ -28,7 +28,7 @@ final class FXLinkMarker: RoundedControlButton {
 
     /// Follows the Dashboard's selected control; hidden when it cannot move this one.
     func refresh() {
-        guard let control = dashboard.linkingControl, control.kind.canLink(.effect(mappingTarget)) else {
+        guard let control = dashboards.linking?.linkingControl, control.kind.canLink(.effect(mappingTarget)) else {
             isHidden = true
             return
         }
@@ -53,20 +53,23 @@ final class FXLinkMarker: RoundedControlButton {
 
 extension EffectsViewModel {
     /// Whether the Dashboard waits for a control to link to. The window's own modes come first.
-    var isLinking: Bool { dashboard?.linkingControl != nil && !isAutomating && !engine.midi.isMappingMode }
+    var isLinking: Bool { dashboards?.linking != nil && !isAutomating && !engine.midi.isMappingMode }
 
-    /// "Add to Dashboard" for the control's own menu: a new control there that moves it.
+    /// "Add to Dashboard" for the control's own menu: a new control that moves it, in the profile
+    /// used last, or in a new one without any.
     func dashboardItem(for target: FXMappingTarget) -> NSMenuItem? {
-        guard let dashboard else { return nil }
-        let title = target.control.axisName.map { "Add \($0) to Dashboard" } ?? "Add to Dashboard"
+        guard let dashboards else { return nil }
+        let several = dashboards.store.profiles.count > 1
+        let place = several ? dashboards.front?.profile.title ?? DashboardProfile.firstName : DashboardProfile.firstName
+        let title = target.control.axisName.map { "Add \($0) to \(place)" } ?? "Add to \(place)"
         let kinds = [DashboardControl.Kind.knob, .fader, .button].filter { $0.canLink(.effect(target)) }
         guard kinds.count > 1 else {
-            return kinds.first.map { kind in DeckClosureMenuItem(title: title) { dashboard.add(kind, linkedTo: target) } }
+            return kinds.first.map { kind in DeckClosureMenuItem(title: title) { dashboards.frontOrNew.add(kind, linkedTo: target) } }
         }
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         let menu = NSMenu()
         for kind in kinds {
-            menu.addItem(DeckClosureMenuItem(title: "New \(kind.title)") { dashboard.add(kind, linkedTo: target) })
+            menu.addItem(DeckClosureMenuItem(title: "New \(kind.title)") { dashboards.frontOrNew.add(kind, linkedTo: target) })
         }
         item.submenu = menu
         return item

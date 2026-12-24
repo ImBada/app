@@ -1,15 +1,16 @@
 import Foundation
 
-/// A window with input mappings of its own, beside the decks and mini decks. The mapping stores
-/// (`MIDIMappingStore.shared`) and Settings' mapping target picker both follow `all`.
+/// A window with input mappings of its own, beside the decks, the mini decks and the Dashboard's
+/// profiles. The mapping stores (`MIDIMappingStore.shared`) and Settings' mapping target picker both
+/// follow `all`.
 struct MappingSurface: Identifiable {
     /// The number of its store (`MIDIMappingStore.deck`). Saved mappings and layouts carry it:
     /// never change one.
     let id: Int
     /// Its name in Settings.
     let title: LocalizedStringResource
-    /// The actions Settings lists for it. Nil for Effects and the Dashboard, whose stores hold
-    /// effect and preset mappings, and the Dashboard's controls, instead.
+    /// The actions Settings lists for it. Nil for Effects, whose store holds effect and preset
+    /// mappings instead.
     let category: MIDIAction.Category?
     /// Whether Settings offers it in this build. Its store is there in every build.
     var isAvailable = true
@@ -26,8 +27,6 @@ struct MappingSurface: Identifiable {
         MappingSurface(id: MIDIMappingStore.timecodeDeck, title: "Timecode", category: .timecode,
                        isAvailable: Ver2Features.isEnabled),
         MappingSurface(id: MIDIMappingStore.cueListDeck, title: "Cue List", category: .cueList,
-                       isAvailable: Ver2Features.isEnabled),
-        MappingSurface(id: MIDIMappingStore.dashboardDeck, title: "Dashboard", category: nil,
                        isAvailable: Ver2Features.isEnabled),
     ]
 }

@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The beat clock follows the decks, the cues run, and the mappings of these and the
         // timecode work, with their windows closed too.
         for window in ToolWindow.available { _ = window.midi() }
+        if Ver2Features.isEnabled { _ = Dashboards.shared }
 
         NSWindow.allowsAutomaticWindowTabbing = false
         let mainMenu = makeMainMenu()
@@ -77,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         WebBrowserWindowController.shared.restoreIfNeeded()
         for window in ToolWindow.available { window.controller.restoreIfNeeded() }
+        if Ver2Features.isEnabled { DashboardWindows.shared.restore() }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -156,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WebBrowserWindowController.shared.saveState()
         EffectsWindowController.loaded?.saveState()
         for window in ToolWindow.all { window.loaded?.saveState() }
+        if Ver2Features.isEnabled { DashboardWindows.shared.saveState() }
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
         }
@@ -164,8 +167,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // values not yet published belong in the saved chains.
         if Ver2Features.isEnabled {
             // A name still being typed counts.
-            DashboardModel.shared.setEditing(false)
-            DashboardModel.shared.releaseAll()
+            Dashboards.shared.endEditing()
+            Dashboards.shared.releaseAll()
             DashboardStore.shared.flush()
         }
         FXMappingEngine.shared.midi.cancelMapping()
@@ -428,6 +431,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.representedObject = window
             openMenu.addItem(item)
         }
+        if Ver2Features.isEnabled {
+            openMenu.addItem(menuItem("Dashboard", action: #selector(openDashboard), key: ""))
+        }
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openItem.submenu = openMenu
         mainMenu.addItem(openItem)
@@ -485,6 +491,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         (sender.representedObject as? ToolWindow)?.controller.showWindow()
     }
 
+    @objc private func openDashboard() {
+        DashboardWindows.shared.showFront()
+    }
+
     @objc private func openNewDeck() {
         Self.openNewDeck()
     }
@@ -507,7 +517,7 @@ extension EffectsWindowController {
     /// Built on first use.
     static var shared: EffectsWindowController {
         if let instance { return instance }
-        let controller = EffectsWindowController(engine: .shared, dashboard: Ver2Features.isEnabled ? .shared : nil)
+        let controller = EffectsWindowController(engine: .shared, dashboards: Ver2Features.isEnabled ? .shared : nil)
         instance = controller
         return controller
     }

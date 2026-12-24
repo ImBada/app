@@ -379,6 +379,7 @@ targets:
       - path: Sources/Views/CueList
       - path: Sources/Views/Dashboard
       - path: Sources/Views/Components/ControlButtons.swift
+      - path: Sources/Views/Components/OnOffSwitch.swift
       - path: Sources/Views/Components/HeaderMovedWindowView.swift
       - path: Sources/Views/Components/ChoicePillButton.swift
       - path: Sources/Views/Components/SegmentedPicker.swift

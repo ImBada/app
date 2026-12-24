@@ -8,8 +8,8 @@ final class EffectsViewModel {
     typealias Target = FXScope
 
     let engine: FXMappingEngine
-    /// Its controls link to effect controls here (#132).
-    let dashboard: DashboardModel?
+    /// Their controls link to effect controls here (#132).
+    let dashboards: Dashboards?
     private(set) var targets: [Target] = [.master]
     private(set) var selection: Target = .master
     private(set) var expanded = Set<UUID>()
@@ -38,9 +38,9 @@ final class EffectsViewModel {
     /// Opens a control's automation settings, pointing at `anchor`. Set by the window.
     var openAutomation: (UUID, FXControl, NSView) -> Void = { _, _, _ in }
 
-    init(engine: FXMappingEngine, dashboard: DashboardModel? = nil) {
+    init(engine: FXMappingEngine, dashboards: Dashboards? = nil) {
         self.engine = engine
-        self.dashboard = dashboard
+        self.dashboards = dashboards
         audioSubscription = engine.audio.changes.sink { [weak self] in self?.audioDidChange() }
     }
 

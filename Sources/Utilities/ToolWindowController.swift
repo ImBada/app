@@ -1,9 +1,9 @@
 import AppKit
 
-/// A tool window (BPM Clock, Timecode, Cue List, Dashboard, Layers): open, closed and where, saved for launch
-/// and layouts. The window is made when it first opens and kept, with its content, when it closes.
-/// Each window's controller makes it (`makeWindow`), opens it (`present`), and adds what its
-/// closing ends.
+/// A tool window (BPM Clock, Timecode, Cue List, Layers, each of the Dashboard's): open, closed and
+/// where, saved for launch and layouts. The window is made when it first opens and kept, with its
+/// content, when it closes. Each window's controller makes it (`makeWindow`), opens it (`present`),
+/// and adds what its closing ends.
 @MainActor
 class ToolWindowController: NSObject, NSWindowDelegate {
     private let stateKey: String
@@ -23,6 +23,9 @@ class ToolWindowController: NSObject, NSWindowDelegate {
         self.lastFrameKey = lastFrameKey
         super.init()
     }
+
+    /// Where the closed window opens, in this session or the next.
+    var lastFrame: NSRect? { lastClosedFrame ?? SavedWindowFrame.load(forKey: lastFrameKey) }
 
     var openWindow: NSWindow? { window.flatMap { $0.isVisible || $0.isMiniaturized ? $0 : nil } }
 
@@ -66,8 +69,7 @@ class ToolWindowController: NSObject, NSWindowDelegate {
 
     /// Puts the closed window at `frame`, else where it last closed, in this session or before.
     func place(_ window: NSWindow, at frame: NSRect?) {
-        if let frame = frame ?? lastClosedFrame ?? SavedWindowFrame.load(forKey: lastFrameKey),
-           SavedWindowFrame.isOnScreen(frame) {
+        if let frame = frame ?? lastFrame, SavedWindowFrame.isOnScreen(frame) {
             move(window, to: frame)
         } else if !SavedWindowFrame.isOnScreen(window.frame) {
             window.center()
@@ -102,5 +104,11 @@ class ToolWindowController: NSObject, NSWindowDelegate {
         let frame = savedFrame(of: window)
         SavedWindowFrame.store(frame, forKey: stateKey)
         SavedWindowFrame.store(frame, forKey: lastFrameKey)
+    }
+
+    /// What the window shows is gone for good: nothing is kept of the closed window.
+    func forgetFrames() {
+        lastClosedFrame = nil
+        for key in [stateKey, lastFrameKey] { UserDefaults.standard.removeObject(forKey: key) }
     }
 }

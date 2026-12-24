@@ -188,7 +188,7 @@ final class DashboardModelTests: DashboardTestCase {
         clock.setSource(.free(BeatTimeline(bpm: 60, anchorTime: start, beatAtAnchor: 0.5)))
         let quantizer = BeatQuantizer(clock: clock, defaults: defaults)
         let engine = FXMappingEngine(master: MasterOutputViewModel(quantizer: quantizer), liveInputsEnabled: false)
-        let model = DashboardModel(store: store, engine: engine, app: AppControls(), midi: midi)
+        let model = DashboardModel(profile: profile, engine: engine, app: AppControls(), midi: midi)
         engine.updateDecks([1: players[0]])
         engine.set(FXChain([FXInstance(.blur, enabled: false)]), for: .deck(1))
         let on = target("blur", .on)
@@ -287,7 +287,7 @@ final class DashboardModelTests: DashboardTestCase {
         try map(knob.id, cc: 21)
         try map(button.id, note: 36)
         XCTAssertNotNil(UserDefaults.standard.object(forKey: "DashboardMappings"))
-        let dashboard = MIDIMappingStore.dashboard
+        let dashboard = MIDIMappingStore.forDeck(MIDIMappingStore.dashboardDeck)
         dashboard.reloadForTesting()
         XCTAssertEqual(Set(dashboard.mappings.keys), [.dashboard(knob.mappingTarget), .dashboard(button.mappingTarget)])
         XCTAssertEqual(dashboard.mappings(for: .dashboard(knob.mappingTarget)).map(\.noteOrCC), [21])
@@ -346,7 +346,7 @@ final class DashboardModelTests: DashboardTestCase {
         let a = try XCTUnwrap(model.add(.knob)), b = try XCTUnwrap(model.add(.knob))
         try map(a, cc: 21)
         try map(b, cc: 22)
-        let maps = MIDIMappingStore.dashboard
+        let maps = midi.store
         model.turn(a, to: 0.5)
         model.select([a, b])
         model.deleteSelection()

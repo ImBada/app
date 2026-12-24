@@ -2,7 +2,8 @@ import Foundation
 
 /// Which windows a layout preset opens, and where. Settings is not part of it.
 struct WindowLayout: Codable, Equatable {
-    /// One open deck or mini deck: its number (1–4, or 101–108) and frame.
+    /// One open deck, mini deck or Dashboard profile: its number (1–4, 101–108, or
+    /// `DashboardProfile.id`) and frame.
     struct Deck: Codable, Equatable {
         /// Nil for a deck saved for launch, which reopens under the lowest free number.
         var number: Int?
@@ -25,7 +26,13 @@ struct WindowLayout: Codable, Equatable {
     var bpmClock: NSRect?
     var timecode: NSRect?
     var cueList: NSRect?
+    /// The Dashboard's windows, the one used last at the end. Nil without any.
+    var dashboards: [Deck]?
+    /// Only read, in layouts from before the Dashboard had profiles (#334): its one window.
     var dashboard: NSRect?
+    var openDashboards: [Deck] {
+        dashboards ?? dashboard.map { [Deck(number: MIDIMappingStore.dashboardDeck, frame: $0)] } ?? []
+    }
 
     /// No window at all: nothing a layout could bring back.
     var isEmpty: Bool {

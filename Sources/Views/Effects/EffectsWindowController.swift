@@ -16,8 +16,8 @@ final class EffectsWindowController: NSWindowController, RestorableWindowControl
     /// Narrow enough to sit beside a deck; each effect still fits on one line.
     static let minimumContentSize = NSSize(width: 412, height: 200)
 
-    init(engine: FXMappingEngine, dashboard: DashboardModel? = nil) {
-        model = EffectsViewModel(engine: engine, dashboard: dashboard)
+    init(engine: FXMappingEngine, dashboards: Dashboards? = nil) {
+        model = EffectsViewModel(engine: engine, dashboards: dashboards)
         let window = WindowChrome.makeToolWindow(title: Self.windowTitle, contentSize: NSSize(width: 440, height: 580))
         super.init(window: window)
         window.contentMinSize = Self.minimumContentSize
@@ -285,7 +285,7 @@ final class EffectsWindowView: HeaderMovedWindowView, NSMenuDelegate {
             .removeDuplicates()
             .sink { [weak self] isMapping in if isMapping { self?.model.setAutomating(false) } }
             .store(in: &subscriptions)
-        model.dashboard?.changes
+        model.dashboards?.changes
             .sink { [weak self] in self?.showLinking() }
             .store(in: &subscriptions)
         scroll.drawsBackground = false
@@ -432,7 +432,7 @@ final class EffectsWindowView: HeaderMovedWindowView, NSMenuDelegate {
     /// Covers what the Dashboard's selected control can move. The modes here make way for it when
     /// it is picked.
     private func showLinking() {
-        let id = model.dashboard?.linkingControl?.id
+        let id = model.dashboards?.linking?.linkingControl?.id
         if id != nil, id != linkingID {
             model.setAutomating(false)
             if model.engine.midi.isMappingMode { model.engine.midi.cancelMapping() }

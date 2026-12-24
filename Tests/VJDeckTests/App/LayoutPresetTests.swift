@@ -22,6 +22,7 @@ final class LayoutPresetTests: XCTestCase {
     }
 
     private func resetStores() {
+        MIDIMappingStore.removeDashboardsForTesting()
         for store in MIDIMappingStore.shared.values {
             store.clearPendingTargets()
             store.isMappingMode = false
@@ -319,8 +320,9 @@ final class LayoutPresetTests: XCTestCase {
         let maps = [kept, gone].enumerated().map { i, control in
             MIDIMap(target: .dashboard(control), channel: 0, noteOrCC: UInt8(60 + i), isCC: true, deviceID: 0, deviceName: "All")
         }
+        MIDIMappingStore.addDashboards([MIDIMappingStore.dashboardDeck])
         MIDIMappingStore.replaceAllMappings(with: [MIDIMappingStore.dashboardDeck: maps], hasControl: { $0 == kept.id },
                                             hasPreset: { _ in true })
-        XCTAssertEqual(MIDIMappingStore.dashboard.mappings.keys.compactMap(\.dashboard), [kept])
+        XCTAssertEqual(MIDIMappingStore.forDeck(MIDIMappingStore.dashboardDeck).mappings.keys.compactMap(\.dashboard), [kept])
     }
 }

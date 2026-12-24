@@ -1,16 +1,17 @@
 import AppKit
 import Combine
 
-/// The Dashboard window's content. A 34 pt header with the window's name, +, the pencil that
-/// starts editing and 🔗; the controls, which scroll both ways; and while editing a strip for the
-/// selected one.
+/// The Dashboard window's content. A 34 pt header with the profile's name and menu, its OFF | ON
+/// switch, +, the pencil that starts editing and 🔗; the controls, which scroll both ways; and while
+/// editing a strip for the selected one.
 @MainActor
 final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
     /// The header and the hairline under it, as in the Layers window.
     static let headerHeight = WindowChrome.headerHeight + 1
     static let defaultSize = size(for: DashboardLook.size(columns: 8, rows: 4))
     /// One row of controls, as wide as the header needs.
-    static let minimumSize = size(for: NSSize(width: 212, height: DashboardLook.size(columns: 1, rows: 1).height))
+    static let minimumSize = size(for: NSSize(width: DashboardLook.size(columns: 5, rows: 1).width,
+                                              height: DashboardLook.size(columns: 1, rows: 1).height))
     /// What the strip's rows need.
     static let editingWidth: CGFloat = 400
     private static let toolSize = NSSize(width: 24, height: WindowChrome.headerControlHeight)
@@ -21,8 +22,11 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
     let model: DashboardModel
     /// Makes the window as large as the controls.
     var fitWindow: () -> Void = {} { didSet { grid.fitWindow = fitWindow } }
+    /// The menu of the profile's name.
+    var makeProfileMenu: () -> NSMenu = { NSMenu() }
 
-    private let titleLabel = NSTextField(labelWithString: DashboardWindowController.windowTitle)
+    let profileButton = DashboardProfileButton()
+    let onOffSwitch = OnOffSwitch()
     let addButton = ToolbarControlButton(symbol: "plus", pointSize: 11, weight: .medium, size: toolSize)
     let editButton = ToolbarControlButton(symbol: "pencil", pointSize: 11, weight: .medium, size: toolSize)
     let mappingButton: InputMappingButton
@@ -45,8 +49,9 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
         wantsLayer = true
         layer?.backgroundColor = FXLook.background.cgColor
 
-        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        titleLabel.textColor = .white.withAlphaComponent(0.88)
+        profileButton.onPress = { [weak self] in self?.showProfileMenu() }
+        onOffSwitch.toolTip = "OFF: MIDI, OSC and keys do nothing here"
+        onOffSwitch.onToggle = { [weak self] in self?.model.setOn($0) }
         addButton.toolTip = "Add a control"
         addButton.onPress = { [weak self] in self?.showAddMenu() }
         editButton.onPress = { [weak self] in
@@ -67,7 +72,7 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
         strip.endTyping = { [weak self] in self?.endTyping() }
         model.revealSelection = { [weak self] in self?.revealSelection() }
 
-        for view in [titleLabel, addButton, editButton, mappingButton, headerSeparator, scrollView, emptyLabel, strip] { addSubview(view) }
+        for view in [profileButton, onOffSwitch, addButton, editButton, mappingButton, headerSeparator, scrollView, emptyLabel, strip] { addSubview(view) }
 
         observe(model.changes)
         observe(model.midi.dashboardMappingChanges)
@@ -81,6 +86,10 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
 
     override func reconcile() {
         super.reconcile()
+        profileButton.name = model.profile.name
+        onOffSwitch.isOn = model.isOn
+        // As the layers are in their window. Not while the controls are worked on.
+        scrollView.alphaValue = model.isOn || model.isEditing || model.midi.isMappingMode ? 1 : 0.52
         editButton.isActive = model.isEditing
         editButton.toolTip = model.isEditing ? "Done" : "Edit the controls"
         strip.isHidden = !model.isEditing
@@ -129,6 +138,11 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
         }
     }
 
+    private func showProfileMenu() {
+        endTyping()
+        profileButton.popUp(makeProfileMenu(), at: NSPoint(x: 0, y: profileButton.bounds.height + 4))
+    }
+
     private func showAddMenu() {
         endTyping()
         let menu = NSMenu()
@@ -172,7 +186,7 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
 
     // MARK: Layout
 
-    override var headerDecorations: [NSView] { [titleLabel, headerSeparator] }
+    override var headerDecorations: [NSView] { [headerSeparator] }
 
     override func mouseDown(with event: NSEvent) {
         endTyping()
@@ -190,10 +204,6 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
         super.layout()
         let width = bounds.width
         let barMidY = WindowChrome.headerHeight / 2
-        let titleSize = titleLabel.intrinsicContentSize
-        titleLabel.frame = NSRect(x: WindowChrome.trafficLightInset,
-                                  y: (barMidY - titleSize.height / 2).rounded() - PlaylistWindowLayout.toolbarTitleRaise,
-                                  width: ceil(titleSize.width) + 2, height: ceil(titleSize.height))
         let toolY = (barMidY - Self.toolSize.height / 2).rounded()
         var x = width - 6
         for button in [mappingButton, editButton, addButton] {
@@ -201,6 +211,11 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
             button.setFrame(shape: NSRect(origin: NSPoint(x: x, y: toolY), size: Self.toolSize))
             x -= ToolbarButtonLook.spacing
         }
+        // The name starts where the other windows' titles do, and its highlight before it.
+        let nameX = WindowChrome.trafficLightInset - DashboardProfileButton.inset
+        let nameWidth = max(min(profileButton.fittingWidth, x - 6 - OnOffSwitch.size.width - 2 - nameX), 0)
+        profileButton.setFrame(shape: NSRect(x: nameX, y: toolY, width: nameWidth, height: Self.toolSize.height))
+        onOffSwitch.frame = NSRect(origin: NSPoint(x: nameX + nameWidth + 2, y: toolY), size: OnOffSwitch.size)
         headerSeparator.frame = NSRect(x: 0, y: Self.headerHeight - 1, width: width, height: 1)
 
         let stripHeight = strip.isHidden ? 0 : DashboardStripView.height
@@ -212,6 +227,51 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
         let empty = emptyLabel.intrinsicContentSize
         emptyLabel.frame = NSRect(x: ((width - empty.width) / 2).rounded(), y: Self.headerHeight + ((gridHeight - empty.height) / 2).rounded(),
                                   width: ceil(empty.width), height: ceil(empty.height))
+    }
+}
+
+/// The profile's name in place of a title, with the menu to change it (#334). Not mappable, so
+/// without a border.
+final class DashboardProfileButton: ToolbarControlButton {
+    static let inset: CGFloat = 6
+    private static let gap: CGFloat = 5
+    private static let chevronWidth: CGFloat = 8
+
+    var name = "" {
+        didSet {
+            guard name != oldValue else { return }
+            toolTip = name
+            needsDisplay = true
+        }
+    }
+
+    init() { super.init(symbol: nil) }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private var label: NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        return NSAttributedString(string: name, attributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white.withAlphaComponent(0.88),
+            .paragraphStyle: style,
+        ])
+    }
+
+    /// Its width with the whole name.
+    var fittingWidth: CGFloat { Self.inset * 2 + ceil(label.size().width) + Self.gap + Self.chevronWidth }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawShape()
+        let label = label
+        let height = ceil(label.size().height)
+        // As high as the other windows' titles.
+        label.draw(in: NSRect(x: Self.inset, y: (bounds.midY - height / 2).rounded() - PlaylistWindowLayout.toolbarTitleRaise,
+                              width: max(bounds.width - Self.inset * 2 - Self.gap - Self.chevronWidth, 0), height: height))
+        SymbolImageCache.draw("chevron.down", pointSize: 7, weight: .bold, color: .white.withAlphaComponent(0.5),
+                              centeredIn: NSRect(x: bounds.maxX - Self.inset - Self.chevronWidth, y: 0,
+                                                 width: Self.chevronWidth, height: bounds.height),
+                              scale: window?.backingScaleFactor ?? 2)
     }
 }
 

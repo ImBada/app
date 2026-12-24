@@ -26,16 +26,12 @@ enum SavedWindowFrame {
     }
 }
 
-/// A single window (Playlist, Master Output, Layers, Effects, Web Browser) that reopens at launch
-/// if it was open at the last quit. Decks and mini decks restore themselves: there can be several
-/// of each.
+/// A window that a layout preset opens, closes and places.
 ///
 /// The window is created at its saved frame before it is first shown, so it never appears at its
 /// default place and then jumps.
 @MainActor
-protocol RestorableWindowController: AnyObject {
-    /// Where the window's frame is saved while it is open; no entry means it was closed.
-    static var stateKey: String { get }
+protocol LayoutWindowController: AnyObject {
     /// Opens the window at `frame`, or at its usual place when `frame` is nil (it was saved on a
     /// display that is gone).
     func restoreWindow(at frame: NSRect?)
@@ -45,10 +41,24 @@ protocol RestorableWindowController: AnyObject {
     var layoutFrame: NSRect? { get }
 }
 
+/// A single window (Playlist, Master Output, Layers, Effects, Web Browser) that reopens at launch
+/// if it was open at the last quit. Decks, mini decks and the Dashboard's windows restore themselves:
+/// there can be several of each.
+@MainActor
+protocol RestorableWindowController: LayoutWindowController {
+    /// Where the window's frame is saved while it is open; no entry means it was closed.
+    static var stateKey: String { get }
+}
+
 extension RestorableWindowController {
     /// Reopens the window if it was open at the last quit.
-    func restoreIfNeeded() {
-        guard let frame = SavedWindowFrame.load(forKey: Self.stateKey) else { return }
+    func restoreIfNeeded() { restoreWindow(savedForKey: Self.stateKey) }
+}
+
+extension LayoutWindowController {
+    /// Reopens the window if its frame is saved under `key`.
+    func restoreWindow(savedForKey key: String) {
+        guard let frame = SavedWindowFrame.load(forKey: key) else { return }
         restoreWindow(at: SavedWindowFrame.isOnScreen(frame) ? frame : nil)
     }
 

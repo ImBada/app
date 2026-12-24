@@ -1,10 +1,10 @@
 import Combine
 import Foundation
 
-/// The Dashboard (#132): knobs, faders and buttons that each work any number of effect controls and
-/// of the app's own, such as Play and Crossfade. It works with its window closed too, from MIDI, OSC
-/// and keys. Values for effects go through `FXMappingEngine`, so however fast a knob turns, a chain
-/// changes at most once a frame.
+/// One profile of the Dashboard (#132, #334): knobs, faders and buttons that each work any number of
+/// effect controls and of the app's own, such as Play and Crossfade. While it is ON
+/// MIDI, OSC and keys work them with its window closed too. Values for effects go through
+/// `FXMappingEngine`, so however fast a knob turns, a chain changes at most once a frame.
 @MainActor
 final class DashboardModel {
     /// What holds a button down.
@@ -13,12 +13,12 @@ final class DashboardModel {
         case input(MappingInputKind)
     }
 
-    let store: DashboardStore
+    let profile: DashboardProfile
     let engine: FXMappingEngine
     let midi: MIDIViewModel
     /// Everything the links name.
     let reach: DashboardReach
-    /// Sent after the controls, the selection or edit mode changed.
+    /// Sent after the controls, the selection, edit mode or the profile's name changed.
     let changes = PassthroughSubject<Void, Never>()
     /// Sent when what the controls show may be different: a value on the move, or a chain.
     let valueChanges = PassthroughSubject<Void, Never>()
@@ -48,12 +48,13 @@ final class DashboardModel {
     private var openEdit: String?
     private var subscriptions: Set<AnyCancellable> = []
 
-    init(store: DashboardStore, engine: FXMappingEngine, app: AppControls, midi: MIDIViewModel) {
-        self.store = store
+    init(profile: DashboardProfile, engine: FXMappingEngine, app: AppControls, midi: MIDIViewModel) {
+        self.profile = profile
         self.engine = engine
         self.midi = midi
         reach = DashboardReach(engine: engine, app: app)
         undoManager.groupsByEvent = false
+        midi.store.isOn = profile.isOn
         midi.onDashboard = { [weak self] target, event, input in self?.receive(event, for: target.id, from: input) }
         engine.changed.merge(with: engine.quantizer.changes, app.changes)
             .sink { [weak self] in self?.valueChanges.send() }.store(in: &subscriptions)
@@ -64,7 +65,19 @@ final class DashboardModel {
             .sink { [weak self] _ in self?.setEditing(false) }.store(in: &subscriptions)
     }
 
-    var controls: [DashboardControl] { store.controls }
+    var controls: [DashboardControl] { profile.controls }
+
+    /// Whether MIDI, OSC and keys reach the controls. The pointer does either way. What they hold is
+    /// let go as it turns off.
+    var isOn: Bool { profile.isOn }
+
+    func setOn(_ isOn: Bool) {
+        guard isOn != profile.isOn else { return }
+        profile.setOn(isOn)
+        midi.store.isOn = isOn
+        if !isOn { midi.releaseAllActiveInputs() }
+        changes.send()
+    }
 
     // MARK: - What the controls show
 
@@ -98,21 +111,21 @@ final class DashboardModel {
     // MARK: - Playing
 
     func turn(_ id: UUID, to value: Float) {
-        guard let control = store.control(id), control.kind != .button else { return }
+        guard let control = profile.control(id), control.kind != .button else { return }
         let value = min(max(value, 0), 1)
-        store.setValue(value, of: id)
+        profile.setValue(value, of: id)
         for link in control.links { reach.set(link.value(at: value), of: link.target, from: id) }
         valueChanges.send()
     }
 
     /// Encoder ticks, each a 127th of the way.
     func step(_ id: UUID, by steps: Int) {
-        guard let control = store.control(id) else { return }
+        guard let control = profile.control(id) else { return }
         turn(id, to: shownValue(of: control) + Float(steps) / 127)
     }
 
     func press(_ id: UUID, from source: Source) {
-        guard let control = store.control(id), control.kind == .button else { return }
+        guard let control = profile.control(id), control.kind == .button else { return }
         let time = midi.currentInputTime
         var press = pressed[id] ?? Press(sources: [])
         let wasDown = !press.sources.isEmpty
@@ -144,7 +157,7 @@ final class DashboardModel {
         endPress(id)
     }
 
-    /// Puts back what every held button holds, as the app quits.
+    /// Lets go of every button, as the profile is deleted or the app quits.
     func releaseAll() {
         for id in pressed.keys { endPress(id) }
     }
@@ -172,7 +185,7 @@ final class DashboardModel {
 
     /// A press that no release will follow. A Hold button toggles too.
     private func tap(_ id: UUID) {
-        guard let control = store.control(id), control.kind == .button, pressed[id] == nil else { return }
+        guard let control = profile.control(id), control.kind == .button, pressed[id] == nil else { return }
         let time = midi.currentInputTime
         toggle(control, at: time)
         for link in control.links where link.target.isPress && !link.target.isPreset {
@@ -218,7 +231,7 @@ final class DashboardModel {
     /// The control that a click in the Effects window links to.
     var linkingControl: DashboardControl? {
         guard isEditing, selection.count == 1, let id = selection.first else { return nil }
-        return store.control(id)
+        return profile.control(id)
     }
 
     /// Adds a control linked to an effect control, from the Effects window, and shows it.
@@ -301,7 +314,7 @@ final class DashboardModel {
 
     /// Links the control to `target`, or takes the link away.
     func toggleLink(to target: DashboardTarget, of id: UUID) {
-        guard let control = store.control(id) else { return }
+        guard let control = profile.control(id) else { return }
         // Linked to one more or one less, a knob stays where it stands.
         let shown = control.kind == .button ? control.value : shownValue(of: control)
         editControl(id) { control in
@@ -318,7 +331,7 @@ final class DashboardModel {
     /// along, to find a value by eye. Calls with the same `gesture`, up to `endEdit`, are undone
     /// as one.
     func setLink(_ target: DashboardTarget, of id: UUID, from: Float? = nil, to: Float? = nil, gesture: String? = nil) {
-        guard let control = store.control(id), let index = control.links.firstIndex(where: { $0.target == target }) else { return }
+        guard let control = profile.control(id), let index = control.links.firstIndex(where: { $0.target == target }) else { return }
         let shown = control.kind == .button ? control.value : shownValue(of: control)
         var link = control.links[index]
         if let from { link.from = from }
@@ -363,7 +376,7 @@ final class DashboardModel {
     private func apply(_ next: [DashboardControl], selecting ids: Set<UUID>) {
         let gone = Set(controls.map(\.id)).subtracting(next.map(\.id))
         for id in gone { endPress(id) }
-        store.set(next)
+        profile.set(next)
         midi.store.removeDashboardMappings(of: gone)
         selection = isEditing ? ids.intersection(next.map(\.id)) : []
         changes.send()
@@ -422,7 +435,7 @@ final class DashboardModel {
         for (target, value, id) in moved { reach.set(value, of: target, from: id) }
         // Controls that are back get their inputs back, unless something else took them meanwhile.
         for map in snapshot.maps {
-            guard let target = map.dashboard, now[target.id] == nil, MIDIMappingStore.isInputFree(map) else { continue }
+            guard let target = map.dashboard, now[target.id] == nil, midi.store.isInputFree(map) else { continue }
             midi.store.setMapping(map)
         }
     }

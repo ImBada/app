@@ -22,10 +22,19 @@ final class ToolWindowControllerTests: XCTestCase {
     @MainActor
     private struct Subject {
         let name: String
-        let controller: any RestorableWindowController & NSWindowDelegate
+        let controller: any LayoutWindowController & NSWindowDelegate
         let show: () -> Void
         let save: () -> Void
         let midi: MIDIViewModel
+
+        /// As at launch.
+        func restore() {
+            if let controller = controller as? any RestorableWindowController {
+                controller.restoreIfNeeded()
+            } else {
+                controller.restoreWindow(savedForKey: stateKey)
+            }
+        }
 
         var stateKey: String { ToolWindowControllerTests.keys[name]!.state }
         var lastFrameKey: String { ToolWindowControllerTests.keys[name]!.lastFrame }
@@ -65,9 +74,10 @@ final class ToolWindowControllerTests: XCTestCase {
         // A save still to come would write after the keys are put back.
         spinMainQueue(for: WindowStateRecorder.settleDelay + 0.1)
         for deck in [MIDIMappingStore.clockDeck, MIDIMappingStore.timecodeDeck, MIDIMappingStore.cueListDeck,
-                     MIDIMappingStore.dashboardDeck, MIDIMappingStore.masterDeck] {
+                     MIDIMappingStore.masterDeck] {
             MIDIMappingStore.forDeck(deck).isMappingMode = false
         }
+        MIDIMappingStore.removeDashboardsForTesting()
         MIDIViewModel.activeMappingDeck = nil
         FXStorage.flush()
         try? FileManager.default.removeItem(at: cueListURL.deletingLastPathComponent())
@@ -105,12 +115,12 @@ final class ToolWindowControllerTests: XCTestCase {
             return Subject(name: name, controller: controller, show: { controller.showWindow() },
                            save: { controller.saveState() }, midi: midi)
         case "Dashboard":
-            let midi = midi(MIDIMappingStore.dashboardDeck)
             let store = DashboardStore(url: cueListURL.deletingLastPathComponent().appendingPathComponent("dashboard.json"))
             let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false)
-            let controller = DashboardWindowController(model: DashboardModel(store: store, engine: engine, app: AppControls(), midi: midi))
+            let dashboards = Dashboards(store: store, engine: engine, app: AppControls(), makeMIDI: midi)
+            let controller = DashboardWindowController(model: dashboards.frontOrNew, dashboards: dashboards)
             return Subject(name: name, controller: controller, show: { controller.showWindow() },
-                           save: { controller.saveState() }, midi: midi)
+                           save: { controller.saveState() }, midi: controller.model.midi)
         default:
             let controller = LayersWindowController(viewModel: MasterOutputViewModel())
             return Subject(name: name, controller: controller, show: { controller.showWindow() },
@@ -294,7 +304,7 @@ final class ToolWindowControllerTests: XCTestCase {
     func testLaunchOpensAWindowThatWasOpenWhereItWas() throws {
         for name in Self.names {
             let closed = makeSubject(name)
-            closed.controller.restoreIfNeeded()
+            closed.restore()
             XCTAssertNil(closed.controller.openWindow, name)
 
             let last = frame(for: name)
@@ -302,12 +312,12 @@ final class ToolWindowControllerTests: XCTestCase {
             SavedWindowFrame.store(last, forKey: closed.lastFrameKey)
             SavedWindowFrame.store(place, forKey: closed.stateKey)
             let open = makeSubject(name)
-            open.controller.restoreIfNeeded()
+            open.restore()
             XCTAssertEqual(try openWindow(open).frame, place, name)
 
             SavedWindowFrame.store(offScreen, forKey: closed.stateKey)
             let gone = makeSubject(name)
-            gone.controller.restoreIfNeeded()
+            gone.restore()
             XCTAssertEqual(try openWindow(gone).frame, last, name)
         }
     }

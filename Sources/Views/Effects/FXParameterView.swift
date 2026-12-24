@@ -713,8 +713,8 @@ final class FXParameterView: NSView {
     func showLinking() {
         defer { markersDidChange() }
         let isLinking = model.isLinking
-        if isLinking, linkMarkers.isEmpty, let dashboard = model.dashboard, !mappableControls.isEmpty {
-            linkMarkers = mappableControls.map { FXLinkMarker(target: target($0), dashboard: dashboard) }
+        if isLinking, linkMarkers.isEmpty, let dashboards = model.dashboards, !mappableControls.isEmpty {
+            linkMarkers = mappableControls.map { FXLinkMarker(target: target($0), dashboards: dashboards) }
             linkMarkers.forEach(addSubview)
             needsLayout = true
         }

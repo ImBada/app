@@ -312,8 +312,8 @@ final class FXRowView: NSView {
     /// Covers On/Off, Mix and the parameters while the Dashboard links one of its controls.
     func showLinking() {
         let isLinking = model.isLinking
-        if isLinking, linkMarkers.isEmpty, let dashboard = model.dashboard {
-            linkMarkers = [FXControl.on, .mix].map { FXLinkMarker(target: target($0), dashboard: dashboard) }
+        if isLinking, linkMarkers.isEmpty, let dashboards = model.dashboards {
+            linkMarkers = [FXControl.on, .mix].map { FXLinkMarker(target: target($0), dashboards: dashboards) }
             linkMarkers.forEach(addSubview)
             needsLayout = true
         }
