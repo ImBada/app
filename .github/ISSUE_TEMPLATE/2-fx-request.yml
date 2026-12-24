@@ -1,0 +1,25 @@
+name: FX 요청 / FX request
+description: VJDeck에 있으면 하는 FX가 있을 때 / Suggest an effect you want in VJDeck
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: effect
+    attributes:
+      label: 어떤 FX를 원하나요? / What effect would you like?
+      description: |
+        화면이 어떻게 보이면 좋겠는지 자유롭게 적어 주세요.
+
+        Describe in your own words how the picture should look.
+      placeholder: |
+        예: 화면을 세로 띠로 나누고, 띠마다 조금씩 늦게 재생되는 효과
+        e.g. Split the picture into vertical strips, each playing slightly later than the last
+    validations:
+      required: true
+  - type: textarea
+    id: examples
+    attributes:
+      label: 참고할 예시가 있나요? / Any examples?
+      description: |
+        영상 링크, 이미지, 비슷한 효과가 있는 다른 앱의 이름 등이 있으면 적어 주세요. 없으면 비워 두세요.
+
+        Video links, images, or the name of another app with a similar effect all help. Leave this empty if you have none.

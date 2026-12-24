@@ -1,0 +1,42 @@
+name: 버그 제보 / Bug report
+description: VJDeck이 이상하게 동작하거나 꺼질 때 / VJDeck misbehaves or crashes
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 어떤 문제인가요? / What went wrong?
+      description: |
+        간략하게 적어도 됩니다. 무엇을 했을 때 생기는지도 알면 함께 적어 주세요.
+
+        A short description is fine. If you know what triggers it, please add that too.
+      placeholder: |
+        예: 덱 A에서 영상을 재생하다가 FX를 켜면 화면이 검게 나옵니다.
+        e.g. The picture turns black when I turn on FX while deck A is playing.
+    validations:
+      required: true
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 스크린샷, 영상, 로그 / Screenshots, videos, logs
+      description: |
+        가능한 만큼만 올려 주세요. 파일을 입력 칸에 끌어다 놓으면 첨부됩니다.
+
+        Share whatever you can. Drag files into the box to attach them.
+
+        앱이 꺼졌다면 macOS의 콘솔 앱 → 충돌 보고서에서 VJDeck 항목을 찾아 zip으로 묶어 올려 주세요.
+
+        If the app crashed, find the VJDeck entry in the macOS Console app → Crash Reports, zip it, and attach it.
+
+        이슈는 누구에게나 공개되니 개인 정보가 보이지 않는지 확인해 주세요.
+
+        Issues are public, so please check that no personal information is visible.
+  - type: input
+    id: environment
+    attributes:
+      label: 사용 환경 / Your setup
+      description: |
+        VJDeck 버전은 메뉴 막대의 VJDeck → About VJDeck에서 볼 수 있습니다.
+
+        You can find the VJDeck version in the menu bar under VJDeck → About VJDeck.
+      placeholder: "예 / e.g. VJDeck 2.0.0, macOS 15.4, M2 MacBook Pro"
