@@ -887,22 +887,14 @@ final class MIDIMappingStore: ObservableObject {
     @Published private(set) var mappingTargetDeviceID = MIDIMap.allDevicesID
     @Published private(set) var mappingTargetDeviceName = MIDIMap.allDevicesName
 
-    private var storageKey: String { "MIDIMappings_deck\(deck)" }
-    /// OSC assignments live under their own key so that builds without OSC
-    /// support can still decode the MIDI and keyboard assignments.
-    private var oscStorageKey: String { "OSCMappings_deck\(deck)" }
     /// Effect mappings of every input kind. Builds before them never read this
-    /// key, so they keep decoding the action keys above.
+    /// key, so they keep decoding the action keys.
     static let effectStorageKey = "FXMappings"
+    /// The Effects store has one list and no action keys. The others keep OSC assignments under
+    /// their own key so that builds without OSC support can still decode the MIDI and keyboard
+    /// assignments.
+    private var storedLists: [StoredMappingList]
     private var isLoading = false
-    /// Set while the stored OSC blob cannot be decoded, for example after a
-    /// downgrade. It is kept until there are OSC assignments to replace it.
-    private var preservesUnreadableOSCStorage = false
-    /// Stored effect records this build cannot use, such as a later build's
-    /// preset mappings or effects. They are written back unchanged.
-    private var unreadableEffectRecords: [Any] = []
-    /// Set while the effect blob is not a JSON array, until mappings replace it.
-    private var preservesUnreadableEffectStorage = false
 
     private struct MIDIInputKey: Hashable {
         let isCC: Bool
@@ -915,6 +907,10 @@ final class MIDIMappingStore: ObservableObject {
 
     private init(deck: Int) {
         self.deck = deck
+        storedLists = deck == Self.effectsDeck
+            ? [StoredMappingList(key: Self.effectStorageKey, kinds: [.midi, .keyboard, .osc])]
+            : [StoredMappingList(key: "MIDIMappings_deck\(deck)", kinds: [.midi, .keyboard]),
+               StoredMappingList(key: "OSCMappings_deck\(deck)", kinds: [.osc])]
         load()
     }
 
@@ -1154,110 +1150,36 @@ final class MIDIMappingStore: ObservableObject {
     // MARK: - Persistence
 
     private func save() {
-        // The Effects store has no actions; never create action keys for it.
-        if deck == Self.effectsDeck {
-            saveEffects()
-        } else {
-            saveActions()
-        }
-    }
-
-    private func saveActions() {
-        do {
-            let currentMaps = sortedMappings
-            let oscMaps = currentMaps.filter(\.isOSC)
-            let data = try JSONEncoder().encode(currentMaps.filter { !$0.isOSC })
-            UserDefaults.standard.set(data, forKey: storageKey)
-            if oscMaps.isEmpty {
-                if !preservesUnreadableOSCStorage {
-                    UserDefaults.standard.removeObject(forKey: oscStorageKey)
-                }
-            } else {
-                UserDefaults.standard.set(try JSONEncoder().encode(oscMaps), forKey: oscStorageKey)
-                preservesUnreadableOSCStorage = false
+        let maps = sortedMappings
+        for index in storedLists.indices {
+            do {
+                try storedLists[index].write(maps)
+            } catch {
+                print("[MIDI] Failed to save \(storedLists[index].key): \(error)")
             }
-        } catch {
-            print("[MIDI] Failed to save mappings for deck \(deck): \(error)")
-        }
-    }
-
-    private func saveEffects() {
-        let key = Self.effectStorageKey
-        do {
-            let maps = sortedMappings
-            if maps.isEmpty && unreadableEffectRecords.isEmpty {
-                if !preservesUnreadableEffectStorage { UserDefaults.standard.removeObject(forKey: key) }
-                return
-            }
-            let records = try JSONSerialization.jsonObject(with: JSONEncoder().encode(maps)) as? [Any] ?? []
-            let data = try JSONSerialization.data(withJSONObject: records + unreadableEffectRecords)
-            UserDefaults.standard.set(data, forKey: key)
-            preservesUnreadableEffectStorage = false
-        } catch {
-            print("[MIDI] Failed to save effect mappings: \(error)")
         }
     }
 
     private func load() {
-        if deck == Self.effectsDeck {
-            loadEffects()
-            return
-        }
-        let storedMaps = [storageKey, oscStorageKey].map(decodeStoredMaps(forKey:))
-        let decodedMaps = storedMaps.compactMap { $0 }.flatMap { $0 }
-        preservesUnreadableOSCStorage = storedMaps[1] == nil
-        // Load-time cleanup never rewrites storage while a blob is unreadable.
-        let canRewriteStorage = !storedMaps.contains { $0 == nil }
-        guard !decodedMaps.isEmpty else { return }
-
-        var loadedMappings: MappingTable = [:]
-        var cleanedInvalidMappings = false
-        for map in decodedMaps {
-            if !canStore(map) || Self.upsert(map, into: &loadedMappings) {
-                cleanedInvalidMappings = true
-            }
-        }
-
-        isLoading = true
-        mappings = loadedMappings
-        isLoading = false
-
-        if cleanedInvalidMappings && canRewriteStorage {
-            saveActions()
-        }
-    }
-
-    /// Records are read one by one. One this build cannot use is kept as it was
-    /// stored, instead of failing the whole list.
-    private func loadEffects() {
-        unreadableEffectRecords = []
-        preservesUnreadableEffectStorage = false
+        let isEffectsStore = deck == Self.effectsDeck
         var loadedMappings: MappingTable = [:]
         var cleaned = false
-        if let data = UserDefaults.standard.data(forKey: Self.effectStorageKey) {
-            guard let records = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
-                print("[MIDI] Failed to load \(Self.effectStorageKey)")
-                preservesUnreadableEffectStorage = true
-                isLoading = true
-                mappings = [:]
-                isLoading = false
-                return
-            }
-            for record in records {
-                guard JSONSerialization.isValidJSONObject(record),
-                      let recordData = try? JSONSerialization.data(withJSONObject: record),
-                      let map = try? JSONDecoder().decode(MIDIMap.self, from: recordData),
-                      canStore(map) else {
-                    unreadableEffectRecords.append(record)
-                    continue
-                }
-                if Self.upsert(map, into: &loadedMappings) { cleaned = true }
+        for index in storedLists.indices {
+            // An effect mapping this store cannot use may be of a later build's effect, so it stays
+            // stored. Such an action mapping is dropped.
+            let maps = storedLists[index].read { isEffectsStore && !canStore($0) }
+            for map in maps where !canStore(map) || Self.upsert(map, into: &loadedMappings) {
+                cleaned = true
             }
         }
+
         isLoading = true
         mappings = loadedMappings
         isLoading = false
-        if cleaned { saveEffects() }
+
+        // Action keys with something unreadable in them stay as they are until the next change:
+        // what looks invalid here may be fine for the build that wrote them.
+        if cleaned && (isEffectsStore || storedLists.allSatisfy(\.isReadable)) { save() }
     }
 
     #if DEBUG || VJDECK_TESTING
@@ -1265,15 +1187,4 @@ final class MIDIMappingStore: ObservableObject {
         load()
     }
     #endif
-
-    /// Returns nil when stored data exists but cannot be decoded.
-    private func decodeStoredMaps(forKey key: String) -> [MIDIMap]? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
-        do {
-            return try JSONDecoder().decode([MIDIMap].self, from: data)
-        } catch {
-            print("[MIDI] Failed to load \(key): \(error)")
-            return nil
-        }
-    }
 }
