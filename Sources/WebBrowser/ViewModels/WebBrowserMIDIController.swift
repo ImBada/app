@@ -31,6 +31,7 @@ final class WebBrowserMIDIController {
     private var lastFeedback: FeedbackState?
     private var selectedTabCancellable: AnyCancellable?
     private var tabStateCancellable: AnyCancellable?
+    private var holdsEndCancellable: AnyCancellable?
 
     init(viewModel: WebBrowserViewModel, midi: MIDIViewModel) {
         self.viewModel = viewModel
@@ -42,7 +43,18 @@ final class WebBrowserMIDIController {
         midi.onFeedbackSyncRequested = { [weak self] in self?.sendFeedback(force: true) }
         // Mapped keys stay with the rest of the app while the browser cannot act on them.
         midi.isInputActive = { [weak self] in self?.isEnabled() ?? false }
+        midi.onValueRequested = { [weak self] action, _ in self?.value(of: action) }
+        midi.onSwitchHeld = { [weak self] in self?.setSwitch($0, to: $1) ?? false }
+        AppControls.shared.add(midi)
 
+        // What a Dashboard button holds goes back on the tab it was pressed for, before another is
+        // selected; a closed one is not there any more.
+        holdsEndCancellable = viewModel.$selectedTabID
+            .dropFirst()
+            .sink { [weak viewModel, weak midi] id in
+                guard let viewModel, let midi, id != viewModel.selectedTabID else { return }
+                midi.holdsEnd.send(viewModel.tabs.contains { $0.id == viewModel.selectedTabID })
+            }
         // @Published publishes before the value changes, so read the selection on the next turn.
         selectedTabCancellable = viewModel.$selectedTabID
             .removeDuplicates()
@@ -122,6 +134,37 @@ final class WebBrowserMIDIController {
         }
     }
 
+    /// Where a fader of the bar stands, 0–1, or whether something is on, 1 or 0. Nil where the bar's
+    /// control would be disabled.
+    func value(of action: MIDIAction) -> Float? {
+        let tab = viewModel.selectedTab
+        let hasVideo = tab.detectedMedia?.sourceMode == .video
+        switch action {
+        case .volume: return Float(tab.volume)
+        case .playbackRate: return hasVideo ? Float(WebBrowserTab.normalizedFader(forRate: tab.playbackRate)) : nil
+        case .playPause: return hasVideo ? (tab.detectedMedia?.isPlaying == true && !tab.isCuePreviewing ? 1 : 0) : nil
+        case .loopToggle: return tab.detectedMedia?.isSeekable == true ? (tab.isLooping ? 1 : 0) : nil
+        case .muteToggle: return tab.isPageMuted || tab.volume <= 0.001 ? 1 : 0
+        case .cue: return tab.isCueHeld ? 1 : 0
+        case .nudgeSlow: return tab.activeNudgeRate.map { $0 < 1 } == true ? 1 : 0
+        case .nudgeFast: return tab.activeNudgeRate.map { $0 > 1 } == true ? 1 : 0
+        default: return nil
+        }
+    }
+
+    /// For a button that holds it: the page tells some time later that it plays or not.
+    private func setSwitch(_ action: MIDIAction, to isOn: Bool) -> Bool {
+        guard isEnabled() else { return false }
+        let tab = viewModel.selectedTab
+        switch action {
+        case .playPause where tab.detectedMedia?.sourceMode == .video: tab.setPlaying(isOn)
+        // Unmuted at volume 0 it would still be silent: a press brings the volume back.
+        case .muteToggle where isOn || tab.volume > 0.001: tab.setMuted(isOn)
+        default: return false
+        }
+        return true
+    }
+
     /// Ends every hold, e.g. when the window closes and no release can reach its tab.
     func releaseHeldInputs() {
         cueTab?.cueRelease()
@@ -146,6 +189,7 @@ final class WebBrowserMIDIController {
             .sink { [weak self, weak tab] _ in
                 guard let self, let tab, tab === self.viewModel.selectedTab else { return }
                 self.sendFeedback(force: false)
+                self.midi.valueChanges.send()
             }
         sendFeedback(force: true)
     }

@@ -1054,6 +1054,11 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
+    /// Takes `cueLockPlay` back while CUE is still held: releasing it snaps back.
+    func cueUnlockPlay() {
+        if isCueHeld { cuePlayLocked = false }
+    }
+
     func stop() {
         if let tab = linkedBrowserTab {
             guard browserVideoLinked else { return }

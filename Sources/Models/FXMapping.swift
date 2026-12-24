@@ -254,9 +254,9 @@ struct FXPresetTarget: Hashable, Comparable, Sendable {
     var id: UUID
 
     /// "Deck 1 · Preset · Wash"
-    var title: String {
-        "\(scope.title) · Preset · \(FXPresetLibrary.shared.preset(id: id)?.name ?? "Deleted Preset")"
-    }
+    var title: String { "\(scope.title) · Preset · \(name)" }
+
+    var name: String { FXPresetLibrary.shared.preset(id: id)?.name ?? "Deleted Preset" }
 
     static func < (lhs: Self, rhs: Self) -> Bool {
         (lhs.scope.order, lhs.id.uuidString) < (rhs.scope.order, rhs.id.uuidString)

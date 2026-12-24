@@ -108,7 +108,7 @@ final class ToolWindowControllerTests: XCTestCase {
             let midi = midi(MIDIMappingStore.dashboardDeck)
             let store = DashboardStore(url: cueListURL.deletingLastPathComponent().appendingPathComponent("dashboard.json"))
             let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false)
-            let controller = DashboardWindowController(model: DashboardModel(store: store, engine: engine, midi: midi))
+            let controller = DashboardWindowController(model: DashboardModel(store: store, engine: engine, app: AppControls(), midi: midi))
             return Subject(name: name, controller: controller, show: { controller.showWindow() },
                            save: { controller.saveState() }, midi: midi)
         default:

@@ -447,7 +447,7 @@ final class DashboardWindowTests: DashboardTestCase {
         let marker = try XCTUnwrap(row.parameters[0].linkMarkers.first)
         XCTAssertTrue(marker.frame.contains(row.parameters[0].control.frame))
         marker.performClick(nil)
-        XCTAssertEqual(try control(knob).links.map(\.target), [radius(number: 2)])
+        XCTAssertEqual(try control(knob).links.map(\.target), [.effect(radius(number: 2))])
         XCTAssertTrue(marker.isLinked)
         XCTAssertEqual(marker.title, "Radius")
         let axes = effects.rows[1].parameters[0].linkMarkers
@@ -456,7 +456,7 @@ final class DashboardWindowTests: DashboardTestCase {
         XCTAssertEqual(try control(knob).links.count, 2)
         XCTAssertTrue(effects.rows[2].parameters.allSatisfy { $0.linkMarkers.isEmpty }, "colors are no one number")
         marker.performClick(nil)
-        XCTAssertEqual(try control(knob).links.map(\.target), [target("transform", .axis("position", .y))])
+        XCTAssertEqual(try control(knob).links.map(\.target), [.effect(target("transform", .axis("position", .y)))])
 
         model.select([button])
         XCTAssertEqual(row.linkMarkers.map(\.isHidden), [false, false])
@@ -505,7 +505,7 @@ final class DashboardWindowTests: DashboardTestCase {
         XCTAssertTrue(model.isEditing)
         let added = try XCTUnwrap(model.linkingControl)
         XCTAssertEqual(added.kind, .fader)
-        XCTAssertEqual(added.links.map(\.target), [self.radius()])
+        XCTAssertEqual(added.links.map(\.target), [.effect(self.radius())])
         XCTAssertEqual(added.place, .init(x: 0, y: 0, width: 1, height: 3))
         // On/Off can only have a button.
         XCTAssertNil(try item(effects.rows[0].enabled).submenu)
@@ -519,23 +519,81 @@ final class DashboardWindowTests: DashboardTestCase {
         XCTAssertFalse(plain.rows[0].parameters[0].menu?.items.contains { $0.title == "Add to Dashboard" } ?? false)
     }
 
+    private func choose(_ item: NSMenuItem?) throws {
+        let item = try XCTUnwrap(item)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+    }
+
     func testTheStripListsAndLinksByMenu() throws {
         setChain([FXInstance(.blur), FXInstance(.title), FXInstance(.blur)])
         setChain([FXInstance(.invert)], deck: 2)
         let knob = addShown(.knob, [DashboardLink(target: radius(), from: 0, to: 0.1)], at: .init(x: 0, y: 0))
         edit(knob)
         let menu = try XCTUnwrap(view.strip.linkMenu())
-        XCTAssertEqual(menu.items.map(\.title), ["Deck 1", "Deck 2"])
-        XCTAssertEqual(menu.items.map(\.state), [.mixed, .off])
-        let effects = try XCTUnwrap(menu.items[0].submenu)
-        XCTAssertEqual(effects.items.map(\.title).first, "Blur")
-        XCTAssertEqual(effects.items.last?.title, "Blur 2")
-        XCTAssertEqual(effects.items[0].submenu?.items.map(\.title), ["Mix", "Radius"])
-        XCTAssertEqual(effects.items[0].submenu?.items.map(\.state), [.off, .on])
-        XCTAssertFalse(effects.items[1].submenu?.items.contains { $0.title == "Text" } ?? true)
-        let mix = try XCTUnwrap(effects.items[2].submenu?.items[0])
-        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(mix.action), to: mix.target, from: mix))
-        XCTAssertEqual(try control(knob).links.map(\.target), [radius(), target("blur", .mix, number: 2)])
+        // Decks 3 and 4 are not open, but their faders can be linked.
+        XCTAssertEqual(menu.items.map(\.title).prefix(5), ["Deck 1", "Deck 2", "Deck 3", "Deck 4", "Master"])
+        XCTAssertEqual(menu.items.map(\.state).prefix(5), [.mixed, .off, .off, .off, .off])
+        XCTAssertFalse(menu.items.contains { $0.title.hasPrefix("Mini") }, "mini decks only while they are open")
+        XCTAssertFalse(menu.items.contains { $0.title == "Playlist" }, "nothing of it for a knob")
+        XCTAssertEqual(menu.items[2].submenu?.items.map(\.title), ["Volume", "Rate Fader"])
+        let deck = try XCTUnwrap(menu.items[0].submenu)
+        XCTAssertEqual(deck.items.map(\.title).prefix(4), ["Volume", "Rate Fader", "Effects", "Blur"])
+        XCTAssertTrue(deck.items[2].isSectionHeader)
+        XCTAssertEqual(deck.items.last?.title, "Blur 2")
+        XCTAssertEqual(deck.items[3].submenu?.items.map(\.title), ["Mix", "Radius"])
+        XCTAssertEqual(deck.items[3].submenu?.items.map(\.state), [.off, .on])
+        XCTAssertFalse(deck.items[4].submenu?.items.contains { $0.title == "Text" } ?? true)
+        try choose(deck.items.last?.submenu?.items[0])
+        try choose(deck.items[0])
+        XCTAssertEqual(try control(knob).links.map(\.target), [
+            .effect(radius()), .effect(target("blur", .mix, number: 2)), .app(.init(surface: 1, action: .volume)),
+        ])
+        try choose(view.strip.linkMenu()?.items[0].submenu?.items[0])
+        XCTAssertEqual(try control(knob).links.count, 2, "chosen again, it is unlinked")
+    }
+
+    /// A button's menu has everything, and presets.
+    func testAButtonsMenuAndRows() throws {
+        let library = FXPresetLibrary(directory: url.deletingLastPathComponent().appendingPathComponent("Effect Presets", isDirectory: true))
+        let wash = try library.save(named: "Wash", chain: FXChain([FXInstance(.blur)]))
+        engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false, presets: library)
+        engine.updateDecks([1: players[0]])
+        let model = DashboardModel(store: store, engine: engine, app: app, midi: midi)
+        let strip = DashboardStripView(model: model)
+        let button = add(.button, [])
+        model.setEditing(true)
+        model.select([button])
+        strip.reconcile()
+        func rows() -> [String] {
+            func texts(_ view: NSView) -> [String] {
+                ((view as? RoundedControlButton)?.attributedTitle.string).map { [$0] } ?? view.subviews.flatMap(texts)
+            }
+            return texts(strip).filter { $0.contains("press") || $0.contains("held") || $0.contains("→") }
+        }
+
+        let menu = try XCTUnwrap(strip.linkMenu())
+        var titles = ["Deck 1", "Deck 2", "Deck 3", "Deck 4", "Master"]
+        titles += MappingSurface.all.filter { $0.isAvailable && $0.category != nil && $0.id != 5 }.map { String(localized: $0.title) }
+        XCTAssertEqual(menu.items.map(\.title), titles)
+        let deck = try XCTUnwrap(menu.items[0].submenu)
+        XCTAssertEqual(deck.items.first { $0.title == "Hot Cues" }?.submenu?.items.count, 8)
+        for gone in ["Hot Cue Shift", "Open File", "Jog Wheel", "Jog Ring"] { XCTAssertNil(deck.item(withTitle: gone), gone) }
+        XCTAssertEqual(deck.items.suffix(2).map(\.title), ["Effects", "Load Preset"])
+        XCTAssertNil(menu.items[1].submenu?.item(withTitle: "Load Preset"), "a closed deck has no chain")
+
+        try choose(deck.item(withTitle: "Play/Pause"))
+        try choose(deck.item(withTitle: "Cue"))
+        try choose(deck.item(withTitle: "Hot Cues")?.submenu?.items[2])
+        try choose(deck.item(withTitle: "Load Preset")?.submenu?.item(withTitle: "Wash"))
+        XCTAssertEqual(try control(button).links.map(\.target), [
+            .app(.init(surface: 1, action: .playPause)), .app(.init(surface: 1, action: .cue)),
+            .app(.init(surface: 1, action: .hotCue3)), .preset(.init(scope: .deck(1), id: wash.id)),
+        ])
+        strip.reconcile()
+        XCTAssertEqual(rows(), ["Off → On", "While held", "On each press", "On each press"])
+        let again = try XCTUnwrap(strip.linkMenu()?.items[0].submenu)
+        XCTAssertEqual(again.item(withTitle: "Hot Cues")?.state, .mixed)
+        XCTAssertEqual(again.item(withTitle: "Play/Pause")?.state, .on)
     }
 
     /// Dragging a link's end in the strip moves the effect along, and is one edit.

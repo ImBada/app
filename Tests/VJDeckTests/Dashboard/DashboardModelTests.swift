@@ -83,7 +83,7 @@ final class DashboardModelTests: DashboardTestCase {
         // One option has many positions: the knob keeps its own, and goes to another only when the
         // option is another.
         let channel = target("invert", .parameter("channel"))
-        let last = try XCTUnwrap(channel.bounds?.upperBound)
+        let last = try XCTUnwrap(DashboardTarget.effect(channel).bounds?.upperBound)
         let choice = add(.fader, [link(channel, 0, last)])
         model.turn(choice, to: 0.98)
         XCTAssertEqual(value(channel), last)
@@ -188,7 +188,7 @@ final class DashboardModelTests: DashboardTestCase {
         clock.setSource(.free(BeatTimeline(bpm: 60, anchorTime: start, beatAtAnchor: 0.5)))
         let quantizer = BeatQuantizer(clock: clock, defaults: defaults)
         let engine = FXMappingEngine(master: MasterOutputViewModel(quantizer: quantizer), liveInputsEnabled: false)
-        let model = DashboardModel(store: store, engine: engine, midi: midi)
+        let model = DashboardModel(store: store, engine: engine, app: AppControls(), midi: midi)
         engine.updateDecks([1: players[0]])
         engine.set(FXChain([FXInstance(.blur, enabled: false)]), for: .deck(1))
         let on = target("blur", .on)
@@ -420,7 +420,7 @@ final class DashboardModelTests: DashboardTestCase {
         undo.undo()
         undo.undo()
         XCTAssertEqual(value(mix), 1)
-        XCTAssertEqual(try control(one).links.map(\.target), [radius()])
+        XCTAssertEqual(try control(one).links.map(\.target), [.effect(radius())])
         XCTAssertEqual(try XCTUnwrap(value(radius())), blurred, accuracy: 1e-6)
 
         // Turned since, the knob has moved it, and it goes where the link puts it.

@@ -124,7 +124,7 @@ final class DashboardLayoutTests: XCTestCase {
     }
 
     func testAKnobGivesEachOptionAnEqualShare() throws {
-        let last = try XCTUnwrap(channel.bounds?.upperBound)
+        let last = try XCTUnwrap(DashboardTarget.effect(channel).bounds?.upperBound)
         let link = DashboardLink(target: channel, from: 0, to: last)
         let count = last + 1
         for option in stride(from: Float(0), through: last, by: 1) {
@@ -145,7 +145,7 @@ final class DashboardLayoutTests: XCTestCase {
         let on = target("blur", .on)
         XCTAssertNil(DashboardControl.newLink(to: on, at: 1, for: .knob), "a knob has no On/Off")
         XCTAssertEqual(DashboardControl.newLink(to: on, at: 1, for: .button), DashboardLink(target: on, from: 0, to: 1))
-        let last = try XCTUnwrap(channel.bounds?.upperBound)
+        let last = try XCTUnwrap(DashboardTarget.effect(channel).bounds?.upperBound)
         XCTAssertEqual(DashboardControl.newLink(to: channel, at: 1, for: .knob), DashboardLink(target: channel, from: 0, to: last))
         XCTAssertEqual(DashboardControl.newLink(to: channel, at: 1, for: .button), DashboardLink(target: channel, from: 1, to: last == 1 ? 0 : 2))
         XCTAssertEqual(DashboardControl.newLink(to: channel, at: last, for: .button), DashboardLink(target: channel, from: last, to: 0))
@@ -189,6 +189,26 @@ final class DashboardLayoutTests: XCTestCase {
         XCTAssertEqual(DashboardStore(url: url).controls, [knob, button])
     }
 
+    func testLinksToTheAppKeepTheirKeys() throws {
+        let preset = UUID()
+        var button = control(0, 0, 1, 1, .button)
+        button.links = [
+            DashboardLink(target: .app(.init(surface: 2, action: .playPause)), from: 1, to: 0),
+            DashboardLink(target: .app(.init(surface: 1, action: .hotCue1))),
+            DashboardLink(target: .preset(.init(scope: .master, id: preset))),
+        ]
+        let store = DashboardStore(url: url, delay: 60)
+        store.set([button])
+        store.flush()
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        XCTAssertEqual((json["controls"] as? [[String: Any]])?.first?["links"] as? NSArray, [
+            ["app": ["surface": 2, "action": "Play/Pause"], "from": 1, "to": 0],
+            ["app": ["surface": 1, "action": "Hot Cue 1"]],
+            ["preset": try JSONSerialization.jsonObject(with: JSONEncoder().encode(FXPresetTarget(scope: .master, id: preset)))],
+        ] as NSArray)
+        XCTAssertEqual(DashboardStore(url: url).controls, [button])
+    }
+
     /// A later build's kind of control or link is not shown, but a change here does not lose it.
     func testWhatThisBuildCannotReadStaysInTheFile() throws {
         let knob = UUID()
@@ -196,7 +216,7 @@ final class DashboardLayoutTests: XCTestCase {
         {"formatVersion": 1, "controls": [
           {"id": "\(UUID().uuidString)", "kind": "xy", "x": 0, "y": 0, "width": 2, "height": 2, "spring": true},
           {"id": "\(knob.uuidString)", "kind": "knob", "x": 0, "y": 0, "width": 1, "height": 1, "links": [
-            {"action": "playPause", "deck": 1}]}]}
+            {"action": "playPause", "deck": 1}, {"app": {"surface": 1, "action": "Moonwalk"}}]}]}
         """
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(json.utf8).write(to: url)
@@ -210,7 +230,7 @@ final class DashboardLayoutTests: XCTestCase {
         XCTAssertEqual(controls.count, 2)
         XCTAssertEqual((controls.first { $0["kind"] as? String == "xy" })?["spring"] as? Bool, true)
         XCTAssertEqual((controls.first { $0["kind"] as? String == "knob" }?["links"] as? [NSDictionary]),
-                       [["action": "playPause", "deck": 1]])
+                       [["action": "playPause", "deck": 1], ["app": ["surface": 1, "action": "Moonwalk"] as [String: Any]]])
     }
 
     func testAFileThatIsNoDashboardIsKeptAside() throws {

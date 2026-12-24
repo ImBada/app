@@ -591,16 +591,28 @@ final class MasterOutputViewModel: ObservableObject {
         quantizer.settle()
         guard quantizer.isOn else { return toggleLayerEnabled(id: id) }
         guard let layer = layerStack.node(for: id) else { return }
-        if waitingLayers.removeValue(forKey: id) != nil {
-            quantizer.cancel(.layer(id))
-            nextLayers = layersAfterWait(from: layerStack, decks: layerDecks)
-            updateRenderState { $0.next?.layers = nextLayers }
-        } else {
-            waitingLayers[id] = !layer.enabled
-            nextLayers = layersAfterWait(from: layerStack, decks: layerDecks)
-            let moment = quantizer.wait(for: .layer(id)) { [weak self] in self?.applyWaitingLayers() }
-            updateNext(at: moment) { $0.layers = nextLayers }
-        }
+        guard !stopWaiting(forLayer: id) else { return }
+        waitingLayers[id] = !layer.enabled
+        nextLayers = layersAfterWait(from: layerStack, decks: layerDecks)
+        let moment = quantizer.wait(for: .layer(id)) { [weak self] in self?.applyWaitingLayers() }
+        updateNext(at: moment) { $0.layers = nextLayers }
+    }
+
+    /// Shows or hides the layer now, in place of what it waits for.
+    func setLayerEnabledNow(id: UUID, enabled: Bool) {
+        quantizer.settle()
+        stopWaiting(forLayer: id)
+        setLayerEnabled(id: id, enabled: enabled)
+    }
+
+    /// False when it did not wait.
+    @discardableResult
+    private func stopWaiting(forLayer id: UUID) -> Bool {
+        guard waitingLayers.removeValue(forKey: id) != nil else { return false }
+        quantizer.cancel(.layer(id))
+        nextLayers = layersAfterWait(from: layerStack, decks: layerDecks)
+        updateRenderState { $0.next?.layers = nextLayers }
+        return true
     }
 
     /// What the eye of a layer that waits shows now, where that is not what it is.
@@ -608,6 +620,9 @@ final class MasterOutputViewModel: ObservableObject {
         guard let enabled = waitingLayers[id], quantizer.showsNext(.layer(id)) == true else { return nil }
         return enabled
     }
+
+    /// Whether a layer that waits will show; nil when it does not wait.
+    func waitingLayerState(id: UUID) -> Bool? { waitingLayers[id] }
 
     /// All waiting layers at once: they change in the same frame.
     private func applyWaitingLayers() {
@@ -767,6 +782,28 @@ final class MasterOutputViewModel: ObservableObject {
             updateNext(at: moment) { $0.masterOpacity = target }
         }
         refreshLook()
+    }
+
+    /// Where a mappable fader stands, 0–1, or whether something is on, 1 or 0: now, or once a press
+    /// that waits has come. → A and → B are on while the fader goes there.
+    func value(of action: MIDIAction, afterWait: Bool = false) -> Float? {
+        switch action {
+        // Moves with every frame of a fade.
+        case .masterCrossfade: return afterWait ? waitingFade?.target ?? fader.value : fader.value
+        case .masterCrossfadeA: return pressLook.crossfadeTarget == 0 ? 1 : 0
+        case .masterCrossfadeB: return pressLook.crossfadeTarget == 1 ? 1 : 0
+        case .masterOpacity: return afterWait ? waitingMasterOpacity ?? masterOpacity : masterOpacity
+        case .masterToggle:
+            let isOn = afterWait ? waitingMasterOpacity.map { $0 > 0 } : pressLook.masterIsOn
+            return isOn ?? (masterOpacity > 0) ? 1 : 0
+        default: return nil
+        }
+    }
+
+    /// Sent when one of those may be different, just before it is.
+    var valueChanges: AnyPublisher<Void, Never> {
+        Publishers.Merge3(fader.$value.map { _ in () }, $masterOpacity.map { _ in () }, $pressLook.map { _ in () })
+            .eraseToAnyPublisher()
     }
 
     /// → A (0) or → B (1), here or mapped: the fader goes there over `fadeBeats`, from the next

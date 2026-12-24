@@ -55,7 +55,7 @@ final class WindowHeaderViewTests: XCTestCase {
 
     private func makeDashboard() -> DashboardModel {
         DashboardModel(store: DashboardStore(url: cueListURL.deletingLastPathComponent().appendingPathComponent("dashboard.json")),
-                       engine: FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false),
+                       engine: FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false), app: AppControls(),
                        midi: MIDIViewModel(deck: MIDIMappingStore.dashboardDeck, liveInputsEnabled: false))
     }
 

@@ -89,6 +89,7 @@ extension DashboardModel {
     static let shared = DashboardModel(
         store: .shared,
         engine: .shared,
+        app: .shared,
         midi: MIDIViewModel(deck: MIDIMappingStore.dashboardDeck)
     )
 }

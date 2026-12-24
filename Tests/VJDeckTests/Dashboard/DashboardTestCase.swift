@@ -9,6 +9,7 @@ class DashboardTestCase: XCTestCase {
     var engine: FXMappingEngine!
     var store: DashboardStore!
     var midi: MIDIViewModel!
+    var app: AppControls!
     var model: DashboardModel!
 
     override func setUp() async throws {
@@ -20,7 +21,8 @@ class DashboardTestCase: XCTestCase {
         engine.updateDecks([1: players[0], 2: players[1]])
         store = DashboardStore(url: url, delay: 60)
         midi = MIDIViewModel(deck: MIDIMappingStore.dashboardDeck, liveInputsEnabled: false)
-        model = DashboardModel(store: store, engine: engine, midi: midi)
+        app = AppControls()
+        model = DashboardModel(store: store, engine: engine, app: app, midi: midi)
     }
 
     override func tearDown() async throws {
@@ -30,6 +32,7 @@ class DashboardTestCase: XCTestCase {
         // XCTest keeps every test case alive until the suite ends: a Master view model left here
         // keeps following the registered decks and saving its layers over later tests' state.
         model = nil
+        app = nil
         midi = nil
         store = nil
         engine = nil
@@ -110,5 +113,27 @@ class DashboardTestCase: XCTestCase {
     /// Lets the main queue run what the window scheduled.
     func nextTurn() async {
         await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    }
+}
+
+/// Links to effect controls, as most tests have them.
+extension DashboardLink {
+    init(target: FXMappingTarget, from: Float, to: Float) { self.init(target: .effect(target), from: from, to: to) }
+}
+
+extension DashboardControl {
+    static func newLink(to target: FXMappingTarget, at value: Float?, for kind: Kind) -> DashboardLink? {
+        newLink(to: .effect(target), at: value, for: kind)
+    }
+}
+
+@MainActor
+extension DashboardModel {
+    @discardableResult
+    func add(_ kind: DashboardControl.Kind, linking target: FXMappingTarget) -> UUID? { add(kind, linking: .effect(target)) }
+    func toggleLink(to target: FXMappingTarget, of id: UUID) { toggleLink(to: .effect(target), of: id) }
+    func reverseLink(_ target: FXMappingTarget, of id: UUID) { reverseLink(.effect(target), of: id) }
+    func setLink(_ target: FXMappingTarget, of id: UUID, from: Float? = nil, to: Float? = nil, gesture: String? = nil) {
+        setLink(.effect(target), of: id, from: from, to: to, gesture: gesture)
     }
 }

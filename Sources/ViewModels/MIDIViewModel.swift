@@ -112,6 +112,20 @@ final class MIDIViewModel: ObservableObject {
     var onRelativeCCValue: ((MIDIAction, Int, MIDIRelativeMode) -> Void)?
     /// Requests that the owner resend current state-backed LED values.
     var onFeedbackSyncRequested: (() -> Void)?
+    /// For what works the owner's controls besides its own mappings (`AppControls`): where a fader
+    /// stands, 0–1, or whether something is on, 1 or 0. The flag asks for it once a press that waits
+    /// for a beat has come. Nil for what has neither, or cannot be used now.
+    var onValueRequested: ((MIDIAction, _ afterWait: Bool) -> Float?)?
+    /// Turns something on or off for a button that holds it, where a press is not the way: presses of
+    /// it wait for a beat, or a web page tells only later whether it is on. False for all else.
+    var onSwitchHeld: ((MIDIAction, Bool) -> Bool)?
+    /// Sent when the owner is about to control something else, as another tab: what a button holds of
+    /// its values goes back now (true), or is gone with what it was (false).
+    let holdsEnd = PassthroughSubject<Bool, Never>()
+    /// Buttons of other windows that hold an action down (`perform`).
+    private var outsideHolds: [MIDIAction: Set<UUID>] = [:]
+    /// Sent when one of those values may be different.
+    let valueChanges = PassthroughSubject<Void, Never>()
     /// Effect mappings, on the Effects window's handler (`MIDIMappingStore.effectsDeck`),
     /// with the kind of input that sent each event.
     var onEffect: ((FXMappingTarget, FXInputEvent, MappingInputKind) -> Void)?
@@ -253,6 +267,25 @@ final class MIDIViewModel: ObservableObject {
                 .filter { $0.value.ownerID != id }
             KeyboardInputService.shared.removeHandler(id: id)
         }
+    }
+
+    /// Does what a mapped press does, for a button of another window. `time`: when its input arrived.
+    /// Cue, Slow and Fast begin with the first press and end with the last release, of the mapped
+    /// inputs and those buttons together.
+    func perform(_ action: MIDIAction, from button: UUID, at time: CFTimeInterval?) {
+        let wasAlreadyHeld = hasActiveInput(for: action)
+        if action.isHeldAction { outsideHolds[action, default: []].insert(button) }
+        guard !action.isHeldAction || !wasAlreadyHeld else { return }
+        let before = currentInputTime
+        currentInputTime = time
+        defer { currentInputTime = before }
+        onAction?(action)
+    }
+
+    /// The release of a press of `perform`.
+    func endPress(_ action: MIDIAction, from button: UUID) {
+        guard outsideHolds[action]?.remove(button) != nil else { return }
+        dispatchReleaseIfNeeded(for: action)
     }
 
     func updateDeck(_ deck: Int) {
@@ -1193,6 +1226,7 @@ final class MIDIViewModel: ObservableObject {
     func updateFeedback(action: MIDIAction, isOn: Bool) {
         if action.hotCueIndex != nil { desiredHotCueFeedback[action] = isOn }
         sendFeedback(for: action, velocity: isOn ? 127 : 0)
+        valueChanges.send()
     }
 
     /// Hot-cue LEDs reflect assignment, including cues at the start of a track.
@@ -1291,6 +1325,7 @@ final class MIDIViewModel: ObservableObject {
             || activeKeyboardActions.values.contains(action)
             || activeMIDIInputs.values.contains { $0.action == action }
             || activeOSCInputs.values.contains { $0.action == action }
+            || outsideHolds[action]?.isEmpty == false
     }
 
     private func dispatchReleaseIfNeeded(for action: MIDIAction) {
@@ -1338,11 +1373,13 @@ final class MIDIViewModel: ObservableObject {
         let actions = midiInputs.map(\.action)
             + Array(activeKeyboardActions.values)
             + activeOSCInputs.values.map(\.action)
+            + Array(outsideHolds.keys)
         let effects = Array(activeEffectMIDIInputs.values) + Array(activeEffectKeys.values)
             + activeEffectOSCInputs.values.map(\.map)
         activeMIDIInputs.removeAll()
         activeKeyboardActions.removeAll()
         activeOSCInputs.removeAll()
+        outsideHolds.removeAll()
         activeEffectMIDIInputs.removeAll()
         activeEffectKeys.removeAll()
         activeEffectOSCInputs.removeAll()

@@ -36,6 +36,15 @@ final class MiniDeckController {
         midi.onAction = { [weak self] in self?.perform($0) }
         midi.onCCValue = { [weak self] in self?.setValue($1, for: $0) }
         midi.onFeedbackSyncRequested = { [weak self] in self?.syncFeedback() }
+        midi.onValueRequested = { [weak self] in self?.value(of: $0, afterWait: $1) }
+        midi.onSwitchHeld = { [weak self] action, isOn in
+            guard let self else { return false }
+            guard action == .layerVisible else { return self.player.setHeldSwitch(action, to: isOn) }
+            guard let id = self.layer?.id else { return false }
+            self.master?.setLayerEnabledNow(id: id, enabled: isOn)
+            return true
+        }
+        AppControls.shared.add(midi)
         player.$playbackState
             .removeDuplicates()
             .sink { [weak self] state in self?.midi.updateFeedback(action: .playPause, isOn: state == .playing) }
@@ -61,6 +70,22 @@ final class MiniDeckController {
             .removeDuplicates()
             .sink { [weak self] shown in self?.midi.updateFeedback(action: .layerVisible, isOn: shown) }
             .store(in: &subscriptions)
+        // Where the faders stand and what can be used, besides what has an LED.
+        var values: [AnyPublisher<Void, Never>] = [
+            player.$volume.map { _ in () }.eraseToAnyPublisher(),
+            player.$basePlaybackRate.map { _ in () }.eraseToAnyPublisher(),
+            AppSettings.shared.$miniDeckPlaybackRateRangePercent.map { _ in () }.eraseToAnyPublisher(),
+            player.$isStillImage.map { _ in () }.eraseToAnyPublisher(),
+            player.$isVideoLoaded.map { _ in () }.eraseToAnyPublisher(),
+            player.$browserVideoLinked.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        if let master {
+            values.append(master.$layerStack.map { $0.regularLayer(forDeck: number)?.opacity }.removeDuplicates()
+                .map { _ in () }.eraseToAnyPublisher())
+        }
+        Publishers.MergeMany(values)
+            .sink { [weak midi] in midi?.valueChanges.send() }
+            .store(in: &subscriptions)
         AppSettings.shared.$normalizeAudio.dropFirst()
             .sink { [weak self] in self?.player.setNormalize($0) }
             .store(in: &subscriptions)
@@ -81,6 +106,9 @@ final class MiniDeckController {
         midi.onAction = nil
         midi.onCCValue = nil
         midi.onFeedbackSyncRequested = nil
+        midi.onValueRequested = nil
+        midi.onSwitchHeld = nil
+        midi.valueChanges.send()
         registry.unregister(number)
         player.cleanup()
         registry.releaseNumber(number)
@@ -194,6 +222,22 @@ final class MiniDeckController {
             setLayerOpacity(value)
         default:
             break
+        }
+    }
+
+    /// Where a fader stands, 0–1, or whether something is on, 1 or 0.
+    func value(of action: MIDIAction, afterWait: Bool = false) -> Float? {
+        switch action {
+        case .volume: return player.isStillImage ? nil : player.volume
+        case .playbackRate: return DeckPlaybackRate.normalizedPosition(for: player.basePlaybackRate, in: player.rateRange)
+        case .playPause: return player.canPlay ? (player.showsPlaying ? 1 : 0) : nil
+        case .muteToggle: return player.isStillImage ? nil : player.isMuted ? 1 : 0
+        case .layerOpacity: return layer?.opacity
+        case .layerVisible:
+            guard let master, let layer else { return nil }
+            let waiting = afterWait ? master.waitingLayerState(id: layer.id) : master.waitingLayerLook(id: layer.id)
+            return waiting ?? layer.enabled ? 1 : 0
+        default: return nil
         }
     }
 

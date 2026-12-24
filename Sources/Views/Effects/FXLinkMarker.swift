@@ -17,7 +17,7 @@ final class FXLinkMarker: RoundedControlButton {
         cell?.lineBreakMode = .byTruncatingTail
         onPress = { [weak self] in
             guard let self, let control = dashboard.linkingControl else { return }
-            dashboard.toggleLink(to: target, of: control.id)
+            dashboard.toggleLink(to: .effect(target), of: control.id)
         }
         refresh()
     }
@@ -28,12 +28,12 @@ final class FXLinkMarker: RoundedControlButton {
 
     /// Follows the Dashboard's selected control; hidden when it cannot move this one.
     func refresh() {
-        guard let control = dashboard.linkingControl, control.kind.canLink(mappingTarget) else {
+        guard let control = dashboard.linkingControl, control.kind.canLink(.effect(mappingTarget)) else {
             isHidden = true
             return
         }
         isHidden = false
-        isLinked = control.links.contains { $0.target == mappingTarget }
+        isLinked = control.links.contains { $0.target == .effect(mappingTarget) }
         fillColor = DashboardLook.blend(DashboardLook.purple, isLinked ? (isHovering ? 0.52 : 0.42) : (isHovering ? 0.24 : 0.08))
         borderColor = isLinked ? DashboardLook.selection : DashboardLook.purple.withAlphaComponent(0.42)
         // On/Off is too narrow for a name.
@@ -59,7 +59,7 @@ extension EffectsViewModel {
     func dashboardItem(for target: FXMappingTarget) -> NSMenuItem? {
         guard let dashboard else { return nil }
         let title = target.control.axisName.map { "Add \($0) to Dashboard" } ?? "Add to Dashboard"
-        let kinds = [DashboardControl.Kind.knob, .fader, .button].filter { $0.canLink(target) }
+        let kinds = [DashboardControl.Kind.knob, .fader, .button].filter { $0.canLink(.effect(target)) }
         guard kinds.count > 1 else {
             return kinds.first.map { kind in DeckClosureMenuItem(title: title) { dashboard.add(kind, linkedTo: target) } }
         }
