@@ -303,7 +303,7 @@ final class MIDIMappingTests: XCTestCase {
             sourceID: 42,
             sourceName: "CDJ"
         )
-        XCTAssertEqual(store.action(forMessage: ringMessage), .jogRing)
+        XCTAssertEqual(store.mapping(forMessage: ringMessage)?.action, .jogRing)
 
         store.removeMapping(for: .jogWheel, kind: .midi)
         XCTAssertTrue(store.mappings(for: .jogWheel).isEmpty)
@@ -373,7 +373,7 @@ final class MIDIMappingTests: XCTestCase {
         XCTAssertEqual(store.midiMapping(for: .playPause)?.deviceID, MIDIMap.allDevicesID)
         XCTAssertEqual(store.midiMapping(for: .playPause)?.deviceDisplayName, "All")
         XCTAssertEqual(
-            store.action(
+            store.mapping(
                 forMessage: MIDIMessageWithSource(
                     status: 0x90,
                     data1: 64,
@@ -381,7 +381,7 @@ final class MIDIMappingTests: XCTestCase {
                     sourceID: 99,
                     sourceName: "Other"
                 )
-            ),
+            )?.action,
             .playPause
         )
 
@@ -393,7 +393,7 @@ final class MIDIMappingTests: XCTestCase {
             )
         )
         XCTAssertNil(
-            store.action(
+            store.mapping(
                 forMessage: MIDIMessageWithSource(
                     status: 0x90,
                     data1: 64,

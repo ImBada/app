@@ -30,7 +30,6 @@ final class FXMappingModelTests: XCTestCase {
             store.pendingEffect = nil
             store.isMappingMode = false
             store.mappings = [:]
-            store.effectMappings = [:]
         }
         MIDIViewModel.activeMappingDeck = nil
     }
@@ -98,7 +97,7 @@ final class FXMappingModelTests: XCTestCase {
         let map = try XCTUnwrap(store.midiMapping(for: .stop))
         XCTAssertEqual(map.deviceID, MIDIMap.allDevicesID)
         XCTAssertEqual(map.noteOrCC, 40)
-        XCTAssertEqual(store.action(forMessage: MIDIMessageWithSource(status: 0x90, data1: 40, data2: 100, sourceID: 5, sourceName: "X")), .stop)
+        XCTAssertEqual(store.mapping(forMessage: MIDIMessageWithSource(status: 0x90, data1: 40, data2: 100, sourceID: 5, sourceName: "X"))?.action, .stop)
     }
 
     // MARK: - Effect storage
@@ -134,10 +133,10 @@ final class FXMappingModelTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(stored).allSatisfy { $0["action"] == nil })
 
         effects.reloadForTesting()
-        XCTAssertEqual(effects.mappings(for: blur(.on)).first?.switchMode, .hold)
-        XCTAssertEqual(effects.mappings(for: blur()).first?.noteOrCC, 21)
-        XCTAssertEqual(effects.mappings(for: position).first?.noteOrCC, 40)
-        XCTAssertEqual(effects.effectMapping(forOSCAddress: "/tablet/mix")?.effect, blur(.mix, scope: .master, number: 2))
+        XCTAssertEqual(effects.mappings(for: .effect(blur(.on))).first?.switchMode, .hold)
+        XCTAssertEqual(effects.mappings(for: .effect(blur())).first?.noteOrCC, 21)
+        XCTAssertEqual(effects.mappings(for: .effect(position)).first?.noteOrCC, 40)
+        XCTAssertEqual(effects.mapping(forOSCAddress: "/tablet/mix")?.effect, blur(.mix, scope: .master, number: 2))
         XCTAssertTrue(MIDIMappingStore.hasLearnedOSCAddress("/tablet/mix"))
         XCTAssertFalse(MIDIMappingStore.hasLearnedOSCAddress("/deck1/fx/blur/mix"))
     }
@@ -161,8 +160,8 @@ final class FXMappingModelTests: XCTestCase {
         XCTAssertEqual((stored.first { $0["choiceMode"] != nil }?["effect"] as? NSDictionary)?["control"] as? String, "mode")
 
         effects.reloadForTesting()
-        XCTAssertEqual(effects.mappings(for: mode).first?.choiceMode, .step)
-        XCTAssertEqual(effects.mappings(for: direction).map(\.choiceMode), [.position, .position])
+        XCTAssertEqual(effects.mappings(for: .effect(mode)).first?.choiceMode, .step)
+        XCTAssertEqual(effects.mappings(for: .effect(direction)).map(\.choiceMode), [.position, .position])
 
         let earlier = #"{"effect":{"scope":"deck1","kind":"mirror","number":1,"control":"mode"},"channel":0,"deviceID":0,"deviceName":"All","inputKind":"midi","isCC":true,"noteOrCC":32,"relativeDirection":1}"#
         XCTAssertEqual(try JSONDecoder().decode(MIDIMap.self, from: Data(earlier.utf8)).choiceMode, .position)
@@ -180,7 +179,7 @@ final class FXMappingModelTests: XCTestCase {
         defaults.set(Data("[\(valid),\(preset),\(futureEffect),42]".utf8), forKey: MIDIMappingStore.effectStorageKey)
         let effects = MIDIMappingStore.effects
         effects.reloadForTesting()
-        XCTAssertEqual(effects.sortedEffectMappings.map(\.noteOrCC), [1])
+        XCTAssertEqual(effects.sortedMappings.map(\.noteOrCC), [1])
         let unreadable = try records(Data("[\(preset),\(futureEffect)]".utf8))
 
         XCTAssertTrue(effects.setMapping(note(.effect(blur(.on)), 3)))
@@ -189,10 +188,163 @@ final class FXMappingModelTests: XCTestCase {
         XCTAssertTrue(unreadable.isSubset(of: Set(stored.compactMap { $0 as? NSDictionary })))
         XCTAssertTrue(stored.contains { ($0 as? Int) == 42 })
 
-        effects.effectMappings = [:]
+        effects.mappings = [:]
         stored = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(defaults.data(forKey: MIDIMappingStore.effectStorageKey))) as? [Any])
         XCTAssertEqual(stored.count, 3)
         XCTAssertTrue(unreadable.isSubset(of: Set(stored.compactMap { $0 as? NSDictionary })))
+    }
+
+    // MARK: - Order and writes
+
+    /// Actions in `MIDIAction` order, then effects in the Effects window's order, then presets,
+    /// in storage and in layout presets, whatever order they were learned in.
+    func testRecordsKeepTheirOrderWhateverWasLearnedFirst() throws {
+        let deck = MIDIMappingStore.forDeck(1), effects = MIDIMappingStore.effects
+        for (action, number) in [(MIDIAction.volume, 3), (.cue, 2), (.playPause, 1)] {
+            XCTAssertTrue(deck.setMapping(cc(.action(action), UInt8(number))))
+        }
+        XCTAssertTrue(deck.setMapping(MIDIMap(action: .volume, oscAddress: "/v")))
+        XCTAssertTrue(deck.setMapping(MIDIMap(action: .playPause, oscAddress: "/p")))
+        XCTAssertTrue(effects.setMapping(note(.preset(FXPresetTarget(scope: .master, id: UUID())), 14)))
+        XCTAssertTrue(effects.setMapping(note(.preset(FXPresetTarget(scope: .deck(1), id: UUID())), 13)))
+        XCTAssertTrue(effects.setMapping(cc(.effect(blur(scope: .master)), 12)))
+        XCTAssertTrue(effects.setMapping(note(.effect(blur(.on)), 11)))
+
+        func numbers(_ key: String) throws -> [Int] {
+            let stored = try JSONSerialization.jsonObject(with: XCTUnwrap(defaults.data(forKey: key))) as? [[String: Any]]
+            return try XCTUnwrap(stored).compactMap { $0["noteOrCC"] as? Int }
+        }
+        XCTAssertEqual(try numbers("MIDIMappings_deck1"), [1, 2, 3])
+        XCTAssertEqual(try numbers(MIDIMappingStore.effectStorageKey), [11, 12, 13, 14])
+        let all = MIDIMappingStore.allMappings()
+        XCTAssertEqual(all[1]?.compactMap(\.action), [.playPause, .playPause, .cue, .volume, .volume])
+        XCTAssertEqual(all[MIDIMappingStore.effectsDeck]?.map(\.noteOrCC), [11, 12, 13, 14])
+    }
+
+    /// As at launch: the lower deck keeps a shared input, an action keeps it over an effect even
+    /// on a mini deck, and an effect keeps it over a preset.
+    func testSharedInputsGoToTheLowerDeckThenActionsThenEffects() {
+        let preset = MappingTarget.preset(FXPresetTarget(scope: .deck(1), id: UUID()))
+        MIDIMappingStore.replaceAllMappings(with: [
+            2: [note(.action(.stop), 1)],
+            1: [note(.action(.cue), 1), note(.action(.playPause), 1), note(.action(.stop), 5)],
+            101: [note(.action(.playPause), 2)],
+            MIDIMappingStore.effectsDeck: [
+                note(preset, 4), MIDIMap(target: preset, oscAddress: "/kept"),
+                note(.effect(blur(.on)), 2), note(.effect(blur(.on, number: 2)), 4),
+            ],
+        ]) { _ in true }
+
+        let all = MIDIMappingStore.allMappings()
+        XCTAssertEqual(all.keys.sorted(), [1, MIDIMappingStore.effectsDeck, 101])
+        XCTAssertEqual(all[1]?.map(\.target), [.action(.playPause), .action(.stop)])
+        XCTAssertEqual(all[101]?.map(\.target), [.action(.playPause)])
+        XCTAssertEqual(all[MIDIMappingStore.effectsDeck]?.map(\.target), [.effect(blur(.on, number: 2)), preset])
+        XCTAssertEqual(all[MIDIMappingStore.effectsDeck]?.map(\.kind), [.midi, .osc])
+    }
+
+    /// A learned input publishes and writes only the stores it changes.
+    func testOnlyChangedStoresPublishAndSave() {
+        let deck1 = MIDIMappingStore.forDeck(1), deck2 = MIDIMappingStore.forDeck(2), effects = MIDIMappingStore.effects
+        let preset = MappingTarget.preset(FXPresetTarget(scope: .deck(1), id: UUID()))
+        XCTAssertTrue(deck2.setMapping(note(.action(.cue), 2)))
+        XCTAssertTrue(effects.setMapping(note(.effect(blur(.on)), 3)))
+        XCTAssertTrue(effects.setMapping(note(preset, 4)))
+
+        let marker = Data("untouched".utf8)
+        let keys = ["MIDIMappings_deck2", MIDIMappingStore.effectStorageKey]
+        for key in keys { defaults.set(marker, forKey: key) }
+        func isUntouched(_ key: String) -> Bool { defaults.data(forKey: key) == marker }
+        var changes: [Int] = []
+        let watches = [deck1, deck2, effects].map { store in store.objectWillChange.sink { changes.append(store.deck) } }
+        defer { watches.forEach { $0.cancel() } }
+
+        XCTAssertTrue(deck1.setMapping(note(.action(.playPause), 1)))
+        XCTAssertEqual(changes, [1])
+        XCTAssertTrue(keys.allSatisfy(isUntouched))
+
+        XCTAssertTrue(deck1.setMapping(note(.action(.playPause), 2)))
+        XCTAssertEqual(changes.sorted(), [1, 1, 2])
+        XCTAssertFalse(isUntouched("MIDIMappings_deck2"))
+        XCTAssertTrue(isUntouched(MIDIMappingStore.effectStorageKey))
+
+        changes = []
+        XCTAssertTrue(deck1.setMapping(note(.action(.playPause), 4)))
+        XCTAssertEqual(changes.sorted(), [1, MIDIMappingStore.effectsDeck])
+        XCTAssertFalse(isUntouched(MIDIMappingStore.effectStorageKey))
+        XCTAssertEqual(MIDIMappingStore.allMappings()[MIDIMappingStore.effectsDeck]?.map(\.target), [.effect(blur(.on))])
+
+        changes = []
+        defaults.set(marker, forKey: MIDIMappingStore.effectStorageKey)
+        XCTAssertEqual(effects.removePresetMappings(UUID()), 0)
+        XCTAssertEqual(changes, [], "no input loaded that preset")
+        XCTAssertTrue(isUntouched(MIDIMappingStore.effectStorageKey))
+    }
+
+    /// The Effects window refreshes for effect and preset inputs, and for no other store's.
+    func testEffectMappingChangesCoverEffectsAndPresets() {
+        let midi = MIDIViewModel(deck: MIDIMappingStore.effectsDeck, liveInputsEnabled: false)
+        var changes = 0
+        let watch = midi.effectMappingChanges.sink { changes += 1 }
+        defer { watch.cancel() }
+        changes = 0
+        XCTAssertTrue(midi.store.setMapping(note(.effect(blur(.on)), 1)))
+        XCTAssertEqual(changes, 1)
+        XCTAssertTrue(midi.store.setMapping(note(.preset(FXPresetTarget(scope: .deck(1), id: UUID())), 2)))
+        XCTAssertEqual(changes, 2)
+        XCTAssertTrue(MIDIMappingStore.forDeck(1).setMapping(note(.action(.cue), 3)))
+        XCTAssertEqual(changes, 2)
+    }
+
+    /// Loading writes storage back only to drop records it cleaned up, and never while the
+    /// other key is unreadable.
+    func testLoadingRewritesStorageOnlyAfterACleanup() throws {
+        let store = MIDIMappingStore.forDeck(4)
+        let midiKey = "MIDIMappings_deck4", oscKey = "OSCMappings_deck4"
+        let stop = #"{"action":"Stop","channel":0,"noteOrCC":40,"isCC":false}"#
+        let later = #"{"action":"Stop","channel":0,"noteOrCC":41,"isCC":false}"#
+        let invalid = #"{"action":"Volume","channel":0,"noteOrCC":7,"isCC":false}"#
+        func load(_ midi: [String], osc: String? = nil) -> Data {
+            let data = Data("[\(midi.joined(separator: ","))]".utf8)
+            defaults.set(data, forKey: midiKey)
+            defaults.set(osc.map { Data($0.utf8) }, forKey: oscKey)
+            store.reloadForTesting()
+            return data
+        }
+
+        var data = load([stop])
+        XCTAssertEqual(defaults.data(forKey: midiKey), data)
+        for dropped in [invalid, later] {
+            data = load([stop, dropped], osc: #"[{"action":"Future Action"}]"#)
+            XCTAssertEqual(defaults.data(forKey: midiKey), data, "the OSC key is unreadable")
+            data = load([stop, dropped])
+            XCTAssertNotEqual(defaults.data(forKey: midiKey), data)
+            XCTAssertEqual(try records(defaults.data(forKey: midiKey)).count, 1)
+        }
+        XCTAssertEqual(store.midiMapping(for: .stop)?.noteOrCC, 41, "the last record of a kind wins")
+
+        let effects = MIDIMappingStore.effects
+        let effectKey = MIDIMappingStore.effectStorageKey
+        let id = UUID().uuidString
+        for target in [#""effect":{"scope":"deck1","kind":"blur","number":1,"control":"on"}"#,
+                       #""preset":{"scope":"deck1","id":"\#(id)"}"#] {
+            let first = "{\(target),\"channel\":0,\"noteOrCC\":1,\"isCC\":false}"
+            let second = "{\(target),\"channel\":0,\"noteOrCC\":2,\"isCC\":false}"
+            defaults.set(Data("[\(first),42]".utf8), forKey: effectKey)
+            effects.reloadForTesting()
+            XCTAssertEqual(defaults.data(forKey: effectKey), Data("[\(first),42]".utf8))
+            defaults.set(Data("[\(first),\(second),42]".utf8), forKey: effectKey)
+            effects.reloadForTesting()
+            let stored = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(defaults.data(forKey: effectKey))) as? [Any])
+            XCTAssertEqual(stored.compactMap { ($0 as? [String: Any])?["noteOrCC"] as? Int }, [2])
+            XCTAssertEqual(stored.last as? Int, 42)
+        }
+
+        let unreadable = Data("not a list".utf8)
+        defaults.set(unreadable, forKey: effectKey)
+        effects.reloadForTesting()
+        XCTAssertEqual(defaults.data(forKey: effectKey), unreadable)
+        XCTAssertNil(MIDIMappingStore.allMappings()[MIDIMappingStore.effectsDeck])
     }
 
     // MARK: - Targets
@@ -297,15 +449,15 @@ final class FXMappingModelTests: XCTestCase {
         XCTAssertTrue(deck1.setMapping(cc(.action(.volume), 21)))
         XCTAssertTrue(effects.setMapping(cc(.effect(blur()), 21)))
         XCTAssertNil(deck1.midiMapping(for: .volume), "the effect learned last wins")
-        XCTAssertEqual(effects.effectMapping(forMessage: MIDIMessageWithSource(status: 0xB0, data1: 21, data2: 9, sourceID: 1, sourceName: "X"))?.effect, blur())
+        XCTAssertEqual(effects.mapping(forMessage: MIDIMessageWithSource(status: 0xB0, data1: 21, data2: 9, sourceID: 1, sourceName: "X"))?.effect, blur())
 
         XCTAssertTrue(master.setMapping(cc(.action(.masterOpacity), 21, channel: 255)))
-        XCTAssertFalse(effects.hasMapping(for: blur()), "any channel overlaps channel 1")
-        XCTAssertNil(effects.effectMapping(forMessage: MIDIMessageWithSource(status: 0xB0, data1: 21, data2: 9, sourceID: 1, sourceName: "X")))
+        XCTAssertFalse(effects.hasMapping(for: .effect(blur())), "any channel overlaps channel 1")
+        XCTAssertNil(effects.mapping(forMessage: MIDIMessageWithSource(status: 0xB0, data1: 21, data2: 9, sourceID: 1, sourceName: "X")))
 
         XCTAssertTrue(effects.setMapping(MIDIMap(target: .effect(blur(.on)), oscAddress: "/b1")))
         XCTAssertTrue(deck1.setMapping(MIDIMap(action: .playPause, oscAddress: "/b1")))
-        XCTAssertFalse(effects.hasMapping(for: blur(.on)))
+        XCTAssertFalse(effects.hasMapping(for: .effect(blur(.on))))
         XCTAssertTrue(effects.setMapping(MIDIMap(target: .effect(blur(.on, number: 2)), oscAddress: "/b1")))
         XCTAssertNil(deck1.oscMapping(for: .playPause))
 
@@ -313,13 +465,13 @@ final class FXMappingModelTests: XCTestCase {
         XCTAssertTrue(deck1.setMapping(MIDIMap(action: .cue, keyboardInput: space)))
         XCTAssertTrue(effects.setMapping(MIDIMap(target: .effect(blur(.on)), keyboardInput: space)))
         XCTAssertTrue(deck1.mappings(for: .cue).isEmpty)
-        XCTAssertEqual(effects.effectMapping(forKeyboardInput: space)?.effect, blur(.on))
+        XCTAssertEqual(effects.mapping(forKeyboardInput: space)?.effect, blur(.on))
 
         // Different input kinds never conflict, and one control keeps one input per kind.
         XCTAssertTrue(effects.setMapping(note(.effect(blur(.on)), 21)))
         XCTAssertTrue(effects.setMapping(note(.effect(blur(.on)), 22)))
-        XCTAssertEqual(effects.mappings(for: blur(.on)).map(\.kind), [.midi, .keyboard])
-        XCTAssertEqual(effects.mappings(for: blur(.on)).first?.noteOrCC, 22)
+        XCTAssertEqual(effects.mappings(for: .effect(blur(.on))).map(\.kind), [.midi, .keyboard])
+        XCTAssertEqual(effects.mappings(for: .effect(blur(.on))).first?.noteOrCC, 22)
         XCTAssertEqual(master.midiMapping(for: .masterOpacity)?.noteOrCC, 21, "a note is not a CC")
     }
 }

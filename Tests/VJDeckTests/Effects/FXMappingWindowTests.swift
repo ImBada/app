@@ -48,7 +48,6 @@ final class FXMappingWindowTests: XCTestCase {
             store.pendingEffect = nil
             store.isMappingMode = false
             store.mappings = [:]
-            store.effectMappings = [:]
         }
         MIDIViewModel.activeMappingDeck = nil
     }
@@ -199,7 +198,7 @@ final class FXMappingWindowTests: XCTestCase {
         XCTAssertEqual(second.markers[0].borderWidth, 2)
         engine.midi.processMIDIForTesting(MIDIMessageWithSource(status: 0x90, data1: 60, data2: 100, sourceID: 42, sourceName: "Test"))
         XCTAssertNil(engine.midi.pendingEffect)
-        XCTAssertEqual(MIDIMappingStore.effects.mappings(for: target("blur", .on, number: 2)).first?.noteOrCC, 60)
+        XCTAssertEqual(MIDIMappingStore.effects.mappings(for: .effect(target("blur", .on, number: 2))).first?.noteOrCC, 60)
         await nextTurn()
         XCTAssertEqual(second.markers[0].borderColor, .systemGreen.withAlphaComponent(0.6))
         XCTAssertTrue(player.fxChain.effects[1].enabled, "the learning press is not applied")

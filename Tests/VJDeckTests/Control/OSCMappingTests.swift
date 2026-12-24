@@ -223,21 +223,21 @@ final class OSCMappingModelTests: XCTestCase {
         XCTAssertTrue(deck1.setMapping(MIDIMap(action: .playPause, oscAddress: "/play")))
         XCTAssertTrue(deck1.setMapping(midi))
         XCTAssertEqual(deck1.mappings(for: .playPause).map(\.kind), [.midi, .osc, .keyboard])
-        XCTAssertEqual(deck1.action(forOSCAddress: "/play"), .playPause)
-        XCTAssertNil(deck1.action(forOSCAddress: "/Play"), "OSC addresses are case-sensitive")
+        XCTAssertEqual(deck1.mapping(forOSCAddress: "/play")?.action, .playPause)
+        XCTAssertNil(deck1.mapping(forOSCAddress: "/Play"), "OSC addresses are case-sensitive")
 
         // Replacing the OSC address keeps one OSC assignment per action.
         XCTAssertTrue(deck1.setMapping(MIDIMap(action: .playPause, oscAddress: "/deck1/play")))
-        XCTAssertNil(deck1.action(forOSCAddress: "/play"))
+        XCTAssertNil(deck1.mapping(forOSCAddress: "/play"))
         XCTAssertEqual(deck1.oscMapping(for: .playPause)?.oscAddress, "/deck1/play")
 
         XCTAssertTrue(deck2.setMapping(MIDIMap(action: .stop, oscAddress: "/deck1/play")))
         XCTAssertNil(deck1.oscMapping(for: .playPause))
         XCTAssertEqual(deck1.mappings(for: .playPause).map(\.kind), [.midi, .keyboard])
-        XCTAssertEqual(deck2.action(forOSCAddress: "/deck1/play"), .stop)
+        XCTAssertEqual(deck2.mapping(forOSCAddress: "/deck1/play")?.action, .stop)
 
         XCTAssertFalse(deck2.setMapping(MIDIMap(action: .jogWheel, oscAddress: "/jog")))
-        XCTAssertNil(deck2.action(forOSCAddress: "/jog"))
+        XCTAssertNil(deck2.mapping(forOSCAddress: "/jog"))
     }
 
     func testOSCMappingsPersistSeparatelyFromMIDIAndKeyboard() throws {

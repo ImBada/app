@@ -485,7 +485,7 @@ final class EffectsWindowView: NSView, NSMenuDelegate {
             item.representedObject = preset.id
             item.state = preset.id == current?.id ? .on : .off
             if midi.isMappingMode {
-                let maps = midi.store.mappings(for: FXPresetTarget(scope: model.selection, id: preset.id))
+                let maps = midi.store.mappings(for: .preset(FXPresetTarget(scope: model.selection, id: preset.id)))
                 if !maps.isEmpty { item.subtitle = maps.map(\.displayString).joined(separator: " / ") }
             }
             menu.addItem(item)

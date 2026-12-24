@@ -50,8 +50,6 @@ final class FXPresetEngineTests: XCTestCase {
             store.clearPendingTargets()
             store.isMappingMode = false
             store.mappings = [:]
-            store.effectMappings = [:]
-            store.presetMappings = [:]
         }
         MIDIViewModel.activeMappingDeck = nil
     }
@@ -196,7 +194,7 @@ final class FXPresetEngineTests: XCTestCase {
         XCTAssertEqual(effects.presetMappingCount(wash.id), 2)
 
         XCTAssertEqual(engine.deletePreset(wash.id), 2)
-        XCTAssertEqual(Array(effects.presetMappings.keys), [FXPresetTarget(scope: .master, id: dark.id)])
+        XCTAssertEqual(effects.mappings.keys.compactMap(\.preset), [FXPresetTarget(scope: .master, id: dark.id)])
         XCTAssertNil(engine.currentPreset(for: .deck(1)))
         XCTAssertNil(autosave.currentPresets[.deck(1)])
         XCTAssertNil(library.preset(id: wash.id))

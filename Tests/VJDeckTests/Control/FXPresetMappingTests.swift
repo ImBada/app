@@ -53,8 +53,6 @@ final class FXPresetMappingTests: XCTestCase {
             store.clearPendingTargets()
             store.isMappingMode = false
             store.mappings = [:]
-            store.effectMappings = [:]
-            store.presetMappings = [:]
         }
         MIDIViewModel.activeMappingDeck = nil
     }
@@ -154,7 +152,7 @@ final class FXPresetMappingTests: XCTestCase {
         XCTAssertEqual(loaded, "Wash", "the mapping names the preset by ID")
 
         XCTAssertEqual(engine.deletePreset(wash.id), 1)
-        XCTAssertTrue(effects.presetMappings.isEmpty)
+        XCTAssertTrue(effects.mappings.keys.compactMap(\.preset).isEmpty)
         engine.set(FXChain(), for: .deck(1))
         send(note(36, on: true), note(36, on: false))
         XCTAssertNil(loaded)
@@ -177,7 +175,7 @@ final class FXPresetMappingTests: XCTestCase {
         XCTAssertNil(engine.midi.pendingPreset)
         send(cc(21, 0))
         engine.midi.toggleMappingMode()
-        XCTAssertEqual(effects.mappings(for: target).map(\.isCC), [true])
+        XCTAssertEqual(effects.mappings(for: .preset(target)).map(\.isCC), [true])
         XCTAssertEqual(loads, before, "learning loads nothing")
 
         send(cc(21, 90))
@@ -196,7 +194,7 @@ final class FXPresetMappingTests: XCTestCase {
         engine.midi.processOSCForTesting(osc("/1/push2", .float32(0)))
         engine.midi.toggleMappingMode()
         XCTAssertNil(loaded, "learning loads nothing")
-        XCTAssertEqual(Set(effects.mappings(for: target).map(\.kind)), [.midi, .keyboard, .osc])
+        XCTAssertEqual(Set(effects.mappings(for: .preset(target)).map(\.kind)), [.midi, .keyboard, .osc])
     }
 
     func testDeletingAPresetThatWaitsToBeLearnedLearnsNothing() {
@@ -210,8 +208,8 @@ final class FXPresetMappingTests: XCTestCase {
         XCTAssertFalse(MIDIMappingStore.isWaitingForMappingInput(onDeck: MIDIMappingStore.effectsDeck))
         send(note(36, on: true), note(36, on: false))
         engine.midi.toggleMappingMode()
-        XCTAssertTrue(effects.presetMappings.isEmpty, "the next button learns no deleted preset")
-        XCTAssertTrue(effects.effectMappings.isEmpty)
+        XCTAssertTrue(effects.mappings.keys.compactMap(\.preset).isEmpty, "the next button learns no deleted preset")
+        XCTAssertTrue(effects.mappings.keys.compactMap(\.effect).isEmpty)
     }
 
     func testOneInputDrivesAPresetOrAnEffectWhicheverWasLearnedLast() {
@@ -222,15 +220,15 @@ final class FXPresetMappingTests: XCTestCase {
         engine.midi.selectPresetForMapping(FXPresetTarget(scope: .master, id: dark.id))
         send(note(40, on: true), note(40, on: false))
         engine.midi.toggleMappingMode()
-        XCTAssertFalse(effects.hasMapping(for: blur))
-        XCTAssertTrue(effects.hasMapping(for: FXPresetTarget(scope: .master, id: dark.id)))
+        XCTAssertFalse(effects.hasMapping(for: .effect(blur)))
+        XCTAssertTrue(effects.hasMapping(for: .preset(FXPresetTarget(scope: .master, id: dark.id))))
 
         engine.midi.toggleMappingMode()
         engine.midi.selectEffectForMapping(blur)
         send(note(40, on: true), note(40, on: false))
         engine.midi.toggleMappingMode()
-        XCTAssertTrue(effects.presetMappings.isEmpty)
-        XCTAssertTrue(effects.hasMapping(for: blur))
+        XCTAssertTrue(effects.mappings.keys.compactMap(\.preset).isEmpty)
+        XCTAssertTrue(effects.hasMapping(for: .effect(blur)))
     }
 
     func testPresetMappingsAreStoredAsTheirOwnRecords() throws {
@@ -246,10 +244,10 @@ final class FXPresetMappingTests: XCTestCase {
         XCTAssertEqual(preset, ["scope": "master", "id": wash.id.uuidString])
 
         // Clearing the table also clears the key, so put the stored records back before reading them.
-        effects.presetMappings = [:]
+        effects.mappings = [:]
         UserDefaults.standard.set(data, forKey: MIDIMappingStore.effectStorageKey)
         effects.reloadForTesting()
-        XCTAssertEqual(effects.mappings(for: target).map(\.channel), [3])
+        XCTAssertEqual(effects.mappings(for: .preset(target)).map(\.channel), [3])
 
         map.relativeMode = .binaryOffset
         map.isCC = true

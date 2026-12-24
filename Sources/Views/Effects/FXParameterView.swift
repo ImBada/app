@@ -817,7 +817,7 @@ final class FXMappingMarker: RoundedControlButton {
     func refresh() {
         let store = midi.store
         let isPending = store.pendingEffect == mappingTarget
-        let maps = store.mappings(for: mappingTarget)
+        let maps = store.mappings(for: .effect(mappingTarget))
         let mapping = maps.isEmpty ? nil : maps.map(\.displayString).joined(separator: " / ")
         if isPending {
             fillColor = Self.fill(Self.orange, 0.3)
@@ -904,8 +904,7 @@ extension MIDIViewModel {
     /// Like `mappingChanges`, for effect mappings. Sends before the value is stored.
     var effectMappingChanges: AnyPublisher<Void, Never> {
         Publishers.MergeMany(
-            store.$effectMappings.map { _ in () }.eraseToAnyPublisher(),
-            store.$presetMappings.map { _ in () }.eraseToAnyPublisher(),
+            store.$mappings.map { _ in () }.eraseToAnyPublisher(),
             store.$isMappingMode.map { _ in () }.eraseToAnyPublisher(),
             store.$pendingEffect.map { _ in () }.eraseToAnyPublisher(),
             store.$pendingPreset.map { _ in () }.eraseToAnyPublisher()
