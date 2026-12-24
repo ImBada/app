@@ -148,7 +148,7 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
             // The Timecode window's buttons, left to right.
             case .timecode: return [.restart, .playPause]
             // The Cue List window's bottom row, left to right.
-            case .cueList: return [.cueArmed, .cueGo]
+            case .cueList: return [.cueArmed, .cueGo, .restart]
             }
         }
     }

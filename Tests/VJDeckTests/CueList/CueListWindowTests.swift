@@ -147,11 +147,13 @@ final class CueListWindowTests: XCTestCase {
         XCTAssertEqual(view.nextLabel.stringValue, "No more cues")
         XCTAssertFalse(view.table.rows.contains(where: \.isFirstToCome))
         XCTAssertFalse(view.goButton.isEnabled)
+        XCTAssertTrue(view.restartButton.isEnabled)
 
         timecode.select(TimecodeSource.timeOfDay)
         lay()
         XCTAssertEqual(view.nextLabel.stringValue, "List runs on Generated")
         XCTAssertFalse(view.addButton.isEnabled)
+        XCTAssertFalse(view.restartButton.isEnabled)
         XCTAssertFalse(view.table.rows.contains { $0.isPast || $0.isNext || $0.isFirstToCome })
     }
 
@@ -620,6 +622,7 @@ final class CueListWindowTests: XCTestCase {
         let presses: [(name: String, press: () -> Void)] = [
             ("Armed", { self.view.armedButton.perform() }),
             ("Go", { self.view.goButton.perform() }),
+            ("Restart", { self.view.restartButton.perform() }),
             ("another row", { self.click("other", \.action) }),
             ("▶", { self.click("other", \.status) }),
             ("the lock", { self.view.lockButton.onPress() }),
@@ -718,7 +721,7 @@ final class CueListWindowTests: XCTestCase {
 
     // MARK: Mapping, layouts
 
-    func testMappedInputsArmAndGo() {
+    func testMappedInputsArmGoAndRestart() {
         add("one", at: 1)
         add("two", at: 2)
         XCTAssertTrue(model.isArmed)
@@ -728,11 +731,13 @@ final class CueListWindowTests: XCTestCase {
         midi.onAction?(.cueGo)
         midi.onAction?(.cueGo)
         XCTAssertEqual(stage.names, [["one"], ["two"]])
+        midi.onAction?(.restart)
+        XCTAssertEqual(model.next.map(\.cue.name), ["one"])
     }
 
     func testTheCueListHasItsOwnMappingStoreAndAPlaceInLayouts() throws {
         XCTAssertEqual(MIDIMappingStore.forDeck(MIDIMappingStore.cueListDeck).deck, 10)
-        XCTAssertEqual(MIDIAction.Category.cueList.actions, [.cueArmed, .cueGo])
+        XCTAssertEqual(MIDIAction.Category.cueList.actions, [.cueArmed, .cueGo, .restart])
         let layout = WindowLayout(cueList: NSRect(x: 1, y: 2, width: 460, height: 330))
         XCTAssertFalse(layout.isEmpty)
         XCTAssertEqual(try JSONDecoder().decode(WindowLayout.self, from: JSONEncoder().encode(layout)), layout)
