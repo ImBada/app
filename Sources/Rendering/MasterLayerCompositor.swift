@@ -9,7 +9,7 @@ import simd
 /// All methods are called while the owning `MasterMixerRenderer` holds its `renderLock`.
 final class MasterLayerCompositor {
     struct DeckSurfaceCache {
-        var offscreen: MTLTexture?
+        var offscreen = ConvertedFrame()
         var transformed: MTLTexture?
         var transformedKey: MasterMixerRenderer.StillImageCacheKey?
     }
@@ -127,11 +127,12 @@ final class MasterLayerCompositor {
         }
     }
 
-    /// Makes every still canvas draw again on its next frame, keeping the
+    /// Makes every still canvas and conversion draw again on its next frame, keeping the
     /// textures: a frame dropped before its buffer ran left them stale.
-    func invalidateStillImageCacheKeys() {
+    func invalidateCacheKeys() {
         for key in regularDeckCaches.keys {
             regularDeckCaches[key]?.transformedKey = nil
+            regularDeckCaches[key]?.offscreen.invalidate()
         }
     }
 

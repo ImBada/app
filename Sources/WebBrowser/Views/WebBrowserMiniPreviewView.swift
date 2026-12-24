@@ -93,12 +93,11 @@ struct WebBrowserMiniPreviewView: NSViewRepresentable {
                 guard let drawable = layer.nextDrawable() else { return }
 
                 guard let pixelBuffer,
-                      let texture = renderer.texture(from: pixelBuffer) else {
+                      renderer.render(pixelBuffer: pixelBuffer, toDrawable: drawable, viewSize: size) else {
                     renderer.clearDrawable(drawable)
                     presentedEmptyFrame = true
                     return
                 }
-                renderer.render(texture: texture, toDrawable: drawable, viewSize: size)
                 presentedEmptyFrame = false
             }
         }

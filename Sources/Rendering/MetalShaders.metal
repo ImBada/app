@@ -84,11 +84,14 @@ vertex VertexOut atlasTileVertex(uint vertexID [[vertex_id]],
 }
 
 // YUV to RGB conversion for FFmpeg frames (BT.709). `levels` turns the samples
-// into luma 0...1 and chroma -0.5...0.5 (`YUVPlanes.levels`).
+// into luma 0...1 and chroma -0.5...0.5 (`YUVPlanes.levels`). `matchesBrowser`
+// gives the colors Chromium shows BT.709 video in: it takes the samples as
+// gamma 1.961 (its BT709_APPLE) and draws them as sRGB.
 fragment float4 yuvToRGBFragment(VertexOut in [[stage_in]],
                                   texture2d<float> yTexture [[texture(0)]],
                                   texture2d<float> uvTexture [[texture(1)]],
-                                  constant float4 &levels [[buffer(0)]]) {
+                                  constant float4 &levels [[buffer(0)]],
+                                  constant int &matchesBrowser [[buffer(1)]]) {
     constexpr sampler textureSampler(mag_filter::linear, min_filter::linear);
 
     float y = (yTexture.sample(textureSampler, in.texCoord).r - levels.x) * levels.y;
@@ -101,7 +104,12 @@ fragment float4 yuvToRGBFragment(VertexOut in [[stage_in]],
     float g = y - 0.1873 * u - 0.4681 * v;
     float b = y + 1.8556 * u;
 
-    return float4(r, g, b, 1.0);
+    float3 color = float3(r, g, b);
+    if (matchesBrowser != 0) {
+        float3 light = pow(saturate(color), 1.961);
+        color = select(1.055 * pow(light, 1.0 / 2.4) - 0.055, light * 12.92, light <= 0.0031308);
+    }
+    return float4(color, 1.0);
 }
 
 float glitchHash(float2 p) {

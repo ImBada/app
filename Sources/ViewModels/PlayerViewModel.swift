@@ -2793,18 +2793,16 @@ final class PlayerViewModel: ObservableObject {
 
         // YUV path (VideoToolbox HW decoded). Syphon needs the frame as
         // full-size BGRA; the preview alone can draw the YUV planes directly.
-        if YUVPlanes.canHold(pixelBuffer),
-           let planes = renderer.yuvPlanes(from: pixelBuffer) {
+        if YUVPlanes.canHold(pixelBuffer) {
             guard syphon != nil else {
-                if let drawable, let commandBuffer = renderer.renderYUV(
-                    planes: planes, toDrawable: drawable, viewSize: size
-                ) {
+                if let drawable, let planes = renderer.yuvPlanes(from: pixelBuffer),
+                   let commandBuffer = renderer.renderYUV(planes: planes, toDrawable: drawable, viewSize: size) {
                     commit(commandBuffer)
                 }
                 return inWindow
             }
             if let (commandBuffer, bgraTexture) = renderer.renderYUVAndGetTexture(
-                planes: planes, toDrawable: drawable, viewSize: size
+                from: pixelBuffer, toDrawable: drawable, viewSize: size
             ) {
                 publish(bgraTexture, on: commandBuffer)
                 commit(commandBuffer)

@@ -118,8 +118,8 @@ final class MasterMixerRenderer {
     private var textureCache: CVMetalTextureCache?
 
     /// Offscreen BGRA textures for YUV→BGRA conversion (one per deck, resized as needed)
-    private var offscreenA: MTLTexture?
-    private var offscreenB: MTLTexture?
+    private var offscreenA = ConvertedFrame()
+    private var offscreenB = ConvertedFrame()
 
     /// 1x1 black texture — fallback when a deck has no video in direct A-B mode
     private let blackTexture: MTLTexture
@@ -286,14 +286,14 @@ final class MasterMixerRenderer {
                                             mipmapped: fxChain?.mipmappedTextures == true) else { return nil }
 
         // A queue reservation cannot be abandoned on a later allocation failure.
-        // A dropped frame may have encoded a still's canvas and moved its
-        // cache key on, in a buffer that never runs when nothing reserved
-        // it, so the next frame draws the canvases again.
+        // A dropped frame may have encoded a still's canvas or a conversion
+        // and moved its cache key on, in a buffer that never runs when nothing
+        // reserved it, so the next frame draws them again.
         var handedOff = false
         var mustCommitBuffer = false
         defer {
             if !handedOff {
-                invalidateStillImageCacheKeysLocked()
+                invalidateCacheKeysLocked()
                 if mustCommitBuffer || commandBuffer.status == .enqueued { commandBuffer.commit() }
             }
         }
@@ -598,10 +598,12 @@ final class MasterMixerRenderer {
     }
 
     /// Keeps the canvases, so a redraw needs no allocation.
-    private func invalidateStillImageCacheKeysLocked() {
+    private func invalidateCacheKeysLocked() {
         transformedKeyA = nil
         transformedKeyB = nil
-        layerCompositor.invalidateStillImageCacheKeys()
+        offscreenA.invalidate()
+        offscreenB.invalidate()
+        layerCompositor.invalidateCacheKeys()
     }
 
     private func clearStillImageResourcesLocked() {
@@ -665,7 +667,7 @@ final class MasterMixerRenderer {
     private func prepareLayer(
         _ frame: MediaFrameSnapshot?,
         fx: DeckFXOutput.Result?,
-        offscreen: inout MTLTexture?,
+        offscreen: inout ConvertedFrame,
         target: inout MTLTexture?,
         cacheKey: inout StillImageCacheKey?,
         commandBuffer: MTLCommandBuffer,
@@ -739,7 +741,7 @@ final class MasterMixerRenderer {
     func prepareLayerLocked(
         _ frame: MediaFrameSnapshot?,
         fx: DeckFXOutput.Result?,
-        offscreen: inout MTLTexture?,
+        offscreen: inout ConvertedFrame,
         target: inout MTLTexture?,
         cacheKey: inout StillImageCacheKey?,
         commandBuffer: MTLCommandBuffer,
@@ -902,13 +904,16 @@ final class MasterMixerRenderer {
     /// Nil when it cannot: the offscreen texture would still hold an earlier frame.
     private func bgraTexture(
         from pixelBuffer: CVPixelBuffer?,
-        offscreen: inout MTLTexture?,
+        offscreen: inout ConvertedFrame,
         commandBuffer: MTLCommandBuffer
     ) -> MTLTexture? {
         guard let pixelBuffer = pixelBuffer, let cache = textureCache else { return nil }
 
         #if VJDECK_TESTING
         if failsInputConversionForTesting { return nil }
+        #endif
+        if offscreen.holds(pixelBuffer) { return offscreen.texture }
+        #if VJDECK_TESTING
         conversionCount += 1
         #endif
         if YUVPlanes.canHold(pixelBuffer) {
@@ -918,14 +923,14 @@ final class MasterMixerRenderer {
             guard let planes = YUVPlanes(pixelBuffer, cache: cache) else { return nil }
 
             // Create/reuse offscreen at video resolution
-            if offscreen == nil || offscreen!.width != w || offscreen!.height != h {
+            if offscreen.texture?.width != w || offscreen.texture?.height != h {
                 let desc = MTLTextureDescriptor.texture2DDescriptor(
                     pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false
                 )
                 desc.usage = [.renderTarget, .shaderRead]
-                offscreen = device.makeTexture(descriptor: desc)
+                offscreen.texture = device.makeTexture(descriptor: desc)
             }
-            guard let off = offscreen else { return nil }
+            guard let off = offscreen.texture else { return nil }
 
             let rpd = Self.renderPassDescriptor(for: off)
             guard let encoder = makeRenderEncoderLocked(.conversion, commandBuffer: commandBuffer,
@@ -936,6 +941,7 @@ final class MasterMixerRenderer {
             planes.bind(to: encoder)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             encoder.endEncoding()
+            offscreen.converted(pixelBuffer)
             return off
         } else {
             // BGRA — create texture directly
