@@ -2,12 +2,19 @@ import AppKit
 import Combine
 import CoreMIDI
 
-private struct MIDIControlKey: Hashable {
+struct MIDIControlKey: Hashable {
     let sourceID: Int32
     let group: UInt8
     let channel: UInt8
-    let noteOrCC: UInt8
+    private(set) var noteOrCC: UInt8
     let isCC: Bool
+    /// Of CC 33, CC 1: 32–63 can carry the fine values of 0–31.
+    var coarse: MIDIControlKey? {
+        guard isCC, (32...63).contains(noteOrCC) else { return nil }
+        var key = self
+        key.noteOrCC -= 32
+        return key
+    }
 
     init?(message: MIDIMessageWithSource) {
         let statusType = message.status & 0xF0
@@ -134,6 +141,9 @@ final class MIDIViewModel: ObservableObject {
     /// A Dashboard profile's mappings, on its handler (`MIDIMappingStore.isDashboard`). Its buttons get
     /// presses and releases, and their own mode says what those do.
     var onDashboard: ((DashboardMappingTarget, FXInputEvent, MappingInputKind) -> Void)?
+    /// An input was touched while a Dashboard profile waited for one (`waitForTouch`): its mapping to
+    /// a control that is not there yet.
+    var onTouch: ((MIDIMap) -> Void)?
     /// OSC messages that no mapping of this handler claimed, outside learning.
     var onUnmappedOSC: ((OSCInputMessage) -> Void)?
     /// Whether the owner can act on input now. While false, mapped keys go on to the rest of the
@@ -180,6 +190,11 @@ final class MIDIViewModel: ObservableObject {
     private var mappingSelectionStartedAtNanoseconds: UInt64?
     private var relativeMappingCandidates: [MIDIControlKey: [UInt8]] = [:]
     private var pendingRelativeMode: MIDIRelativeMode?
+    private enum TouchSource: Hashable {
+        case midi(MIDIControlKey)
+        case osc(String)
+    }
+    private let touches = InputTouchReader<TouchSource>()
 
     init(deck: Int, liveInputsEnabled: Bool = true) {
         self.store = MIDIMappingStore.forDeck(deck)
@@ -344,6 +359,9 @@ final class MIDIViewModel: ObservableObject {
         store.$isMappingMode.dropFirst().sink { [weak self] _ in
             self?.releaseHotCueShiftInputs()
         }.store(in: &storeCancellables)
+        store.$isWaitingForTouch.filter { !$0 }.sink { [weak self] _ in
+            self?.touches.stop()
+        }.store(in: &storeCancellables)
     }
 
     func toggleMappingMode() {
@@ -394,15 +412,37 @@ final class MIDIViewModel: ObservableObject {
         store.pendingDashboard = control
     }
 
+    /// A Dashboard profile's handler reports the inputs that are touched from now on, one after
+    /// another, until `stopWaitingForTouch`. Until then no input does what it is mapped to.
+    func waitForTouch() {
+        guard store.isDashboard, !store.isMappingMode else { return }
+        takeInputs()
+        touches.start(at: DispatchTime.now().uptimeNanoseconds)
+        store.isWaitingForTouch = true
+    }
+
+    func stopWaitingForTouch() {
+        guard store.isWaitingForTouch else { return }
+        store.isWaitingForTouch = false
+        guard MIDIViewModel.activeMappingHandlerID == handlerId else { return }
+        MIDIViewModel.activeMappingDeck = nil
+        MIDIViewModel.activeMappingHandlerID = nil
+    }
+
+    /// What is learned next is for this handler, and for no other window's.
+    private func takeInputs() {
+        releaseAllActiveInputs()
+        MIDIMappingStore.prepareForMapping(onDeck: store.deck)
+        MIDIViewModel.activeMappingDeck = store.deck
+        MIDIViewModel.activeMappingHandlerID = handlerId
+    }
+
     private func beginMappingSelection() -> Bool {
         guard store.isMappingMode else { return false }
         // The new pick replaces the last one: an effect control picked before a preset
         // would otherwise keep the input, since it comes first in `pendingTarget`.
         store.clearPendingTargets()
-        releaseAllActiveInputs()
-        MIDIMappingStore.prepareForMapping(onDeck: store.deck)
-        MIDIViewModel.activeMappingDeck = store.deck
-        MIDIViewModel.activeMappingHandlerID = handlerId
+        takeInputs()
         mappingSelectionStartedAtNanoseconds = DispatchTime.now().uptimeNanoseconds
         didReportOSCRejectionForSelection = false
         return true
@@ -670,9 +710,12 @@ final class MIDIViewModel: ObservableObject {
         // normal dispatch until the owner removes any conflicting old mapping.
         if let activeDeck = MIDIViewModel.activeMappingDeck,
            MIDIMappingStore.isWaitingForMappingInput(onDeck: activeDeck) {
-            guard activeDeck == store.deck,
-                  MIDIViewModel.activeMappingHandlerID == handlerId,
-                  let target = pendingTarget,
+            guard activeDeck == store.deck, MIDIViewModel.activeMappingHandlerID == handlerId else { return }
+            guard !store.isWaitingForTouch else {
+                readTouch(msg, controlKey: controlKey)
+                return
+            }
+            guard let target = pendingTarget,
                   let selectionStartedAt = mappingSelectionStartedAtNanoseconds,
                   msg.receivedAtNanoseconds >= selectionStartedAt else { return }
             guard let mappingDevice = mappingDevice(for: msg) else { return }
@@ -866,12 +909,15 @@ final class MIDIViewModel: ObservableObject {
 
         if let activeDeck = MIDIViewModel.activeMappingDeck,
            MIDIMappingStore.isWaitingForMappingInput(onDeck: activeDeck) {
+            guard activeDeck == store.deck, MIDIViewModel.activeMappingHandlerID == handlerId else { return }
+            guard !store.isWaitingForTouch else {
+                readTouch(message)
+                return
+            }
             // Only traffic that began after the target was clicked can be
             // learned. This also skips addresses that were already streaming,
             // such as accelerometers and heartbeats.
-            guard activeDeck == store.deck,
-                  MIDIViewModel.activeMappingHandlerID == handlerId,
-                  let target = pendingTarget,
+            guard let target = pendingTarget,
                   let selectionStartedAt = mappingSelectionStartedAtNanoseconds,
                   message.streamStartedAtNanoseconds >= selectionStartedAt else { return }
             guard target.acceptsOSC else {
@@ -1146,6 +1192,48 @@ final class MIDIViewModel: ObservableObject {
             onFeedbackSyncRequested?()
         }
         print("[MIDI] Deck \(store.deck): Mapped \(map.target.title) → \(map.displayString)")
+    }
+
+    // MARK: Touches
+
+    private func readTouch(_ message: MIDIMessageWithSource, controlKey: MIDIControlKey?) {
+        let isNoteOn = message.status & 0xF0 == 0x90 && message.data2 > 0
+        guard let controlKey, controlKey.isCC || isNoteOn, let device = mappingDevice(for: message) else { return }
+        let time = message.receivedAtNanoseconds
+        let source = TouchSource.midi(controlKey)
+        let startedAt = touches.streamStart(of: source, at: time)
+        func map(_ kind: InputTouch.Kind) -> MIDIMap {
+            var map = MIDIMap(
+                target: .dashboard(DashboardMappingTarget(id: UUID(), isButton: kind == .button)),
+                channel: controlKey.channel, noteOrCC: controlKey.noteOrCC, isCC: controlKey.isCC,
+                deviceID: device.id, deviceName: device.name, group: controlKey.group
+            )
+            if case .steps(let mode) = kind { map.relativeMode = mode }
+            return map
+        }
+        guard controlKey.isCC else {
+            touches.press(source, at: time, startedAt: startedAt) { onTouch?(map(.button)) }
+            return
+        }
+        touches.read(Double(message.data2), of: source, coarse: controlKey.coarse.map(TouchSource.midi), isOSC: false,
+                     at: time, startedAt: startedAt) { [weak self] in self?.onTouch?(map($0.kind)) }
+    }
+
+    private func readTouch(_ message: OSCInputMessage) {
+        let address = message.address
+        guard OSCAddress.isValidMappingAddress(address) else { return }
+        let time = message.receivedAtNanoseconds
+        func map(isButton: Bool) -> MIDIMap {
+            MIDIMap(target: .dashboard(DashboardMappingTarget(id: UUID(), isButton: isButton)), oscAddress: address)
+        }
+        guard let value = message.value else {
+            // Without a value it is a tap.
+            touches.press(.osc(address), at: time, startedAt: message.streamStartedAtNanoseconds) { onTouch?(map(isButton: true)) }
+            return
+        }
+        touches.read(value, of: .osc(address), isOSC: true, at: time, startedAt: message.streamStartedAtNanoseconds) { [weak self] in
+            self?.onTouch?(map(isButton: $0.kind == .button))
+        }
     }
 
     private func suppressCurrentMappingPacket(

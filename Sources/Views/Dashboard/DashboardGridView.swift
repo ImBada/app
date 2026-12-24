@@ -11,6 +11,8 @@ final class DashboardGridView: NSView {
     var visibleSize = NSSize.zero { didSet { if visibleSize != oldValue { updateSize() } } }
     /// Makes the window as large as the controls.
     var fitWindow: () -> Void = {}
+    /// The menu that an empty cell opens; tests put in one that stays off the screen.
+    var makeAddMenu: () -> NSMenu = { NSMenu() }
 
     /// How far a press moves before it is a drag.
     private static let dragThreshold: CGFloat = 4
@@ -27,6 +29,8 @@ final class DashboardGridView: NSView {
     /// Scrolls while a drag is held near an edge.
     private var scrollTimer: Timer?
     private var hoverArea: NSTrackingArea?
+    /// The one of an empty cell, while it is open.
+    private var addMenu: NSMenu?
     private var hoveredControl: UUID? {
         didSet {
             guard hoveredControl != oldValue else { return }
@@ -122,6 +126,7 @@ final class DashboardGridView: NSView {
             look.isAllowed = landing.isAllowed
         }
         if case .select(let from, _)? = drag, isDragging { look.marquee = NSRect(from, pointer) }
+        look.waitingCell = model.waiting.map { DashboardLook.frame(of: $0.cell) }
         if drag == nil, let cell = hoveredCell { look.hoveredCell = DashboardLook.frame(of: DashboardPlace(x: cell.x, y: cell.y)) }
         overlay.look = look
     }
@@ -255,7 +260,7 @@ final class DashboardGridView: NSView {
             if !wasDragging {
                 model.select(adding)
                 let cell = DashboardLook.cell(at: from)
-                if adding.isEmpty, model.controls.isFree(DashboardPlace(x: cell.x, y: cell.y)) { showAddMenu(at: cell) }
+                if adding.isEmpty, model.controls.isFree(DashboardPlace(x: cell.x, y: cell.y)) { pressCell(cell) }
             }
         case .resize:
             model.endEdit()
@@ -348,7 +353,9 @@ final class DashboardGridView: NSView {
     override func moveDown(_ sender: Any?) { moveSelection(0, 1) }
     override func deleteBackward(_ sender: Any?) { model.deleteSelection() }
     override func deleteForward(_ sender: Any?) { model.deleteSelection() }
-    override func cancelOperation(_ sender: Any?) { model.setEditing(false) }
+    override func cancelOperation(_ sender: Any?) {
+        if model.waiting == nil { model.setEditing(false) } else { model.stopWaiting() }
+    }
     override func selectAll(_ sender: Any?) { model.select(Set(model.controls.map(\.id))) }
 
     private func moveSelection(_ dx: Int, _ dy: Int) {
@@ -365,11 +372,35 @@ final class DashboardGridView: NSView {
         }
     }
 
-    private func showAddMenu(at cell: (x: Int, y: Int)) {
-        let menu = NSMenu()
-        for item in Self.addItems({ [weak self] in self?.model.add($0, at: cell) }) { menu.addItem(item) }
-        let frame = DashboardLook.frame(of: DashboardPlace(x: cell.x, y: cell.y))
+    /// An empty cell takes a control from the menu, or the first input that is touched. Pressed again
+    /// it no longer waits for one.
+    private func pressCell(_ cell: (x: Int, y: Int)) {
+        let place = DashboardPlace(x: cell.x, y: cell.y)
+        guard model.waiting?.cell != place else { return model.stopWaiting() }
+        model.startWaiting(at: cell, upTo: endColumn(from: cell.x))
+        reconcile()
+        let menu = makeAddMenu()
+        menu.addItem(.sectionHeader(title: "Touch a control, or add"))
+        for item in Self.addItems({ [weak self] kind in
+            self?.model.stopWaiting()
+            self?.model.add(kind, at: cell)
+        }) { menu.addItem(item) }
+        let frame = DashboardLook.frame(of: place)
+        addMenu = menu
+        // From the press itself: inputs still come in while the menu is open.
         menu.popUp(positioning: nil, at: NSPoint(x: frame.midX, y: frame.midY), in: self)
+        addMenu = nil
+    }
+
+    /// A touched input is chosen instead of what is in the menu.
+    func closeAddMenu() { addMenu?.cancelTracking() }
+
+    /// Where a row of new controls ends: with the window's columns, or past those that are there
+    /// only while editing, with the ones in view.
+    private func endColumn(from x: Int) -> Int {
+        let first = max(DashboardLook.cell(at: NSPoint(x: visibleRect.minX + DashboardLook.padding, y: 0)).x, 0)
+        let end = first + model.visibleColumns()
+        return x < end ? end : Int((visibleRect.maxX - DashboardLook.padding + DashboardLook.gap) / DashboardLook.pitch)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -425,6 +456,8 @@ private final class DashboardGridOverlay: NSView {
         var isAllowed = true
         var marquee: NSRect?
         var hoveredCell: NSRect?
+        /// Where the input that is touched next goes.
+        var waitingCell: NSRect?
     }
 
     var look = Look() { didSet { if look != oldValue { needsDisplay = true } } }
@@ -434,7 +467,15 @@ private final class DashboardGridOverlay: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let radius = DashboardLook.cornerRadius
-        if let cell = look.hoveredCell {
+        if let cell = look.waitingCell {
+            let path = NSBezierPath(roundedRect: cell.insetBy(dx: 0.75, dy: 0.75), xRadius: radius, yRadius: radius)
+            DashboardLook.purple.withAlphaComponent(0.35).setFill()
+            path.fill()
+            path.lineWidth = 1.5
+            DashboardLook.selection.setStroke()
+            path.stroke()
+        }
+        if let cell = look.hoveredCell, cell != look.waitingCell {
             NSColor.white.withAlphaComponent(0.05).setFill()
             NSBezierPath(roundedRect: cell, xRadius: radius, yRadius: radius).fill()
             SymbolImageCache.draw("plus", pointSize: 11, weight: .medium, color: .white.withAlphaComponent(0.45), centeredIn: cell,

@@ -110,7 +110,8 @@ final class DashboardControlView: NSView {
         // A knob's value changes in the store while the edits stay the same.
         let control = model.profile.control(control.id) ?? control
         self.control = control
-        var look = Look(kind: control.kind, title: control.title)
+        // In mapping mode its input stands below.
+        var look = Look(kind: control.kind, title: model.midi.isMappingMode ? control.title : model.title(of: control))
         look.isIdle = !control.links.contains { model.reach.isThere($0.target) }
         if control.kind == .button {
             look.isOn = model.isOn(control)

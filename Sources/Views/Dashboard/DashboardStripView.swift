@@ -12,6 +12,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
     var endTyping: () -> Void = {}
 
     private let topLine = NSView()
+    let waitingBar = DashboardWaitingBar()
     let nameField = CueTextField(font: .systemFont(ofSize: 12, weight: .semibold))
     private let countLabel = NSTextField(labelWithString: "")
     private let kindPicker = SegmentedPicker<DashboardControl.Kind>()
@@ -63,6 +64,18 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
             self?.model.deleteSelection()
         }
         linkButton.onPress = { [weak self] in self?.showLinkMenu() }
+        waitingBar.kindPicker.onSelect = { [weak self] in
+            self?.endTyping()
+            self?.model.setTouchedKind($0)
+        }
+        waitingBar.moveButton.onPress = { [weak self] in
+            self?.endTyping()
+            self?.model.moveInputHere()
+        }
+        waitingBar.doneButton.onPress = { [weak self] in
+            self?.endTyping()
+            self?.model.stopWaiting()
+        }
         rows.onChange = { [weak self] target, from, to in
             guard let self, let id = self.model.linkingControl?.id else { return }
             self.model.setLink(target, of: id, from: from, to: to, gesture: "\(id) \(target.title)")
@@ -76,7 +89,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
             guard let self, let id = self.model.linkingControl?.id else { return }
             self.model.toggleLink(to: target, of: id)
         }
-        for view in [topLine, nameField, countLabel, kindPicker, modePicker, duplicateButton, deleteButton, scrollView, linkButton, hintLabel] {
+        for view in [waitingBar, topLine, nameField, countLabel, kindPicker, modePicker, duplicateButton, deleteButton, scrollView, linkButton, hintLabel] {
             addSubview(view)
         }
         reconcile()
@@ -95,6 +108,8 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
         if nameField.isEditing, namedID != model.linkingControl?.id { endTyping() }
         let count = model.selection.count
         let control = model.linkingControl
+        waitingBar.isHidden = model.waiting == nil
+        if let waiting = model.waiting { waitingBar.show(waiting, kind: model.touchedKind) }
         for view in [nameField, scrollView, linkButton] { view.isHidden = control == nil }
         kindPicker.isHidden = control == nil || control?.kind == .button
         modePicker.isHidden = control?.kind != .button
@@ -104,7 +119,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
         if let control {
             if namedID != control.id || !nameField.isEditing { nameField.text = control.name }
             namedID = control.id
-            nameField.textField.placeholderAttributedString = NSAttributedString(string: control.defaultTitle, attributes: [
+            nameField.textField.placeholderAttributedString = NSAttributedString(string: model.defaultTitle(of: control), attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white.withAlphaComponent(0.4),
             ])
             kindPicker.update(segments: [
@@ -120,6 +135,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
         } else {
             namedID = nil
             hintLabel.stringValue = count > 1 ? "Drag one of them to move them together"
+                : model.waiting != nil ? "Each knob, fader or pad you touch goes to the lit cell, one after another"
                 : "Click a cell to add a control · Drag to move · Drag over empty cells to select several"
         }
         hintLabel.toolTip = hintLabel.stringValue
@@ -237,7 +253,9 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
         let padding = Self.padding
         let right = bounds.width - padding
         topLine.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 1)
-        let y: CGFloat = 8
+        waitingBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: DashboardWaitingBar.height)
+        let top = waitingBar.isHidden ? 0 : DashboardWaitingBar.height
+        let y = top + 8
         var x = right
         for button in [deleteButton, duplicateButton] {
             x -= button.fittingWidth
@@ -259,7 +277,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
         switch model.selection.count {
         case 0:
             hintLabel.alignment = .center
-            hintLabel.frame = NSRect(x: padding, y: ((bounds.height - hintHeight) / 2).rounded(), width: right - padding, height: hintHeight)
+            hintLabel.frame = NSRect(x: padding, y: ((top + bounds.height - hintHeight) / 2).rounded(), width: right - padding, height: hintHeight)
         case 1:
             hintLabel.alignment = .left
             let hintX = linkButton.frame.maxX + 6

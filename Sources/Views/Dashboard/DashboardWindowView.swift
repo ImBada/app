@@ -71,6 +71,11 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
         scrollView.documentView = grid
         strip.endTyping = { [weak self] in self?.endTyping() }
         model.revealSelection = { [weak self] in self?.revealSelection() }
+        model.onTouch = { [weak self] in
+            self?.grid.closeAddMenu()
+            // The name that was being typed is an edit before the touch, and is undone after it.
+            self?.endTyping()
+        }
 
         for view in [profileButton, onOffSwitch, addButton, editButton, mappingButton, headerSeparator, scrollView, emptyLabel, strip] { addSubview(view) }
 
@@ -155,6 +160,8 @@ final class DashboardWindowView: HeaderMovedWindowView, NSMenuItemValidation {
         let frames = model.controls.filter { model.selection.contains($0.id) }.map { DashboardLook.frame(of: $0.place) }
         guard let first = frames.first else { return }
         let area = frames.dropFirst().reduce(first) { $0.union($1) }
+        // Where the next touch goes, if there is room for both.
+        if let cell = model.waiting?.cell { grid.scrollToVisible(DashboardLook.frame(of: cell)) }
         grid.scrollToVisible(area.insetBy(dx: -DashboardLook.padding, dy: -DashboardLook.padding))
         // Without the padding where there is no room for it.
         grid.scrollToVisible(area)

@@ -182,6 +182,133 @@ final class DashboardWindowTests: DashboardTestCase {
         XCTAssertEqual(try control(knob).value, 1, "it plays with the window closed")
     }
 
+    // MARK: Touching a controller
+
+    /// Stays off the screen, and is open for as long as `whileOpen` runs.
+    private final class StandInMenu: NSMenu {
+        var whileOpen: (StandInMenu) -> Void = { _ in }
+        private(set) var isClosed = false
+
+        override func popUp(positioning item: NSMenuItem?, at location: NSPoint, in view: NSView?) -> Bool {
+            whileOpen(self)
+            return false
+        }
+
+        override func cancelTracking() { isClosed = true }
+    }
+
+    func testAnEmptyCellTakesATouch() throws {
+        edit()
+        XCTAssertTrue(view.strip.waitingBar.isHidden)
+        let menu = StandInMenu()
+        menu.whileOpen = { [self] menu in
+            XCTAssertEqual(menu.items.map(\.title), ["Touch a control, or add", "Knob", "Fader", "Button"])
+            XCTAssertEqual(model.waiting?.cell, .init(x: 1, y: 1))
+            XCTAssertFalse(menu.isClosed)
+            note(36, on: true)
+            note(36, on: false)
+            XCTAssertTrue(menu.isClosed, "the touch was the choice")
+        }
+        grid.makeAddMenu = { menu }
+        try drag(cell(1, 1))
+        XCTAssertEqual(profile.controls.map(\.kind), [.button])
+        XCTAssertEqual(profile.controls.map(\.place), [.init(x: 1, y: 1)])
+        XCTAssertEqual(try controlView(profile.controls[0].id).look.title, "Note 36")
+        XCTAssertEqual(model.waiting?.cell, .init(x: 2, y: 1))
+        XCTAssertFalse(view.strip.waitingBar.isHidden)
+        XCTAssertEqual(view.strip.waitingBar.text, "Touch a control on your controller")
+        XCTAssertTrue(view.strip.waitingBar.moveButton.isHidden)
+
+        // Another cell begins there, and the lit one pressed again ends it.
+        let quiet = StandInMenu()
+        grid.makeAddMenu = { quiet }
+        try drag(cell(0, 2))
+        XCTAssertEqual(model.waiting?.cell, .init(x: 0, y: 2))
+        XCTAssertEqual(model.waiting?.columns, 0..<8)
+        try drag(cell(0, 2))
+        XCTAssertNil(model.waiting)
+        view.reconcile()
+        XCTAssertTrue(view.strip.waitingBar.isHidden)
+
+        // Chosen from the menu, it is one control, and nothing waits.
+        let choice = StandInMenu()
+        choice.whileOpen = { $0.performActionForItem(at: 1) }
+        grid.makeAddMenu = { choice }
+        try drag(cell(3, 0))
+        XCTAssertEqual(profile.controls.last?.place, .init(x: 3, y: 0))
+        XCTAssertNil(model.waiting)
+        key("\u{1b}", 53)
+        XCTAssertFalse(model.isEditing)
+    }
+
+    /// What is being typed counts before the next touch, so one undo takes back only that touch.
+    func testATouchEndsTheTyping() throws {
+        edit()
+        model.startWaiting(at: (0, 0), upTo: 8)
+        note(36, on: true)
+        view.reconcile()
+        XCTAssertTrue(window.makeFirstResponder(view.strip.nameField.textField))
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.insertText("Flash", replacementRange: NSRange(location: 0, length: 0))
+        note(37, on: true)
+        XCTAssertEqual(profile.controls.map(\.name), ["Flash", ""])
+        XCTAssertTrue(window.firstResponder === grid)
+        model.undoManager.undo()
+        XCTAssertEqual(profile.controls.map(\.name), ["Flash"])
+        model.undoManager.undo()
+        XCTAssertEqual(profile.controls.map(\.name), [""])
+    }
+
+    func testATouchScrollsToItsControl() throws {
+        let button = addShown(.button, at: .init(x: 0, y: 0)), last = addShown(.knob, at: .init(x: 0, y: 14))
+        try map(button, note: 36)
+        edit(last)
+        model.startWaiting(at: (1, 14), upTo: 8)
+        grid.scrollToVisible(DashboardLook.frame(of: .init(x: 1, y: 14)))
+        XCTAssertFalse(grid.visibleRect.contains(try controlView(button).frame))
+        note(36, on: true)
+        XCTAssertEqual(model.selection, [button])
+        XCTAssertTrue(grid.visibleRect.contains(try controlView(button).frame))
+        note(37, on: true)
+        XCTAssertEqual(model.linkingControl?.place, .init(x: 1, y: 14))
+        for frame in [try controlView(try XCTUnwrap(model.linkingControl?.id)).frame, DashboardLook.frame(of: .init(x: 2, y: 14))] {
+            XCTAssertTrue(grid.visibleRect.contains(frame))
+        }
+    }
+
+    func testTheWaitingBar() throws {
+        MIDIMappingStore.forDeck(2).setMapping(MIDIMap(action: .playPause, channel: 0, noteOrCC: 40, isCC: false, deviceID: 0, deviceName: "All"))
+        edit()
+        model.startWaiting(at: (0, 0), upTo: 8)
+        view.reconcile()
+        let bar = view.strip.waitingBar
+        note(40, on: true)
+        note(40, on: false)
+        view.reconcile()
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(bar.text, "Note 40: Deck 2 · Play/Pause uses it")
+        XCTAssertTrue(bar.kindPicker.isHidden)
+        bar.moveButton.performClick(nil)
+        XCTAssertEqual(profile.controls.map(\.kind), [.button])
+        XCTAssertFalse(MIDIMappingStore.forDeck(2).hasMapping(for: .playPause))
+        view.reconcile()
+        XCTAssertFalse(bar.kindPicker.isHidden)
+        XCTAssertFalse(view.strip.linkButton.isHidden, "the new one can be linked right away")
+        view.strip.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(view.strip.nameField.frame.minY, bar.frame.maxY)
+        XCTAssertLessThanOrEqual(bar.kindPicker.frame.maxX, bar.doneButton.frame.minX)
+        // Esc ends the waiting first, then the editing.
+        window.makeFirstResponder(grid)
+        key("\u{1b}", 53)
+        XCTAssertNil(model.waiting)
+        XCTAssertTrue(model.isEditing)
+        model.startWaiting(at: (4, 0), upTo: 8)
+        view.reconcile()
+        bar.doneButton.performClick(nil)
+        XCTAssertNil(model.waiting)
+        XCTAssertTrue(model.isEditing)
+    }
+
     // MARK: Arranging
 
     func testClicksSelectAndDragsMove() throws {

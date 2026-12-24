@@ -893,7 +893,7 @@ final class MIDIMappingStore: ObservableObject {
 
     static func isWaitingForMappingInput(onDeck deck: Int) -> Bool {
         guard let store = shared[deck] else { return false }
-        return store.isMappingMode
+        return store.isWaitingForTouch || store.isMappingMode
             && (store.pendingAction != nil || store.pendingEffect != nil || store.pendingPreset != nil
                 || store.pendingDashboard != nil)
     }
@@ -930,6 +930,9 @@ final class MIDIMappingStore: ObservableObject {
     @Published var pendingPreset: FXPresetTarget?
     /// The control waiting for input, in the Dashboard's store.
     @Published var pendingDashboard: DashboardMappingTarget?
+    /// A Dashboard profile in edit mode makes a control of whatever input is touched (#336). Not a
+    /// part of mapping mode.
+    @Published var isWaitingForTouch = false
     /// Device scope applied to the next MIDI assignments. This is session-only
     /// UI state; every deck starts in the safe, device-agnostic mode.
     @Published private(set) var mappingTargetDeviceID = MIDIMap.allDevicesID
@@ -1006,6 +1009,7 @@ final class MIDIMappingStore: ObservableObject {
         pendingEffect = nil
         pendingPreset = nil
         pendingDashboard = nil
+        if isWaitingForTouch { isWaitingForTouch = false }
     }
 
     /// Nothing waits for input in any window, before a sheet that takes keys: they would be learned
@@ -1104,6 +1108,18 @@ final class MIDIMappingStore: ObservableObject {
         !Self.shared.values.contains { store in
             competesForInputs(with: store) && store.mappings.values.joined().contains { $0.conflicts(with: map) }
         }
+    }
+
+    /// A mapping and the number of the store it is in.
+    struct InputUser {
+        let deck: Int
+        let map: MIDIMap
+    }
+
+    /// What uses the input of `map` elsewhere, and would lose it with `map` stored here.
+    func otherUsers(of map: MIDIMap) -> [InputUser] {
+        Self.shared.filter { $0.value !== self && competesForInputs(with: $0.value) }.sorted { $0.key < $1.key }
+            .flatMap { deck, store in store.sortedMappings.filter { $0.conflicts(with: map) }.map { InputUser(deck: deck, map: $0) } }
     }
 
     /// Lower deck numbers win. The Dashboard's stores come after the mini decks' too and the effects
