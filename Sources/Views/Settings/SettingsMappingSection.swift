@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsMappingSectionView: View {
     @ObservedObject var settings: AppSettings
     @Binding var selectedDeck: Int
+    @ObservedObject private var dashboard = DashboardStore.shared
 
     private var deckStore: MIDIMappingStore { .forDeck(selectedDeck) }
 
@@ -11,12 +12,17 @@ struct SettingsMappingSectionView: View {
         return MappingSurface.all.first { $0.id == selectedDeck }?.category ?? .transport
     }
 
+    /// Deck 1 once the Dashboard profile that was picked is deleted.
+    private var selection: Binding<Int> {
+        Binding(get: { deckStore.deck }, set: { selectedDeck = $0 })
+    }
+
     var body: some View {
         Form {
             OSCInputSettingsSection(settings: settings)
 
             Section("Target") {
-                Picker(selection: $selectedDeck) {
+                Picker(selection: selection) {
                     ForEach(1...4, id: \.self) { Text("Deck \($0)").tag($0) }
                     Divider()
                     if Ver2Features.isEnabled {
@@ -24,6 +30,10 @@ struct SettingsMappingSectionView: View {
                         Divider()
                     }
                     ForEach(MappingSurface.all.filter(\.isAvailable)) { Text($0.title).tag($0.id) }
+                    if Ver2Features.isEnabled {
+                        Divider()
+                        ForEach(dashboard.profiles, id: \.id) { Text($0.title).tag($0.id) }
+                    }
                 } label: {
                     Text("Mapping Target")
                     Text("Deck or surface the assignments below control")
@@ -34,7 +44,7 @@ struct SettingsMappingSectionView: View {
 
             if selectedDeck == MIDIMappingStore.effectsDeck {
                 FXMappingAssignmentsSection(store: deckStore)
-            } else if selectedDeck == MIDIMappingStore.dashboardDeck {
+            } else if deckStore.isDashboard {
                 DashboardMappingAssignmentsSection(store: deckStore)
             } else {
                 MIDIMappingAssignmentsSection(
@@ -170,7 +180,7 @@ private struct FXMappingAssignmentsSection: View {
     }
 }
 
-/// The Dashboard's assignments, learned with its link button.
+/// The assignments of a Dashboard profile, learned with its window's link button.
 private struct DashboardMappingAssignmentsSection: View {
     @ObservedObject var store: MIDIMappingStore
     @ObservedObject private var midiService = MIDIService.shared
@@ -184,7 +194,7 @@ private struct DashboardMappingAssignmentsSection: View {
         }
         Section {
             if targets.isEmpty {
-                Text("No Dashboard assignments. Turn on mapping with the link button in the Dashboard window, then click a control.")
+                Text("No assignments in this profile. Turn on mapping with the link button in its Dashboard window, then click a control.")
                     .foregroundStyle(.secondary)
             }
             ForEach(targets, id: \.self) { target in
@@ -197,7 +207,10 @@ private struct DashboardMappingAssignmentsSection: View {
         } header: {
             Text("Assignments")
         } footer: {
-            Text("Whether a button toggles or holds is set in the Dashboard, for all of its inputs.")
+            Text(
+                "Each Dashboard profile has assignments of its own. While it is ON they work with its window closed too. "
+                    + "Whether a button toggles or holds is set in the Dashboard, for all of its inputs."
+            )
         }
     }
 }

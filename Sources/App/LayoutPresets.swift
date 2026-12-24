@@ -20,6 +20,7 @@ enum WindowLayouts {
             webBrowser: WebBrowserWindowController.shared.layoutFrame
         )
         for window in ToolWindow.all { layout[keyPath: window.layoutFrame] = window.loaded?.layoutFrame }
+        if Ver2Features.isEnabled { layout.dashboards = DashboardWindows.shared.layout }
         return layout
     }
 
@@ -38,8 +39,8 @@ enum WindowLayouts {
         // the layout's mappings start (a Hold effect is told apart by target and input kind only).
         endMapping(releasingHeldInputs: true)
 
-        // While editing, the Dashboard's window is larger than its saved size.
-        if Ver2Features.isEnabled { DashboardModel.shared.setEditing(false) }
+        // While editing, a Dashboard window is larger than its saved size.
+        if Ver2Features.isEnabled { Dashboards.shared.endEditing() }
 
         // The preset's single windows open or move first; the others close last.
         let playlist = PlaylistWindowController.shared
@@ -109,9 +110,12 @@ enum WindowLayouts {
                 window.loaded?.applyLayout(frame: nil)
             }
         }
+        if Ver2Features.isEnabled { DashboardWindows.shared.applyLayout(layout.openDashboards) }
     }
 
-    private static var toolWindowHandlers: [MIDIViewModel] { ToolWindow.available.compactMap { $0.midi() } }
+    private static var toolWindowHandlers: [MIDIViewModel] {
+        ToolWindow.available.compactMap { $0.midi() } + (Ver2Features.isEnabled ? Dashboards.shared.handlers : [])
+    }
 
     /// Ends input learning wherever it waits, so the alerts' keys and the mappings about to change
     /// are not learned. Before an alert, only handlers that are learning (`releasingHeldInputs`

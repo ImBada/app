@@ -1,28 +1,39 @@
 import AppKit
 import Combine
 
-/// The Dashboard window (#132). Its controls' mappings work whether or not it is open
-/// (`DashboardModel`).
+/// The Dashboard window of one profile (#132, #334). Its controls' mappings work whether or not it is
+/// open, while the profile is ON (`Dashboards`). `DashboardWindows` has them all.
 @MainActor
-final class DashboardWindowController: ToolWindowController, RestorableWindowController {
-    nonisolated static let windowTitle = "Dashboard"
-    nonisolated static let stateKey = "dashboardWindowState"
-    nonisolated static let lastFrameKey = "dashboardLastWindowFrame"
+final class DashboardWindowController: ToolWindowController, LayoutWindowController {
+    /// The first profile's keep the names from before there were more.
+    nonisolated static func stateKey(_ id: Int) -> String { key("dashboardWindowState", id) }
+    nonisolated static func lastFrameKey(_ id: Int) -> String { key("dashboardLastWindowFrame", id) }
+
+    private nonisolated static func key(_ name: String, _ id: Int) -> String {
+        id == MIDIMappingStore.dashboardDeck ? name : "\(name)_\(id)"
+    }
 
     let model: DashboardModel
+    private let dashboards: Dashboards
+    /// The menu of the profile's name in the header.
+    var makeProfileMenu: () -> NSMenu = { NSMenu() }
     private var changes: AnyCancellable?
     /// While editing the window has room for the strip too: its frame without that, and with it.
     private var growth: (before: NSRect, during: NSRect)?
 
-    init(model: DashboardModel) {
+    init(model: DashboardModel, dashboards: Dashboards) {
         self.model = model
-        super.init(stateKey: Self.stateKey, lastFrameKey: Self.lastFrameKey)
-        model.showWindow = { [weak self] in self?.showWindow() }
+        self.dashboards = dashboards
+        super.init(stateKey: Self.stateKey(model.profile.id), lastFrameKey: Self.lastFrameKey(model.profile.id))
         model.visibleColumns = { [weak self] in
             guard let self, let window = self.window else { return 8 }
             return DashboardWindowView.columns(in: self.savedFrame(of: window).width)
         }
-        changes = model.changes.sink { [weak self] in self?.makeRoomForEditing() }
+        changes = model.changes.sink { [weak self] in
+            guard let self else { return }
+            window?.title = model.profile.title
+            makeRoomForEditing()
+        }
     }
 
     private var dashboardView: DashboardWindowView? { window?.contentView as? DashboardWindowView }
@@ -32,18 +43,32 @@ final class DashboardWindowController: ToolWindowController, RestorableWindowCon
         if openWindow == nil {
             place(window, at: frame)
         } else if let frame {
-            window.setFrame(frame, display: true)
+            window.setFrame(Self.atLeastMinimum(frame), display: true)
         }
+        dashboards.windowDidOpen(model.profile.id)
         bringForward(window, makeKey: makeKey)
         dashboardView?.updateValues()
         stateRecorder.setNeedsSave()
     }
 
+    override func move(_ window: NSWindow, to frame: NSRect) {
+        super.move(window, to: Self.atLeastMinimum(frame))
+    }
+
+    /// `frame` with room for the header, from its top left. One saved before the OFF | ON switch can
+    /// be narrower, and `setFrame` does not keep to `contentMinSize`.
+    static func atLeastMinimum(_ frame: NSRect) -> NSRect {
+        let minimum = DashboardWindowView.minimumSize
+        let size = NSSize(width: max(frame.width, minimum.width), height: max(frame.height, minimum.height))
+        return NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
+    }
+
     override func makeWindow() -> NSWindow {
-        let window = WindowChrome.makeToolWindow(title: Self.windowTitle, contentSize: DashboardWindowView.defaultSize)
+        let window = WindowChrome.makeToolWindow(title: model.profile.title, contentSize: DashboardWindowView.defaultSize)
         window.contentMinSize = DashboardWindowView.minimumSize
         let view = DashboardWindowView(model: model)
         view.fitWindow = { [weak self] in self?.fitWindow() }
+        view.makeProfileMenu = { [weak self] in self?.makeProfileMenu() ?? NSMenu() }
         window.contentView = view
         return window
     }
@@ -53,7 +78,47 @@ final class DashboardWindowController: ToolWindowController, RestorableWindowCon
         dashboardView?.endTyping()
         model.setEditing(false)
         if model.midi.isMappingMode { model.midi.cancelMapping() }
+        dashboards.windowDidClose(model.profile.id)
         super.windowWillClose(notification)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        dashboards.windowDidBecomeKey(model.profile.id)
+    }
+
+    // MARK: - Taking another's place
+
+    /// Opens this closed window where `other` is, as large as it last was, and closes that one.
+    func replace(_ other: DashboardWindowController) {
+        // Without the room for its strip.
+        other.model.setEditing(false)
+        guard let old = other.openWindow else { return showWindow() }
+        let window = loadWindow()
+        let behaviors = (old.animationBehavior, window.animationBehavior)
+        // One turns into the other: neither zooms in or out.
+        old.animationBehavior = .none
+        window.animationBehavior = .none
+        present(at: Self.frame((lastFrame ?? old.frame).size, from: old.frame, in: old.screen), makeKey: true)
+        old.close()
+        (old.animationBehavior, window.animationBehavior) = behaviors
+    }
+
+    /// Opens this closed window where it last was, or on `frame`, and further down to the right while
+    /// one of `others` has its corner there. Up or to the left where the screen ends: AppKit moves a
+    /// window it opens inside the screen, which could put it on top of the other.
+    func showWindow(near frame: NSRect, beside others: [NSRect]) {
+        var frame = lastFrame ?? frame
+        func area(_ rect: NSRect) -> CGFloat { rect.width * rect.height }
+        let visible = NSScreen.screens.map(\.visibleFrame).filter { $0.intersects(frame) }
+            .max { area($0.intersection(frame)) < area($1.intersection(frame)) } ?? .infinite
+        frame.origin.x = max(min(frame.minX, visible.maxX - frame.width), visible.minX)
+        frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
+        let step = NSSize(width: frame.maxX + 30 > visible.maxX ? -30 : 30, height: frame.minY - 30 < visible.minY ? 30 : -30)
+        while others.contains(where: { abs($0.minX - frame.minX) < 15 && abs($0.maxY - frame.maxY) < 15 }) {
+            frame.origin.x += step.width
+            frame.origin.y = min(frame.minY + step.height, visible.maxY - frame.height)
+        }
+        present(at: frame, makeKey: true)
     }
 
     // MARK: - Room for editing
@@ -110,7 +175,7 @@ final class DashboardWindowController: ToolWindowController, RestorableWindowCon
     /// The window around all the controls, from its top left.
     private func fittingFrame(for window: NSWindow, isEditing: Bool) -> NSRect {
         let extent = model.controls.extent
-        var size = DashboardWindowView.size(for: DashboardLook.size(columns: max(extent.columns, 4), rows: max(extent.rows, 2)))
+        var size = DashboardWindowView.size(for: DashboardLook.size(columns: max(extent.columns, 5), rows: max(extent.rows, 2)))
         if isEditing {
             size.width = max(size.width, DashboardWindowView.editingWidth)
             size.height += DashboardStripView.height

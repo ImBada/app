@@ -40,7 +40,7 @@ final class LayersWindowView: HeaderMovedWindowView, NSTableViewDataSource, NSTa
     private(set) var rows: [MasterLayerRow] = []
 
     private let titleLabel = NSTextField(labelWithString: "Layers")
-    private let modeSwitch = LayersModeSwitch()
+    private let modeSwitch = OnOffSwitch()
     private let addGroupButton = ToolbarControlButton(
         symbol: "folder.badge.plus", pointSize: 11, weight: .medium, size: NSSize(width: 24, height: WindowChrome.headerControlHeight)
     )
@@ -314,12 +314,9 @@ final class LayersWindowView: HeaderMovedWindowView, NSTableViewDataSource, NSTa
             width: ceil(titleSize.width) + 2,
             height: ceil(titleSize.height)
         )
-        let switchH = WindowChrome.headerControlHeight
         modeSwitch.frame = NSRect(
-            x: titleLabel.frame.maxX + 6,
-            y: round(barMidY - switchH / 2),
-            width: 72,
-            height: switchH
+            origin: NSPoint(x: titleLabel.frame.maxX + 6, y: round(barMidY - OnOffSwitch.size.height / 2)),
+            size: OnOffSwitch.size
         )
         addDeckButton.frame = NSRect(
             origin: NSPoint(x: width - 6 - addDeckButton.size.width, y: round(barMidY - addDeckButton.size.height / 2)),

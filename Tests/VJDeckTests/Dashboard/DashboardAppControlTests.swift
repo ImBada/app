@@ -556,7 +556,7 @@ final class DashboardAppControlTests: DashboardTestCase {
         engine = FXMappingEngine(master: MasterOutputViewModel(quantizer: quantizer), liveInputsEnabled: false, presets: library,
                                  autosave: FXChainAutosave(url: url.deletingLastPathComponent().appendingPathComponent("chains.json"), delay: 60))
         engine.updateDecks([1: players[0], 2: players[1]])
-        model = DashboardModel(store: store, engine: engine, app: app, midi: midi)
+        makeDashboards()
         return library
     }
 

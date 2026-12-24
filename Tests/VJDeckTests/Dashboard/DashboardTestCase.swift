@@ -1,16 +1,19 @@
 import AppKit
 import XCTest
 
-/// A Dashboard with its own file, on decks 1 and 2 and a Master of its own.
+/// A Dashboard with its own file and one profile, on decks 1 and 2 and a Master of its own.
 @MainActor
 class DashboardTestCase: XCTestCase {
     var url: URL!
     var players: [PlayerViewModel] = []
     var engine: FXMappingEngine!
     var store: DashboardStore!
-    var midi: MIDIViewModel!
     var app: AppControls!
+    var dashboards: Dashboards!
+    /// The first profile's.
+    var midi: MIDIViewModel!
     var model: DashboardModel!
+    var profile: DashboardProfile { store.profiles[0] }
 
     override func setUp() async throws {
         try await super.setUp()
@@ -20,18 +23,25 @@ class DashboardTestCase: XCTestCase {
         engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false)
         engine.updateDecks([1: players[0], 2: players[1]])
         store = DashboardStore(url: url, delay: 60)
-        midi = MIDIViewModel(deck: MIDIMappingStore.dashboardDeck, liveInputsEnabled: false)
         app = AppControls()
-        model = DashboardModel(store: store, engine: engine, app: app, midi: midi)
+        makeDashboards()
+    }
+
+    /// As at launch.
+    func makeDashboards() {
+        dashboards = Dashboards(store: store, engine: engine, app: app) { MIDIViewModel(deck: $0, liveInputsEnabled: false) }
+        model = dashboards.model(profile.id)
+        midi = model.midi
     }
 
     override func tearDown() async throws {
-        midi.cancelMapping()
+        dashboards.handlers.forEach { $0.cancelMapping() }
         engine.midi.cancelMapping()
         players.forEach { $0.cleanup() }
         // XCTest keeps every test case alive until the suite ends: a Master view model left here
         // keeps following the registered decks and saving its layers over later tests' state.
         model = nil
+        dashboards = nil
         app = nil
         midi = nil
         store = nil
@@ -40,13 +50,12 @@ class DashboardTestCase: XCTestCase {
         FXStorage.flush()
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
         resetStores()
-        for key in [MIDIMappingStore.effectStorageKey, MIDIMappingStore.dashboardStorageKey] {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
+        UserDefaults.standard.removeObject(forKey: MIDIMappingStore.effectStorageKey)
         try await super.tearDown()
     }
 
     private func resetStores() {
+        MIDIMappingStore.removeDashboardsForTesting()
         for store in MIDIMappingStore.shared.values {
             store.clearPendingTargets()
             store.isMappingMode = false
@@ -78,16 +87,16 @@ class DashboardTestCase: XCTestCase {
     @discardableResult
     func add(_ kind: DashboardControl.Kind, _ links: [DashboardLink], mode: FXSwitchMode = .toggle, name: String = "",
              at place: DashboardPlace? = nil) -> UUID {
-        var control = DashboardControl(kind: kind, place: place ?? store.controls.firstFree(columns: 8))
+        var control = DashboardControl(kind: kind, place: place ?? profile.controls.firstFree(columns: 8))
         control.links = links
         control.mode = mode
         control.name = name
-        store.set(store.controls + [control])
+        profile.set(profile.controls + [control])
         return control.id
     }
 
-    func control(_ id: UUID) throws -> DashboardControl { try XCTUnwrap(store.control(id)) }
-    func place(_ id: UUID) -> DashboardPlace? { store.control(id)?.place }
+    func control(_ id: UUID) throws -> DashboardControl { try XCTUnwrap(profile.control(id)) }
+    func place(_ id: UUID) -> DashboardPlace? { profile.control(id)?.place }
 
     func cc(_ number: UInt8, _ value: UInt8) {
         midi.processMIDIForTesting(MIDIMessageWithSource(status: 0xB0, data1: number, data2: value, sourceID: 42, sourceName: "Test"))
@@ -102,17 +111,25 @@ class DashboardTestCase: XCTestCase {
         var map = MIDIMap(target: .dashboard(try control(id).mappingTarget), channel: 0, noteOrCC: number, isCC: true,
                           deviceID: 0, deviceName: "All")
         map.relativeMode = relative
-        XCTAssertTrue(MIDIMappingStore.dashboard.setMapping(map))
+        XCTAssertTrue(midi.store.setMapping(map))
     }
 
     func map(_ id: UUID, note number: UInt8) throws {
-        XCTAssertTrue(MIDIMappingStore.dashboard.setMapping(MIDIMap(
+        XCTAssertTrue(midi.store.setMapping(MIDIMap(
             target: .dashboard(try control(id).mappingTarget), channel: 0, noteOrCC: number, isCC: false, deviceID: 0, deviceName: "All")))
     }
 
     /// Lets the main queue run what the window scheduled.
     func nextTurn() async {
         await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    }
+}
+
+extension MIDIMappingStore {
+    /// No Dashboard is there any more, nor what its launch reads.
+    static func removeDashboardsForTesting() {
+        for number in shared.keys where isDashboard(number) { removeDashboard(number) }
+        UserDefaults.standard.removeObject(forKey: Dashboards.recentKey)
     }
 }
 

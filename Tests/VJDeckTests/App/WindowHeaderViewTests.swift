@@ -23,6 +23,7 @@ final class WindowHeaderViewTests: XCTestCase {
     override func tearDown() async throws {
         windows.forEach { $0.close() }
         windows = []
+        MIDIMappingStore.removeDashboardsForTesting()
         FXStorage.flush()
         try? FileManager.default.removeItem(at: cueListURL.deletingLastPathComponent())
         defaults.removePersistentDomain(forName: Self.suite)
@@ -54,9 +55,9 @@ final class WindowHeaderViewTests: XCTestCase {
     }
 
     private func makeDashboard() -> DashboardModel {
-        DashboardModel(store: DashboardStore(url: cueListURL.deletingLastPathComponent().appendingPathComponent("dashboard.json")),
-                       engine: FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false), app: AppControls(),
-                       midi: MIDIViewModel(deck: MIDIMappingStore.dashboardDeck, liveInputsEnabled: false))
+        Dashboards(store: DashboardStore(url: cueListURL.deletingLastPathComponent().appendingPathComponent("dashboard.json")),
+                   engine: FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false), app: AppControls(),
+                   makeMIDI: { MIDIViewModel(deck: $0, liveInputsEnabled: false) }).frontOrNew
     }
 
     private func makeSubjects() throws -> [Subject] {
@@ -117,9 +118,12 @@ final class WindowHeaderViewTests: XCTestCase {
             XCTAssertNil(hit(subject, NSPoint(x: -20, y: 17)), subject.name)
             guard subject.name != "Playlist" else { continue }
 
-            let title = try XCTUnwrap(view.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == subject.name },
-                                      subject.name)
-            XCTAssertTrue(hit(subject, NSPoint(x: title.frame.midX, y: title.frame.midY)) === view, subject.name)
+            // The Dashboard has a menu in place of its title.
+            let title = view.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == subject.name }
+            XCTAssertEqual(title == nil, subject.name == "Dashboard", subject.name)
+            if let title {
+                XCTAssertTrue(hit(subject, NSPoint(x: title.frame.midX, y: title.frame.midY)) === view, subject.name)
+            }
             let hairlines = view.subviews.filter { $0.frame.height == 1 && $0.frame.maxY <= subject.headerHeight }
             XCTAssertEqual(hairlines.count, subject.name == "Effects" ? 2 : 1, subject.name)
             for line in hairlines {

@@ -131,7 +131,7 @@ final class MIDIViewModel: ObservableObject {
     var onEffect: ((FXMappingTarget, FXInputEvent, MappingInputKind) -> Void)?
     /// Preset mappings, on the Effects window's handler: a press loads the preset.
     var onPreset: ((FXPresetTarget) -> Void)?
-    /// The Dashboard's mappings, on its handler (`MIDIMappingStore.dashboardDeck`). Its buttons get
+    /// A Dashboard profile's mappings, on its handler (`MIDIMappingStore.isDashboard`). Its buttons get
     /// presses and releases, and their own mode says what those do.
     var onDashboard: ((DashboardMappingTarget, FXInputEvent, MappingInputKind) -> Void)?
     /// OSC messages that no mapping of this handler claimed, outside learning.
@@ -388,9 +388,9 @@ final class MIDIViewModel: ObservableObject {
         store.pendingPreset = preset
     }
 
-    /// The Dashboard's handler waits for input to one of its controls.
+    /// The handler of a Dashboard profile waits for input to one of its controls.
     func selectDashboardForMapping(_ control: DashboardMappingTarget) {
-        guard store.deck == MIDIMappingStore.dashboardDeck, beginMappingSelection() else { return }
+        guard store.isDashboard, beginMappingSelection() else { return }
         store.pendingDashboard = control
     }
 
@@ -1368,7 +1368,8 @@ final class MIDIViewModel: ObservableObject {
         dispatchReleaseIfNeeded(for: .hotCueShift)
     }
 
-    private func releaseAllActiveInputs(resetRelativeState: Bool = true) {
+    /// Lets go of what inputs hold, as after their releases.
+    func releaseAllActiveInputs(resetRelativeState: Bool = true) {
         let midiInputs = Array(activeMIDIInputs.values)
         let actions = midiInputs.map(\.action)
             + Array(activeKeyboardActions.values)

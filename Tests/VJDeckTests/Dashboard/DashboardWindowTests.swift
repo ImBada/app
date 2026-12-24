@@ -5,21 +5,25 @@ import XCTest
 /// Effects window (#132).
 @MainActor
 final class DashboardWindowTests: DashboardTestCase {
+    private var windows: DashboardWindows!
     private var controller: DashboardWindowController!
     private var window: NSWindow!
     private var view: DashboardWindowView!
     private var effects: EffectsWindowController?
     private var previousDecks: [Int: PlayerViewModel] = [:]
     private var savedDefaults: [(String, Any?)] = []
+    private static let stateKey = DashboardWindowController.stateKey(MIDIMappingStore.dashboardDeck)
+    private static let lastFrameKey = DashboardWindowController.lastFrameKey(MIDIMappingStore.dashboardDeck)
 
     override func setUp() async throws {
         try await super.setUp()
-        for key in [DashboardWindowController.stateKey, DashboardWindowController.lastFrameKey] {
+        for key in [Self.stateKey, Self.lastFrameKey] {
             savedDefaults.append((key, UserDefaults.standard.object(forKey: key)))
             UserDefaults.standard.removeObject(forKey: key)
         }
         previousDecks = PlaylistViewModel.shared.activeDecks
-        controller = DashboardWindowController(model: model)
+        windows = DashboardWindows(dashboards: dashboards)
+        controller = windows.controller(profile.id)
         controller.showWindow()
         window = try XCTUnwrap(controller.openWindow)
         view = try XCTUnwrap(window.contentView as? DashboardWindowView)
@@ -33,6 +37,7 @@ final class DashboardWindowTests: DashboardTestCase {
         window = nil
         view = nil
         controller = nil
+        windows = nil
         PlaylistViewModel.shared.activeDecks = previousDecks
         RunLoop.main.run(until: Date().addingTimeInterval(WindowStateRecorder.settleDelay + 0.1))
         for (key, value) in savedDefaults { UserDefaults.standard.set(value, forKey: key) }
@@ -149,7 +154,7 @@ final class DashboardWindowTests: DashboardTestCase {
         model.setMode(.hold, of: button)
         press.mouseDown(with: event(.leftMouseDown, cell(0, 0)))
         XCTAssertEqual(value(on), 1)
-        store.set([])
+        profile.set([])
         view.reconcile()
         XCTAssertEqual(value(on), 0)
     }
@@ -218,7 +223,7 @@ final class DashboardWindowTests: DashboardTestCase {
         key("\u{F702}", 123)
         XCTAssertEqual(place(a), .init(x: 3, y: 3), "a key swaps nothing")
         key("\u{7F}", 51)
-        XCTAssertNil(store.control(a))
+        XCTAssertNil(profile.control(a))
         view.reconcile()
         XCTAssertNil(grid.controlViews[a])
         key("\u{1B}", 53)
@@ -252,7 +257,7 @@ final class DashboardWindowTests: DashboardTestCase {
         model.setEditing(false)
 
         // New ones go where the window shows them.
-        store.set([])
+        profile.set([])
         window.setContentSize(NSSize(width: 410, height: 200))
         for _ in 0..<8 { model.add(.knob) }
         XCTAssertEqual(model.controls.map(\.place.x), [0, 1, 2, 3, 4, 5, 6, 0])
@@ -294,7 +299,7 @@ final class DashboardWindowTests: DashboardTestCase {
         XCTAssertEqual(view.scrollView.frame.height, 240 - DashboardWindowView.headerHeight, "the controls keep their room")
         XCTAssertEqual(controller.layoutFrame, place, "saved without it")
         controller.saveState()
-        XCTAssertEqual(UserDefaults.standard.array(forKey: DashboardWindowController.stateKey) as? [Double],
+        XCTAssertEqual(UserDefaults.standard.array(forKey: Self.stateKey) as? [Double],
                        [place.minX, place.minY, place.width, place.height])
         view.editButton.performClick(nil)
         XCTAssertEqual(window.frame, place)
@@ -308,7 +313,7 @@ final class DashboardWindowTests: DashboardTestCase {
         view.editButton.performClick(nil)
         window.close()
         XCTAssertFalse(model.isEditing)
-        XCTAssertEqual(UserDefaults.standard.array(forKey: DashboardWindowController.lastFrameKey) as? [Double],
+        XCTAssertEqual(UserDefaults.standard.array(forKey: Self.lastFrameKey) as? [Double],
                        [place.minX + 5, place.minY - 10, 350, 240])
     }
 
@@ -316,7 +321,7 @@ final class DashboardWindowTests: DashboardTestCase {
         _ = addShown(.knob, at: .init(x: 0, y: 0))
         let corner = NSPoint(x: window.frame.minX, y: window.frame.maxY)
         view.fitWindow()
-        XCTAssertEqual(window.frame.size, DashboardWindowView.size(for: DashboardLook.size(columns: 4, rows: 2)), "not below its smallest")
+        XCTAssertEqual(window.frame.size, DashboardWindowView.size(for: DashboardLook.size(columns: 5, rows: 2)), "not below its smallest")
         _ = addShown(.button, at: .init(x: 5, y: 1, width: 2, height: 2))
         // A double-click on the header, where the system zooms with it.
         window.zoom(nil)
@@ -327,10 +332,10 @@ final class DashboardWindowTests: DashboardTestCase {
         XCTAssertEqual(grid.frame.size, view.scrollView.contentSize, "all of them show")
 
         // Fitted while editing, it fits after too.
-        store.set([store.controls[0]])
+        profile.set([profile.controls[0]])
         view.fitWindow()
         edit()
-        XCTAssertEqual(model.visibleColumns(), 4, "the columns that stay")
+        XCTAssertEqual(model.visibleColumns(), 5, "the columns that stay")
         _ = addShown(.button, at: .init(x: 5, y: 1, width: 2, height: 2))
         view.fitWindow()
         XCTAssertEqual(window.frame.size, NSSize(width: DashboardWindowView.editingWidth, height: fitted.height + DashboardStripView.height))
@@ -425,7 +430,7 @@ final class DashboardWindowTests: DashboardTestCase {
 
     private func openEffects() throws -> EffectsWindowView {
         PlaylistViewModel.shared.activeDecks = [1: players[0], 2: players[1]]
-        let controller = EffectsWindowController(engine: engine, dashboard: model)
+        let controller = EffectsWindowController(engine: engine, dashboards: dashboards)
         effects = controller
         controller.show(for: 1)
         for effect in players[0].fxChain.effects { controller.model.toggleDisclosure(effect.id) }
@@ -558,7 +563,7 @@ final class DashboardWindowTests: DashboardTestCase {
         let wash = try library.save(named: "Wash", chain: FXChain([FXInstance(.blur)]))
         engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false, presets: library)
         engine.updateDecks([1: players[0]])
-        let model = DashboardModel(store: store, engine: engine, app: app, midi: midi)
+        let model = DashboardModel(profile: profile, engine: engine, app: app, midi: midi)
         let strip = DashboardStripView(model: model)
         let button = add(.button, [])
         model.setEditing(true)
@@ -630,6 +635,7 @@ final class DashboardWindowTests: DashboardTestCase {
         setChain([FXInstance(.blur)])
         let knob = addShown(.knob, [DashboardLink(target: radius(), from: 0, to: 0.1)], at: .init(x: 0, y: 0))
         window.close()
+        await nextTurn()
         let before = try controlView(knob).look.value
         engine.set(0.1, of: radius())
         engine.flush()

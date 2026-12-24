@@ -147,7 +147,7 @@ final class DashboardStripView: NSView, NSTextFieldDelegate {
             // The name from before.
             nameField.textField.abortEditing()
             nameField.isEditing = false
-            nameField.textField.stringValue = namedID.flatMap { model.store.control($0) }?.name ?? ""
+            nameField.textField.stringValue = namedID.flatMap { model.profile.control($0) }?.name ?? ""
             endTyping()
             return true
         default:

@@ -166,6 +166,11 @@ final class DashboardLayoutTests: XCTestCase {
 
     // MARK: File
 
+    private func savedProfiles() throws -> [(name: String?, controls: [[String: Any]])] {
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        return try XCTUnwrap(json["profiles"] as? [[String: Any]]).map { ($0["name"] as? String, $0["controls"] as? [[String: Any]] ?? []) }
+    }
+
     /// Written out: users' files have these keys.
     func testTheFileKeepsItsKeys() throws {
         var knob = control(2, 1, 2, 2)
@@ -175,18 +180,19 @@ final class DashboardLayoutTests: XCTestCase {
         var button = control(0, 0, 1, 1, .button)
         button.mode = .hold
         let store = DashboardStore(url: url, delay: 60)
-        store.set([knob, button])
+        store.profiles[0].set([knob, button])
         store.flush()
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         XCTAssertEqual(json as NSDictionary, [
-            "formatVersion": 1,
-            "controls": [
+            "formatVersion": 2,
+            "nextID": 201,
+            "profiles": [["id": 11, "name": "Dashboard", "isOn": true, "controls": [
                 ["id": knob.id.uuidString, "kind": "knob", "x": 2, "y": 1, "width": 2, "height": 2, "name": "Wash", "value": 0.25,
                  "links": [["effect": try JSONSerialization.jsonObject(with: JSONEncoder().encode(radius)), "from": 0, "to": 0.5] as [String: Any]]],
                 ["id": button.id.uuidString, "kind": "button", "x": 0, "y": 0, "width": 1, "height": 1, "mode": "hold", "links": [Any]()],
-            ] as [[String: Any]],
+            ] as [[String: Any]]] as [String: Any]],
         ] as NSDictionary)
-        XCTAssertEqual(DashboardStore(url: url).controls, [knob, button])
+        XCTAssertEqual(DashboardStore(url: url).profiles[0].controls, [knob, button])
     }
 
     func testLinksToTheAppKeepTheirKeys() throws {
@@ -198,15 +204,14 @@ final class DashboardLayoutTests: XCTestCase {
             DashboardLink(target: .preset(.init(scope: .master, id: preset))),
         ]
         let store = DashboardStore(url: url, delay: 60)
-        store.set([button])
+        store.profiles[0].set([button])
         store.flush()
-        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        XCTAssertEqual((json["controls"] as? [[String: Any]])?.first?["links"] as? NSArray, [
+        XCTAssertEqual(try savedProfiles().first?.controls.first?["links"] as? NSArray, [
             ["app": ["surface": 2, "action": "Play/Pause"], "from": 1, "to": 0],
             ["app": ["surface": 1, "action": "Hot Cue 1"]],
             ["preset": try JSONSerialization.jsonObject(with: JSONEncoder().encode(FXPresetTarget(scope: .master, id: preset)))],
         ] as NSArray)
-        XCTAssertEqual(DashboardStore(url: url).controls, [button])
+        XCTAssertEqual(DashboardStore(url: url).profiles[0].controls, [button])
     }
 
     /// A later build's kind of control or link is not shown, but a change here does not lose it.
@@ -221,12 +226,11 @@ final class DashboardLayoutTests: XCTestCase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(json.utf8).write(to: url)
         let store = DashboardStore(url: url, delay: 60)
-        XCTAssertEqual(store.controls.map(\.id), [knob])
-        XCTAssertEqual(store.controls[0].links, [])
-        store.setValue(0.5, of: knob)
+        XCTAssertEqual(store.profiles[0].controls.map(\.id), [knob])
+        XCTAssertEqual(store.profiles[0].controls[0].links, [])
+        store.profiles[0].setValue(0.5, of: knob)
         store.flush()
-        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        let controls = try XCTUnwrap(saved["controls"] as? [[String: Any]])
+        let controls = try XCTUnwrap(savedProfiles().first?.controls)
         XCTAssertEqual(controls.count, 2)
         XCTAssertEqual((controls.first { $0["kind"] as? String == "xy" })?["spring"] as? Bool, true)
         XCTAssertEqual((controls.first { $0["kind"] as? String == "knob" }?["links"] as? [NSDictionary]),
@@ -237,10 +241,10 @@ final class DashboardLayoutTests: XCTestCase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("not json".utf8).write(to: url)
         let store = DashboardStore(url: url, delay: 60)
-        XCTAssertEqual(store.controls, [])
-        store.set([control(0, 0)])
+        XCTAssertEqual(store.profiles[0].controls, [])
+        store.profiles[0].set([control(0, 0)])
         store.flush()
-        XCTAssertEqual(DashboardStore(url: url).controls.count, 1)
+        XCTAssertEqual(DashboardStore(url: url).profiles[0].controls.count, 1)
         let kept = url.deletingLastPathComponent().appendingPathComponent("dashboard.unreadable.json")
         XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "not json")
     }
@@ -258,13 +262,13 @@ final class DashboardLayoutTests: XCTestCase {
     func testValuesAreWrittenTogether() throws {
         let store = DashboardStore(url: url, delay: 60)
         let knob = control(0, 0)
-        store.set([knob])
-        for step in 1...100 { store.setValue(Float(step) / 100, of: knob.id) }
+        store.profiles[0].set([knob])
+        for step in 1...100 { store.profiles[0].setValue(Float(step) / 100, of: knob.id) }
         XCTAssertEqual(store.writeCount, 0)
         store.flush()
         XCTAssertEqual(store.writeCount, 1)
-        XCTAssertEqual(DashboardStore(url: url).controls.first?.value, 1)
-        store.setValue(1, of: knob.id)
+        XCTAssertEqual(DashboardStore(url: url).profiles[0].controls.first?.value, 1)
+        store.profiles[0].setValue(1, of: knob.id)
         store.flush()
         XCTAssertEqual(store.writeCount, 1, "nothing changed")
     }

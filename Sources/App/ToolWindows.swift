@@ -5,7 +5,8 @@ import Combine
 /// input mappings handler that works while it is closed too. `AppDelegate` and `WindowLayouts` go
 /// through `all`, so a new one is an entry there.
 ///
-/// Layers and Effects are not here: Layers follows Master Output, and Effects opens on a tab.
+/// Layers, Effects and the Dashboard are not here: Layers follows Master Output, Effects opens on a
+/// tab, and the Dashboard can have several windows.
 @MainActor
 final class ToolWindow {
     typealias Controller = ToolWindowController & RestorableWindowController
@@ -49,9 +50,6 @@ final class ToolWindow {
         ToolWindow(CueListWindowController.windowTitle, layoutFrame: \.cueList, midi: { CueListModel.shared.midi }) {
             CueListWindowController(model: .shared, presets: .shared)
         },
-        ToolWindow(DashboardWindowController.windowTitle, layoutFrame: \.dashboard, midi: { DashboardModel.shared.midi }) {
-            DashboardWindowController(model: .shared)
-        },
     ]
 
     /// Those this build has: none before ver2.
@@ -85,11 +83,12 @@ extension CueListModel {
 }
 
 @MainActor
-extension DashboardModel {
-    static let shared = DashboardModel(
-        store: .shared,
-        engine: .shared,
-        app: .shared,
-        midi: MIDIViewModel(deck: MIDIMappingStore.dashboardDeck)
-    )
+extension Dashboards {
+    /// Follows the inputs of every profile that is ON from launch, with their windows closed too.
+    static let shared = Dashboards(store: .shared, engine: .shared, app: .shared, makeMIDI: { MIDIViewModel(deck: $0) })
+}
+
+@MainActor
+extension DashboardWindows {
+    static let shared = DashboardWindows(dashboards: .shared)
 }
