@@ -360,6 +360,13 @@ final class MasterLayersButton: ToolbarControlButton {
 
     override func menu(for event: NSEvent) -> NSMenu? { makeMenu() }
 
+    /// The button never hears the pointer leave while the menu tracks it, and would stay bright.
+    /// Not lit, it stays so: in an inactive app it would not hear the pointer leave later either.
+    override func didCloseMenu(_ menu: NSMenu, with event: NSEvent?) {
+        super.didCloseMenu(menu, with: event)
+        if isHovering { updateHoverFromPointer() }
+    }
+
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(.webBrowserAction("Open Layers Window", action: openLayers))
