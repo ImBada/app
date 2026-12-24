@@ -164,7 +164,7 @@ final class WebBrowserAutoSyncTests: XCTestCase {
         XCTAssertTrue(AudioUtils.isSyntheticPCMURL(url))
         XCTAssertTrue(deck.canAutoSync)
         let samples = await AudioUtils.extractPCM(from: url)
-        XCTAssertEqual(samples?.count, tab.referenceAudio?.samples.count)
+        XCTAssertEqual(samples?.count, tab.analysis.referenceAudio?.samples.count)
 
         deck.disconnectBrowserInput()
         XCTAssertNil(deck.browserSyncAudioURL)
@@ -176,8 +176,8 @@ final class WebBrowserAutoSyncTests: XCTestCase {
             "isAdPlaying": false, "count": 1, "activeIndex": 0, "activeSourceId": 1,
             "corsBlocked": false, "mediaSrc": "blob:https://video.example.com/7"
         ], for: tab.id)
-        XCTAssertNil(tab.referenceAudio)
-        XCTAssertNotNil(tab.waveformData)
+        XCTAssertNil(tab.analysis.referenceAudio)
+        XCTAssertNotNil(tab.analysis.waveformData)
         let released = await AudioUtils.extractPCM(from: url)
         XCTAssertNil(released, "the Deck's copy of the audio is dropped with the link")
     }

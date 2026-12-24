@@ -662,20 +662,20 @@ final class WebBrowserVideoStoreTests: XCTestCase {
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         report(browser, tab: tab, duration: 30, mediaSrc: "blob:https://www.youtube.com/first")
         try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertNil(tab.waveformData)
+        XCTAssertNil(tab.analysis.waveformData)
 
         // The address moves on while the first video still plays.
         browser.handleAddressChange("https://www.youtube.com/watch?v=aaaaaaaaaaa", for: tab.id)
         report(browser, tab: tab, duration: 30, mediaSrc: "blob:https://www.youtube.com/first")
         try? await Task.sleep(for: .milliseconds(150))
-        XCTAssertNil(tab.waveformData)
+        XCTAssertNil(tab.analysis.waveformData)
 
         report(browser, tab: tab, duration: 30, mediaSrc: "blob:https://www.youtube.com/second")
         let deadline = Date().addingTimeInterval(3)
-        while tab.waveformData == nil && Date() < deadline {
+        while tab.analysis.waveformData == nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(tab.waveformData, nextWaveform)
+        XCTAssertEqual(tab.analysis.waveformData, nextWaveform)
     }
 
     @MainActor
@@ -759,21 +759,21 @@ final class WebBrowserVideoStoreTests: XCTestCase {
 
         // The saved waveform shows before the audio arrives.
         let deadline = Date().addingTimeInterval(3.0)
-        while tab.waveformData == nil && Date() < deadline {
+        while tab.analysis.waveformData == nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(tab.waveformData, waveform)
-        XCTAssertFalse(tab.isLoadingWaveform)
-        XCTAssertNil(tab.referenceAudio)
+        XCTAssertEqual(tab.analysis.waveformData, waveform)
+        XCTAssertFalse(tab.analysis.isLoadingWaveform)
+        XCTAssertNil(tab.analysis.referenceAudio)
 
         // The audio for Auto Sync is still fetched, and the fresh waveform replaces the saved one.
         gate.lock.withLock { gate.isOpen = true }
         let audioDeadline = Date().addingTimeInterval(3.0)
-        while tab.referenceAudio == nil && Date() < audioDeadline {
+        while tab.analysis.referenceAudio == nil && Date() < audioDeadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertNotNil(tab.referenceAudio)
+        XCTAssertNotNil(tab.analysis.referenceAudio)
         XCTAssertEqual(gate.lock.withLock { gate.calls }, 1)
-        XCTAssertNotEqual(tab.waveformData, waveform)
+        XCTAssertNotEqual(tab.analysis.waveformData, waveform)
     }
 }

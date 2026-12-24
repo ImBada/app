@@ -433,22 +433,22 @@ final class WebBrowserBeatGridTests: XCTestCase {
             capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
         }
         func link(_ tab: WebBrowserTab) {
-            tab.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+            tab.analysis.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
             XCTAssertTrue(deck.connectBrowserInput(tab: tab))
             report(browser, tab: tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
         }
 
         browser.handleAddressChange(Self.pageURL.absoluteString, for: first.id)
         link(first)
-        await waitUntil { first.beatGrid != nil }
+        await waitUntil { first.analysis.beatGrid != nil }
         // The same video from its start time, in another tab.
         let second = try XCTUnwrap(browser.duplicateTab(first.id))
         browser.handleAddressChange(Self.pageURL.absoluteString + "&t=1", for: second.id)
         deck.disconnectBrowserInput()
         link(second)
-        await waitUntil { second.referenceAudio != nil && second.beatGrid != nil && !second.isLookingUpBeatGrid }
-        second.stepBeatGridTempo(doubling: false)
-        XCTAssertEqual(second.beatGrid?.bpm, 60)
+        await waitUntil { second.analysis.referenceAudio != nil && second.analysis.beatGrid != nil && !second.analysis.isLookingUpBeatGrid }
+        second.analysis.stepBeatGridTempo(doubling: false)
+        XCTAssertEqual(second.analysis.beatGrid?.bpm, 60)
         let key = try XCTUnwrap(WebBrowserVideoIdentity(pageURL: Self.pageURL, mediaSrc: nil, duration: Self.seconds))
             .storageKey
         let saved = { store.beatGrid(forKeys: [key]).flatMap { BeatGrid($0.record) }?.bpm }
@@ -457,9 +457,9 @@ final class WebBrowserBeatGridTests: XCTestCase {
 
         deck.disconnectBrowserInput()
         link(first)
-        await waitUntil { first.referenceAudio != nil && !first.isLookingUpBeatGrid }
-        XCTAssertEqual(first.beatGrid?.bpm, 60, "the first tab shows the step")
-        first.stepBeatGridTempo(doubling: true)
+        await waitUntil { first.analysis.referenceAudio != nil && !first.analysis.isLookingUpBeatGrid }
+        XCTAssertEqual(first.analysis.beatGrid?.bpm, 60, "the first tab shows the step")
+        first.analysis.stepBeatGridTempo(doubling: true)
         await waitUntil { saved() == 120 }
         XCTAssertEqual(saved(), 120, "and saves its own")
     }
@@ -480,29 +480,29 @@ final class WebBrowserBeatGridTests: XCTestCase {
             capture.setStateForTesting(isAvailable: false, pixelBuffer: nil)
         }
         func link(_ tab: WebBrowserTab) {
-            tab.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+            tab.analysis.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
             XCTAssertTrue(deck.connectBrowserInput(tab: tab))
             report(browser, tab: tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
         }
 
         browser.handleAddressChange(Self.pageURL.absoluteString, for: first.id)
         link(first)
-        await waitUntil { first.beatGrid != nil }
+        await waitUntil { first.analysis.beatGrid != nil }
         let second = try XCTUnwrap(browser.duplicateTab(first.id))
         browser.handleAddressChange(Self.pageURL.absoluteString, for: second.id)
         deck.disconnectBrowserInput()
         link(second)
-        await waitUntil { second.beatGrid != nil }
-        second.stepBeatGridTempo(doubling: false)
-        XCTAssertEqual(second.beatGrid?.bpm, 60)
+        await waitUntil { second.analysis.beatGrid != nil }
+        second.analysis.stepBeatGridTempo(doubling: false)
+        XCTAssertEqual(second.analysis.beatGrid?.bpm, 60)
 
         // The first tab, linked again, shows the step and builds on it.
         deck.disconnectBrowserInput()
         link(first)
-        await waitUntil { first.referenceAudio != nil && !first.isLookingUpBeatGrid }
-        XCTAssertEqual(first.beatGrid?.bpm, 60)
-        first.stepBeatGridTempo(doubling: true)
-        XCTAssertEqual(first.beatGrid?.bpm, 120)
+        await waitUntil { first.analysis.referenceAudio != nil && !first.analysis.isLookingUpBeatGrid }
+        XCTAssertEqual(first.analysis.beatGrid?.bpm, 60)
+        first.analysis.stepBeatGridTempo(doubling: true)
+        XCTAssertEqual(first.analysis.beatGrid?.bpm, 120)
         let key = try XCTUnwrap(WebBrowserVideoIdentity(pageURL: Self.pageURL, mediaSrc: nil, duration: Self.seconds))
             .storageKey
         let saved = { store.beatGrid(forKeys: [key]).flatMap { BeatGrid($0.record) }?.bpm }
@@ -518,7 +518,7 @@ final class WebBrowserBeatGridTests: XCTestCase {
         let capture = WebBrowserCaptureService.shared
         let browser = WebBrowserViewModel(captureService: capture, waveformService: service)
         let tab = browser.selectedTab
-        tab.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+        tab.analysis.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
         let deck = PlayerViewModel()
         PlaylistViewModel.shared.activeDecks[95] = deck
         defer {
@@ -530,20 +530,20 @@ final class WebBrowserBeatGridTests: XCTestCase {
         browser.handleAddressChange(Self.pageURL.absoluteString, for: tab.id)
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         report(browser, tab: tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
-        await waitUntil { tab.beatGrid != nil && !tab.isLookingUpBeatGrid }
-        XCTAssertEqual(tab.beatGrid?.bpm, 120)
+        await waitUntil { tab.analysis.beatGrid != nil && !tab.analysis.isLookingUpBeatGrid }
+        XCTAssertEqual(tab.analysis.beatGrid?.bpm, 120)
 
         // The player refines the length past a whole second, and the tab is linked again.
         deck.disconnectBrowserInput()
         report(browser, tab: tab, duration: Self.seconds + 0.6, mediaSrc: "blob:https://www.youtube.com/1")
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         report(browser, tab: tab, duration: Self.seconds + 0.6, mediaSrc: "blob:https://www.youtube.com/1")
-        await waitUntil { tab.referenceAudio != nil && !tab.isLookingUpBeatGrid }
+        await waitUntil { tab.analysis.referenceAudio != nil && !tab.analysis.isLookingUpBeatGrid }
         try? await Task.sleep(for: .milliseconds(100))
-        await waitUntil { !tab.isLookingUpBeatGrid }
+        await waitUntil { !tab.analysis.isLookingUpBeatGrid }
 
-        tab.stepBeatGridTempo(doubling: false)
-        XCTAssertEqual(tab.beatGrid?.bpm, 60)
+        tab.analysis.stepBeatGridTempo(doubling: false)
+        XCTAssertEqual(tab.analysis.beatGrid?.bpm, 60)
         let key = try XCTUnwrap(WebBrowserVideoIdentity(pageURL: Self.pageURL, mediaSrc: nil, duration: Self.seconds))
             .storageKey
         let saved = { store.beatGrid(forKeys: [key]).flatMap { BeatGrid($0.record) }?.bpm }
@@ -559,7 +559,7 @@ final class WebBrowserBeatGridTests: XCTestCase {
         let browser = WebBrowserViewModel(captureService: capture, waveformService: service)
         let tab = browser.selectedTab
         let analyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
-        tab.beatAnalyzer = analyzer
+        tab.analysis.beatAnalyzer = analyzer
         let deck = PlayerViewModel()
         PlaylistViewModel.shared.activeDecks[95] = deck
         defer {
@@ -573,7 +573,7 @@ final class WebBrowserBeatGridTests: XCTestCase {
         report(browser, tab: tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
 
         await waitUntil { deck.browserWaveformData?.beatGrid != nil }
-        let grid = try XCTUnwrap(tab.beatGrid)
+        let grid = try XCTUnwrap(tab.analysis.beatGrid)
         XCTAssertEqual(grid.bpm, 120)
         XCTAssertTrue(deck.browserWaveformData?.beatGrid === grid, "normalizing the waveform keeps the grid")
         XCTAssertEqual(deck.browserWaveformData?.samples.count, 200)
@@ -583,13 +583,13 @@ final class WebBrowserBeatGridTests: XCTestCase {
         browser.handleAddressChange(Self.pageURL.absoluteString + "#t=1", for: tab.id)
         report(browser, tab: tab, duration: Self.seconds + 0.1, mediaSrc: "blob:https://www.youtube.com/1")
         try? await Task.sleep(for: .milliseconds(40))
-        XCTAssertTrue(tab.beatGrid === grid)
+        XCTAssertTrue(tab.analysis.beatGrid === grid)
 
         // Another video drops it with its waveform.
         browser.handleAddressChange("https://www.youtube.com/watch?v=aaaaaaaaaaa", for: tab.id)
         report(browser, tab: tab, duration: 30, mediaSrc: "blob:https://www.youtube.com/2")
         await waitUntil { deck.browserWaveformData?.beatGrid == nil }
-        XCTAssertNil(tab.beatGrid)
+        XCTAssertNil(tab.analysis.beatGrid)
         XCTAssertNil(deck.browserWaveformData?.beatGrid)
     }
 
@@ -628,7 +628,7 @@ final class WebBrowserBeatGridTests: XCTestCase {
         let capture = WebBrowserCaptureService.shared
         let browser = WebBrowserViewModel(captureService: capture, waveformService: service)
         let tab = browser.selectedTab
-        tab.beatAnalyzer = analyzer
+        tab.analysis.beatAnalyzer = analyzer
         let deck = PlayerViewModel()
         PlaylistViewModel.shared.activeDecks[deckNumber] = deck
         browser.handleAddressChange(Self.pageURL.absoluteString, for: tab.id)
@@ -652,7 +652,7 @@ final class WebBrowserBeatGridTests: XCTestCase {
 
         await waitUntil { routed.deck.browserWaveformData?.beatGrid != nil }
         XCTAssertEqual(routed.deck.browserWaveformData?.beatGrid?.bpm, 128)
-        XCTAssertNil(routed.tab.referenceAudio)
+        XCTAssertNil(routed.tab.analysis.referenceAudio)
         XCTAssertEqual(analyzer.calls, 0)
     }
 
@@ -665,9 +665,9 @@ final class WebBrowserBeatGridTests: XCTestCase {
         // Saved from this very audio: checked once the audio comes, not analyzed again.
         let same = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
         let kept = try routeToSavedVideo(audio: wav, savedFingerprint: fingerprint, analyzer: same, deckNumber: 94)
-        await waitUntil { kept.tab.referenceAudio != nil && !kept.tab.isLookingUpBeatGrid }
-        XCTAssertNotNil(kept.tab.referenceAudio)
-        XCTAssertEqual(kept.tab.beatGrid?.bpm, 128)
+        await waitUntil { kept.tab.analysis.referenceAudio != nil && !kept.tab.analysis.isLookingUpBeatGrid }
+        XCTAssertNotNil(kept.tab.analysis.referenceAudio)
+        XCTAssertEqual(kept.tab.analysis.beatGrid?.bpm, 128)
         XCTAssertEqual(same.calls, 0)
         kept.done()
 
@@ -680,16 +680,16 @@ final class WebBrowserBeatGridTests: XCTestCase {
         )
         await waitUntil { replaced.deck.browserWaveformData?.beatGrid?.bpm == 128 }
         XCTAssertEqual(replaced.deck.browserWaveformData?.beatGrid?.bpm, 128)
-        XCTAssertNil(replaced.tab.referenceAudio)
+        XCTAssertNil(replaced.tab.analysis.referenceAudio)
         fetch.open()
         await waitUntil { other.calls == 1 && replaced.deck.browserWaveformData?.beatGrid == nil }
         XCTAssertEqual(other.calls, 1)
-        XCTAssertNil(replaced.tab.beatGrid)
+        XCTAssertNil(replaced.tab.analysis.beatGrid)
         XCTAssertNil(replaced.deck.browserWaveformData?.beatGrid)
         other.open()
         await waitUntil { replaced.deck.browserWaveformData?.beatGrid?.bpm == 120 }
         XCTAssertEqual(replaced.deck.browserWaveformData?.beatGrid?.bpm, 120)
-        XCTAssertEqual(replaced.tab.beatGrid?.bpm, 120)
+        XCTAssertEqual(replaced.tab.analysis.beatGrid?.bpm, 120)
         replaced.done()
 
         // When that analysis fails, the other clip's grid stays gone.
@@ -703,22 +703,22 @@ final class WebBrowserBeatGridTests: XCTestCase {
         XCTAssertEqual(failed.deck.browserWaveformData?.beatGrid?.bpm, 128)
         failedFetch.open()
         await waitUntil {
-            failing.calls == 1 && !failed.tab.isLookingUpBeatGrid && failed.deck.browserWaveformData?.beatGrid == nil
+            failing.calls == 1 && !failed.tab.analysis.isLookingUpBeatGrid && failed.deck.browserWaveformData?.beatGrid == nil
         }
         XCTAssertEqual(failing.calls, 1)
-        XCTAssertNil(failed.tab.beatGrid)
+        XCTAssertNil(failed.tab.analysis.beatGrid)
         XCTAssertNil(failed.deck.browserWaveformData?.beatGrid)
 
         // Routing the tab again tries the same audio once more: another tab may have analyzed it.
         failed.deck.disconnectBrowserInput()
         report(failed.browser, tab: failed.tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
-        XCTAssertNil(failed.tab.referenceAudio)
-        failed.tab.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+        XCTAssertNil(failed.tab.analysis.referenceAudio)
+        failed.tab.analysis.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
         XCTAssertTrue(failed.deck.connectBrowserInput(tab: failed.tab))
         report(failed.browser, tab: failed.tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
         await waitUntil { failed.deck.browserWaveformData?.beatGrid?.bpm == 120 }
         XCTAssertEqual(failed.deck.browserWaveformData?.beatGrid?.bpm, 120)
-        XCTAssertEqual(failed.tab.beatGrid?.bpm, 120)
+        XCTAssertEqual(failed.tab.analysis.beatGrid?.bpm, 120)
     }
 
     @MainActor
@@ -730,7 +730,7 @@ final class WebBrowserBeatGridTests: XCTestCase {
         let browser = WebBrowserViewModel(captureService: capture, waveformService: service)
         let tab = browser.selectedTab
         let gated = GatedBeatAnalyzer(bpm: 120, seconds: Self.seconds)
-        tab.beatAnalyzer = gated
+        tab.analysis.beatAnalyzer = gated
         let deck = PlayerViewModel()
         PlaylistViewModel.shared.activeDecks[93] = deck
         defer {
@@ -751,7 +751,7 @@ final class WebBrowserBeatGridTests: XCTestCase {
         report(browser, tab: tab, duration: 30, mediaSrc: "blob:https://www.youtube.com/2")
         gated.open()
         try? await Task.sleep(for: .milliseconds(150))
-        XCTAssertNil(tab.beatGrid)
+        XCTAssertNil(tab.analysis.beatGrid)
         XCTAssertNil(deck.browserWaveformData?.beatGrid)
         store.waitForPendingWrites()
         XCTAssertTrue(savedFiles(withSuffix: ".beats").isEmpty, "the stopped analysis is not kept")
@@ -763,7 +763,7 @@ final class WebBrowserBeatGridTests: XCTestCase {
         let capture = WebBrowserCaptureService.shared
         let browser = WebBrowserViewModel(captureService: capture, waveformService: service)
         let tab = browser.selectedTab
-        tab.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
+        tab.analysis.beatAnalyzer = FakeBeatAnalyzer.steady(bpm: 120, seconds: Self.seconds)
         let deck = PlayerViewModel()
         PlaylistViewModel.shared.activeDecks[92] = deck
         defer {
@@ -775,14 +775,14 @@ final class WebBrowserBeatGridTests: XCTestCase {
         browser.handleAddressChange(Self.pageURL.absoluteString, for: tab.id)
         XCTAssertTrue(deck.connectBrowserInput(tab: tab))
         report(browser, tab: tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
-        XCTAssertTrue(tab.isLookingUpBeatGrid, "a kept grid is looked up with the waveform")
-        await waitUntil { !tab.isLookingUpBeatGrid && !tab.isLoadingWaveform }
-        XCTAssertNil(tab.referenceAudio)
+        XCTAssertTrue(tab.analysis.isLookingUpBeatGrid, "a kept grid is looked up with the waveform")
+        await waitUntil { !tab.analysis.isLookingUpBeatGrid && !tab.analysis.isLoadingWaveform }
+        XCTAssertNil(tab.analysis.referenceAudio)
 
         // Playback reports keep coming; with no audio there is nothing new to find.
         for _ in 0..<3 {
             report(browser, tab: tab, duration: Self.seconds, mediaSrc: "blob:https://www.youtube.com/1")
-            XCTAssertFalse(tab.isLookingUpBeatGrid)
+            XCTAssertFalse(tab.analysis.isLookingUpBeatGrid)
         }
     }
 }
