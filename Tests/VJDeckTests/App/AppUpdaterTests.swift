@@ -39,14 +39,14 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(AppUpdater.Release.self, from: Data(dmgOnly.utf8)).zipAsset)
     }
 
-    func testReleaseNormalizesUppercasePrefixAndRejectsUnstableVersions() throws {
+    func testReleaseNormalizesUppercasePrefixAndRejectsUnreadableVersions() throws {
         let json = """
         {"tag_name":"V1.6.0","assets":[{"name":"VJDeck-1.6.0.zip","browser_download_url":"https://example.com/update.zip"}]}
         """
         let release = try JSONDecoder().decode(AppUpdater.Release.self, from: Data(json.utf8))
         XCTAssertEqual(release.version, "1.6.0")
         XCTAssertNotNil(release.zipAsset)
-        for invalid in ["1.6.0-rc.1", "1..6", "foo", "", "1.6.0+build"] {
+        for invalid in ["1..6", "foo", "", "1.6.0+build", "1.6.0-", "1.6.0-b1+build", "-b1"] {
             XCTAssertFalse(AppUpdater.isVersion(invalid, newerThan: "1.5.4"), invalid)
         }
     }

@@ -67,6 +67,7 @@ extension AppUpdater {
                     bundleIdentifier: bundleIdentifier, into: newWorkDirectory(in: cache)
                 )
             } catch {
+                try Task.checkCancellation()
                 NSLog("AppUpdater: component update failed, downloading the full app: %@", error.localizedDescription)
             }
         }
