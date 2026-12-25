@@ -356,12 +356,7 @@ final class InputMappingButton: ToolbarControlButton {
             self.midi.toggleMappingMode()
             self.onToggle()
         }
-        // `$isMappingMode` sends the new value, and a replaced store its own, so no next-turn read.
-        subscription = midi.$store
-            .map { $0.$isMappingMode }
-            .switchToLatest()
-            .removeDuplicates()
-            .sink { [weak self] in self?.isActive = $0 }
+        subscription = midi.mappingModeChanges.sink { [weak self] in self?.isActive = $0 }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -477,6 +472,16 @@ final class MappableControlButton: RoundedControlButton {
 }
 
 extension MIDIViewModel {
+    /// Whether mapping mode is on. It sends the new value, and a replaced store its own, so no
+    /// next-turn read.
+    var mappingModeChanges: AnyPublisher<Bool, Never> {
+        $store
+            .map { $0.$isMappingMode }
+            .switchToLatest()
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+
     /// Sent when the mappings, mapping mode or the action waiting for input changes, and
     /// when the store is replaced. Like `@Published`, it sends before the value is stored.
     var mappingChanges: AnyPublisher<Void, Never> {

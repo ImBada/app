@@ -31,6 +31,14 @@ final class DeckStatusLineView: NSView {
     }
 
     private(set) var status: Status?
+    /// Off in the Dual Deck window, which shows larger times: the status has the whole line.
+    var showsTimes = true {
+        didSet {
+            timeLabel.isHidden = !showsTimes
+            durationLabel.isHidden = !showsTimes
+            needsLayout = true
+        }
+    }
 
     let timeLabel = DeckStatusLineView.label(color: .white.withAlphaComponent(0.35))
     let statusLabel = DeckStatusLineView.label(color: .white.withAlphaComponent(0.35))
@@ -194,8 +202,8 @@ final class DeckStatusLineView: NSView {
         guard status != nil else { return }
 
         // Spacers on both sides keep the status in the middle of the gap.
-        let gapStart = timeWidth + Self.spacing * 2
-        let gapEnd = bounds.width - durationWidth - Self.spacing * 2
+        let gapStart = showsTimes ? timeWidth + Self.spacing * 2 : 0
+        let gapEnd = showsTimes ? bounds.width - durationWidth - Self.spacing * 2 : bounds.width
         let spinnerWidth: CGFloat = status == .analyzingWaveform ? 10 + 4 : 0
         let available = max(0, gapEnd - gapStart)
         let contentWidth = min(available, textWidth(statusLabel) + spinnerWidth)

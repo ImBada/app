@@ -382,11 +382,26 @@ final class MIDIViewModel: ObservableObject {
                 MIDIViewModel.activeMappingHandlerID = nil
             }
         } else {
-            MIDIMappingStore.prepareForMapping(onDeck: store.deck)
+            MIDIMappingStore.prepareForMapping(onDecks: [store.deck])
             store.isMappingMode = true
             MIDIViewModel.activeMappingDeck = store.deck
             MIDIViewModel.activeMappingHandlerID = handlerId
         }
+    }
+
+    /// Turns mapping mode on for all the handlers of one window, and off everywhere else. The one
+    /// whose control is clicked then takes the input.
+    static func startMapping(together handlers: [MIDIViewModel]) {
+        MIDIMappingStore.prepareForMapping(onDecks: Set(handlers.map(\.store.deck)))
+        for handler in handlers {
+            handler.releaseAllActiveInputs()
+            handler.endAllLocalEditing()
+            handler.mappingSelectionStartedAtNanoseconds = nil
+            handler.store.clearPendingTargets()
+            handler.store.isMappingMode = true
+        }
+        activeMappingDeck = handlers.first?.store.deck
+        activeMappingHandlerID = handlers.first?.handlerId
     }
 
     func selectActionForMapping(_ action: MIDIAction) {
@@ -432,7 +447,7 @@ final class MIDIViewModel: ObservableObject {
     /// What is learned next is for this handler, and for no other window's.
     private func takeInputs() {
         releaseAllActiveInputs()
-        MIDIMappingStore.prepareForMapping(onDeck: store.deck)
+        MIDIMappingStore.prepareForInput(onDeck: store.deck)
         MIDIViewModel.activeMappingDeck = store.deck
         MIDIViewModel.activeMappingHandlerID = handlerId
     }

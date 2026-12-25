@@ -26,6 +26,7 @@ struct WindowLayout: Codable, Equatable {
     var bpmClock: NSRect?
     var timecode: NSRect?
     var cueList: NSRect?
+    var dualDeck: NSRect?
     /// The Dashboard's windows, the one used last at the end. Nil without any.
     var dashboards: [Deck]?
     /// Only read, in layouts from before the Dashboard had profiles (#334): its one window.

@@ -16,6 +16,20 @@ final class DeckControlsRowView: DeckModelView {
     var isHotCueExpanded = false {
         didSet { if isHotCueExpanded != oldValue { hotCueButton.isExpanded = isHotCueExpanded } }
     }
+    /// Off in the Dual Deck window, which unfolds the hot cues of both decks at once.
+    var showsHotCueButton = true {
+        didSet {
+            hotCueButton.isHidden = !showsHotCueButton
+            needsLayout = true
+        }
+    }
+    /// Off in the Dual Deck window, which has one for both decks.
+    var showsMappingButton = true {
+        didSet {
+            mappingButton.isHidden = !showsMappingButton
+            needsLayout = true
+        }
+    }
     var onToggleHotCues: () -> Void = {}
     /// Opens the Effects window on this deck's tab; the deck sets it.
     var onShowEffects: () -> Void = {}
@@ -534,9 +548,7 @@ final class DeckHotCueDisclosureButton: ToolbarControlButton {
         didSet {
             guard isExpanded != oldValue else { return }
             needsDisplay = true
-            toolTip = isExpanded
-                ? "Hide hot cue buttons. MIDI controls and timeline cues remain active."
-                : "Show 8 hot cue buttons. Markers are recommended for everyday use."
+            toolTip = isExpanded ? hideHelp : showHelp
         }
     }
     /// 0 folded, 1 unfolded.
@@ -544,9 +556,16 @@ final class DeckHotCueDisclosureButton: ToolbarControlButton {
         didSet { if progress != oldValue { needsDisplay = true } }
     }
 
-    init() {
-        super.init(symbol: nil, size: NSSize(width: 18, height: 26))
-        toolTip = "Show 8 hot cue buttons. Markers are recommended for everyday use."
+    private let showHelp: String
+    private let hideHelp: String
+
+    init(size: NSSize = NSSize(width: 18, height: 26),
+         showHelp: String = "Show 8 hot cue buttons. Markers are recommended for everyday use.",
+         hideHelp: String = "Hide hot cue buttons. MIDI controls and timeline cues remain active.") {
+        self.showHelp = showHelp
+        self.hideHelp = hideHelp
+        super.init(symbol: nil, size: size)
+        toolTip = showHelp
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

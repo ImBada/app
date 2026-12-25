@@ -96,6 +96,8 @@ enum WindowLayouts {
         for window in MiniDeckWindows.all() {
             (window.contentView as? MiniDeckWindowRootView)?.deck.midi.turnOffStateFeedback()
         }
+        // It gives its decks back to their windows, to close with them, and opens again below.
+        ToolWindow.dualDeck.loaded?.applyLayout(frame: nil)
         AppDelegate.closeAllDecks()
         MiniDeckWindows.closeAll()
         // A link waiting for a deck must not load into the layout's empty decks.

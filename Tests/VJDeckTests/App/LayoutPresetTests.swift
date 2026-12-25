@@ -145,6 +145,7 @@ final class LayoutPresetTests: XCTestCase {
     private static let singleWindows: [(key: String, frame: WritableKeyPath<WindowLayout, NSRect?>)] = [
         ("playlist", \.playlist), ("masterOutput", \.masterOutput), ("layers", \.layers), ("effects", \.effects),
         ("webBrowser", \.webBrowser), ("bpmClock", \.bpmClock), ("timecode", \.timecode), ("cueList", \.cueList),
+        ("dualDeck", \.dualDeck),
         ("dashboard", \.dashboard),
     ]
 
