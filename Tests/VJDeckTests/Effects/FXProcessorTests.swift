@@ -696,6 +696,37 @@ final class FXProcessorTests: XCTestCase {
         try assertPixel(rotated, x: 15, y: 4, expected: [0, 0, 0, 0])
     }
 
+    func testCropCutsEachSideAndMix() throws {
+        let color: [UInt8] = [40, 120, 200, 255]
+        let clear: [UInt8] = [0, 0, 0, 0]
+        let input = try quadTexture(width: 16, height: 8, tl: color, tr: color, bl: color, br: color)
+        func crop(_ sides: [String: Float], mix: Float = 1) throws -> MTLTexture {
+            try run(input, [FXInstance(.crop, mix: mix, parameters: sides.mapValues { .slider($0) })])
+        }
+
+        // A quarter of each side in turn: the last pixel cut, and the first one kept beside it.
+        let sides: [(String, cut: (Int, Int), kept: (Int, Int))] = [
+            ("left", (3, 4), (4, 4)), ("right", (12, 4), (11, 4)), ("top", (8, 1), (8, 2)), ("bottom", (8, 6), (8, 5))
+        ]
+        for (side, cut, kept) in sides {
+            let output = try crop([side: 0.25])
+            try assertPixel(output, x: cut.0, y: cut.1, expected: clear)
+            try assertPixel(output, x: kept.0, y: kept.1, expected: color)
+        }
+
+        // An edge in the middle of a pixel keeps half of it.
+        try assertPixel(crop(["left": 2.5 / 16]), x: 2, y: 4, expected: [20, 60, 100, 128])
+
+        // Where opposite sides meet or pass each other, nothing is left.
+        for (left, right) in [(0.53, 0.47), (0.7, 0.7), (1, 0), (0, 1)] as [(Float, Float)] {
+            let output = try crop(["left": left, "right": right])
+            for x in 0..<16 { try assertPixel(output, x: x, y: 4, expected: clear) }
+        }
+
+        // Mix lets what was cut show through.
+        try assertPixel(crop(["left": 0.25], mix: 0.5), x: 1, y: 4, expected: [20, 60, 100, 128])
+    }
+
     func testMirrorModesAndMix() throws {
         let tl: [UInt8] = [20, 40, 220, 255]
         let tr: [UInt8] = [40, 220, 20, 255]
@@ -1123,6 +1154,7 @@ final class FXProcessorTests: XCTestCase {
             FXInstance(.transform, parameters: [
                 "position": .point(SIMD2(0.6, 0.45)), "scale": .slider(0.75), "rotation": .slider(35)
             ]),
+            FXInstance(.crop, parameters: ["left": .slider(0.1), "bottom": .slider(0.2)]),
             FXInstance(.mirror, parameters: ["mode": .dropdown("Quad")]),
             FXInstance(.kaleidoscope, parameters: [
                 "segments": .slider(5), "angle": .slider(25), "center": .point(SIMD2(0.45, 0.55))

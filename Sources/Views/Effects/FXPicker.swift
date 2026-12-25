@@ -22,7 +22,7 @@ final class FXPicker: NSViewController, NSSearchFieldDelegate {
     private static let bottomGap: CGFloat = 8
     /// The most the popover shows of the sections before they scroll. It ends
     /// partway through a row, so that the list looks like it goes on.
-    static let maxListHeight: CGFloat = 468
+    static let maxListHeight: CGFloat = 445
     static var tileWidth: CGFloat {
         floor((width - 2 * margin - CGFloat(columns - 1) * tileGap) / CGFloat(columns))
     }

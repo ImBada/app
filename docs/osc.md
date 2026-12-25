@@ -149,6 +149,10 @@ BPM Clock 창의 **Q**가 Beat나 Bar이면 이펙트의 `on`과 `preset`은 받
 | Transform | `transform` | `position`, `position/x`, `position/y` | Position | 0–1 (X는 왼쪽→오른쪽, Y는 위→아래) |
 |  |  | `scale` | Scale | 0 → 0.10, 1 → 4.00 |
 |  |  | `rotation` | Rotation | 0 → -180°, 1 → 180° |
+| Crop | `crop` | `left` | Left | 0 → 0%, 1 → 100% |
+|  |  | `right` | Right | 0 → 0%, 1 → 100% |
+|  |  | `top` | Top | 0 → 0%, 1 → 100% |
+|  |  | `bottom` | Bottom | 0 → 0%, 1 → 100% |
 | Mirror | `mirror` | `mode` | Mode | 선택: 0 Left → Right, 0.5 Top → Bottom, 1 Quad |
 | Kaleidoscope | `kaleidoscope` | `segments` | Segments | 0 → 2, 1 → 16 (정수) |
 |  |  | `angle` | Angle | 0 → -180°, 1 → 180° |
