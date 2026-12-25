@@ -312,6 +312,14 @@ public:
                      CefRefPtr<CefFrame> frame,
                      TransitionType transition_type) override {
         if (!frame->IsMain()) return;
+        // Chromium applies its own sound setting for the site to each new page, which ends the mute.
+        // Swift mutes again only once the page has loaded.
+        bool muted = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            muted = pending_muted_;
+        }
+        if (muted) browser->GetHost()->SetAudioMuted(true);
         // Handed to Swift with the address change that follows (see OnAddressChange).
         has_pending_load_start_ = true;
         failed_load_after_commit_.reset();
