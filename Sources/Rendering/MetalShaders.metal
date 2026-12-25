@@ -945,8 +945,9 @@ struct WaveformUniforms {
     int gridCount;      // beat-grid lines in their buffer
     float gridBeatAlpha;
     float gridBarAlpha;
-    float gridBeatHalfWidth;
-    float gridBarHalfWidth;
+    float pointScale;   // pixels in a point
+    float laneHeight;   // the space above and below the waveform
+    float badgeSide;    // a hot cue's numbered square
 };
 
 vertex VertexOut waveformVertex(uint vertexID [[vertex_id]]) {
@@ -971,14 +972,17 @@ static inline float spanCoverage(float x, float a, float b) {
     return clamp(min(x + 0.5, b) - max(x - 0.5, a), 0.0, 1.0);
 }
 
-// Beat-grid lines over the waveform: `lines` holds each line's pixel x,
-// ascending, and 1 for a bar line. They are drawn several pixels apart, so a
-// pixel is near one line at most.
-static inline float3 drawBeatGrid(float3 color, float x, constant WaveformUniforms &u,
+// The beat grid: `lines` holds each line's pixel x, ascending, and 1 for a bar
+// line. A beat is a tick in the lanes above and below the waveform. A bar is a
+// heavier one, and a line through the waveform with a dark edge, so it shows
+// over loud, bright audio too. They are several pixels apart, so a pixel is
+// near one line at most.
+static inline float3 drawBeatGrid(float3 color, float x, float y, constant WaveformUniforms &u,
                                   constant float2 *lines) {
     int count = min(u.gridCount, 512);
     if (count <= 0) return color;
-    float reach = max(u.gridBeatHalfWidth, u.gridBarHalfWidth) + 0.5;
+    float s = u.pointScale;
+    float reach = 1.25 * s + 0.5;
     int low = 0, high = count;
     while (low < high) {
         int mid = (low + high) / 2;
@@ -986,31 +990,70 @@ static inline float3 drawBeatGrid(float3 color, float x, constant WaveformUnifor
     }
     if (low >= count || lines[low].x > x + reach) return color;
     float2 line = lines[low];
-    bool bar = line.y > 0.5;
-    float halfWidth = bar ? u.gridBarHalfWidth : u.gridBeatHalfWidth;
-    float alpha = (bar ? u.gridBarAlpha : u.gridBeatAlpha) * spanCoverage(x, line.x - halfWidth, line.x + halfWidth);
-    // As the waveform: faint outside the playback range, and only where there is audio.
-    if (x < u.rangeStartX || x > u.rangeEndX) alpha *= 0.3;
+    // Faint outside the playback range, and only where there is audio, as the waveform.
+    float alpha = (x < u.rangeStartX || x > u.rangeEndX) ? 0.3 : 1.0;
     alpha *= spanCoverage(x, u.audioStartX, u.audioEndX);
-    return mix(color, float3(1), alpha);
+    // How far into the lane from the waveform's side: the same above and below.
+    float fromEdge = min(y, u.viewHeight - y);
+    float tickEnd = u.laneHeight - 0.5 * s;
+    if (line.y > 0.5) {
+        alpha *= u.gridBarAlpha;
+        float wide = spanCoverage(x, line.x - 1.25 * s, line.x + 1.25 * s);
+        float through = spanCoverage(x, line.x - 0.5 * s, line.x + 0.5 * s);
+        color = mix(color, float3(0), 0.55 * alpha * wide * (1.0 - spanCoverage(fromEdge, 0.0, u.laneHeight)));
+        color = mix(color, float3(1), 0.9 * alpha * through);
+        return mix(color, float3(1), alpha * wide * spanCoverage(fromEdge, 0.0, tickEnd));
+    }
+    float tick = spanCoverage(x, line.x - 0.5 * s, line.x + 0.5 * s) * spanCoverage(fromEdge, tickEnd * 0.3, tickEnd);
+    return mix(color, float3(1), 0.55 * alpha * u.gridBeatAlpha * tick);
 }
 
-// Draws a marker or cue bar at markerX over `base`: a vertical line with a
-// triangle at the top and bottom edges. triH = triangle height, triHW =
-// half-width at its base, lineW = half-width of the line; fill is outlined by edge.
-float3 drawMarker(float3 base, float x, float y, float viewHeight, float markerX,
-                  float triH, float triHW, float lineW, float3 fill, float3 edge) {
-    if (abs(x - markerX) > max(triHW, lineW + 2.0) + 2.0) return base;
-    float fillCoverage = spanCoverage(x, markerX - lineW, markerX + lineW);
-    float edgeCoverage = spanCoverage(x, markerX - lineW - 2.0, markerX + lineW + 2.0);
-    float fromEdge = min(y, viewHeight - y);
-    if (fromEdge < triH) {
-        float w = triHW * (1.0 - fromEdge / triH);
-        fillCoverage = max(fillCoverage, spanCoverage(x, markerX - w, markerX + w));
-        edgeCoverage = max(edgeCoverage, spanCoverage(x, markerX - w - 1.0, markerX + w + 1.0));
-    }
-    float3 color = mix(base, edge, edgeCoverage);
-    return mix(color, fill, fillCoverage);
+// The line of a mark at markerX, with a dark edge.
+static float3 drawMarkLine(float3 base, float x, float markerX, float s, float3 fill) {
+    float3 color = mix(base, float3(0), 0.7 * spanCoverage(x, markerX - 1.5 * s, markerX + 1.5 * s));
+    return mix(color, fill, spanCoverage(x, markerX - 0.75 * s, markerX + 0.75 * s));
+}
+
+// The CUE point or a marker: a line with a triangle pointing down from the top edge.
+static float3 drawTriangleMark(float3 base, float x, float y, float markerX,
+                               constant WaveformUniforms &u, float3 fill) {
+    float s = u.pointScale;
+    float halfWidth = 4.5 * s;
+    if (abs(x - markerX) > halfWidth + 2.0 * s) return base;
+    float height = clamp(u.laneHeight, 4.0 * s, 7.0 * s);
+    float3 color = drawMarkLine(base, x, markerX, s, fill);
+    // The dark edge is 0.75 points wide, measured across the slanted sides.
+    float edge = 0.75 * s * length(float2(halfWidth, height)) / height;
+    float side = halfWidth * (1.0 - y / height);
+    float outer = max(side + edge, 0.0);
+    color = mix(color, float3(0), 0.85 * spanCoverage(x, markerX - outer, markerX + outer));
+    float inner = max(side, 0.0);
+    return mix(color, fill, spanCoverage(x, markerX - inner, markerX + inner));
+}
+
+// How much of the pixel a rounded square covers; `p` is from its center.
+static float roundedSquareCoverage(float2 p, float halfSide, float radius) {
+    float2 q = abs(p) - (halfSide - radius);
+    float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    return clamp(0.5 - distance, 0.0, 1.0);
+}
+
+// A hot cue: a line with its number in a square at the top edge. `digits` holds
+// the numbers of the slots side by side.
+static float3 drawHotCue(float3 base, float x, float y, float markerX, constant WaveformUniforms &u,
+                         float3 fill, int slot, texture2d<float> digits) {
+    float s = u.pointScale;
+    float halfSide = u.badgeSide * 0.5;
+    float2 p = float2(x - markerX, y - halfSide);
+    if (abs(p.x) > halfSide + 2.0 * s) return base;
+    float3 color = drawMarkLine(base, x, markerX, s, fill);
+    color = mix(color, float3(0), 0.8 * roundedSquareCoverage(p, halfSide + 0.75 * s, 2.0 * s));
+    color = mix(color, fill, roundedSquareCoverage(p, halfSide, 1.5 * s));
+    float2 cell = p / u.badgeSide + 0.5;
+    if (any(cell < 0.0) || any(cell > 1.0)) return color;
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float digit = digits.sample(smooth, float2((float(slot) + cell.x) / 8.0, cell.y)).r;
+    return mix(color, float3(0.04, 0.04, 0.06), digit);
 }
 
 // White bracket at a playback range edge, opening toward the playable section.
@@ -1186,7 +1229,8 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
                                   device const WaveformBin *bins [[buffer(1)]],
                                   constant float *markers [[buffer(3)]],
                                   constant float4 *hotCues [[buffer(4)]],
-                                  constant float2 *gridLines [[buffer(5)]]) {
+                                  constant float2 *gridLines [[buffer(5)]],
+                                  texture2d<float> hotCueDigits [[texture(0)]]) {
     float x = in.texCoord.x * u.viewWidth;
     float y = in.texCoord.y * u.viewHeight;
     float midY = u.viewHeight * 0.5;
@@ -1213,7 +1257,8 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
         alpha *= spanCoverage(x, u.audioStartX, u.audioEndX);
         // Played audio, left of the playhead, is dimmer.
         float brightness = x < u.playheadX ? 0.55 : 1.0;
-        float scale = midY * 0.92;
+        // The loudest audio ends a point short of the lanes.
+        float scale = max(midY - u.laneHeight - u.pointScale, 1.0);
         float distance = abs(y - midY);
         if (u.colorStyle == 2 && u.hasBands != 0) {
             color = drawThreeBands(color, column, u, distance, scale, brightness, alpha);
@@ -1230,23 +1275,19 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
         }
     }
 
-    color = drawBeatGrid(color, x, u, gridLines);
+    color = drawBeatGrid(color, x, y, u, gridLines);
 
     // Marks over the waveform and grid, lowest first: range edges, cue, markers, hot cues.
     color = drawRangeBracket(color, x, y, u.viewHeight, u.rangeStartX, 1.0);
     color = drawRangeBracket(color, x, y, u.viewHeight, u.rangeEndX, -1.0);
-    // Cue point — white bar with black edges
-    color = drawMarker(color, x, y, u.viewHeight, u.cueX, 8.0, 5.0, 1.5, float3(1), float3(0));
-    // Markers — green bar with triangle indicators
+    color = drawTriangleMark(color, x, y, u.cueX, u, float3(1));
     for (int m = min(u.markerCount, 16) - 1; m >= 0; m--) {
-        color = drawMarker(color, x, y, u.viewHeight, markers[m], 8.0, 5.0, 2.0,
-                           float3(0, 0.85, 0), float3(0, 0.3, 0));
+        color = drawTriangleMark(color, x, y, markers[m], u, float3(0, 0.85, 0));
     }
     // Hot cues keep their slot color; slot 0 on top.
     for (int slot = 7; slot >= 0; slot--) {
         float4 hotCue = hotCues[slot];
-        color = drawMarker(color, x, y, u.viewHeight, hotCue.w, 8.0, 5.0, 2.0,
-                           hotCue.rgb, hotCue.rgb * 0.3);
+        color = drawHotCue(color, x, y, hotCue.w, u, hotCue.rgb, slot, hotCueDigits);
     }
 
     return float4(color, 1.0);

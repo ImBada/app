@@ -99,7 +99,7 @@ final class WebBrowserSeekTrackView: NSView {
         guard content.isSeekable else { return }
         let playheadX = w * CGFloat(progressFraction)
 
-        // Played region translucent cyan wash (matches TrackOverviewBar)
+        // Played region translucent cyan wash
         if playheadX > 0.5, let gradient = NSGradient(
             starting: .systemCyan.withAlphaComponent(0.22), ending: .systemCyan.withAlphaComponent(0.12)
         ) {
