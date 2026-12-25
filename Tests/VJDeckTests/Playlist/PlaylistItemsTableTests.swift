@@ -74,6 +74,51 @@ final class PlaylistItemsTableTests: XCTestCase {
         XCTAssertNil(coordinator.tableView(table, pasteboardWriterForRow: 0))
     }
 
+    /// Decks, mini decks and other apps take the rows as files dragged from Finder.
+    func testDraggedRowsCarryTheirFiles() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = ["First 1.mp4", "둘째.mp4", "Third.mp4"].map { folder.appendingPathComponent($0) }
+        for file in files { try Data().write(to: file) }
+        let items = try files.map { try PlaylistItem(url: $0) }
+            + [PlaylistItem(missingFileURL: folder.appendingPathComponent("Gone.mp4"))]
+        let value = content(UUID(), items: items, selection: Selection())
+        let coordinator = PlaylistItemsTable.Coordinator(value)
+        let table = table(coordinator)
+        coordinator.update(value, table: table)
+
+        XCTAssertEqual(try droppedFiles(coordinator, table: table, rows: [0, 1]), files[0...1].map(path))
+
+        // A file moved after its location was remembered is still found.
+        let moved = folder.appendingPathComponent("Moved.mp4")
+        _ = PlaylistItemLocationCache.shared.path(for: items[2])
+        try FileManager.default.moveItem(at: files[2], to: moved)
+        XCTAssertEqual(try droppedFiles(coordinator, table: table, rows: [2]), [path(moved)])
+        XCTAssertEqual(PlaylistItemLocationCache.shared.path(for: items[2]).map { path(URL(fileURLWithPath: $0)) }, path(moved))
+
+        // An entry without its file still moves within the playlists.
+        XCTAssertEqual(try droppedFiles(coordinator, table: table, rows: [3]), [])
+        XCTAssertEqual(try payload(coordinator, table: table, row: 3).itemIDs, [items[3].id])
+    }
+
+    /// A web video's cached file may be gone; its link always loads it, as the deck buttons do.
+    func testADraggedWebVideoCarriesItsLink() throws {
+        let link = try XCTUnwrap(URL(string: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1"))
+        let web = PlaylistItem(id: UUID(), bookmark: Data(), fileName: "Web", fileExtension: "mp4", webSourceURL: link)
+        let value = content(UUID(), items: [web], selection: Selection())
+        let coordinator = PlaylistItemsTable.Coordinator(value)
+        let table = table(coordinator)
+        coordinator.update(value, table: table)
+        let writer = try XCTUnwrap(coordinator.tableView(table, pasteboardWriterForRow: 0))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.writeObjects([writer])
+        XCTAssertEqual(pasteboard.deckMediaURL, link)
+        XCTAssertFalse(pasteboard.types?.contains(.fileURL) == true)
+        XCTAssertEqual(try payload(coordinator, table: table, row: 0).itemIDs, [web.id])
+    }
+
     func testReorderingMultipleRowsToTheEndPreservesTheirOrder() {
         let id = UUID()
         var items = [item("First"), item("Second"), item("Third"), item("Fourth")]
@@ -231,6 +276,25 @@ final class PlaylistItemsTableTests: XCTestCase {
         table.dataSource = coordinator
         table.delegate = coordinator
         return table
+    }
+
+    private func path(_ url: URL) -> String { url.resolvingSymlinksInPath().path }
+
+    /// The files a deck reads from the dragged rows. The playlist itself must not add them again,
+    /// and the sidebar takes the entries.
+    private func droppedFiles(
+        _ coordinator: PlaylistItemsTable.Coordinator, table: NSTableView, rows: IndexSet
+    ) throws -> [String] {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        XCTAssertTrue(pasteboard.writeObjects(rows.compactMap { coordinator.tableView(table, pasteboardWriterForRow: $0) }))
+        XCTAssertFalse(PlaylistFileDrop.hasFiles(pasteboard))
+        guard case .playlistItems = PlaylistSidebarView.content(of: pasteboard) else {
+            XCTFail("the sidebar does not see entries")
+            return []
+        }
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        return (urls ?? []).map(path)
     }
 
     private func payload(

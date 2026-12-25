@@ -147,7 +147,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
             }
         }
 
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes(NSPasteboard.deckMediaTypes)
         observe(master.$deckA)
         observe(master.$deckB)
         observe(masterMIDI.mappingModeChanges)
@@ -336,13 +336,13 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         return deck.parts.titleRow.inputButton.performKeyEquivalent(with: event)
     }
 
-    // MARK: Dropping files
+    // MARK: Dropping media
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         let side = side(at: convert(sender.draggingLocation, from: nil))
-        dropSide = sender.draggedFileURL == nil || place(side).guest == nil ? nil : side
+        dropSide = sender.draggingPasteboard.deckMediaURL == nil || place(side).guest == nil ? nil : side
         return dropSide == nil ? [] : .copy
     }
 
@@ -351,7 +351,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let side = side(at: convert(sender.draggingLocation, from: nil))
-        guard let url = sender.draggedFileURL, let guest = place(side).guest else { return false }
+        guard let url = sender.draggingPasteboard.deckMediaURL, let guest = place(side).guest else { return false }
         guest.openDropped(url)
         return true
     }

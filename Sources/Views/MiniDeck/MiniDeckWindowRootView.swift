@@ -95,7 +95,7 @@ final class MiniDeckWindowRootView: DeckModelView {
             addSubview(view)
         }
 
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes(NSPasteboard.deckMediaTypes)
         observe(player.$playbackState)
         observe(player.$isLooping)
         observe(player.$isVideoLoaded)
@@ -211,7 +211,7 @@ final class MiniDeckWindowRootView: DeckModelView {
         place(mappingButton, width: toolbarSize.width, height: toolbarSize.height, gap: 0)
     }
 
-    // MARK: Dropping files
+    // MARK: Dropping media
 
     /// The dragged video, worked out once per drag: telling a video from an image can read the file.
     private var draggedVideo: (sequence: Int, url: URL?)?
@@ -230,18 +230,16 @@ final class MiniDeckWindowRootView: DeckModelView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let url = draggedVideoURL(sender) else { return false }
-        // A locked deck shows why it kept its media.
-        guard let requestID = player.beginPendingLoad() else { return true }
-        player.loadVideo(url: url, resolving: requestID)
+        player.openDropped(url)
         return true
     }
 
     /// A mini deck takes video only, not images or PDFs.
     private func draggedVideoURL(_ sender: NSDraggingInfo) -> URL? {
         if let draggedVideo, draggedVideo.sequence == sender.draggingSequenceNumber { return draggedVideo.url }
-        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
-                                                         options: [.urlReadingFileURLsOnly: true]) as? [URL]
-        let url = urls?.first.flatMap { MediaFileSupport.kind(for: $0) == .video ? $0 : nil }
+        let url = sender.draggingPasteboard.deckMediaURL.flatMap {
+            !$0.isFileURL || MediaFileSupport.kind(for: $0) == .video ? $0 : nil
+        }
         draggedVideo = (sender.draggingSequenceNumber, url)
         return url
     }
