@@ -113,8 +113,8 @@ final class LayersWindowView: HeaderMovedWindowView, NSTableViewDataSource, NSTa
         addGroupButton.toolTip = "Add Group Layer (Folder)"
         addGroupButton.onPress = { [weak self] in self?.addGroupInline(into: nil) }
 
-        addDeckButton.toolTip = "New Deck (adds as layer)"
-        addDeckButton.onPress = { [weak self] in self?.openNewDeck() }
+        addDeckButton.toolTip = "New Deck or Mini Deck (adds as layer)"
+        addDeckButton.onPress = { [weak self] in self?.showAddDeckMenu() }
 
         headerSeparator.wantsLayer = true
         headerSeparator.layer?.backgroundColor = FXLook.hairline.cgColor
@@ -224,7 +224,6 @@ final class LayersWindowView: HeaderMovedWindowView, NSTableViewDataSource, NSTa
     private func subscribe() {
         let refresh: (Any) -> Void = { [weak self] _ in self?.setNeedsReconcile() }
         viewModel.$layerStack.dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
-        viewModel.$availableDeckNumbers.dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
         viewModel.$deckSubtitles.dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
         viewModel.$deckA.dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
         viewModel.$deckB.dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
@@ -238,12 +237,6 @@ final class LayersWindowView: HeaderMovedWindowView, NSTableViewDataSource, NSTa
         modeSwitch.isOn = stack.isEnabled
         bypassBanner.isHidden = stack.isEnabled
         scrollView.alphaValue = stack.isEnabled ? 1.0 : 0.52
-
-        let canAddDeck = viewModel.availableDeckNumbers.count < maxDecks
-        addDeckButton.isEnabled = canAddDeck
-        addDeckButton.toolTip = canAddDeck
-            ? "New Deck (adds as layer)"
-            : "Maximum \(maxDecks) decks open"
 
         let newRows = stack.flattenedRows()
         let newIDs = newRows.map(\.id)
@@ -366,6 +359,27 @@ final class LayersWindowView: HeaderMovedWindowView, NSTableViewDataSource, NSTa
 
     // MARK: - Actions & Inline Rename
 
+    private func showAddDeckMenu() {
+        commitPendingEdit()
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.items = newDeckItems()
+        addDeckButton.popUp(menu, at: NSPoint(x: 0, y: addDeckButton.bounds.height + 4))
+    }
+
+    /// New Deck and New Mini Deck, for the + button and the empty area's context menu. Each is
+    /// disabled while its kind is at its limit.
+    func newDeckItems() -> [NSMenuItem] {
+        let newDeck = LayerClosureMenuItem(title: "New Deck") { [weak self] in self?.openNewDeck() }
+        newDeck.isEnabled = viewModel.availableDeckNumbers.count < maxDecks
+        let newMiniDeck = LayerClosureMenuItem(title: "New Mini Deck") { [weak self] in
+            self?.commitPendingEdit()
+            self?.onNewMiniDeck()
+        }
+        newMiniDeck.isEnabled = MiniDeckRegistry.shared.canOpenMore
+        return [newDeck, newMiniDeck]
+    }
+
     private func openNewDeck() {
         commitPendingEdit()
         guard viewModel.availableDeckNumbers.count < maxDecks else { return }
@@ -461,15 +475,7 @@ final class LayersWindowView: HeaderMovedWindowView, NSTableViewDataSource, NSTa
         menu.removeAllItems()
         let rowIdx = table.clickedRow
         guard rows.indices.contains(rowIdx) else {
-            let newDeck = LayerClosureMenuItem(title: "New Deck") { [weak self] in self?.openNewDeck() }
-            newDeck.isEnabled = viewModel.availableDeckNumbers.count < maxDecks
-            menu.addItem(newDeck)
-            let newMiniDeck = LayerClosureMenuItem(title: "New Mini Deck") { [weak self] in
-                self?.commitPendingEdit()
-                self?.onNewMiniDeck()
-            }
-            newMiniDeck.isEnabled = MiniDeckRegistry.shared.canOpenMore
-            menu.addItem(newMiniDeck)
+            newDeckItems().forEach(menu.addItem)
             menu.addItem(LayerClosureMenuItem(title: "Add Group") { [weak self] in self?.addGroupInline(into: nil) })
             return
         }

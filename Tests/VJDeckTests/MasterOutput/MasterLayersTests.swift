@@ -631,6 +631,43 @@ final class MasterLayersTests: XCTestCase {
     }
 
     @MainActor
+    func testNewDeckItemsOpenTheirKindAndStopAtItsLimit() {
+        let restoreDefaults = preserveDefaults()
+        defer { restoreDefaults() }
+        let previousDecks = PlaylistViewModel.shared.activeDecks
+        defer { PlaylistViewModel.shared.activeDecks = previousDecks }
+        let deck = PlayerViewModel()
+        defer { deck.cleanup() }
+        PlaylistViewModel.shared.activeDecks = [1: deck]
+
+        var opened: [String] = []
+        let vm = MasterOutputViewModel()
+        func items(maxDecks: Int) -> [NSMenuItem] {
+            let view = LayersWindowView(viewModel: vm, maxDecks: maxDecks,
+                                        onNewDeck: { opened.append("deck") }, onNewMiniDeck: { opened.append("mini") })
+            let items = view.newDeckItems()
+            for item in items where item.isEnabled {
+                _ = item.target?.perform(item.action)
+            }
+            return items
+        }
+
+        XCTAssertEqual(items(maxDecks: 2).map(\.title), ["New Deck", "New Mini Deck"])
+        XCTAssertEqual(opened, ["deck", "mini"])
+
+        opened = []
+        XCTAssertEqual(items(maxDecks: 1).map(\.isEnabled), [false, true])
+        XCTAssertEqual(opened, ["mini"])
+
+        var reserved: [Int] = []
+        defer { reserved.forEach(MiniDeckRegistry.shared.releaseNumber) }
+        while let number = MiniDeckRegistry.shared.reserveNumber() { reserved.append(number) }
+        opened = []
+        XCTAssertEqual(items(maxDecks: 2).map(\.isEnabled), [true, false])
+        XCTAssertEqual(opened, ["deck"])
+    }
+
+    @MainActor
     func testLayerRowNameHasFullUnclippedWidth() {
         let rowView = MasterLayerRowView(frame: NSRect(x: 0, y: 0, width: LayersWindowController.minimumContentSize.width, height: MasterLayerRowView.rowHeight))
         let abRow = MasterLayerRow(
