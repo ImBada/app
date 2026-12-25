@@ -18,6 +18,8 @@ final class ToolWindow {
     let section: MenuSection
     /// Its icon in a deck's More menu.
     let symbol: String
+    /// Set for a window that is not final yet: a stable build leaves it out of `all`.
+    let beta: BetaFeature?
     /// Where a layout keeps its frame.
     let layoutFrame: WritableKeyPath<WindowLayout, NSRect?>
     /// The mappings handler of the window's model. The model works without the window, from the
@@ -27,11 +29,13 @@ final class ToolWindow {
     /// Nil until first used. Its window was then never open, so there is nothing to save.
     private(set) var loaded: Controller?
 
-    private init(_ title: String, section: MenuSection = .control, symbol: String, layoutFrame: WritableKeyPath<WindowLayout, NSRect?>,
-                 midi: @escaping () -> MIDIViewModel?, controller: @escaping () -> Controller) {
+    private init(_ title: String, section: MenuSection = .control, symbol: String, beta: BetaFeature? = nil,
+                 layoutFrame: WritableKeyPath<WindowLayout, NSRect?>, midi: @escaping () -> MIDIViewModel?,
+                 controller: @escaping () -> Controller) {
         self.title = title
         self.section = section
         self.symbol = symbol
+        self.beta = beta
         self.layoutFrame = layoutFrame
         self.midi = midi
         self.makeController = controller
@@ -46,7 +50,7 @@ final class ToolWindow {
     }
 
     /// In the order they are restored, saved and listed in the menus.
-    static let all = [
+    static let all: [ToolWindow] = [
         ToolWindow(BeatClockWindowController.windowTitle, symbol: "metronome", layoutFrame: \.bpmClock, midi: { BeatClockModel.shared.midi }) {
             BeatClockWindowController(model: .shared, showDisplayTiming: {
                 SettingsWindowController.shared.showWindow(section: .output)
@@ -59,10 +63,10 @@ final class ToolWindow {
             CueListWindowController(model: .shared, presets: .shared)
         },
         dualDeck,
-    ]
+    ].filter { $0.beta?.isEnabled ?? true }
 
     /// Its decks' and Master Output's handlers have its mappings.
-    static let dualDeck = ToolWindow(DualDeckWindowController.windowTitle, section: .decks, symbol: "rectangle.split.2x1",
+    static let dualDeck = ToolWindow(DualDeckWindowController.windowTitle, section: .decks, symbol: "rectangle.split.2x1", beta: .dualDeck,
                                      layoutFrame: \.dualDeck, midi: { nil }) {
         DualDeckWindowController(content: {
             let master = MasterOutputWindowController.shared

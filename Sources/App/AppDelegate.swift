@@ -389,7 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Decks take the lowest numbers, but the Dual Deck window comes back with the ones it had.
         var numbers: [Int] = []
-        if SavedWindowFrame.load(forKey: DualDeckWindowController.stateKey) != nil {
+        if BetaFeature.dualDeck.isEnabled, SavedWindowFrame.load(forKey: DualDeckWindowController.stateKey) != nil {
             numbers = UserDefaults.standard.array(forKey: Self.savedNumbersKey) as? [Int] ?? []
         }
         let hasNumbers = numbers.count == frames.count && saved.count == frames.count

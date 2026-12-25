@@ -110,6 +110,17 @@ old path, or those copies stop receiving updates.
 
 CI runs the full suite on every push by itself; it does not replace this run.
 
+## Beta features
+
+A feature that is not final yet is a case of `BetaFeature` (`Sources/Utilities/BetaFeature.swift`). It is
+there in beta builds, whose version has a suffix (`2.1.0-b1`), and in Debug builds. A stable build has no
+menu item, button or shortcut for it and does not bring it back at launch or with a layout.
+
+- **A tool window**: pass `beta:` to its entry in `ToolWindow.all`. The menus, launch and layouts follow.
+- **Anything else**: check `BetaFeature.<case>.isEnabled` wherever it shows, opens or is restored.
+- Say in README.md that only beta versions have it, and leave it out of the notes of a stable release.
+- To make it final, remove the case, what no longer compiles, and the line in README.md.
+
 ## Layouts
 
 A layout (the Layout menu) keeps everything as it is set up, and loading one replaces all of it: the
