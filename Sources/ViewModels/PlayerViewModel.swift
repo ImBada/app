@@ -1231,6 +1231,10 @@ final class PlayerViewModel: ObservableObject {
     /// The rate the waveform's scale follows (see `syncRenderTempo`): the deck's
     /// tempo readout multiplies a track's BPM by it.
     @Published private(set) var sustainedTempo: Double = 1
+    /// The shown track's BPM where the deck is in it, at the deck's tempo; nil without beats.
+    var playingBPM: Double? {
+        shownBeatGrid.map { $0.tempos.bpm(at: currentTimeSeconds) * sustainedTempo }
+    }
     @Published var volume: Float = 1.0 {
         didSet {
             if let tab = linkedBrowserTab {

@@ -1,11 +1,13 @@
 import Foundation
 
 /// A track's beat grid: when each beat falls in its audio, which beats start a
-/// bar, and its tempo. Analyzed once and kept in the waveform cache; shared by
-/// identity like `WaveformDetail`.
+/// bar, and its tempo all along. Analyzed once and kept in the waveform cache;
+/// shared by identity like `WaveformDetail`.
 final class BeatGrid: Sendable {
-    /// Beats per minute at the track's own speed.
+    /// Beats per minute at the track's own speed, one number for the whole track. What it is at a
+    /// place in the track is in `tempos`.
     let bpm: Double
+    let tempos: BeatTempos
     /// The lines in seconds of the track's audio, ascending: every beat, and a
     /// bar that falls on no beat.
     let times: [Double]
@@ -29,13 +31,20 @@ final class BeatGrid: Sendable {
 
     /// Nil without a tempo or with fewer than two beats: there is no grid to draw.
     convenience init?(_ record: BeatGridRecord) {
-        guard let bpm = record.bpm else { return nil }
-        let doublings = record.tempoDoublings ?? 0
-        let beats = Self.beats(record.beats, bars: record.bars, doublings: doublings)
-        self.init(bpm: bpm * pow(2, Double(doublings)), beats: beats, bars: record.bars, record: record)
+        guard let bpm = record.bpm, bpm.isFinite, bpm > 0 else { return nil }
+        self.init(record, bpm: bpm, foundTempos: BeatTempos(beats: Self.cleaned(record.beats), bpm: bpm))
     }
 
-    init?(bpm: Double, beats: [Double], bars: [Double], record: BeatGridRecord? = nil) {
+    /// `foundTempos`: those of the analysis's own beats. A step of the tempo changes them all alike.
+    private convenience init?(_ record: BeatGridRecord, bpm: Double, foundTempos: BeatTempos) {
+        let doublings = record.tempoDoublings ?? 0
+        let factor = pow(2, Double(doublings))
+        self.init(bpm: bpm * factor, beats: Self.beats(record.beats, bars: record.bars, doublings: doublings),
+                  bars: record.bars, tempos: foundTempos.multiplied(by: factor), record: record)
+    }
+
+    /// Without `tempos` they are worked out from the beats.
+    init?(bpm: Double, beats: [Double], bars: [Double], tempos: BeatTempos? = nil, record: BeatGridRecord? = nil) {
         let beats = Self.cleaned(beats)
         // Bars fade by their spacing (see `visibility`): a lone bar has none and would hide its
         // beat, so it draws as a plain beat.
@@ -65,6 +74,7 @@ final class BeatGrid: Sendable {
         }
 
         self.bpm = bpm
+        self.tempos = tempos ?? BeatTempos(beats: beats, bpm: bpm)
         self.record = record
         times = lines.map(\.time)
         startsBar = lines.map(\.startsBar)
@@ -81,10 +91,11 @@ final class BeatGrid: Sendable {
     /// between every two, or every other beat. Steps start from the analysis each time, so
     /// halving undoes doubling exactly. Nil where `canStepTempo` is false or no grid is left.
     func steppingTempo(doubling: Bool) -> BeatGrid? {
-        guard canStepTempo(doubling: doubling), var next = record else { return nil }
+        guard canStepTempo(doubling: doubling), var next = record, let found = next.bpm else { return nil }
+        let foundTempos = tempos.multiplied(by: pow(2, -Double(next.tempoDoublings ?? 0)))
         let doublings = (next.tempoDoublings ?? 0) + (doubling ? 1 : -1)
         next.tempoDoublings = doublings == 0 ? nil : doublings
-        return BeatGrid(next)
+        return BeatGrid(next, bpm: found, foundTempos: foundTempos)
     }
 
     /// The analysis's beats at 2^`doublings` times their tempo.
@@ -98,20 +109,16 @@ final class BeatGrid: Sendable {
         return beats
     }
 
-    /// Gaps longer than this many usual beats are breaks, where the analysis found no beat.
-    private static let breakGap = 1.5
-
     /// A beat halfway between every two, except across a break.
     private static func doubled(_ beats: [Double]) -> [Double] {
-        let interval = median(of: beats)
-        guard interval > 0 else { return beats }
         var result: [Double] = []
         result.reserveCapacity(beats.count * 2)
-        for (beat, next) in zip(beats, beats.dropFirst()) {
-            result.append(beat)
-            if next - beat <= interval * breakGap { result.append((beat + next) / 2) }
+        for run in BeatBreaks.runs(of: beats) {
+            for index in run {
+                result.append(beats[index])
+                if index + 1 < run.upperBound { result.append((beats[index] + beats[index + 1]) / 2) }
+            }
         }
-        if let last = beats.last { result.append(last) }
         return result
     }
 
@@ -122,20 +129,16 @@ final class BeatGrid: Sendable {
         guard interval > 0 else { return beats }
         let tolerance = min(0.05, interval / 4)
         var result: [Double] = []
-        var start = 0
-        while start < beats.count {
-            var end = start + 1
-            while end < beats.count, beats[end] - beats[end - 1] <= interval * breakGap { end += 1 }
+        for run in BeatBreaks.runs(of: beats) {
             var barsOnPhase = [0, 0]
-            for index in start..<end {
+            for index in run {
                 let bar = firstIndex(in: bars, atOrAfter: beats[index] - tolerance)
                 if bar < bars.count, abs(bars[bar] - beats[index]) <= tolerance {
-                    barsOnPhase[(index - start) % 2] += 1
+                    barsOnPhase[(index - run.lowerBound) % 2] += 1
                 }
             }
             let phase = barsOnPhase[1] > barsOnPhase[0] ? 1 : 0
-            result += stride(from: start + phase, to: end, by: 2).map { beats[$0] }
-            start = end
+            result += stride(from: run.lowerBound + phase, to: run.upperBound, by: 2).map { beats[$0] }
         }
         return result
     }

@@ -68,8 +68,8 @@ struct MIDIClockStream {
     /// new source is taken as it is, at once.
     private var steadyBeats = Double.infinity
     private var beatsWaited: Double = 0
-    /// How fast the clock runs against its own BPM, which leaves out a nudge and a part of the
-    /// track that is faster or slower than the rest.
+    /// How fast the clock runs against its own BPM, which leaves out a nudge and how unevenly a
+    /// part of the track is played.
     private var speed: Double = 1
     /// The share of the speed the next tick comes sooner by.
     private var pull: Double = 0

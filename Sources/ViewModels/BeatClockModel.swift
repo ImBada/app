@@ -353,6 +353,12 @@ final class BeatClockModel {
         schedulePlayRunCheck(at: time)
     }
 
+    /// The BPM of open deck `number` where it is now, for the window between two statuses: a track
+    /// that changes its tempo sends none.
+    func playingBPM(ofDeck number: Int) -> Double? {
+        decks[number]?.player.playingBPM
+    }
+
     private func canGiveBPM(_ deck: TrackedDeck) -> Bool {
         let player = deck.player
         return deck.map != nil && player.playbackState == .playing
@@ -373,7 +379,8 @@ final class BeatClockModel {
         let fallback = BeatTimeline(bpm: reading.bpm, anchorTime: time, beatAtAnchor: reading.beats)
         let reader = PlayerBeatClockReader(player: deck.player, media: media)
         clock.setSource(.deck(BeatClockDeckFollow(deck: number, reader: reader, map: map, multiplier: 1,
-                                                  barShift: 0, fallback: fallback)))
+                                                  barShift: 0, fallback: fallback,
+                                                  startSeconds: deck.player.currentTimeSeconds)))
         followKey = key
     }
 
@@ -390,7 +397,7 @@ final class BeatClockModel {
         } else if player.playbackState != .playing {
             status = .paused
         } else {
-            status = .bpm((deck.map?.bpm ?? 0) * player.sustainedTempo)
+            status = .bpm(player.playingBPM ?? 0)
         }
         return Tile(number: number, role: visibility?[number]?.role, status: status,
                     visibility: visibility.map { $0[number]?.weight ?? 0 },

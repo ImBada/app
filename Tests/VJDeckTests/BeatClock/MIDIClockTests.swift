@@ -106,6 +106,16 @@ final class MIDIClockStreamTests: XCTestCase {
         XCTAssertEqual(gaps(times(.tick, in: events)).last!, 60 / 112.0 / 24, accuracy: 1e-5)
     }
 
+    func testABPMThatChangesWithTheTrackIsTakenAtOnce() {
+        // As a deck gives it: the BPM changes along with the beats.
+        let events = run(to: 30) { time in
+            time < 10 ? Place(beats: time * 128 / 60, bpm: 128, source: 0)
+                : Place(beats: 10 * 128 / 60 + (time - 10) * 85 / 60, bpm: 85, source: 0)
+        }
+        XCTAssertEqual(times(.start, in: events).count, 1)
+        assertTempo(events.filter { $0.time > 10.1 }, bpm: 85, within: 0.02, "slower part")
+    }
+
     func testUnevenReadingsHardlyShowInTheTicks() {
         // A web tab's place, off by up to 5 ms either way at each report, five a second.
         var stream = MIDIClockStream()

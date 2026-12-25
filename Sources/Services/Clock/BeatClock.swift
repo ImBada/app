@@ -176,6 +176,8 @@ struct BeatClockDeckFollow {
     /// Where the clock stood when the deck was picked: a deck that holds before it was ever read
     /// moving runs on from there, at its own BPM.
     let fallback: BeatTimeline
+    /// The deck's place in its track when it was picked, which tells its BPM until it is read moving.
+    var startSeconds: Double = 0
     /// The deck's last place read while it moved. A deck that stops (and may jump to its cue or
     /// in point, or lose its tab) before the main thread picks again plays on from there, so the
     /// clock holds where it was.
@@ -184,12 +186,12 @@ struct BeatClockDeckFollow {
     /// The beat heard `ahead` seconds after `time` (see `BeatClock.reading(at:ahead:)`).
     func reading(at time: CFTimeInterval, ahead: Double = 0) -> BeatClock.Reading {
         guard let place = place(at: time, ahead: ahead) else {
-            let bpm = map.bpm * abs(reader.tempo()) * multiplier
+            let bpm = map.tempos.bpm(at: startSeconds) * abs(reader.tempo()) * multiplier
             let start = BeatTimeline(bpm: bpm, anchorTime: fallback.anchorTime, beatAtAnchor: fallback.beatAtAnchor)
             return BeatClock.Reading(beats: start.beats(at: time + ahead), bpm: bpm)
         }
         return BeatClock.Reading(beats: map.position(atSeconds: place.seconds) * multiplier - barShift,
-                                 bpm: map.bpm * place.tempo * multiplier)
+                                 bpm: map.tempos.bpm(at: place.seconds) * place.tempo * multiplier)
     }
 
     /// The count's beat nearest `time` on a beat of the grid, before the bar shift; nil before the
@@ -230,7 +232,8 @@ struct BeatClockDeckFollow {
 
     func with(multiplier: Double? = nil, barShift: Double? = nil) -> BeatClockDeckFollow {
         BeatClockDeckFollow(deck: deck, reader: reader, map: map, multiplier: multiplier ?? self.multiplier,
-                            barShift: barShift ?? self.barShift, fallback: fallback, lastMoving: lastMoving)
+                            barShift: barShift ?? self.barShift, fallback: fallback, startSeconds: startSeconds,
+                            lastMoving: lastMoving)
     }
 }
 
@@ -262,22 +265,24 @@ final class BeatClockDeckPlace: Sendable {
 /// analysis found a bar of three or five beats. Beats before the first bar line count back from
 /// it; a grid without bars counts from its first beat.
 struct BeatMap: Sendable {
-    let bpm: Double
+    /// The BPM at each place in the track.
+    let tempos: BeatTempos
     /// The beats in seconds of the track's audio, ascending.
     let times: [Double]
     /// Each beat's number.
     let numbers: [Double]
-    /// The usual time from one beat to the next, which carries the count on before the first
-    /// beat and after the last.
-    let beatInterval: Double
+    /// The time from one beat to the next at the tempo the track starts and ends at, which carries
+    /// the count on before the first beat and after the last.
+    private let firstInterval: Double
+    private let lastInterval: Double
 
     init?(_ grid: BeatGrid) {
-        self.init(bpm: grid.bpm, beats: grid.beats, startsBar: grid.beatStartsBar, beatInterval: grid.beatInterval)
+        self.init(beats: grid.beats, startsBar: grid.beatStartsBar, tempos: grid.tempos)
     }
 
-    init?(bpm: Double, beats: [Double], startsBar: [Bool], beatInterval: Double) {
-        guard bpm.isFinite, bpm > 0, beats.count >= 2, startsBar.count == beats.count,
-              beatInterval.isFinite, beatInterval > 0 else { return nil }
+    init?(beats: [Double], startsBar: [Bool], tempos: BeatTempos) {
+        guard let first = beats.first, let last = beats.last, beats.count >= 2,
+              startsBar.count == beats.count else { return nil }
         var numbers = [Double](repeating: 0, count: beats.count)
         if let firstBar = startsBar.firstIndex(of: true) {
             for index in 0..<firstBar { numbers[index] = Double(index - firstBar) }
@@ -292,10 +297,11 @@ struct BeatMap: Sendable {
         } else {
             for index in beats.indices { numbers[index] = Double(index) }
         }
-        self.bpm = bpm
         times = beats
         self.numbers = numbers
-        self.beatInterval = beatInterval
+        self.tempos = tempos
+        firstInterval = 60 / tempos.bpm(at: first)
+        lastInterval = 60 / tempos.bpm(at: last)
     }
 
     /// The beat number at `seconds` of the track: the last beat's number and how far it is to
@@ -303,10 +309,10 @@ struct BeatMap: Sendable {
     func position(atSeconds seconds: Double) -> Double {
         guard let first = times.first, let last = times.last else { return 0 }
         if seconds < first {
-            return numbers[0] - (first - seconds) / beatInterval
+            return numbers[0] - (first - seconds) / firstInterval
         }
         if seconds >= last {
-            return numbers[numbers.count - 1] + (seconds - last) / beatInterval
+            return numbers[numbers.count - 1] + (seconds - last) / lastInterval
         }
         let low = lastBeat(atOrBefore: seconds)
         let gap = times[low + 1] - times[low]
@@ -315,24 +321,24 @@ struct BeatMap: Sendable {
     }
 
     /// The number of the beat nearest `seconds` in time whose number is a multiple of `step`;
-    /// before the first beat and after the last, the count carried on by `beatInterval`.
+    /// before the first beat and after the last, the count carried on at the tempo there.
     func nearestBeatNumber(atSeconds seconds: Double, multipleOf step: Double = 1) -> Double {
         guard let first = times.first, let last = times.last else { return 0 }
         let lastIndex = times.count - 1
         // The last beat at or before `seconds`, counting the carried-on beats outside the grid.
         let below: Int
         if seconds < first {
-            below = Int(((seconds - first) / beatInterval).rounded(.down))
+            below = Int(((seconds - first) / firstInterval).rounded(.down))
         } else if seconds >= last {
-            below = lastIndex + Int(((seconds - last) / beatInterval).rounded(.down))
+            below = lastIndex + Int(((seconds - last) / lastInterval).rounded(.down))
         } else {
             below = lastBeat(atOrBefore: seconds)
         }
         func beat(_ index: Int) -> (time: Double, number: Double) {
-            if index < 0 { return (first + Double(index) * beatInterval, numbers[0] + Double(index)) }
+            if index < 0 { return (first + Double(index) * firstInterval, numbers[0] + Double(index)) }
             if index > lastIndex {
                 let past = Double(index - lastIndex)
-                return (last + past * beatInterval, numbers[lastIndex] + past)
+                return (last + past * lastInterval, numbers[lastIndex] + past)
             }
             return (times[index], numbers[index])
         }
