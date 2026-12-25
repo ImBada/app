@@ -8,28 +8,38 @@ final class ChoicePillControlButton<Choice: Equatable>: ToolbarControlButton {
     private let name: String?
     private let choices: [Choice]
     private let choiceTitle: (Choice) -> String
+    private let shortTitle: (Choice) -> String
     private let menuTitle: (Choice) -> String
     private let onSelect: (Choice) -> Void
 
     var selection: Choice {
         didSet { if selection != oldValue { needsDisplay = true } }
     }
+    /// Shows the short titles, and is as narrow as they allow.
+    var isShort = false {
+        didSet {
+            guard isShort != oldValue else { return }
+            size.width = width(isShort ? shortTitle : choiceTitle)
+            needsDisplay = true
+        }
+    }
 
     /// `name` is what is chosen, dimmed before the choice; nil where the choices say it themselves.
-    /// `menuTitle` is a choice's title in the menu, where it differs.
+    /// `shortTitle` is a choice's title while `isShort`, and `menuTitle` in the menu, where they differ.
     init(name: String? = nil, choices: [Choice], title: @escaping (Choice) -> String,
+         shortTitle: ((Choice) -> String)? = nil,
          menuTitle: ((Choice) -> String)? = nil, selection: Choice, help: String, height: CGFloat,
          onSelect: @escaping (Choice) -> Void) {
         self.name = name
         self.choices = choices
         choiceTitle = title
+        self.shortTitle = shortTitle ?? title
         self.menuTitle = menuTitle ?? title
         self.selection = selection
         self.onSelect = onSelect
-        let nameWidth = name.map { ChoicePillLook.size(of: $0).width + ChoicePillLook.spacing } ?? 0
-        let choiceWidth = choices.map { ChoicePillLook.size(of: title($0)).width }.max() ?? 0
-        let width = ChoicePillLook.padding * 2 + nameWidth + choiceWidth + ChoicePillLook.spacing + ChoicePillLook.chevronWidth
-        super.init(symbol: nil, size: NSSize(width: ceil(width), height: height))
+        super.init(symbol: nil, size: NSSize(width: 0, height: height))
+        size.width = width(title)
+        setFrameSize(size)
         toolTip = help
         onPress = { [weak self] in
             guard let self else { return }
@@ -38,6 +48,13 @@ final class ChoicePillControlButton<Choice: Equatable>: ToolbarControlButton {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Fits the widest choice, whichever is shown.
+    private func width(_ title: (Choice) -> String) -> CGFloat {
+        let nameWidth = name.map { ChoicePillLook.size(of: $0).width + ChoicePillLook.spacing } ?? 0
+        let choiceWidth = choices.map { ChoicePillLook.size(of: title($0)).width }.max() ?? 0
+        return ceil(ChoicePillLook.padding * 2 + nameWidth + choiceWidth + ChoicePillLook.spacing + ChoicePillLook.chevronWidth)
+    }
 
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
@@ -68,7 +85,7 @@ final class ChoicePillControlButton<Choice: Equatable>: ToolbarControlButton {
             x += size.width + ChoicePillLook.spacing
         }
         if let name { draw(name, alpha: alpha * 0.6) }
-        draw(choiceTitle(selection), alpha: alpha)
+        draw((isShort ? shortTitle : choiceTitle)(selection), alpha: alpha)
         let chevron = NSRect(x: shape.maxX - ChoicePillLook.padding - ChoicePillLook.chevronWidth, y: shape.minY,
                              width: ChoicePillLook.chevronWidth, height: shape.height)
         SymbolImageCache.draw(ChoicePillLook.chevron, pointSize: ChoicePillLook.chevronPointSize, weight: .bold,

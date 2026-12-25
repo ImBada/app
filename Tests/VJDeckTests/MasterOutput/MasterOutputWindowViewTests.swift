@@ -276,15 +276,18 @@ final class MasterOutputWindowViewTests: XCTestCase {
 
     /// The picture keeps its shape, and at the smallest size nothing lies over its neighbor.
     func testTheLayoutHoldsAtAnySize() throws {
-        for size in [NSSize(width: 960, height: 580), NSSize(width: 700, height: 900), MasterOutputWindowView.minSize] {
+        for size in [NSSize(width: 960, height: 580), NSSize(width: 700, height: 900),
+                     NSSize(width: MasterOutputWindowView.fullFadeLengthWidth, height: 200),
+                     NSSize(width: MasterOutputWindowView.fullHeaderWidth, height: 200), MasterOutputWindowView.minSize] {
             let view = makeView(size: size)
             let picture = try XCTUnwrap(view.subviews.first { type(of: $0) == NSView.self && $0.frame.height > 40 })
             XCTAssertEqual(picture.frame.width * 9 / 16, picture.frame.height, accuracy: 1, "\(size)")
             XCTAssertGreaterThanOrEqual(picture.frame.minY, 35)
             XCTAssertLessThanOrEqual(picture.frame.maxY, size.height - 44)
             XCTAssertLessThanOrEqual(picture.frame.maxX, view.opacityFader.frame.minX)
-            XCTAssertGreaterThan(view.opacityFader.frame.height, 20)
-            XCTAssertGreaterThan(view.crossfader.frame.width, 100)
+            // Longer than their knobs, so they still move.
+            XCTAssertGreaterThan(view.opacityFader.frame.height, view.opacityFader.knobRect.height + 8)
+            XCTAssertGreaterThan(view.crossfader.frame.width, view.crossfader.knobRect.width + 20)
 
             func shape(_ view: NSView) -> NSRect { view.alignmentRect(forFrame: view.frame) }
             let bar = [view.deckAPopUp, view.toAButton, view.crossfader, view.toBButton, view.deckBPopUp, view.fadeLengthPill]
@@ -296,6 +299,25 @@ final class MasterOutputWindowViewTests: XCTestCase {
                     XCTAssertLessThan(shape(left).maxX, shape(right).minX, "\(size): \(left) \(right)")
                 }
                 XCTAssertLessThanOrEqual(try XCTUnwrap(row.last).frame.maxX, size.width)
+            }
+        }
+    }
+
+    /// The fade length goes first, then the blend mode; both take their words back once there is room.
+    func testThePillsAreShortInANarrowWindow() throws {
+        let view = makeView()
+        let (fade, blend) = (view.fadeLengthPill, view.blendModePill)
+        let (fullFade, fullBlend) = (fade.size.width, blend.size.width)
+        for (width, isFadeShort, isBlendShort) in [
+            (MasterOutputWindowView.minSize.width, true, true), (MasterOutputWindowView.fullHeaderWidth, true, false),
+            (MasterOutputWindowView.fullFadeLengthWidth, false, false),
+        ] {
+            try XCTUnwrap(view.window).setContentSize(NSSize(width: width, height: 200))
+            view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(fade.size.width < fullFade, isFadeShort, "\(width)")
+            XCTAssertEqual(blend.size.width < fullBlend, isBlendShort, "\(width)")
+            for pill in [fade, blend] as [NSView] {
+                XCTAssertEqual(pill.alignmentRect(forFrame: pill.frame).width, pill.intrinsicContentSize.width, "\(width)")
             }
         }
     }
