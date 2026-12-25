@@ -417,6 +417,36 @@ final class MasterOutputViewModel: ObservableObject {
         applyDeckChange(layerDecks)
     }
 
+    // MARK: - Layouts
+
+    var layoutState: LayoutState.Master {
+        .init(deckA: deckA ?? pendingDeckA, deckB: deckB ?? pendingDeckB, crossfade: fade?.target ?? crossfade,
+              blendMode: blendMode.rawValue, fadeBeats: fadeBeats, opacity: masterOpacity, layers: layerStack)
+    }
+
+    /// Replaces everything set on Master Output and in the Layers window with a layout's. Its decks
+    /// open in `openDecks`, after all others closed, and take their places as at launch.
+    func restore(_ saved: LayoutState.Master, openDecks: () -> Void) {
+        // Nothing pressed before must change it afterwards.
+        disarmCues()
+        for id in waitingLayers.keys { quantizer.cancel(.layer(id)) }
+        waitingLayers = [:]
+        crossfade = min(max(saved.crossfade, 0), 1)
+        masterOpacity = min(max(saved.opacity, 0), 1)
+        if let mode = MasterBlendMode(rawValue: saved.blendMode) { blendMode = mode }
+        if Self.fadeLengths.contains(saved.fadeBeats) { fadeBeats = saved.fadeBeats }
+
+        initialDeckRestore = .explicit
+        deckA = nil
+        deckB = nil
+        pendingDeckA = saved.deckA
+        pendingDeckB = saved.deckB
+        applyLayerStack(saved.layers, debounceSave: true)
+        openDecks()
+        finishInitialDeckRestore()
+        savePersistentState()
+    }
+
     private func observeDeckSubtitles(_ decks: [Int: PlayerViewModel]) {
         deckSubtitleCancellables.removeAll()
         refreshDeckSubtitles(from: decks)

@@ -111,10 +111,14 @@ final class DashboardWindows {
         if open.contains(id), let next = profiles.first(where: { !open.contains($0.id) })?.id {
             controller(next).replace(controller(id))
         }
+        closeForGood(id)
+        dashboards.delete(id)
+    }
+
+    private func closeForGood(_ id: Int) {
         let controller = controllers.removeValue(forKey: id)
         controller?.openWindow?.close()
         controller?.forgetFrames()
-        dashboards.delete(id)
     }
 
     // MARK: - Launch and layouts
@@ -132,6 +136,13 @@ final class DashboardWindows {
     var layout: [WindowLayout.Deck]? {
         let windows = open.compactMap { id in controllers[id]?.layoutFrame.map { WindowLayout.Deck(number: id, frame: $0) } }
         return windows.isEmpty ? nil : windows
+    }
+
+    /// Makes the profiles those of a layout, and closes the windows of the others. Its own windows
+    /// come with `applyLayout`.
+    func restore(_ profiles: [LayoutState.Dashboard]) {
+        for profile in dashboards.store.profiles where !profiles.contains(where: { $0.id == profile.id }) { closeForGood(profile.id) }
+        dashboards.restore(profiles)
     }
 
     /// Opens a layout's windows and closes the rest, the one used last at the end. A profile that is

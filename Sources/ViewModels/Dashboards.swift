@@ -124,6 +124,23 @@ final class Dashboards {
         models[id]?.changes.send()
     }
 
+    /// Makes the profiles those of a layout. The windows of those it lacks are closed already. Its
+    /// inputs come with its other mappings; until then the new profiles have none.
+    func restore(_ saved: [LayoutState.Dashboard]) {
+        for id in store.profiles.map(\.id) where !saved.contains(where: { $0.id == id }) { delete(id) }
+        for model in models.values {
+            model.setEditing(false)
+            model.releaseAll()
+        }
+        store.replaceAll(with: saved)
+        let added = store.profiles.filter { models[$0.id] == nil }
+        MIDIMappingStore.addDashboards(added.map(\.id))
+        for profile in added { makeModel(of: profile) }
+        setRecent(added.map(\.id).reversed() + recent)
+        for model in models.values { model.profileWasReplaced() }
+        changes.send()
+    }
+
     /// Deletes the profile, whose window is closed, with its inputs. What it held is let go.
     func delete(_ id: Int) {
         guard let model = models.removeValue(forKey: id) else { return }

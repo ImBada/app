@@ -306,7 +306,7 @@ enum WaveformZoom {
 }
 
 /// How the deck waveform is colored.
-enum WaveformColorStyle: String, CaseIterable, Sendable {
+enum WaveformColorStyle: String, CaseIterable, Codable, Sendable {
     /// Bass, mids and highs each as their own envelope, overlaid: bass blue,
     /// mids amber, highs white. The default.
     case threeBand
@@ -336,7 +336,7 @@ enum WaveformColorStyle: String, CaseIterable, Sendable {
 }
 
 /// Where the deck waveform's playhead sits across the strip.
-enum WaveformPlayheadPosition: String, CaseIterable, Sendable {
+enum WaveformPlayheadPosition: String, CaseIterable, Codable, Sendable {
     /// Toward the left, like a CDJ-3000: more of what is coming is in view. The default.
     case left
     /// In the middle, as much behind as ahead.

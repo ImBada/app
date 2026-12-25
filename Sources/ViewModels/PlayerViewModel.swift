@@ -422,6 +422,30 @@ final class PlayerViewModel: ObservableObject {
         defaults.set(numbers.sorted(), forKey: Self.playsOnLoadKey)
     }
 
+    /// The numbers with Play on Load on, for a layout. Set before its decks open: each reads its own.
+    static var savedNumbersPlayingOnLoad: [Int] {
+        get { numbersPlayingOnLoad(in: .standard).sorted() }
+        set { UserDefaults.standard.set(newValue, forKey: playsOnLoadKey) }
+    }
+
+    /// What is set on the deck, for a layout. While a tab is routed here, the deck's own.
+    var layoutState: LayoutState.Deck {
+        let own = deckSettingsBeforeBrowserLink ?? (isLooping, basePlaybackRate, volume, isMuted)
+        return .init(volume: own.volume, isMuted: own.isMuted, isLooping: own.isLooping, rate: own.baseRate,
+                     isMediaLoadLocked: isMediaLoadLocked, audioOutput: deckAudioOutput.selection)
+    }
+
+    /// Sets a deck that a layout just opened.
+    func restore(_ saved: LayoutState.Deck) {
+        volume = min(max(saved.volume, 0), 1)
+        isMuted = saved.isMuted
+        isLooping = saved.isLooping
+        setBasePlaybackRate(saved.rate)
+        if isMediaLoadLocked != saved.isMediaLoadLocked { toggleMediaLoadLock() }
+        let output = saved.audioOutput.map(DeckAudioOutput.init) ?? .appDefault
+        if deckAudioOutput != output { deckAudioOutput = output }
+    }
+
     var isMediaChangeBlocked: Bool {
         isMediaLoadLocked && playbackState == .playing
     }

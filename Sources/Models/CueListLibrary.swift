@@ -81,6 +81,14 @@ final class CueListLibrary {
         write()
     }
 
+    /// Replaces every list with a layout's. There is always one: without any nothing changes.
+    func replaceAll(with lists: [CueList], selecting id: UUID) {
+        guard let first = lists.first else { return }
+        self.lists = lists
+        selectedID = lists.contains { $0.id == id } ? id : first.id
+        write()
+    }
+
     // MARK: - File
 
     private func load() {

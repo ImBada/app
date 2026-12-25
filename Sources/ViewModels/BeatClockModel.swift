@@ -223,6 +223,40 @@ final class BeatClockModel {
         update()
     }
 
+    // MARK: Layouts
+
+    var layoutState: LayoutState.Clock {
+        var saved = LayoutState.Clock(source: "auto", quantize: quantizer.mode.rawValue,
+                                      sendsMIDIClock: midiClock?.isOn, midiClockOffset: midiClock?.offset)
+        switch status.mode {
+        case .auto: break
+        case .deck(let number): saved.source = FXScope.deck(number).path
+        case .tap:
+            saved.source = "tap"
+            saved.bpm = currentFreeTimeline(at: now()).bpm
+        }
+        return saved
+    }
+
+    /// Takes a layout's settings. A deck it follows must be open already.
+    func restore(_ saved: LayoutState.Clock) {
+        if saved.source == "tap" {
+            select(.tap)
+            if let bpm = saved.bpm, bpm.isFinite {
+                let bpm = min(max(bpm, Self.freeBPMRange.lowerBound), Self.freeBPMRange.upperBound)
+                clock.setSource(.free(currentFreeTimeline(at: now()).withBPM(bpm, at: now())))
+                update()
+            }
+        } else if case .deck(let number)? = FXScope(path: saved.source) {
+            select(.deck(number))
+        } else {
+            select(.auto)
+        }
+        BeatQuantizer.Mode(rawValue: saved.quantize).map(quantizer.setMode)
+        saved.midiClockOffset.map { midiClock?.setOffset($0) }
+        saved.sendsMIDIClock.map { midiClock?.setOn($0) }
+    }
+
     private func perform(_ action: MIDIAction, at time: CFTimeInterval?) {
         switch action {
         case .clockTap: tap(at: time)

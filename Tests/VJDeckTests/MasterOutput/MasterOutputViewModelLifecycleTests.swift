@@ -5,7 +5,7 @@ final class MasterOutputViewModelLifecycleTests: XCTestCase {
     /// layer list, so each test puts all of them (and the registered decks) back afterwards.
     static let persistedKeys = [
         "masterOutputDeckA", "masterOutputDeckB", "masterOutputCrossfade",
-        "masterOutputBlendMode", "masterOutputLayerStack",
+        "masterOutputBlendMode", "masterOutputLayerStack", "masterOutputFadeBeats",
     ]
 
     /// Snapshots the persisted keys and registered decks, starts from no saved layer list, and
@@ -16,6 +16,7 @@ final class MasterOutputViewModelLifecycleTests: XCTestCase {
         let saved = persistedKeys.map { ($0, defaults.object(forKey: $0)) }
         let previousDecks = PlaylistViewModel.shared.activeDecks
         defaults.removeObject(forKey: "masterOutputLayerStack")
+        defaults.removeObject(forKey: "masterOutputFadeBeats")
         return {
             PlaylistViewModel.shared.activeDecks = previousDecks
             for (key, value) in saved {

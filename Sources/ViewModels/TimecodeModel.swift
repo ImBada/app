@@ -86,6 +86,14 @@ final class TimecodeModel {
         defaults.set(rate.rawValue, forKey: Self.rateKey)
     }
 
+    var layoutState: LayoutState.Timecode { .init(source: source.rawValue, rate: rate.rawValue) }
+
+    /// Takes a layout's source and frame rate. The time goes on as it does.
+    func restore(_ saved: LayoutState.Timecode) {
+        TimecodeSource(rawValue: saved.source).map(select)
+        TimecodeRate(rawValue: saved.rate).map(select)
+    }
+
     /// `time`: when the press's input arrived (`CACurrentMediaTime` seconds; now when nil).
     func togglePlayPause(at time: CFTimeInterval? = nil) {
         guard canControl else { return }

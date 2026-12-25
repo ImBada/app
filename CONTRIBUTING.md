@@ -110,6 +110,39 @@ old path, or those copies stop receiving updates.
 
 CI runs the full suite on every push by itself; it does not replace this run.
 
+## Layouts
+
+A layout (the Layout menu) keeps everything as it is set up, and loading one replaces all of it: the
+windows, every input mapping, Master Output and the layers, the effects and their presets, the cue lists,
+the Dashboard's profiles, the Timecode, the BPM Clock, what is set on each deck, and the Settings window.
+
+**Check this in every change.** Whatever a change adds that a user can set and that lasts (a setting, a
+window, an effect chain's field, a list, a value in `UserDefaults` or in a file of its own) goes into the
+layouts in the same pull request:
+
+- **A window**: `WindowLayout`. A tool window is an entry in `ToolWindow.all`.
+- **An input mapping**: nothing to do for a store in `MIDIMappingStore.shared`.
+- **A setting in `AppSettings`**: `LayoutSetting.all`. `LayoutStateTests` fails while one is neither there nor
+  in `LayoutSetting.leftOut`.
+- **Anything else**: a field in `LayoutState`, with `layoutState` and `restore(_:)` on the model that has it,
+  called from `WindowLayouts.currentState()` (it does not compile without the field) and
+  `WindowLayouts.apply(_:)`, which no test covers: check it in the app. A field added to a type that
+  is saved whole (`FXChain`, `MasterLayerStack`, `CueList`, `DashboardControl`) comes along by itself.
+- A new field is optional. Layouts from before it do not have it, and loading one then leaves that part of
+  the app as it is.
+- Add a test that saves it, changes it and restores it, and name it in the texts of the Layout menu's alerts
+  and in README.md if users would look for it there.
+
+A layout leaves out, on purpose:
+
+- what is played: the videos on the decks and their positions, routed tabs and Syphon inputs, whether
+  the Timecode runs and where it is, Auto Sync, and which display Master Output fills;
+- libraries that every layout shares: playlists, FastFind's folder and search options, hot cues and beat
+  grids of files, and the Web Browser's tabs, bookmarks, history and settings;
+- what belongs to this Mac: cache and memory limits, updates, and which hints were shown.
+
+If something new belongs on this list rather than in the layouts, add it here with the change.
+
 ## Implementation principles
 
 - VoiceOver and other assistive technologies are out of scope. Do not add

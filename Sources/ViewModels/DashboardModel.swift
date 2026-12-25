@@ -103,6 +103,14 @@ final class DashboardModel {
         changes.send()
     }
 
+    /// A layout replaced the profile's name, switch and controls.
+    func profileWasReplaced() {
+        midi.store.isOn = profile.isOn
+        if !profile.isOn { midi.releaseAllActiveInputs() }
+        changes.send()
+        valueChanges.send()
+    }
+
     // MARK: - What the controls show
 
     /// What a control goes by without a name of its own: the first thing it works, or before it is
