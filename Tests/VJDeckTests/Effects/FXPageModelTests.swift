@@ -65,9 +65,17 @@ final class FXPageModelTests: XCTestCase {
         try await super.tearDown()
     }
 
+    /// Its page keeps running, unless the parameters say something else.
     private func effect(_ address: String = "https://example.com/", _ parameters: [String: FXValue] = [:],
                         id: UUID = UUID(), enabled: Bool = true) -> FXInstance {
-        FXInstance(.browserSource, id: id, enabled: enabled, parameters: ["page": .text(address)].merging(parameters) { $1 })
+        FXInstance(.browserSource, id: id, enabled: enabled, parameters: [
+            "page": .text(address), "turningOn": .dropdown("Keep running")
+        ].merging(parameters) { $1 })
+    }
+
+    /// Its page starts anew whenever it turns on.
+    private func reloading(_ address: String = "https://example.com/", id: UUID = UUID(), enabled: Bool = true) -> FXInstance {
+        effect(address, ["turningOn": .dropdown("Reload page")], id: id, enabled: enabled)
     }
 
     private func set(_ effects: [FXInstance], next: [FXInstance] = [], in scope: FXScope = .deck(1)) {
@@ -142,6 +150,116 @@ final class FXPageModelTests: XCTestCase {
         XCTAssertEqual(browsers[0].taken(), ["open muted"])
     }
 
+    // MARK: Opening late
+
+    /// So an effect that is off does not start Chromium when the app launches.
+    func testAPageThatReloadsOpensWhenItsEffectFirstTurnsOn() throws {
+        let off = reloading(enabled: false), on = reloading(id: off.id)
+        set([off])
+        model.endTurn()
+        XCTAssertTrue(browsers.isEmpty)
+        XCTAssertNil(model.failure(of: off.id))
+        set([on])
+        model.endTurn()
+        XCTAssertEqual(browsers.count, 1)
+        XCTAssertEqual(browsers[0].taken(), ["open muted"], "loaded once")
+        try draw(browsers[0])
+        XCTAssertNotNil(try shown(on))
+        // From then on it is there, and turning on again takes no longer than a reload.
+        set([off])
+        model.endTurn()
+        XCTAssertEqual(browsers[0].taken(), [])
+        set([on])
+        model.endTurn()
+        XCTAssertEqual(browsers[0].taken(), ["reload"])
+        XCTAssertEqual(browsers.count, 1)
+    }
+
+    func testAPageThatHasNotOpenedYetOpensAsItWasLastSet() throws {
+        let off = reloading(enabled: false)
+        let set = { (isOn: Bool) in
+            self.set([self.effect("https://example.com/2", [
+                "turningOn": .dropdown("Reload page"), "pageSize": .point(SIMD2(800, 600)), "css": .text("p {}"),
+                "sound": .toggle(true)
+            ], id: off.id, enabled: isOn)])
+        }
+        self.set([off])
+        model.endTurn()
+        set(false)
+        model.endTurn()
+        XCTAssertTrue(browsers.isEmpty)
+        let page = try XCTUnwrap(model.livePage(of: off.id))
+        XCTAssertEqual(page.state.address, "https://example.com/2")
+        XCTAssertEqual([page.state.width, page.state.height], [800, 600])
+        set(true)
+        model.endTurn()
+        XCTAssertEqual(browsers.map(\.page), [
+            FXWebPage(address: "https://example.com/2", width: 800, height: 600, css: "p {}", owner: off.id)
+        ])
+        XCTAssertEqual(browsers[0].taken(), ["open"], "and is heard at once")
+    }
+
+    func testAPageThatReloadsOpensForAChainThatWaitsToTurnItOn() throws {
+        let off = reloading(enabled: false)
+        set([off], next: [off])
+        model.endTurn()
+        XCTAssertTrue(browsers.isEmpty)
+        let on = reloading(id: off.id)
+        set([off], next: [on])
+        model.endTurn()
+        XCTAssertEqual(browsers.count, 1)
+        let browser = browsers[0]
+        browser.send(.started)
+        try draw(browser)
+        XCTAssertEqual(browser.taken(), ["open muted"])
+        set([on])
+        model.endTurn()
+        XCTAssertEqual(browser.taken(), ["reload"])
+        XCTAssertNil(try shown(on), "it starts anew")
+        browser.send(.started)
+        try draw(browser)
+        XCTAssertNotNil(try shown(on))
+        XCTAssertEqual(browsers.count, 1)
+    }
+
+    func testAPageThatReloadsOpensForItsUserWhileItsEffectIsOff() throws {
+        let off = reloading(enabled: false)
+        set([off])
+        model.endTurn()
+        let page = try XCTUnwrap(model.livePage(of: off.id))
+        page.setFocused(true)
+        page.use(density: 1)
+        page.stopUsing()
+        model.endTurn()
+        XCTAssertTrue(browsers.isEmpty, "gone again before it opened")
+        page.setFocused(true)
+        page.use(density: 1)
+        model.endTurn()
+        XCTAssertEqual(browsers.count, 1)
+        XCTAssertEqual(browsers[0].taken(), ["open muted", "focus"])
+        page.stopUsing()
+        model.endTurn()
+        XCTAssertEqual(browsers[0].taken(), ["blur"], "it stays")
+    }
+
+    func testAPageThatReloadsOpensWhenAskedToLoad() {
+        let off = reloading(enabled: false)
+        set([off])
+        model.endTurn()
+        model.reload(off.id)
+        model.endTurn()
+        XCTAssertEqual(browsers.count, 1)
+    }
+
+    func testAPageOpensOnceItIsToKeepRunning() {
+        let off = reloading(enabled: false)
+        set([off])
+        model.endTurn()
+        set([effect(id: off.id, enabled: false)])
+        model.endTurn()
+        XCTAssertEqual(browsers.map(\.page), [FXWebPage(address: "https://example.com/", width: 1920, height: 1080)])
+    }
+
     // MARK: Changing
 
     func testAnEffectsOwnPageChangesInPlace() throws {
@@ -186,12 +304,11 @@ final class FXPageModelTests: XCTestCase {
     // MARK: Turning on
 
     func testAPageThatReloadsStartsAnewWhenItsEffectTurnsOn() throws {
-        let set = { (isOn: Bool, id: UUID) in
-            self.set([self.effect("https://example.com/", ["turningOn": .dropdown("Reload page")], id: id, enabled: isOn), self.effect()])
-        }
+        let set = { (isOn: Bool, id: UUID) in self.set([self.reloading(id: id, enabled: isOn), self.effect()]) }
         let id = UUID(), one = effect(id: id)
-        set(false, id)
+        set(true, id)
         model.endTurn()
+        set(false, id)
         XCTAssertEqual(browsers.count, 2, "another effect with this page must not see it start again")
         let browser = browsers[0]
         browser.send(.started)
@@ -290,6 +407,33 @@ final class FXPageModelTests: XCTestCase {
         XCTAssertEqual(browsers[0].taken(), ["unmute"])
         set([effect("https://example.com/", loud, id: id, enabled: false), effect()])
         XCTAssertEqual(browsers[0].taken(), ["mute"])
+    }
+
+    /// The page as it was goes on playing until the new one has started.
+    func testAPageThatStartsAnewIsNotHeardBeforeItHas() {
+        let id = UUID()
+        let set = { (isOn: Bool) in
+            self.set([self.effect("https://example.com/", ["turningOn": .dropdown("Reload page"), "sound": .toggle(true)],
+                                  id: id, enabled: isOn)])
+        }
+        set(true)
+        model.endTurn()
+        let browser = browsers[0]
+        browser.send(.started)
+        XCTAssertEqual(browser.taken(), ["open"])
+        set(false)
+        XCTAssertEqual(browser.taken(), ["mute"])
+        set(true)
+        XCTAssertEqual(browser.taken(), ["reload"])
+        browser.send(.started)
+        XCTAssertEqual(browser.taken(), ["unmute"])
+        // Off again before it has started.
+        set(false)
+        set(true)
+        set(false)
+        XCTAssertEqual(browser.taken(), ["mute", "reload"])
+        browser.send(.started)
+        XCTAssertEqual(browser.taken(), [])
     }
 
     // MARK: Drawing
