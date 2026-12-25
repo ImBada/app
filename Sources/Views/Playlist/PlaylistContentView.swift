@@ -85,6 +85,8 @@ final class PlaylistContentView: NSView {
     let linkButton: InputMappingButton
 
     private var subscriptions: Set<AnyCancellable> = []
+    /// Looks for the entries' files while the window is open.
+    private var fileSubscription: AnyCancellable?
     private var needsReconcile = false
     /// How many times the pane caught up with the view model; tests check what is skipped.
     private(set) var reconcileCount = 0
@@ -297,6 +299,13 @@ final class PlaylistContentView: NSView {
         vm.$activeDecks.map { Array($0.keys) }.removeDuplicates().dropFirst()
             .sink(receiveValue: refresh).store(in: &subscriptions)
         vm.$deckLoadedURLs.removeDuplicates().dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+        vm.fileCheck.$missingIDs.dropFirst().sink(receiveValue: refresh).store(in: &subscriptions)
+        // Files come and go while another app is in front, or with their disk.
+        let workspace = NSWorkspace.shared.notificationCenter
+        fileSubscription = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .merge(with: workspace.publisher(for: NSWorkspace.didMountNotification),
+                   workspace.publisher(for: NSWorkspace.didUnmountNotification))
+            .sink { [weak self] _ in self?.checkFiles() }
         vm.$isLibraryReadOnly.removeDuplicates().dropFirst().sink { [weak self] isReadOnly in
             guard let self else { return }
             if isReadOnly { self.cancelItemRename() }
@@ -368,11 +377,17 @@ final class PlaylistContentView: NSView {
             // The row being renamed is gone, and with it its field: end the rename,
             // or the shortcuts it turns off stay off.
             if let editingItemID, !visible.contains(editingItemID) { cancelItemRename(refresh: false) }
+            vm.fileCheck.check(rows.items)
         }
         isShowingItems = true
         listArea.isHidden = false
         itemsCoordinator.update(itemsTableContent(for: playlist, rows: rows), table: itemsTable)
         noResultsLabel.isHidden = !(vm.isSearchActive && rows.items.isEmpty)
+    }
+
+    /// Looks again for the files of the entries on show; rows that change redraw when it is done.
+    private func checkFiles() {
+        if isShowingItems { vm.fileCheck.check(vm.visibleRows.items) }
     }
 
     /// Hides the entries. The table keeps where it was scrolled to for when the playlist comes back.
@@ -395,6 +410,7 @@ final class PlaylistContentView: NSView {
             set: { [weak self] in self?.itemEditName = $0 }
         )
         let editingID = editingItemPlaylistID == playlistID ? editingItemID : nil
+        let missingIDs = vm.fileCheck.missingIDs
 
         return PlaylistItemsTable(
             playlistID: playlistID,
@@ -417,6 +433,7 @@ final class PlaylistContentView: NSView {
                 return PlaylistItemRow(
                     item: item,
                     index: rows.indices[row] + 1,
+                    isMissing: item.isMissing || missingIDs.contains(item.id),
                     deckNumbers: deckNumbers,
                     loadedDeckNumbers: Set(deckNumbers.filter { vm.isItemLoaded(item, inDeck: $0) }),
                     canRemove: canEdit,
@@ -511,6 +528,7 @@ final class PlaylistContentView: NSView {
     func windowWillClose() {
         commitItemRename()
         itemsCoordinator.viewportTracker.detach()
+        fileSubscription = nil
     }
 
     // MARK: Keyboard

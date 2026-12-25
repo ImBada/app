@@ -29,6 +29,8 @@ final class PlaylistViewModel: ObservableObject {
         }
     }
     let session = PlaylistSessionState()
+    /// Which entries shown have lost their file.
+    let fileCheck = PlaylistFileCheck()
     private var restoringSession = false
     @Published var selectedItemIDs: Set<UUID> = [] {
         didSet {
@@ -590,6 +592,7 @@ final class PlaylistViewModel: ObservableObject {
         } else {
             let resolvedURL = item.resolveURL()
             PlaylistItemLocationCache.shared.update(resolvedURL, for: item)
+            fileCheck.record(item, isMissing: resolvedURL?.isInTrash ?? true)
             guard let url = resolvedURL else { return false }
             accepted = playerVM.loadVideo(
                 url: url,

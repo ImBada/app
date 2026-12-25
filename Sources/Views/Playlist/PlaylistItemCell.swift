@@ -8,6 +8,8 @@ import SwiftUI
 struct PlaylistItemRow {
     let item: PlaylistItem
     let index: Int
+    /// Its file was not there at the last look, or never was (`item.isMissing`).
+    let isMissing: Bool
     let deckNumbers: [Int]
     let loadedDeckNumbers: Set<Int>
     let canRemove: Bool
@@ -22,7 +24,7 @@ struct PlaylistItemRow {
 
     func hasSameDisplay(as other: PlaylistItemRow) -> Bool {
         item.hasSameDisplay(as: other.item) && item.fileExtension == other.item.fileExtension
-            && index == other.index && deckNumbers == other.deckNumbers
+            && index == other.index && isMissing == other.isMissing && deckNumbers == other.deckNumbers
             && loadedDeckNumbers == other.loadedDeckNumbers && isRenaming == other.isRenaming
     }
 
@@ -98,6 +100,9 @@ final class PlaylistItemCell: NSTableCellView, NSTextFieldDelegate {
     /// How many times the cell redrew its content; tests use it to check that unchanged rows are skipped.
     private(set) var displayUpdateCount = 0
     var displayedTitle: String { titleLabel.stringValue }
+    var displayedBadge: String { badge.text }
+    var showsMissing: Bool { !missingLabel.isHidden }
+    var showsDeckButtons: Bool { !deckButtons.isHidden }
 
     private let stack = NSStackView()
     private let indexLabel = NSTextField(labelWithString: "")
@@ -204,15 +209,16 @@ final class PlaylistItemCell: NSTableCellView, NSTextFieldDelegate {
             .paragraphStyle: Self.middleTruncation,
             .foregroundColor: NSColor.white.withAlphaComponent(0.85)
         ]
-        if item.isMissing {
+        if newRow.isMissing {
             titleAttributes[.foregroundColor] = NSColor.systemRed.withAlphaComponent(0.6)
             titleAttributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             titleAttributes[.strikethroughColor] = NSColor.systemRed.withAlphaComponent(0.5)
         }
         titleLabel.attributedStringValue = NSAttributedString(string: item.displayTitle, attributes: titleAttributes)
 
-        badge.update(text: item.fileExtension.uppercased(), isMissing: item.isMissing)
-        missingLabel.isHidden = !item.isMissing
+        badge.update(text: item.badgeText, isMissing: newRow.isMissing)
+        missingLabel.isHidden = !newRow.isMissing
+        // A file that went away may be back with its disk, so its deck buttons stay.
         deckButtons.isHidden = item.isMissing
         if !item.isMissing {
             deckButtons.update(deckNumbers: newRow.deckNumbers, loaded: newRow.loadedDeckNumbers)
@@ -297,6 +303,7 @@ final class PlaylistItemCell: NSTableCellView, NSTextFieldDelegate {
 
 private final class PlaylistBadgeView: NSView {
     private let label = NSTextField(labelWithString: "")
+    var text: String { label.stringValue }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)

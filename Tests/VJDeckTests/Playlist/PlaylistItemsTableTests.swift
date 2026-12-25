@@ -313,7 +313,7 @@ extension PlaylistItemRow {
         onCommit: @escaping () -> Void = {}, onCancel: @escaping () -> Void = {}
     ) -> PlaylistItemRow {
         PlaylistItemRow(
-            item: item, index: index, deckNumbers: deckNumbers, loadedDeckNumbers: [],
+            item: item, index: index, isMissing: item.isMissing, deckNumbers: deckNumbers, loadedDeckNumbers: [],
             canRemove: canRemove, canRename: canRename, isRenaming: isRenaming,
             renameText: .constant(item.displayTitle),
             onLoadToDeck: { _ in }, onRemove: {}, onBeginRename: {},
