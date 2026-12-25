@@ -12,14 +12,19 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
         var exitFullscreen: () -> Void = {}
     }
 
-    /// The fade length takes its width from the crossfader, which stays as long as without it.
-    static let minSize = NSSize(width: 620, height: 160)
+    /// As narrow as the header's buttons allow, and as low as leaves the opacity fader a track to move along.
+    static let minSize = NSSize(width: 420, height: 150)
+    /// Narrower, the fade length shows only its beats, which leaves the crossfader its track.
+    static let fullFadeLengthWidth: CGFloat = 500
+    /// Narrower still, the blend mode's name is short too and the bar's gaps are tight.
+    static let fullHeaderWidth: CGFloat = 460
 
     private static let controlHeight = WindowChrome.headerControlHeight
     private static let toolSize = NSSize(width: ToolbarButtonLook.width, height: controlHeight)
     private static let barHeight: CGFloat = 44
-    private static let barPadding: CGFloat = 16
-    private static let barGap: CGFloat = 12
+    /// The bar's padding, and the gap between its controls.
+    private static let barSpacing: (padding: CGFloat, gap: CGFloat) = (16, 12)
+    private static let tightBarSpacing: (padding: CGFloat, gap: CGFloat) = (10, 6)
     private static let deckPopUpWidth: CGFloat = 80
     /// The opacity column's padding, and the gap between its fader and button.
     private static let columnPadding = NSSize(width: 6, height: 8)
@@ -57,7 +62,7 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
         self.preview = preview
         self.actions = actions
         blendModePill = ChoicePillControlButton(
-            choices: MasterBlendMode.allCases, title: \.label, selection: viewModel.blendMode,
+            choices: MasterBlendMode.allCases, title: \.label, shortTitle: \.shortLabel, selection: viewModel.blendMode,
             help: "Blend Mode", height: Self.controlHeight
         ) { [weak viewModel] in viewModel?.blendMode = $0 }
         mappingButton = InputMappingButton(midi: midi, size: Self.toolSize)
@@ -75,6 +80,7 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
         // Named and set apart, or it would read as deck B's.
         fadeLengthPill = ChoicePillControlButton(
             name: "Fade", choices: MasterOutputViewModel.fadeLengths, title: MasterOutputViewModel.fadeLengthTitle,
+            shortTitle: MasterOutputViewModel.fadeLengthShortTitle,
             menuTitle: MasterOutputViewModel.fadeLengthMenuTitle, selection: viewModel.fadeBeats,
             help: "How long the crossfader takes to A or B when you press them, in the BPM Clock's beats", height: 24
         ) { [weak viewModel] in viewModel?.fadeBeats = $0 }
@@ -259,6 +265,7 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
                                width: titleSize.width, height: titleSize.height)
         placeLabel(titleLabel, textRect: titleRect)
         let y = midY - Self.controlHeight / 2
+        blendModePill.isShort = width < Self.fullHeaderWidth
         var x = titleRect.maxX + 6
         for button in [blendModePill, layersButton] as [ToolbarControlButton] {
             button.setFrame(shape: NSRect(origin: NSPoint(x: x, y: y), size: button.size))
@@ -296,29 +303,31 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
             let height = popUp.alignmentRect(forFrame: NSRect(origin: .zero, size: popUp.intrinsicContentSize)).height
             popUp.frame = popUp.frame(forAlignmentRect: NSRect(x: x, y: midY - height / 2, width: Self.deckPopUpWidth, height: height))
         }
+        let (padding, gap) = bounds.width < Self.fullHeaderWidth ? Self.tightBarSpacing : Self.barSpacing
         let labelWidth = deckALabel.textSize.width
         let button = MappableControlButton.defaultSize
 
-        var x = Self.barPadding
+        var x = padding
         placeLabel(deckALabel, centeredIn: NSRect(x: x, y: midY, width: labelWidth, height: 0))
         x += labelWidth + 4
         placePopUp(deckAPopUp, x: x)
-        x += Self.deckPopUpWidth + Self.barGap
+        x += Self.deckPopUpWidth + gap
         place(toAButton, x: x, size: button)
-        let faderLeft = x + button.width + Self.barGap
+        let faderLeft = x + button.width + gap
 
-        x = bounds.width - Self.barPadding
+        fadeLengthPill.isShort = bounds.width < Self.fullFadeLengthWidth
+        x = bounds.width - padding
         x -= fadeLengthPill.size.width
         place(fadeLengthPill, x: x, size: fadeLengthPill.size)
-        x -= Self.barGap + 1
+        x -= gap + 1
         place(fadeSeparator, x: x, size: NSSize(width: 1, height: 20))
-        x -= Self.barGap + labelWidth
+        x -= gap + labelWidth
         placeLabel(deckBLabel, centeredIn: NSRect(x: x, y: midY, width: labelWidth, height: 0))
         x -= 4 + Self.deckPopUpWidth
         placePopUp(deckBPopUp, x: x)
-        x -= Self.barGap + button.width
+        x -= gap + button.width
         place(toBButton, x: x, size: button)
-        x -= Self.barGap
+        x -= gap
         place(crossfader, x: faderLeft, size: NSSize(width: max(0, x - faderLeft), height: MasterFaderView.thickness))
     }
 }

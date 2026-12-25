@@ -56,6 +56,15 @@ enum MasterBlendMode: Int32, CaseIterable, Identifiable {
         case .impactCut: return "Impact Cut"
         }
     }
+
+    /// Where there is no room: the two longest names lose their second word.
+    var shortLabel: String {
+        switch self {
+        case .projection: return "Projection"
+        case .liquidGlass: return "Liquid"
+        default: return label
+        }
+    }
 }
 
 @MainActor
@@ -191,6 +200,9 @@ final class MasterOutputViewModel: ObservableObject {
     static func fadeLengthTitle(_ beats: Int) -> String {
         beats == 0 ? "Instant" : beats == 1 ? "1 beat" : "\(beats) beats"
     }
+
+    /// The beats alone, where there is no room; Instant is 0.
+    static func fadeLengthShortTitle(_ beats: Int) -> String { "\(beats)" }
 
     /// "8 beats (2 bars)", for the menu.
     static func fadeLengthMenuTitle(_ beats: Int) -> String {

@@ -242,7 +242,10 @@ enum ToolbarButtonLook {
 class ToolbarControlButton: RoundedControlButton, NSMenuDelegate, NSPopoverDelegate {
     /// The deck's size; the Playlist window uses smaller ones.
     static let size = NSSize(width: ToolbarButtonLook.width, height: 26)
-    let size: NSSize
+    /// Its owner lays it out again when a subclass changes this.
+    var size: NSSize {
+        didSet { if size != oldValue { invalidateIntrinsicContentSize() } }
+    }
 
     var activeColor: NSColor = .systemCyan {
         didSet { if activeColor != oldValue { refresh() } }
