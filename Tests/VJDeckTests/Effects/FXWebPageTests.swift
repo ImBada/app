@@ -48,7 +48,8 @@ final class FXWebPageTests: XCTestCase {
         XCTAssertTrue(FXChain([FXInstance(.browserSource)]).pages.isEmpty, "no address yet")
         let plain = effect()
         let use = try XCTUnwrap(FXChain([plain]).pages.first)
-        XCTAssertEqual(use.page, FXWebPage(address: "https://example.com/", width: 1920, height: 1080))
+        XCTAssertEqual(use.page, FXWebPage(address: "https://example.com/", width: 1920, height: 1080, owner: plain.id),
+                       "it loads anew when it turns on")
         XCTAssertFalse(use.page.showsScrollBars)
         XCTAssertEqual(use.effect, plain.id)
         XCTAssertTrue(use.isOn)
@@ -56,10 +57,10 @@ final class FXWebPageTests: XCTestCase {
 
         let set = effect(["pageSize": .point(SIMD2(480, 720)), "transparent": .toggle(false),
                           "scrollBars": .toggle(true), "css": .text("p {}"),
-                          "sound": .toggle(true), "turningOn": .dropdown("Reload page")], enabled: false)
+                          "sound": .toggle(true), "turningOn": .dropdown("Keep running")], enabled: false)
         let other = try XCTUnwrap(FXChain([set]).pages.first, "also while it is off")
         XCTAssertEqual(other.page, FXWebPage(address: "https://example.com/", width: 480, height: 720, isTransparent: false,
-                                             showsScrollBars: true, css: "p {}", owner: set.id))
+                                             showsScrollBars: true, css: "p {}"))
         XCTAssertFalse(other.isOn)
         XCTAssertTrue(other.hasSound)
     }

@@ -325,7 +325,8 @@ most 60 times a second, and only while the effect is in an open deck's chain, or
 while Master Output is open. Memory of all processes with a simple animated page at
 1920 × 1080, by a separate program with the app's CEF code: 284 MB with one page, most of it
 Chromium itself, then 366, 428 and 491 MB with two, three and four. Effects with the same
-page and settings share one.
+page and settings share one where **Turning on** is **Keep running**. A page that is loaded
+again instead opens when its effect first turns on.
 
 A page's picture arrives a few milliseconds after it was asked for, not always in time for
 the next frame. The effect therefore draws the newest picture that had arrived when the page

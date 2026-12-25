@@ -15,7 +15,8 @@ extension FXDefinition {
             FXParameter(id: "scrollBars", kind: .toggle(default: false), label: "Scroll bars", automatable: false),
             FXParameter(id: "css", kind: .css(default: ""), label: "Custom CSS"),
             FXParameter(id: "sound", kind: .toggle(default: false), label: "Sound", automatable: false),
-            FXParameter(id: "turningOn", kind: .dropdown(options: ["Keep running", "Reload page"], default: "Keep running"),
+            // Only a page that keeps running opens before the effect first turns on (`FXPageModel`).
+            FXParameter(id: "turningOn", kind: .dropdown(options: ["Keep running", "Reload page"], default: "Reload page"),
                         label: "Turning on", automatable: false)
         ], fragment: "fxBrowserSource", drawsAlone: true,
         webPage: { effect in

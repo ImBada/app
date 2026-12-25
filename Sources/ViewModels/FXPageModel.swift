@@ -59,8 +59,10 @@ enum FXPageEvent {
 /// Runs the web pages that effects show, each in a hidden browser of its own, and gives their
 /// pictures to the decks and Master (`FXPageStore`). A page is open as long as an effect that shows
 /// it is on an open deck, or on Master while its window is open, also while the effect is off: it is
-/// there when the effect turns on. Effects that set the same page share it, so a preset with the
-/// page that the chain before it showed goes on with it.
+/// there when the effect turns on. Only a page that starts anew then (`FXWebPage.owner`) is not opened
+/// before it is needed, so that an effect that is off does not start Chromium when the app launches.
+/// Effects that set the same page share it, so a preset with the page that the chain before it showed
+/// goes on with it.
 @MainActor
 final class FXPageModel {
     /// How long after it was last asked for a page goes on drawing.
@@ -103,8 +105,12 @@ final class FXPageModel {
         var isOn = false
         /// It shows once a chain that waits for a beat or a cue takes over, and must have a picture then.
         var isExpected = false
+        /// Somebody had it load while its effect was off.
+        var isAskedFor = false
         var expectedAt = -CFTimeInterval.infinity
-        var isMuted = true
+        /// Some effect with sound that shows it is on.
+        var isHeard = false
+        private(set) var isMuted = true
         var isHidden = true
         var density = FXPageDensity()
         var failure: String?
@@ -117,13 +123,25 @@ final class FXPageModel {
             self.page = page
             feed = FXPageFeed { [weak model] in DispatchQueue.main.async { model?.startDrawing() } }
             live = FXLivePage(reload: { [weak self, weak model] in if let self { model?.reload(self) } },
-                              wake: { [weak model] in model?.startDrawing() })
+                              wake: { [weak model] in model?.wake() })
             live.update { ($0.address, $0.width, $0.height) = (page.address, page.width, page.height) }
         }
+
+        /// Whether it is to have a browser. One that it has stays: the effect then turns on again without
+        /// the wait for a new one.
+        var isNeeded: Bool { page.owner == nil || isOn || isExpected || isAskedFor || live.isUsed }
 
         /// A page that starts anew whenever its effect turns on must not show as it was before that.
         func updateBlank() {
             feed.isBlank = failure != nil || waitsForStart || (page.owner != nil && !isOn)
+        }
+
+        /// Nor may it be heard: until the new page has started, the one before goes on playing.
+        func updateMuted() {
+            let mutes = !isHeard || waitsForStart
+            guard mutes != isMuted else { return }
+            isMuted = mutes
+            browser?.setMuted(mutes)
         }
     }
 
@@ -196,10 +214,8 @@ final class FXPageModel {
                 $0.isOn = isOn
                 $0.scopes = uses.filter { $0.value.contains { next[$0.effect] === page } }.keys.sorted { $0.order < $1.order }
             }
-            if page.isMuted == isHeard {
-                page.isMuted = !isHeard
-                page.browser?.setMuted(!isHeard)
-            }
+            page.isHeard = isHeard
+            page.updateMuted()
         }
         publish()
         setNeedsTurnEnd()
@@ -228,7 +244,7 @@ final class FXPageModel {
             page.live.end()
         }
         open.removeAll { page in !pages.values.contains { $0 === page } }
-        for page in open where page.browser == nil && page.failure == nil {
+        for page in open where page.browser == nil && page.failure == nil && page.isNeeded {
             page.browser = makeBrowser(page.page, page.density.value, page.isMuted) { [weak self, weak page] event in
                 guard let self, let page, page.browser != nil else { return }
                 handle(event, of: page)
@@ -246,6 +262,8 @@ final class FXPageModel {
         page.page = next
         page.live.update { ($0.width, $0.height) = (next.width, next.height) }
         guard let browser = page.browser else {
+            // No browser says where it is.
+            page.live.update { $0.address = next.address }
             page.failure = nil
             return
         }
@@ -264,6 +282,7 @@ final class FXPageModel {
         page.live.update { $0.failure = nil }
         page.waitsForStart = anew || hadFailed
         page.updateBlank()
+        page.updateMuted()
         page.live.takeBackQuestion()
         if anew, !hadFailed { page.browser?.reload() } else { page.browser?.load(page.page.address) }
         if hadFailed { changes.send() }
@@ -276,6 +295,7 @@ final class FXPageModel {
         case .started:
             page.waitsForStart = false
             page.updateBlank()
+            page.updateMuted()
         case .failed(let reason):
             fail(page, reason)
         default:
@@ -303,7 +323,8 @@ final class FXPageModel {
 
     private func reload(_ page: Page) {
         guard page.browser != nil else {
-            // It could not start.
+            // It could not start, or was not needed yet.
+            page.isAskedFor = true
             page.failure = nil
             page.live.update { $0.failure = nil }
             page.updateBlank()
@@ -317,6 +338,12 @@ final class FXPageModel {
 
     /// The effect's page for somebody to use, nil while it is not open: its deck or Master is closed.
     func livePage(of effect: UUID) -> FXLivePage? { pages[effect]?.live }
+
+    /// Somebody begins to use a page, which may not have been needed before.
+    private func wake() {
+        if open.contains(where: { $0.browser == nil && $0.live.isUsed }) { setNeedsTurnEnd() }
+        startDrawing()
+    }
 
     // MARK: - Drawing
 

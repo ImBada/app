@@ -190,10 +190,12 @@ public:
 
     // CefLoadHandler
 
-    void OnLoadStart(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, TransitionType) override {
+    void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
         frame->ExecuteJavaScript(kTypingScript, frame->GetURL(), 0);
         RunScript(frame);
         if (!frame->IsMain()) return;
+        // Chromium applies its own sound setting for the site to each new page, which ends the mute.
+        if (muted_) browser->GetHost()->SetAudioMuted(true);
         typing_frames_.clear();
         // At once: a page that stands still may draw only one picture, and it must count.
         [Delegate() sourceDidStart];

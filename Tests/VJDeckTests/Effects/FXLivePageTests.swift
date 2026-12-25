@@ -31,7 +31,9 @@ final class FXLivePageTests: XCTestCase {
 
     private func effect(_ address: String = "https://example.com/", _ parameters: [String: FXValue] = [:],
                         id: UUID = UUID(), enabled: Bool = true) -> FXInstance {
-        FXInstance(.browserSource, id: id, enabled: enabled, parameters: ["page": .text(address)].merging(parameters) { $1 })
+        FXInstance(.browserSource, id: id, enabled: enabled, parameters: [
+            "page": .text(address), "turningOn": .dropdown("Keep running")
+        ].merging(parameters) { $1 })
     }
 
     private func set(_ effects: [FXInstance], in scope: FXScope = .deck(1)) {
