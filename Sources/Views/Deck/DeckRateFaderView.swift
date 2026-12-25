@@ -20,10 +20,25 @@ final class DeckRateFaderView: DeckModelView {
     /// changes height when its beats arrive.
     private let showsTempo: Bool
     private var beatGrid: BeatGrid?
+    /// The tempo at the deck's rate, which the Dual Deck window shows by itself; empty without beats.
+    @Published private(set) var shownBPM = ""
+    /// Which steps the shown tempo has left; nil while it takes none.
+    @Published private(set) var shownTempoSteps: TempoSteps?
+    /// Off in the Dual Deck window, which has the tempo and its buttons in a place of their own.
+    var showsTempoLine = true {
+        didSet {
+            tempoHoverArea.isHidden = !showsTempoLine
+            reconcile()
+        }
+    }
     /// The track's tempo the readout was last made with.
     private var shownTrackBPM: Double?
+    struct TempoSteps: Equatable {
+        var halve = false
+        var double = false
+    }
     /// Whether the grid's tempo can be halved and doubled, worked out once for each grid.
-    private var tempoSteps = (halve: false, double: false)
+    private var tempoSteps = TempoSteps()
     /// Over the tempo and percent lines: shows the tempo buttons while the pointer is in it.
     let tempoHoverArea = DeckHoverAreaView()
     let halveTempoButton = DeckTempoStepButton(text: "/2", help: "Halve the tempo")
@@ -84,7 +99,8 @@ final class DeckRateFaderView: DeckModelView {
         observe(settings.$playbackRateRangePercent)
         beatGrid.sink { [weak self] grid in
             self?.beatGrid = grid
-            self?.tempoSteps = (grid?.steppingTempo(doubling: false) != nil, grid?.steppingTempo(doubling: true) != nil)
+            self?.tempoSteps = TempoSteps(halve: grid?.steppingTempo(doubling: false) != nil,
+                                          double: grid?.steppingTempo(doubling: true) != nil)
             self?.setNeedsReconcile()
         }.store(in: &subscriptions)
         observe(midi.mappingChanges)
@@ -152,8 +168,11 @@ final class DeckRateFaderView: DeckModelView {
         shownTrackBPM = trackBPM
         let bpm = bpmText(tempo: player.sustainedTempo)
         setText(bpm, of: bpmLabel, fontSize: Self.bpmFontSize, weight: .bold)
-        bpmLabel.isHidden = isMappingMode || bpm.isEmpty
-        let showsTempoSteps = tempoHoverArea.isHovering && !bpmLabel.isHidden && beatGrid?.record != nil
+        if shownBPM != bpm { shownBPM = bpm }
+        let steps = isMappingMode || bpm.isEmpty || beatGrid?.record == nil ? nil : tempoSteps
+        if shownTempoSteps != steps { shownTempoSteps = steps }
+        bpmLabel.isHidden = !showsTempoLine || isMappingMode || bpm.isEmpty
+        let showsTempoSteps = tempoHoverArea.isHovering && !bpmLabel.isHidden && steps != nil
         percentLabel.isHidden = isMappingMode || showsTempoSteps
         halveTempoButton.isHidden = !showsTempoSteps
         doubleTempoButton.isHidden = !showsTempoSteps
@@ -248,7 +267,7 @@ final class DeckRateFaderView: DeckModelView {
         // SwiftUI gives this line of text a point more than AppKit and draws it that much lower
         // (measured against the SwiftUI fader). The tempo takes a line of 9-point text above it.
         let percentHeight = ceil(Self.percentLineHeight) + 1
-        let bpmHeight = showsTempo ? ceil(Self.bpmLineHeight) : 0
+        let bpmHeight = showsTempo && showsTempoLine ? ceil(Self.bpmLineHeight) : 0
         let topHeight: CGFloat = midi.isMappingMode ? 14 : bpmHeight + percentHeight
         resetTarget.place(in: NSRect(x: content.minX, y: content.minY, width: content.width, height: 14))
         // A readout shrunk to fit stays centered on its full-size line. Its field keeps its

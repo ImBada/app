@@ -11,7 +11,11 @@ import Combine
 final class ToolWindow {
     typealias Controller = ToolWindowController & RestorableWindowController
 
+    /// Where the Open menu and a deck's More menu list it.
+    enum MenuSection { case decks, control }
+
     let title: String
+    let section: MenuSection
     /// Its icon in a deck's More menu.
     let symbol: String
     /// Where a layout keeps its frame.
@@ -23,9 +27,10 @@ final class ToolWindow {
     /// Nil until first used. Its window was then never open, so there is nothing to save.
     private(set) var loaded: Controller?
 
-    private init(_ title: String, symbol: String, layoutFrame: WritableKeyPath<WindowLayout, NSRect?>,
+    private init(_ title: String, section: MenuSection = .control, symbol: String, layoutFrame: WritableKeyPath<WindowLayout, NSRect?>,
                  midi: @escaping () -> MIDIViewModel?, controller: @escaping () -> Controller) {
         self.title = title
+        self.section = section
         self.symbol = symbol
         self.layoutFrame = layoutFrame
         self.midi = midi
@@ -53,7 +58,19 @@ final class ToolWindow {
         ToolWindow(CueListWindowController.windowTitle, symbol: "list.number", layoutFrame: \.cueList, midi: { CueListModel.shared.midi }) {
             CueListWindowController(model: .shared, presets: .shared)
         },
+        dualDeck,
     ]
+
+    /// Its decks' and Master Output's handlers have its mappings.
+    static let dualDeck = ToolWindow(DualDeckWindowController.windowTitle, section: .decks, symbol: "rectangle.split.2x1",
+                                     layoutFrame: \.dualDeck, midi: { nil }) {
+        DualDeckWindowController(content: {
+            let master = MasterOutputWindowController.shared
+            return DualDeckWindowView(master: master.viewModel, masterMIDI: master.midiViewModel,
+                                      deckNumbers: 1...AppDelegate.maxDeckWindows, deck: { AppDelegate.deckRoot($0) },
+                                      openDeck: { AppDelegate.openHiddenDeck($0) })
+        }, fillSides: { AppDelegate.fillMasterDecks() })
+    }
 }
 
 @MainActor

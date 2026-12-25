@@ -892,17 +892,18 @@ final class DeckControlViewTests: XCTestCase {
         row.actions.toolWindows = ["BPM Clock", "Timecode"].map { title in
             .init(title: title, symbol: "timer", show: { opened.append(title) })
         }
+        row.actions.deckWindows = [.init(title: "Dual Deck", symbol: "rectangle.split.2x1", show: { opened.append("Dual Deck") })]
         row.actions.showDashboard = { opened.append("Dashboard") }
         let items = row.moreButton.menuForPopUp().items
         // An update of the app puts its own items first.
         let titles = items.map(\.title)
         let listed = Array(titles[(try XCTUnwrap(titles.firstIndex(of: "Decks")))...])
         let browser = WebBrowserFeature.isEnabled ? ["Web Browser"] : []
-        XCTAssertEqual(listed, ["Decks", "New Deck", "New Mini Deck", "Media", "Playlist"] + browser
+        XCTAssertEqual(listed, ["Decks", "New Deck", "New Mini Deck", "Dual Deck", "Media", "Playlist"] + browser
             + ["Output", "Effects", "Master Output", "Layers",
                "Control", "BPM Clock", "Timecode", "Dashboard", "", "Settings…"])
         XCTAssertEqual(items.filter(\.isSectionHeader).map(\.title), ["Decks", "Media", "Output", "Control"])
-        let windows = ["Layers", "BPM Clock", "Timecode", "Dashboard"]
+        let windows = ["Dual Deck", "Layers", "BPM Clock", "Timecode", "Dashboard"]
         for title in windows {
             let item = try XCTUnwrap(items.first { $0.title == title })
             XCTAssertNotNil(item.image, "\(title) has an icon")

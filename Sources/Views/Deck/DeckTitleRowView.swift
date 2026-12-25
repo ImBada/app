@@ -26,6 +26,8 @@ final class DeckTitleRowView: DeckModelView {
         var showWebBrowserWindow: () -> Void = {}
         var newDeck: () -> Void = {}
         var newMiniDeck: () -> Void = {}
+        /// The Dual Deck window, listed with the decks.
+        var deckWindows: [ToolWindowEntry] = []
         var showPlaylist: () -> Void = {}
         var showEffects: () -> Void = {}
         var showMasterOutput: () -> Void = {}
@@ -44,6 +46,14 @@ final class DeckTitleRowView: DeckModelView {
     /// Whether the URL importer is open; the deck owns the state.
     var isURLImportPresented = false {
         didSet { if isURLImportPresented != oldValue { setNeedsReconcile() } }
+    }
+
+    /// Off in the Dual Deck window, which closes as a whole.
+    var showsCloseButton = true {
+        didSet {
+            closeButton.isHidden = !showsCloseButton
+            needsLayout = true
+        }
     }
 
     let playOnLoadButton: DeckPlayOnLoadButton
@@ -142,9 +152,11 @@ final class DeckTitleRowView: DeckModelView {
             x -= size.width
             view.setFrame(shape: NSRect(x: x, y: ((height - size.height) / 2).rounded(), width: size.width, height: size.height))
         }
-        x -= Self.closeInset
-        placeTrailing(closeButton, size: DeckWindowCloseButton.size)
-        x -= Self.spacing
+        if showsCloseButton {
+            x -= Self.closeInset
+            placeTrailing(closeButton, size: DeckWindowCloseButton.size)
+            x -= Self.spacing
+        }
         // Borderless toolbar buttons, spaced as in the Web Browser's toolbar: none of them can be mapped.
         for (index, button) in [moreButton, webBrowserButton, inputButton, ejectButton].filter({ !$0.isHidden }).enumerated() {
             if index > 0 { x -= ToolbarButtonLook.spacing }
@@ -487,6 +499,9 @@ final class DeckMoreMenuButton: ToolbarControlButton {
         menu.addItem(.sectionHeader(title: "Decks"))
         menu.addItem(item("New Deck", symbol: "plus.rectangle", perform: actions.newDeck))
         menu.addItem(item("New Mini Deck", symbol: "plus.rectangle.on.rectangle", perform: actions.newMiniDeck))
+        for window in actions.deckWindows {
+            menu.addItem(item(window.title, symbol: window.symbol, perform: window.show))
+        }
         menu.addItem(.sectionHeader(title: "Media"))
         menu.addItem(item("Playlist", symbol: "list.bullet", perform: actions.showPlaylist))
         if WebBrowserFeature.isEnabled {

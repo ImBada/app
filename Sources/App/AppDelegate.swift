@@ -4,6 +4,8 @@ import Combine
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let savedFramesKey = "savedDeckWindowFrames"
+    /// The numbers of the decks in `savedFramesKey`.
+    private static let savedNumbersKey = "savedDeckNumbers"
     static let deckWindowTag = NSUserInterfaceItemIdentifier("VJDeck.deck")
     static let deckMinWidth: CGFloat = 578
     static let deckMinHeight: CGFloat = 132
@@ -124,7 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Clicking the Dock icon after every deck window was closed opens a new deck.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard (Self.deckWindows() + MiniDeckWindows.all()).allSatisfy({ !$0.isVisible && !$0.isMiniaturized }) else {
+        guard ToolWindow.dualDeck.loaded?.openWindow == nil,
+              (Self.deckWindows() + MiniDeckWindows.all()).allSatisfy({ !$0.isVisible && !$0.isMiniaturized }) else {
             return true
         }
         Self.openDeckWindow(frame: Self.defaultDeckFrame())
@@ -206,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         // Loading a layout closes every deck before it opens the layout's.
-        !WindowLayouts.isApplying && visibleDeckWindows().isEmpty
+        !WindowLayouts.isApplying && visibleDeckWindows().isEmpty && ToolWindow.dualDeck.loaded?.openWindow == nil
     }
 
     // MARK: - Deck Windows
@@ -215,14 +218,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Every deck window is created here: launch restore, Open > New Deck, the deck toolbar, Dock
     /// reopen and layout presets. `number` asks for a deck number, as a layout preset does; without
-    /// it, or when it is taken, the deck takes the lowest free one.
+    /// it, or when it is taken, the deck takes the lowest free one. `isHidden` is for a deck that goes
+    /// into the Dual Deck window, which shows the deck's own window when the deck leaves.
     @discardableResult
-    static func openDeckWindow(frame: NSRect, number: Int? = nil) -> NSWindow {
+    static func openDeckWindow(frame: NSRect, number: Int? = nil, isHidden: Bool = false) -> NSWindow {
         let window = makeDeckStyleWindow(frame: frame, identifier: deckWindowTag, title: AppUpdater.appName)
         window.standardWindowButton(.zoomButton)?.isHidden = true
-        window.contentView = DeckWindowRootView(deck: DeckController(player: number.map { PlayerViewModel(deckNumber: $0) }))
+        let root = DeckWindowRootView(deck: DeckController(player: number.map { PlayerViewModel(deckNumber: $0) }))
+        window.contentView = root
         setFrame(frame, of: window, minimum: deckMinimumSize(for: window))
-        window.makeKeyAndOrderFront(nil)
+        if isHidden { root.openHidden(in: window) } else { window.makeKeyAndOrderFront(nil) }
         deckStateRecorder.setNeedsSave()
         return window
     }
@@ -238,11 +243,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static func openNewDeck() {
         guard deckWindows().count < maxDeckWindows else { return }
         guard let anchor = frontWindow(deckWindowTag) else {
-            openDeckWindow(frame: defaultDeckFrame())
+            openDeckWindow(frame: freeDeckFrame())
             return
         }
         let current = DeckWindowGeometry.frameForPersistence(of: anchor, minimumHeight: deckMinHeight)
         openDeckWindow(frame: current.offsetBy(dx: 30, dy: -30))
+    }
+
+    /// The content of the open deck with `number`.
+    static func deckRoot(_ number: Int) -> DeckWindowRootView? {
+        deckWindows().lazy.compactMap { $0.contentView as? DeckWindowRootView }
+            .first { $0.deck.player.syphonInstanceNumber == number }
+    }
+
+    /// Opens the deck with `number` for the Dual Deck window, without showing its own window.
+    static func openHiddenDeck(_ number: Int) {
+        guard deckRoot(number) == nil, openDecks().count < maxDeckWindows else { return }
+        MasterOutputWindowController.shared.viewModel.forgetSavedSide(ofDeck: number)
+        openDeckWindow(frame: freeDeckFrame(), number: number, isHidden: true)
+    }
+
+    /// Gives Master Output's A and B a deck each where they have none, for the Dual Deck window: an open
+    /// deck, else a new one. While Master Output shows its picture a deck that draws something would
+    /// appear there, so choosing that one is left to the user.
+    static func fillMasterDecks() {
+        let master = MasterOutputWindowController.shared.viewModel
+        for (side, other, set) in [(\MasterOutputViewModel.deckA, \MasterOutputViewModel.deckB, master.setDeckA),
+                                   (\.deckB, \.deckA, master.setDeckB)] where master[keyPath: side] == nil {
+            let open = openDecks().compactMap(\.number)
+            guard let number = DualDeckWindowController.deckForEmptySide(
+                other: master[keyPath: other], open: open, all: 1...maxDeckWindows,
+                canTake: { !master.isActive || drawsNothing(deck: $0) }
+            ) else { continue }
+            if !open.contains(number) { openHiddenDeck(number) }
+            if deckRoot(number) != nil { set(number) }
+        }
+    }
+
+    /// Nothing is on the deck, or would be if it opened, and no effect there draws without a picture,
+    /// as Title does.
+    private static func drawsNothing(deck number: Int) -> Bool {
+        guard deckRoot(number)?.player.isEmpty ?? true else { return false }
+        let effects = FXMappingEngine.shared
+        let chain = effects.chain(for: .deck(number)) ?? effects.autosave?.chains[.deck(number)]
+        return effects.isDisabled || chain?.drawsAlone != true
     }
 
     static func deckWindows() -> [NSWindow] {
@@ -252,6 +296,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Default deck size, centered on the main screen.
     static func defaultDeckFrame() -> NSRect {
         centeredFrame(size: NSSize(width: deckDefaultWidth, height: deckDefaultHeight))
+    }
+
+    /// The default frame, clear of the decks there: also a hidden one's, whose window shows when it
+    /// leaves the Dual Deck window.
+    private static func freeDeckFrame() -> NSRect {
+        SavedWindowFrame.cascaded(defaultDeckFrame(), past: deckWindows().map(\.frame))
     }
 
     // MARK: - Deck-Style Windows
@@ -324,6 +374,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SavedWindowFrame.encode(DeckWindowGeometry.frameForPersistence(of: w, minimumHeight: Self.deckMinHeight))
         }
         UserDefaults.standard.set(frames, forKey: Self.savedFramesKey)
+        let numbers = windows.map { ($0.contentView as? DeckWindowRootView)?.player.syphonInstanceNumber ?? 0 }
+        UserDefaults.standard.set(numbers, forKey: Self.savedNumbersKey)
     }
 
     private func restoreDecks() {
@@ -335,7 +387,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.openDeckWindow(frame: Self.defaultDeckFrame())
             return
         }
-        Self.openDecks(frames.map { WindowLayout.Deck(number: nil, frame: $0) })
+        // Decks take the lowest numbers, but the Dual Deck window comes back with the ones it had.
+        var numbers: [Int] = []
+        if SavedWindowFrame.load(forKey: DualDeckWindowController.stateKey) != nil {
+            numbers = UserDefaults.standard.array(forKey: Self.savedNumbersKey) as? [Int] ?? []
+        }
+        let hasNumbers = numbers.count == frames.count && saved.count == frames.count
+        Self.openDecks(frames.enumerated().map { index, frame in
+            WindowLayout.Deck(number: hasNumbers && numbers[index] > 0 ? numbers[index] : nil, frame: frame)
+        })
     }
 
     /// Opens a deck at each frame, up to `maxDeckWindows`, under its number when it has one; a
@@ -425,6 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let openMenu = NSMenu(title: "Open")
         openMenu.addItem(menuItem("New Deck", action: #selector(openNewDeck), key: "n"))
         openMenu.addItem(menuItem("New Mini Deck", action: #selector(openNewMiniDeck), key: "N"))
+        addToolWindows(.decks, to: openMenu)
         openMenu.addItem(menuItem("Playlist", action: #selector(openPlaylist), key: "p"))
         openMenu.addItem(effectsMenuItem)
         openMenu.addItem(menuItem("Master Output", action: #selector(openMasterOutput), key: "m"))
@@ -432,11 +493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if WebBrowserFeature.isEnabled {
             openMenu.addItem(menuItem("Web Browser", action: #selector(openWebBrowser), key: "b"))
         }
-        for window in ToolWindow.all {
-            let item = menuItem(window.title, action: #selector(openToolWindow(_:)), key: "")
-            item.representedObject = window
-            openMenu.addItem(item)
-        }
+        addToolWindows(.control, to: openMenu)
         openMenu.addItem(menuItem("Dashboard", action: #selector(openDashboard), key: ""))
         let openItem = NSMenuItem(title: "Open", action: nil, keyEquivalent: "")
         openItem.submenu = openMenu
@@ -453,6 +510,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(supportItem)
 
         return mainMenu
+    }
+
+    private func addToolWindows(_ section: ToolWindow.MenuSection, to menu: NSMenu) {
+        for window in ToolWindow.all where window.section == section {
+            let item = menuItem(window.title, action: #selector(openToolWindow(_:)), key: "")
+            item.representedObject = window
+            menu.addItem(item)
+        }
     }
 
     private lazy var layoutMenu = LayoutMenuController()
@@ -477,6 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let content = NSApp.keyWindow?.contentView
         let deck = (content as? DeckWindowRootView)?.deck.player.syphonInstanceNumber
             ?? (content as? MiniDeckWindowRootView)?.deck.number
+            ?? (content as? DualDeckWindowView)?.pointedDeck?.player.syphonInstanceNumber
         EffectsWindowController.shared.show(for: deck)
     }
 

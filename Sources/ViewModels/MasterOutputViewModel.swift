@@ -585,6 +585,12 @@ final class MasterOutputViewModel: ObservableObject {
         renderer.prepareFX(for: drawnFXChain, always: true)
     }
 
+    /// A deck about to open for one side does not also take the side it was saved for.
+    func forgetSavedSide(ofDeck number: Int) {
+        if pendingDeckA == number { pendingDeckA = nil }
+        if pendingDeckB == number { pendingDeckB = nil }
+    }
+
     func setDeckA(_ number: Int?) {
         pendingDeckA = nil
         deckA = number

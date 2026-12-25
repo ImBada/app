@@ -159,4 +159,5 @@ If something new belongs on this list rather than in the layouts, add it here wi
   their own look.
 - Input mapping (🔗) is the last button of its row in every window. Use
   `InputMappingButton` (SwiftUI `InputMappingToolbarButton`) for it rather than
-  building one from a toolbar button.
+  building one from a toolbar button. The Dual Deck window is the exception: its
+  one button maps both decks and the crossfader.

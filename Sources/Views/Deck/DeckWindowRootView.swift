@@ -10,11 +10,10 @@ final class DeckWindowRootView: DeckModelView {
     private static let sceneTransitionDuration: TimeInterval = 0.22
 
     let deck: DeckController
-    private var player: PlayerViewModel { deck.player }
     private let presentation = HotCuePresentation()
     private let importModel = DeckWebVideoImportModel()
 
-    private let resizer = DeckHotCueWindowResizer()
+    private let resizer = DeckHotCueWindowResizer { AppDelegate.deckMinimumSize(for: $0, hotCueHeight: $1) }
     private let videoOverlay: DeckVideoOverlayView
     private let titleRow: DeckTitleRowView
     private var windowDrag = WindowHeaderDrag()
@@ -36,6 +35,11 @@ final class DeckWindowRootView: DeckModelView {
     private var isStillImageShown = false
     private var isLockNoticeShown = false
     private var isHotCueExpanded = false
+    /// The Dual Deck window's content while the deck's parts are there; nil while they are here.
+    private weak var partsHost: NSView?
+    var hiddenWindow: NSWindow? { didSet { if hiddenWindow == nil { isNew = false } } }
+    /// Opened with its window hidden, which has not been shown since.
+    private var isNew = false
     /// The panel's height while the window grows for the hot cues; `nil` fills the window.
     private var panelHeight: CGFloat?
     private var layoutSize: NSSize = .zero
@@ -91,17 +95,17 @@ final class DeckWindowRootView: DeckModelView {
             showWebBrowserWindow: { WebBrowserWindowController.shared.showWindow() },
             newDeck: { AppDelegate.openNewDeck() },
             newMiniDeck: { MiniDeckWindows.openNew() },
+            deckWindows: Self.menuEntries(.decks),
             showPlaylist: { PlaylistWindowController.shared.showWindow() },
             showEffects: { [weak player] in EffectsWindowController.shared.show(for: player?.syphonInstanceNumber) },
             showMasterOutput: { MasterOutputWindowController.shared.showWindow() },
             showMasterLayers: { LayersWindowController.showWithMasterOutput() },
-            toolWindows: ToolWindow.all.map { window in
-                .init(title: window.title, symbol: window.symbol, show: { window.controller.showWindow() })
-            },
+            toolWindows: Self.menuEntries(.control),
             showDashboard: { DashboardWindows.shared.showFront() },
             showSettings: { SettingsWindowController.shared.showWindow() },
             closeWindow: { [weak self] in self?.window?.close() }
         )
+        sceneView.onLayout = { [weak self] in self?.layoutScene() }
         // The tempo the fader shows: the linked browser tab's while its input is active.
         rateFader.onStepTempo = { [weak deck, weak player] doubling in
             guard let deck, let player else { return }
@@ -136,6 +140,12 @@ final class DeckWindowRootView: DeckModelView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private static func menuEntries(_ section: ToolWindow.MenuSection) -> [DeckTitleRowView.ToolWindowEntry] {
+        ToolWindow.all.filter { $0.section == section }.map { window in
+            .init(title: window.title, symbol: window.symbol, show: { window.controller.showWindow() })
+        }
+    }
+
     /// The waveform a deck shows: the linked browser tab's while its input is active.
     private static func shownWaveform(player: PlayerViewModel,
                                       waveform: WaveformViewModel) -> AnyPublisher<WaveformData?, Never> {
@@ -152,6 +162,7 @@ final class DeckWindowRootView: DeckModelView {
             deck.start()
         } else {
             // The window is closing: its delegate takes the deck out of it.
+            hiddenWindow = nil
             resizer.stopAnimation()
             videoOverlay.stop()
             deck.stop()
@@ -175,8 +186,9 @@ final class DeckWindowRootView: DeckModelView {
                 overviewBar.removeFromSuperview()
                 statusLine.removeFromSuperview()
             } else {
-                addSubview(overviewBar, positioned: .below, relativeTo: controlsRow)
-                addSubview(statusLine, positioned: .below, relativeTo: controlsRow)
+                let host = partsHost ?? self
+                host.addSubview(overviewBar, positioned: .below, relativeTo: controlsRow)
+                host.addSubview(statusLine, positioned: .below, relativeTo: controlsRow)
             }
         }
         let newScene: Scene = preflightActive ? .preflight
@@ -188,7 +200,7 @@ final class DeckWindowRootView: DeckModelView {
             setScene(newScene, animated: importToggled && !preflightStarted && window != nil)
         }
         setLockNoticeShown(player.isMediaChangeBlockedNoticeVisible)
-        needsLayout = true
+        setNeedsPartsLayout()
 
         // A load that needs checking replaces the importer.
         if preflightStarted, importModel.isPresented { importModel.isPresented = false }
@@ -295,7 +307,7 @@ final class DeckWindowRootView: DeckModelView {
             outgoing.animator().alphaValue = 0
         } completionHandler: { [weak self, weak outgoing] in
             guard let self else { return }
-            self.needsLayout = true
+            self.setNeedsPartsLayout()
             guard let outgoing, self.sceneView.departing[ObjectIdentifier(outgoing)] != nil else { return }
             self.sceneView.departing[ObjectIdentifier(outgoing)] = nil
             self.removeScene(oldScene)
@@ -317,7 +329,8 @@ final class DeckWindowRootView: DeckModelView {
     }
 
     private func sceneFrame(for scene: Scene) -> NSRect {
-        scene == .waveform ? currentLayout().waveform : sceneView.bounds
+        // The Dual Deck window gives the scene the waveform's own place.
+        scene == .waveform && partsHost == nil ? currentLayout().waveform : sceneView.bounds
     }
 
     // MARK: Lock notice
@@ -342,6 +355,7 @@ final class DeckWindowRootView: DeckModelView {
             resizer.frame = bounds
             resizer.needsLayout = true
         }
+        guard partsHost == nil else { return }
         let layout = currentLayout()
         videoOverlay.frame = layout.video
         titleRow.frame = layout.titleRow
@@ -350,14 +364,24 @@ final class DeckWindowRootView: DeckModelView {
         statusLine.frame = layout.statusLine
         controlsRow.frame = layout.controlsRow
         rateFader.frame = layout.rateFader
-        lockNotice.frame = sceneView.bounds
-        // A sliding scene is placed when its slide ends.
-        if !isSceneAnimating { sceneContent(scene).frame = sceneFrame(for: scene) }
+        layoutScene()
         if hotCueReveal.superview != nil {
             hotCueReveal.frame = layout.hotCues
             hotCueReveal.row.labelWidth = layout.videoWidth
             hotCueReveal.needsLayout = true
         }
+    }
+
+    private func layoutScene() {
+        lockNotice.frame = sceneView.bounds
+        // A sliding scene is placed when its slide ends.
+        if !isSceneAnimating { sceneContent(scene).frame = sceneFrame(for: scene) }
+    }
+
+    private func setNeedsPartsLayout() {
+        needsLayout = true
+        // This view does not lay out in its hidden window.
+        if partsHost != nil { sceneView.needsLayout = true }
     }
 
     private var isSceneAnimating: Bool { !sceneView.departing.isEmpty }
@@ -374,16 +398,56 @@ final class DeckWindowRootView: DeckModelView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let url = droppedFileURL(sender) else { return false }
-        // A locked deck shows why it kept its media.
-        guard let requestID = player.beginPendingLoad() else { return true }
-        player.loadVideo(url: url, resolving: requestID)
+        openDropped(url)
         return true
     }
 
-    private func droppedFileURL(_ sender: NSDraggingInfo) -> URL? {
-        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
-                                                         options: [.urlReadingFileURLsOnly: true]) as? [URL]
-        return urls?.first
+    private func droppedFileURL(_ sender: NSDraggingInfo) -> URL? { sender.draggedFileURL }
+}
+
+// MARK: - In the Dual Deck Window
+
+extension DeckWindowRootView: DualDeckGuest {
+    var player: PlayerViewModel { deck.player }
+    var midi: MIDIViewModel { deck.midi }
+
+    var parts: DeckParts {
+        DeckParts(videoOverlay: videoOverlay, titleRow: titleRow, scene: sceneView, waveformStrip: waveformStrip,
+                  overviewBar: overviewBar, statusLine: statusLine, controlsRow: controlsRow, rateFader: rateFader)
+    }
+
+    /// Back to front, as they were added.
+    private var partViews: [NSView] {
+        [videoOverlay, titleRow, sceneView] + (isStillImageShown ? [] : [overviewBar, statusLine]) + [controlsRow, rateFader]
+    }
+
+    var isUnused: Bool { isNew && player.isEmpty }
+
+    /// For a deck that opens in the Dual Deck window: its own window waits, hidden.
+    func openHidden(in window: NSWindow) {
+        hiddenWindow = window
+        isNew = true
+    }
+
+    func lendParts(to host: NSView) {
+        partsHost = host
+        parts.setInDualDeck(true)
+        for view in partViews { host.addSubview(view) }
+        sceneView.needsLayout = true
+    }
+
+    func takeBackParts() {
+        guard partsHost != nil else { return }
+        partsHost = nil
+        parts.setInDualDeck(false)
+        for view in partViews { addSubview(view) }
+        needsLayout = true
+    }
+
+    func openDropped(_ url: URL) {
+        // A locked deck shows why it kept its media.
+        guard let requestID = player.beginPendingLoad() else { return }
+        player.loadVideo(url: url, resolving: requestID)
     }
 }
 
@@ -391,6 +455,8 @@ final class DeckWindowRootView: DeckModelView {
 private final class DeckSceneView: NSView {
     /// Views sliding out, by how far they move.
     var departing: [ObjectIdentifier: CGFloat] = [:]
+    /// Places the scene, also where the deck's own window does not lay it out.
+    var onLayout: () -> Void = {}
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -401,6 +467,11 @@ private final class DeckSceneView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        onLayout()
+    }
 }
 
 // MARK: - Window Dragging

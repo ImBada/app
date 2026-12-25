@@ -881,13 +881,27 @@ final class MIDIMappingStore: ObservableObject {
         return store
     }
 
-    /// Make one deck the sole mapping-mode owner. Mapping mode itself is UI
+    /// The stores one window has in mapping mode: one, or the Dual Deck window's two decks and
+    /// Master Output.
+    private static var mappingDecks: Set<Int> = []
+
+    /// Make one window's decks the sole mapping-mode owners. Mapping mode itself is UI
     /// state, so stale pending selections in other persistent stores must not
     /// keep capturing input after the user moves to another window.
-    static func prepareForMapping(onDeck deck: Int) {
-        for (otherDeck, store) in shared where otherDeck != deck {
+    static func prepareForMapping(onDecks decks: Set<Int>) {
+        mappingDecks = decks
+        for (otherDeck, store) in shared where !decks.contains(otherDeck) {
             store.clearPendingTargets()
             store.isMappingMode = false
+        }
+    }
+
+    /// Make one deck the only one that waits for input. Those in mapping mode with it stay in it.
+    static func prepareForInput(onDeck deck: Int) {
+        guard mappingDecks.contains(deck) else { return prepareForMapping(onDecks: [deck]) }
+        for (otherDeck, store) in shared where otherDeck != deck {
+            store.clearPendingTargets()
+            if !mappingDecks.contains(otherDeck) { store.isMappingMode = false }
         }
     }
 

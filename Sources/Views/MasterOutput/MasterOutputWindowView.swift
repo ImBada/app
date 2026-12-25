@@ -178,8 +178,8 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
         toggleButton.setSymbol(isOn ? "eye" : "eye.slash", pointSize: 13, weight: .medium)
         toggleButton.contentTintColor = isOn ? .white : .white.withAlphaComponent(0.35)
 
-        show(viewModel.deckA, in: deckAPopUp)
-        show(viewModel.deckB, in: deckBPopUp)
+        deckAPopUp.showMasterDeck(viewModel.deckA, available: viewModel.availableDeckNumbers)
+        deckBPopUp.showMasterDeck(viewModel.deckB, available: viewModel.availableDeckNumbers)
         // → A or → B stays lit while the fader goes there, and blinks while that waits for Quantize.
         for (button, title, target, color) in [(toAButton, "A", Float(0), NSColor.systemOrange), (toBButton, "B", 1, .systemCyan)] {
             let isLit = viewModel.pressLook.crossfadeTarget == target
@@ -187,21 +187,6 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
             button.setText(title, font: .monospacedSystemFont(ofSize: 9, weight: .bold), color: color.withAlphaComponent(isLit ? 1 : 0.7))
         }
         fadeLengthPill.selection = viewModel.fadeBeats
-    }
-
-    /// None is tag 0; a deck's tag is its number.
-    private func show(_ deck: Int?, in popUp: NSPopUpButton) {
-        let tags = [0] + viewModel.availableDeckNumbers
-        if popUp.itemArray.map(\.tag) != tags {
-            popUp.removeAllItems()
-            for tag in tags {
-                let item = NSMenuItem(title: tag == 0 ? "None" : "Deck \(tag)", action: nil, keyEquivalent: "")
-                item.tag = tag
-                popUp.menu?.addItem(item)
-            }
-        }
-        // A deck that is not open shows as nothing.
-        if !popUp.selectItem(withTag: deck ?? 0) { popUp.select(nil) }
     }
 
     @objc private func chooseDeck(_ popUp: NSPopUpButton) {
@@ -329,6 +314,24 @@ final class MasterOutputWindowView: HeaderMovedWindowView {
         place(toBButton, x: x, size: button)
         x -= gap
         place(crossfader, x: faderLeft, size: NSSize(width: max(0, x - faderLeft), height: MasterFaderView.thickness))
+    }
+}
+
+extension NSPopUpButton {
+    /// Lists None and the open decks, with A's or B's deck chosen: here and in the Dual Deck window.
+    /// None is tag 0; a deck's tag is its number.
+    func showMasterDeck(_ deck: Int?, available numbers: [Int]) {
+        let tags = [0] + numbers
+        if itemArray.map(\.tag) != tags {
+            removeAllItems()
+            for tag in tags {
+                let item = NSMenuItem(title: tag == 0 ? "None" : "Deck \(tag)", action: nil, keyEquivalent: "")
+                item.tag = tag
+                menu?.addItem(item)
+            }
+        }
+        // A deck that is not open shows as nothing.
+        if !selectItem(withTag: deck ?? 0) { select(nil) }
     }
 }
 

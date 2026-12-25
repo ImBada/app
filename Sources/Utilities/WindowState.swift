@@ -31,6 +31,16 @@ enum SavedWindowFrame {
         let size = NSSize(width: max(frame.width, minimum.width), height: max(frame.height, minimum.height))
         return NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
     }
+
+    /// `frame` moved down and right until its top left corner is none of `others`'. Not the origin: a
+    /// window that grew to its minimum has it lower than the frame it was given.
+    static func cascaded(_ frame: NSRect, past others: [NSRect]) -> NSRect {
+        var frame = frame
+        while others.contains(where: { abs($0.minX - frame.minX) < 1 && abs($0.maxY - frame.maxY) < 1 }) {
+            frame = frame.offsetBy(dx: 30, dy: -30)
+        }
+        return frame
+    }
 }
 
 /// A window that a layout preset opens, closes and places.

@@ -19,6 +19,10 @@ final class DeckWaveformStripView: NSView {
     private(set) var waveform: WaveformData?
     /// Seconds of audio the strip spans at 1×.
     private(set) var visibleSeconds: Double
+    /// Off in the Dual Deck window, whose header zooms both decks.
+    var showsZoomButtons = true {
+        didSet { if showsZoomButtons != oldValue { reconcile() } }
+    }
     /// The nudge rate the strip's own drag holds; 1 when none.
     private(set) var currentRate: Float = 1
     private var scratchStartPosition: Double = 0
@@ -190,8 +194,8 @@ final class DeckWaveformStripView: NSView {
         fastIndicator.isHidden = !indicatorsShown
         let zoomShown = !padShown && !hint.isShown && !isMappingMode
         zoomLabel.isHidden = !zoomShown
-        zoomOutButton.isHidden = !zoomShown
-        zoomInButton.isHidden = !zoomShown
+        zoomOutButton.isHidden = !zoomShown || !showsZoomButtons
+        zoomInButton.isHidden = !zoomShown || !showsZoomButtons
     }
 
     // MARK: Layout
@@ -229,15 +233,20 @@ final class DeckWaveformStripView: NSView {
 
     // MARK: Zoom
 
-    /// Positive steps show more seconds.
-    func changeZoom(steps: Int) {
-        visibleSeconds = WaveformZoom.step(visibleSeconds, by: steps)
-        UserDefaults.standard.set(visibleSeconds, forKey: WaveformZoom.defaultsKey)
+    /// Zooms to `seconds` without the label, as when it joins another deck's strip.
+    func show(seconds: Double) {
+        visibleSeconds = seconds
         if let waveform, !waveform.isEmpty {
             metalView?.update(waveform: waveform, visibleSeconds: visibleSeconds,
                               colorStyle: AppSettings.shared.waveformColorStyle,
                               playheadFraction: Self.playheadFraction)
         }
+    }
+
+    /// Positive steps show more seconds.
+    func changeZoom(steps: Int) {
+        show(seconds: WaveformZoom.step(visibleSeconds, by: steps))
+        UserDefaults.standard.set(visibleSeconds, forKey: WaveformZoom.defaultsKey)
         zoomLabel.stringValue = WaveformZoom.label(visibleSeconds)
         layoutZoomLabel()
         NSAnimationContext.runAnimationGroup { context in

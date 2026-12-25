@@ -169,6 +169,12 @@ final class PlayerViewModel: ObservableObject {
         (isVideoLoaded && !isStillImage) || browserVideoLinked
     }
 
+    /// Nothing is loaded, routed or on its way to the deck.
+    var isEmpty: Bool {
+        !isVideoLoaded && !isLiveExternalInputActive && !isOpeningFile && !mediaLoadPreflight.isActive
+            && pendingLoadRequestID == nil
+    }
+
     private var isLiveExternalInputActive: Bool {
         syphonInputActive || browserInputActive
     }
