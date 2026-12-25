@@ -2,9 +2,9 @@ import AppKit
 import Combine
 
 /// The deck's pitch fader: the rate offset in percent over a vertical track, centered at 0%.
-/// Where the system finds beats, the track's tempo at that rate sits above the percent; under
-/// the pointer the percent gives way to buttons that halve and double a tempo found at twice or
-/// half the track's. A right-click resets the rate. In input mapping mode a RESET target replaces the readouts and a
+/// Where the system finds beats, the track's tempo at that rate sits above the percent, and
+/// changes with the track; under the pointer the percent gives way to buttons that halve and
+/// double a tempo found at twice or half the track's. A right-click resets the rate. In input mapping mode a RESET target replaces the readouts and a
 /// click on the track picks the fader for the next MIDI or OSC input.
 final class DeckRateFaderView: DeckModelView {
     static let width: CGFloat = 38
@@ -20,6 +20,8 @@ final class DeckRateFaderView: DeckModelView {
     /// changes height when its beats arrive.
     private let showsTempo: Bool
     private var beatGrid: BeatGrid?
+    /// The track's tempo the readout was last made with.
+    private var shownTrackBPM: Double?
     /// Whether the grid's tempo can be halved and doubled, worked out once for each grid.
     private var tempoSteps = (halve: false, double: false)
     /// Over the tempo and percent lines: shows the tempo buttons while the pointer is in it.
@@ -74,6 +76,11 @@ final class DeckRateFaderView: DeckModelView {
             guard let self, self.bpmText(tempo: tempo) != self.bpmLabel.stringValue else { return }
             self.setNeedsReconcile()
         }.store(in: &subscriptions)
+        // And as the track goes into a part at another tempo.
+        player.playbackClock.changes.sink { [weak self] in
+            guard let self, let bpm = self.trackBPM, bpm != self.shownTrackBPM else { return }
+            self.setNeedsReconcile()
+        }.store(in: &subscriptions)
         observe(settings.$playbackRateRangePercent)
         beatGrid.sink { [weak self] grid in
             self?.beatGrid = grid
@@ -121,10 +128,15 @@ final class DeckRateFaderView: DeckModelView {
         return stack
     }
 
+    /// The track's own tempo where the deck is in it; nil without beats.
+    private var trackBPM: Double? {
+        guard showsTempo else { return nil }
+        return beatGrid?.tempos.bpm(at: player.currentTimeSeconds)
+    }
+
     /// The track's tempo at the deck's: empty without beats.
     private func bpmText(tempo: Double) -> String {
-        guard showsTempo, let beatGrid else { return "" }
-        return String(format: "%.1f", beatGrid.bpm * tempo)
+        trackBPM.map { String(format: "%.1f", $0 * tempo) } ?? ""
     }
 
     private var pitchPercent: Float {
@@ -137,6 +149,7 @@ final class DeckRateFaderView: DeckModelView {
         let percent = pitchPercent
         setPercentText(String(format: "%+.1f%%", percent))
         percentLabel.textColor = abs(percent) < 0.05 ? .white.withAlphaComponent(0.7) : .systemOrange
+        shownTrackBPM = trackBPM
         let bpm = bpmText(tempo: player.sustainedTempo)
         setText(bpm, of: bpmLabel, fontSize: Self.bpmFontSize, weight: .bold)
         bpmLabel.isHidden = isMappingMode || bpm.isEmpty

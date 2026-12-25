@@ -549,6 +549,23 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertTrue(fader.bpmLabel.isHidden, "another track without beats")
     }
 
+    func testRateFaderTempoChangesWithTheTrack() {
+        let player = makePlayer()
+        // 120 BPM until 16 s, then 90.
+        let beats = BeatTemposTests.beats([(120, 32), (90, 32)])
+        let grid = BeatGrid(bpm: 110, beats: beats, bars: [])
+        let fader = DeckRateFaderView(player: player, midi: makeMIDI(), settings: .shared,
+                                      beatGrid: Just(grid).eraseToAnyPublisher(), showsTempo: true)
+        nextTurn()
+        XCTAssertEqual(fader.bpmLabel.stringValue, "120.0")
+        player.playbackClock.jump(to: 16.1)
+        nextTurn()
+        XCTAssertEqual(fader.bpmLabel.stringValue, "90.0")
+        player.playbackClock.jump(to: 3)
+        nextTurn()
+        XCTAssertEqual(fader.bpmLabel.stringValue, "120.0")
+    }
+
     func testRateFaderKeepsItsLayoutWhenThePercentGainsADigit() {
         let settings = AppSettings.shared
         let previous = settings.playbackRateRangePercent

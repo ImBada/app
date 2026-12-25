@@ -260,8 +260,8 @@ final class BeatClockWindowView: HeaderMovedWindowView {
         step(at: link.targetTimestamp)
     }
 
-    /// The BPM and the tiles' run times; the beat draws itself.
-    private func step(at time: CFTimeInterval) {
+    /// The BPM, the tiles' and their run times; the beat draws itself.
+    func step(at time: CFTimeInterval) {
         let bpm = String(format: "%.1f", model.clock.reading(at: time).bpm)
         if bpmLabel.stringValue != bpm {
             bpmLabel.stringValue = bpm
@@ -269,8 +269,12 @@ final class BeatClockWindowView: HeaderMovedWindowView {
         }
         for (view, tile) in zip(tileViews, model.status.tiles) {
             view.runSeconds = runSeconds(of: tile, at: time)
+            if case .bpm = tile.status { view.bpm = model.playingBPM(ofDeck: tile.number) }
         }
     }
+
+    /// What the tiles draw, for tests.
+    var tileBPMs: [Double?] { tileViews.map(\.shownBPM) }
 
     // MARK: Window
 
@@ -453,6 +457,13 @@ private final class BeatClockTileView: NSView {
         }
     }
     var runSeconds: Int? { didSet { if runSeconds != oldValue { needsDisplay = true } } }
+    /// The deck's BPM now, which its track may have changed since the tile's.
+    var bpm: Double? { didSet { if bpm != oldValue { needsDisplay = true } } }
+    /// Nil while something else shows in its place.
+    var shownBPM: Double? {
+        guard case .bpm(let tileBPM)? = tile?.status else { return nil }
+        return bpm ?? tileBPM
+    }
 
     override var isFlipped: Bool { true }
 
@@ -499,8 +510,8 @@ private final class BeatClockTileView: NSView {
         }
         let text: String, font: NSFont, color: NSColor
         switch tile.status {
-        case .bpm(let bpm):
-            text = String(format: "%.1f", bpm)
+        case .bpm(let tileBPM):
+            text = String(format: "%.1f", shownBPM ?? tileBPM)
             font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
             color = followed ? BeatClockLook.cyan : .white.withAlphaComponent(0.8)
         case .paused:

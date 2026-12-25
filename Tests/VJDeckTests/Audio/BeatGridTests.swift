@@ -159,6 +159,76 @@ final class BeatGridTests: XCTestCase {
     }
 }
 
+final class BeatTemposTests: XCTestCase {
+    /// Beats at each part's BPM in turn, from 0; times in steps of `step` seconds, as the analysis
+    /// gives them.
+    static func beats(_ parts: [(bpm: Double, count: Int)], step: Double = 0) -> [Double] {
+        var time = 0.0
+        var beats = [0.0]
+        for part in parts {
+            for _ in 0..<part.count {
+                time += 60 / part.bpm
+                beats.append(step > 0 ? (time / step).rounded() * step : time)
+            }
+        }
+        return beats
+    }
+
+    func testASteadyTrackIsOneSectionAtTheAnalysissBPM() {
+        for step in [0, 0.01, 0.02] {
+            let tempos = BeatTempos(beats: Self.beats([(115, 600)], step: step), bpm: 115)
+            XCTAssertEqual(tempos, BeatTempos(bpm: 115), "in steps of \(step) s")
+        }
+    }
+
+    func testEachPartHasItsOwnBPMFromTheBeatItStartsOn() {
+        let parts: [(bpm: Double, count: Int)] = [(120, 64), (105, 64), (170, 128), (85, 32), (128, 64)]
+        for step in [0, 0.02] {
+            let beats = Self.beats(parts, step: step)
+            let tempos = BeatTempos(beats: beats, bpm: 120)
+            XCTAssertEqual(tempos.bpms.count, parts.count, "\(tempos)")
+            var first = 0
+            for (index, part) in parts.enumerated() where index < tempos.bpms.count {
+                XCTAssertEqual(tempos.bpms[index], part.bpm, accuracy: 0.2)
+                // Right on the beat, or on the one beside it where its rounded time fits both.
+                XCTAssertEqual(tempos.starts[index], beats[first], accuracy: step == 0 ? 1e-9 : 60 / part.bpm * 1.1)
+                XCTAssertEqual(tempos.bpm(at: beats[first + part.count / 2]), part.bpm, accuracy: 0.2)
+                first += part.count
+            }
+            XCTAssertEqual(tempos.bpm(at: -5), 120, accuracy: 0.2, "before the first beat")
+            XCTAssertEqual(tempos.bpm(at: 1e4), 128, accuracy: 0.2, "after the last")
+        }
+    }
+
+    func testATempoThatSlidesIsFollowedInSteps() {
+        let sliding = (0..<120).map { (bpm: 120 - Double($0) / 3, count: 1) }
+        let beats = Self.beats(sliding, step: 0.01)
+        let tempos = BeatTempos(beats: beats, bpm: 100)
+        for index in sliding.indices {
+            let place = (beats[index] + beats[index + 1]) / 2
+            XCTAssertEqual(tempos.bpm(at: place), sliding[index].bpm, accuracy: 4, "at beat \(index)")
+        }
+    }
+
+    func testTheTempoBeforeABreakGoesOnThroughIt() {
+        let before = Self.beats([(120, 16)])
+        let after = Self.beats([(120, 16)]).map { $0 + 20 }
+        XCTAssertEqual(BeatTempos(beats: before + after, bpm: 120), BeatTempos(bpm: 120))
+        let faster = Self.beats([(140, 16)]).map { $0 + 20 }
+        let tempos = BeatTempos(beats: before + faster, bpm: 120)
+        XCTAssertEqual(tempos.bpm(at: 19.9), 120)
+        XCTAssertEqual(tempos.bpm(at: 20), 140, accuracy: 1e-6)
+    }
+
+    func testALongMixIsReadToTheEnd() {
+        // Two hours, far more beats than are looked back at.
+        let beats = Self.beats([(128, 8000), (126, 7000)], step: 0.01)
+        let tempos = BeatTempos(beats: beats, bpm: 128)
+        XCTAssertEqual(tempos.bpms.count, 2)
+        XCTAssertEqual(tempos.bpms.last ?? 0, 126, accuracy: 0.01)
+    }
+}
+
 /// Halving and doubling a tempo the analysis heard at twice or half the track's.
 final class BeatGridTempoStepTests: XCTestCase {
     private static func record(bpm: Double, beats: [Double], bars: [Double]) -> BeatGridRecord {
@@ -199,6 +269,29 @@ final class BeatGridTempoStepTests: XCTestCase {
         XCTAssertEqual(doubled.times, [0, 0.5, 1, 1.5, 2, 4, 4.5, 5, 5.5, 6])
         let halved = try XCTUnwrap(grid.steppingTempo(doubling: false))
         XCTAssertEqual(halved.times, [0, 2, 5], "after the break its bar picks the half")
+    }
+
+    func testASlowerPartIsNoBreakAndStepsLikeTheRest() throws {
+        // 160 BPM, then 80: gaps twice as long as most, but no beat is missing.
+        let beats = BeatTemposTests.beats([(160, 64), (80, 16)])
+        let grid = try XCTUnwrap(BeatGrid(Self.record(bpm: 140, beats: beats, bars: [])))
+        XCTAssertEqual(grid.tempos.bpm(at: 1), 160, accuracy: 1e-6)
+        XCTAssertEqual(grid.tempos.bpm(at: 30), 80, accuracy: 1e-6)
+
+        let doubled = try XCTUnwrap(grid.steppingTempo(doubling: true))
+        XCTAssertEqual(doubled.beats.count, 80 * 2 + 1)
+        XCTAssertEqual(doubled.tempos.bpm(at: 1), 320, accuracy: 1e-6)
+        XCTAssertEqual(doubled.tempos.bpm(at: 30), 160, accuracy: 1e-6)
+        XCTAssertEqual(doubled.steppingTempo(doubling: false)?.tempos, grid.tempos)
+
+        let halved = try XCTUnwrap(grid.steppingTempo(doubling: false))
+        XCTAssertEqual(halved.beats, stride(from: 0, to: beats.count, by: 2).map { beats[$0] })
+        XCTAssertEqual(halved.tempos.bpm(at: 1), 80, accuracy: 1e-6)
+        XCTAssertEqual(halved.tempos.bpm(at: 30), 40, accuracy: 1e-6)
+        // As the saved record reads the next time the track loads.
+        let loaded = try XCTUnwrap(halved.record.flatMap { BeatGrid($0) })
+        XCTAssertEqual(loaded.tempos, halved.tempos)
+        XCTAssertEqual(loaded.beats, halved.beats)
     }
 
     func testTheTempoStaysBetween40And300() throws {
@@ -309,6 +402,22 @@ final class RhythmActivityTests: XCTestCase {
         XCTAssertGreaterThan(grid.times.count, 30)
         let first = try XCTUnwrap(grid.times.first)
         XCTAssertEqual(first.truncatingRemainder(dividingBy: 0.5), 0.25, accuracy: 0.03, "on the kicks")
+    }
+
+    /// And a loop that slows down halfway: each half reads its own BPM.
+    func testTheSystemAnalyzersBeatsGiveEachPartItsTempo() async throws {
+        guard #available(macOS 27.0, *) else { throw XCTSkip("Music Understanding needs macOS 27") }
+        let analysis: BeatAnalysis
+        do {
+            let loop = drumLoop(bpm: 128, seconds: 30, offset: 0) + drumLoop(bpm: 100, seconds: 30, offset: 0)
+            analysis = try await MusicUnderstandingBeatAnalyzer().analyze(AnalysisAudio(mono: loop))
+        } catch {
+            throw XCTSkip("the system analysis is unavailable here: \(error)")
+        }
+        let tempos = try XCTUnwrap(BeatGrid(bpm: analysis.bpm ?? 0, beats: analysis.beats, bars: analysis.bars)).tempos
+        print("[BeatTempos] track \(analysis.bpm ?? 0) BPM, parts \(zip(tempos.starts, tempos.bpms).map { ($0, $1) })")
+        XCTAssertEqual(tempos.bpm(at: 15), 128, accuracy: 0.5)
+        XCTAssertEqual(tempos.bpm(at: 45), 100, accuracy: 0.5)
     }
 }
 

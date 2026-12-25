@@ -37,7 +37,7 @@ private final class FakeDeckReader: BeatClockDeckReader, @unchecked Sendable {
 private func evenMap(beats: Int = 64, bpm: Double = 120) -> BeatMap {
     let interval = 60 / bpm
     let times = (0..<beats).map { Double($0) * interval }
-    return BeatMap(bpm: bpm, beats: times, startsBar: times.indices.map { $0 % 4 == 0 }, beatInterval: interval)!
+    return BeatMap(beats: times, startsBar: times.indices.map { $0 % 4 == 0 }, tempos: BeatTempos(bpm: bpm))!
 }
 
 final class BeatClockTests: XCTestCase {
@@ -47,8 +47,8 @@ final class BeatClockTests: XCTestCase {
         let times = (0..<20).map { 1.0 + 0.5 * Double($0) }
         // A pickup of two beats, a bar of four, one of three, one of five, then fours.
         let bars: Set<Int> = [2, 6, 9, 14, 18]
-        let map = try XCTUnwrap(BeatMap(bpm: 120, beats: times, startsBar: times.indices.map(bars.contains),
-                                        beatInterval: 0.5))
+        let map = try XCTUnwrap(BeatMap(beats: times, startsBar: times.indices.map(bars.contains),
+                                        tempos: BeatTempos(bpm: 120)))
         XCTAssertEqual(map.numbers, [-2, -1, 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21])
         // Halfway from the first bar's first beat to its second.
         XCTAssertEqual(map.position(atSeconds: 2.25), 0.5, accuracy: 1e-9)
@@ -60,8 +60,8 @@ final class BeatClockTests: XCTestCase {
     }
 
     func testBeatsWithoutBarsCountFromTheFirstBeat() throws {
-        let map = try XCTUnwrap(BeatMap(bpm: 120, beats: [0.3, 0.8, 1.3], startsBar: [false, false, false],
-                                        beatInterval: 0.5))
+        let map = try XCTUnwrap(BeatMap(beats: [0.3, 0.8, 1.3], startsBar: [false, false, false],
+                                        tempos: BeatTempos(bpm: 120)))
         XCTAssertEqual(map.numbers, [0, 1, 2])
         XCTAssertEqual(map.position(atSeconds: 1.05), 1.5, accuracy: 1e-9)
     }
@@ -74,7 +74,36 @@ final class BeatClockTests: XCTestCase {
         XCTAssertEqual(grid.beatStartsBar, [true, false, false, false, true, false, false])
         let map = try XCTUnwrap(BeatMap(grid))
         XCTAssertEqual(map.numbers, [0, 1, 2, 3, 4, 5, 6])
-        XCTAssertNil(BeatMap(bpm: 120, beats: [1], startsBar: [true], beatInterval: 0.5))
+        XCTAssertNil(BeatMap(beats: [1], startsBar: [true], tempos: BeatTempos(bpm: 120)))
+    }
+
+    func testTheBPMChangesWithTheTrackAndHoldKeepsIt() throws {
+        // 120 BPM for 32 beats, 16 s, then 90.
+        let beats = BeatTemposTests.beats([(120, 32), (90, 32)])
+        let bars = stride(from: 0, to: beats.count, by: 4).map { beats[$0] }
+        let map = try XCTUnwrap(BeatGrid(bpm: 110, beats: beats, bars: bars).flatMap(BeatMap.init))
+        let reader = FakeDeckReader(startTime: 0, rate: 1.1)
+        let clock = BeatClock(now: 0)
+        clock.setSource(.deck(BeatClockDeckFollow(deck: 1, reader: reader, map: map, multiplier: 2, barShift: 0,
+                                                  fallback: BeatTimeline(bpm: 100, anchorTime: 0, beatAtAnchor: 0))))
+        XCTAssertEqual(clock.reading(at: 14).bpm, 120 * 1.1 * 2, accuracy: 1e-6)
+        XCTAssertEqual(clock.reading(at: 15).bpm, 90 * 1.1 * 2, accuracy: 1e-6)
+        // The beats run at the BPM shown, also past the last one.
+        for time in [2.0, 20, 60] {
+            let reading = clock.reading(at: time)
+            XCTAssertEqual((clock.reading(at: time + 0.01).beats - reading.beats) * 6000, reading.bpm, accuracy: 1e-3)
+        }
+        reader.pause(at: 60)
+        XCTAssertEqual(clock.freeze(at: 60).bpm, 90 * 1.1 * 2, accuracy: 1e-6)
+
+        // Picked in the slower part before it moves (a web tab that still loads there).
+        let loading = FakeDeckReader(startTime: 0)
+        loading.hasMedia = false
+        let start = BeatTimeline(bpm: 100, anchorTime: 0, beatAtAnchor: 0)
+        let follow = BeatClockDeckFollow(deck: 1, reader: loading, map: map, multiplier: 1, barShift: 0,
+                                         fallback: start, startSeconds: 20)
+        clock.setSource(.deck(follow.with(multiplier: 2)))
+        XCTAssertEqual(clock.reading(at: 1).bpm, 180, accuracy: 1e-6)
     }
 
     // MARK: Free-running
@@ -208,9 +237,9 @@ final class BeatClockTests: XCTestCase {
     func testTheNearestBeatIsOneTheCountShows() throws {
         // A bar of three: the beats count 0, 1, 2, then 4.
         let times = (0..<12).map { Double($0) * 0.5 }
-        let map = try XCTUnwrap(BeatMap(bpm: 120, beats: times,
+        let map = try XCTUnwrap(BeatMap(beats: times,
                                         startsBar: times.indices.map { [0, 3, 7, 11].contains($0) },
-                                        beatInterval: 0.5))
+                                        tempos: BeatTempos(bpm: 120)))
         XCTAssertEqual(Array(map.numbers.prefix(5)), [0, 1, 2, 4, 5])
         XCTAssertEqual(map.position(atSeconds: 1.4), 2.8, accuracy: 1e-9)
         XCTAssertEqual(map.nearestBeatNumber(atSeconds: 1.4), 4)
@@ -494,6 +523,28 @@ final class BeatClockModelTests: XCTestCase {
         model.resync(at: time + 2)
         XCTAssertEqual(clock.reading(at: time + 2).beats, 0, accuracy: 1e-9)
         master.deactivate()
+    }
+
+    func testADecksBPMFollowsItsPlaceInTheTrack() {
+        let deck = PlayerViewModel()
+        defer { deck.cleanup() }
+        let beats = BeatTemposTests.beats([(120, 32), (90, 32)])
+        deck.shownBeatGrid = BeatGrid(bpm: 110, beats: beats, bars: [])
+        deck.isVideoLoaded = true
+        deck.playbackState = .playing
+        PlaylistViewModel.shared.activeDecks = [1: deck]
+        let (model, _) = makeModel(players: [1: deck], master: MasterOutputViewModel(), clock: BeatClock(now: time))
+        XCTAssertEqual(model.playingBPM(ofDeck: 1) ?? 0, 120, accuracy: 1e-6)
+        deck.playbackClock.jump(to: 20)
+        XCTAssertEqual(model.playingBPM(ofDeck: 1) ?? 0, 90, accuracy: 1e-6)
+        XCTAssertNil(model.playingBPM(ofDeck: 2))
+
+        // The window's tile takes it with each frame, without a new status.
+        let view = BeatClockWindowView(model: model)
+        XCTAssertEqual(view.tileBPMs.first??.rounded(), 90)
+        deck.playbackClock.jump(to: 2)
+        view.step(at: time)
+        XCTAssertEqual(view.tileBPMs.first??.rounded(), 120)
     }
 
     func testAPinnedDeckHoldsWithoutABPMAndClosingItReturnsToAuto() {
