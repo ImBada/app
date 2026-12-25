@@ -35,6 +35,8 @@ struct PlaylistItem: Identifiable, Codable, Hashable {
 
     var displayName: String { "\(fileName).\(fileExtension)" }
     var displayTitle: String { fileName }
+    /// The row's badge: the file's type, or WEB for a video that loads from its link.
+    var badgeText: String { webSourceURL == nil ? fileExtension.uppercased() : "WEB" }
 
     /// `==` compares identity only. Rows must also redraw after a rename or
     /// when an entry becomes missing; every other stored field is fixed per ID.

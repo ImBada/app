@@ -97,6 +97,7 @@
 		16AFA9002A00731663DE1158 /* FXTimeGlitch.metal in Sources */ = {isa = PBXBuildFile; fileRef = 2B61946BC16B7052EF226406 /* FXTimeGlitch.metal */; };
 		170156584C8565BFD94C7B86 /* PresentationLatency.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76E165DEE19F60C5EB146BD4 /* PresentationLatency.swift */; };
 		17C673D33AE674C80031B87A /* FXEdgeDetect.metal in Sources */ = {isa = PBXBuildFile; fileRef = 95655D2295786561B6A3D08C /* FXEdgeDetect.metal */; };
+		17EBB567250C4CEB0DF48F40 /* PlaylistFileCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EBEBF2451984941F62C42B /* PlaylistFileCheck.swift */; };
 		1825359BCAD42D1423865860 /* FXASCIIArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C6E6118097A1A0A14273B24 /* FXASCIIArt.swift */; };
 		18F8C7DC13ABE76BADB7A0BD /* FXMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92FD6FB58025436516F73920 /* FXMapping.swift */; };
 		18FB82A3CC51F292F4077842 /* LayersWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F876B1064DF41DEAAA8FAE03 /* LayersWindowView.swift */; };
@@ -123,6 +124,7 @@
 		1D2859A6BC6A790791B10AEC /* WebBrowserAutoSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DFFB40C1F9548B00BC6EE4A /* WebBrowserAutoSyncTests.swift */; };
 		1D4A280374D7CCC964345AD8 /* CueListWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69D8F7C4038FF7E69BDB2308 /* CueListWindowController.swift */; };
 		1D941CB8654BE17DB78B17D0 /* FXLumaKey.metal in Sources */ = {isa = PBXBuildFile; fileRef = 8EDBFDBC1A0BE674D92F7972 /* FXLumaKey.metal */; };
+		1D9F64EF265340D8B4AD50CB /* PlaylistFileCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EBEBF2451984941F62C42B /* PlaylistFileCheck.swift */; };
 		1DAE0DE05003713754905B89 /* WebBrowserFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB02D07A8AB6222A5125339F /* WebBrowserFeature.swift */; };
 		1EB7F25D7ABBD89D525C0F07 /* ToolWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F825AAFF0BD77C8DC7681F8 /* ToolWindows.swift */; };
 		1EE6A4F31F52FA5AEDB61C58 /* DeckTitleRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F0DECC67F4177C36DAE4380 /* DeckTitleRowView.swift */; };
@@ -1563,6 +1565,7 @@
 		A734BD86009E5BCD4AA3F0E1 /* FXPageModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXPageModelTests.swift; sourceTree = "<group>"; };
 		A7732A3988D9CCA97385AA93 /* DualDeckWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DualDeckWindowView.swift; sourceTree = "<group>"; };
 		A79CED04F1E69275F7A0DD2A /* PlaylistSessionStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSessionStateTests.swift; sourceTree = "<group>"; };
+		A7EBEBF2451984941F62C42B /* PlaylistFileCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistFileCheck.swift; sourceTree = "<group>"; };
 		A7F0F7BF69BE3C2E75072C1F /* VJDeckUpdateSwap */ = {isa = PBXFileReference; includeInIndex = 0; path = VJDeckUpdateSwap; sourceTree = BUILT_PRODUCTS_DIR; };
 		A82154B372A5193886D5A914 /* PlaylistSearchPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSearchPreferences.swift; sourceTree = "<group>"; };
 		A859638EECBD0658CEDECAD4 /* FXPresetNameSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FXPresetNameSheet.swift; sourceTree = "<group>"; };
@@ -2377,6 +2380,7 @@
 				DAF46411CBC17493678FEF4E /* OSCMessage.swift */,
 				314A87C819F7A38B9454B7FA /* OutputBackground.swift */,
 				670CC2C5D2584B13B491F233 /* Playlist.swift */,
+				A7EBEBF2451984941F62C42B /* PlaylistFileCheck.swift */,
 				1C74912F5594476F04213CD9 /* PlaylistItemLocationCache.swift */,
 				FD241832E8F63498D95CC450 /* PlaylistSessionState.swift */,
 				B299D0541403C7D2EC8E5F45 /* PlaylistStore.swift */,
@@ -3738,6 +3742,7 @@
 				DE0B82A590BA1337D6499EB9 /* PlayerViewModel.swift in Sources */,
 				A91F5AFD6F1ED6617014AA63 /* Playlist.swift in Sources */,
 				0C4E09E4D9303D96045CDDAA /* PlaylistContentView.swift in Sources */,
+				1D9F64EF265340D8B4AD50CB /* PlaylistFileCheck.swift in Sources */,
 				0278A1A129AB5413C682CD74 /* PlaylistItemCell.swift in Sources */,
 				FA099BAA977164BB81AB680D /* PlaylistItemLocationCache.swift in Sources */,
 				12C682F90B57709C2B5F42C5 /* PlaylistItemsTable.swift in Sources */,
@@ -4281,6 +4286,7 @@
 				4DBE93DD1B7976CE69A42A40 /* Playlist.swift in Sources */,
 				E148BC6BE55F6B04E460C899 /* PlaylistContentView.swift in Sources */,
 				D4F2DC6FC5BF2ECC2935D006 /* PlaylistContentViewTests.swift in Sources */,
+				17EBB567250C4CEB0DF48F40 /* PlaylistFileCheck.swift in Sources */,
 				129E1AA1BAD2B07ECF060F38 /* PlaylistHistoryTests.swift in Sources */,
 				D16EF230736014DAED46E47C /* PlaylistItemCell.swift in Sources */,
 				DB5A07253D8D746BF60D574D /* PlaylistItemLocationCache.swift in Sources */,

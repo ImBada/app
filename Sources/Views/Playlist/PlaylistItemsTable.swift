@@ -242,24 +242,12 @@ struct PlaylistItemsTable {
             let item = parent.items[row]
             if let link = item.webSourceURL {
                 writer.setString(link.absoluteString, forType: .URL)
-            } else if let file = Self.fileURL(of: item) {
+            } else if let file = item.findFile() {
+                // As a load does, so the row's deck number and ALL know a moved file.
+                PlaylistItemLocationCache.shared.update(file, for: item)
                 writer.setString(file.absoluteString, forType: .fileURL)
             }
             return writer
-        }
-
-        /// Where the entry's file is now. Resolving a bookmark is slow for a drag of many rows, so the
-        /// location found earlier is used while a file is still there. A drag, which may only reorder,
-        /// never mounts a volume.
-        private static func fileURL(of item: PlaylistItem) -> URL? {
-            guard !item.isMissing else { return nil }
-            if let path = PlaylistItemLocationCache.shared.path(for: item), FileManager.default.fileExists(atPath: path) {
-                return URL(fileURLWithPath: path)
-            }
-            guard let url = item.resolveURL(options: [.withoutUI, .withoutMounting]) else { return nil }
-            // As a load does, so the row's deck number and ALL know the moved file.
-            PlaylistItemLocationCache.shared.update(url, for: item)
-            return url
         }
 
         func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
