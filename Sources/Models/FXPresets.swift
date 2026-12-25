@@ -117,9 +117,7 @@ final class FXPresetLibrary: ObservableObject {
                 print("[FX] Skipped unreadable preset \(url.lastPathComponent)")
                 continue
             }
-            let version = record["formatVersion"] as? Int ?? 0
-            let chainVersion = (record["chain"] as? [String: Any])?["formatVersion"] as? Int ?? 0
-            if version > FXPreset.formatVersion || chainVersion > FXChain.formatVersion {
+            if Self.isFromLaterBuild(record) {
                 let name = record["name"] as? String ?? url.deletingPathExtension().lastPathComponent
                 newer.append(NewerPreset(id: url.lastPathComponent, name: name))
                 continue
@@ -135,6 +133,12 @@ final class FXPresetLibrary: ObservableObject {
         }
         presets = Self.sorted(loaded)
         newerPresets = newer.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private static func isFromLaterBuild(_ record: [String: Any]) -> Bool {
+        let version = record["formatVersion"] as? Int ?? 0
+        let chainVersion = (record["chain"] as? [String: Any])?["formatVersion"] as? Int ?? 0
+        return version > FXPreset.formatVersion || chainVersion > FXChain.formatVersion
     }
 
     func preset(id: UUID) -> FXPreset? {
@@ -194,8 +198,7 @@ final class FXPresetLibrary: ObservableObject {
         guard presets.contains(where: { $0.id == id }) else { return }
         records[id] = nil
         presets.removeAll { $0.id == id }
-        let url = url(for: id)
-        FXStorage.queue.async { try? FileManager.default.removeItem(at: url) }
+        removeFile(of: id)
     }
 
     func url(for id: UUID) -> URL {
@@ -255,6 +258,47 @@ final class FXPresetLibrary: ObservableObject {
         }
         presets = Self.sorted(presets + [preset])
         return .added(preset)
+    }
+
+    // MARK: - Layouts
+
+    /// Every preset's file, as `fileData(for:)` has it. Those from a later build are not in a layout.
+    var layoutState: [JSONValue] {
+        presets.compactMap { preset in
+            fileData(for: preset.id).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+        }
+    }
+
+    /// Takes a layout's presets in place of all of them, under the IDs that mappings, cues and chains
+    /// know them by. Files from a later build stay, also where the layout has an older one of the same ID.
+    func replaceAll(with saved: [JSONValue]) {
+        let laterFiles = Set(newerPresets.map { $0.id.lowercased() })
+        var kept: [UUID: [String: Any]] = [:]
+        var loaded: [FXPreset] = []
+        for value in saved {
+            guard let data = try? JSONEncoder().encode(value),
+                  let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  !Self.isFromLaterBuild(record),
+                  let file = try? JSONDecoder().decode(FXPreset.File.self, from: data),
+                  kept[file.id] == nil,
+                  !laterFiles.contains(url(for: file.id).lastPathComponent.lowercased()) else {
+                print("[FX] Skipped an effect preset of the layout")
+                continue
+            }
+            kept[file.id] = record
+            loaded.append(FXPreset(id: file.id, name: file.name, chain: file.chain))
+            // One that is the same is not written again.
+            if let current = records[file.id], (current as NSDictionary).isEqual(to: record) { continue }
+            FXStorage.write(data, to: url(for: file.id))
+        }
+        for id in records.keys where kept[id] == nil { removeFile(of: id) }
+        records = kept
+        presets = Self.sorted(loaded)
+    }
+
+    private func removeFile(of id: UUID) {
+        let url = url(for: id)
+        FXStorage.queue.async { try? FileManager.default.removeItem(at: url) }
     }
 
     private func write(_ preset: FXPreset) {
@@ -377,6 +421,30 @@ final class FXChainAutosave {
         for (scope, current) in currentPresets where current == id { setCurrentPreset(nil, for: scope) }
     }
 
+    /// Every chain, of closed decks too, with its preset and audio source.
+    var layoutState: LayoutState.Effects {
+        for scope in FXScope.all {
+            if let live = liveChain(scope) { chains[scope] = live }
+        }
+        func byPath<Value>(_ values: [FXScope: Value]) -> [String: Value] {
+            Dictionary(uniqueKeysWithValues: values.map { ($0.key.path, $0.value) })
+        }
+        return .init(chains: byPath(chains), presets: byPath(currentPresets), audio: byPath(audioSources))
+    }
+
+    /// Takes a layout's in place of all of them. `FXMappingEngine.restore` gives the open chains theirs.
+    func replaceAll(with saved: LayoutState.Effects) {
+        func byScope<Value>(_ values: [String: Value]) -> [FXScope: Value] {
+            var result: [FXScope: Value] = [:]
+            for (path, value) in values { if let scope = FXScope(path: path) { result[scope] = value } }
+            return result
+        }
+        chains = byScope(saved.chains)
+        currentPresets = byScope(saved.presets)
+        audioSources = byScope(saved.audio)
+        chainDidChange()
+    }
+
     /// Called for every published chain, up to once a frame while a mapping
     /// sweeps: the file is written at most once per `delay`.
     func chainDidChange() {
@@ -404,14 +472,8 @@ final class FXChainAutosave {
     private func save() {
         isScheduled = false
         guard !preservesFile else { return }
-        for scope in FXScope.all {
-            if let live = liveChain(scope) { chains[scope] = live }
-        }
-        let file = File(
-            chains: Dictionary(uniqueKeysWithValues: chains.map { ($0.key.path, $0.value) }),
-            presets: Dictionary(uniqueKeysWithValues: currentPresets.map { ($0.key.path, $0.value) }),
-            audio: audioSources.isEmpty ? nil : Dictionary(uniqueKeysWithValues: audioSources.map { ($0.key.path, $0.value) })
-        )
+        let state = layoutState
+        let file = File(chains: state.chains, presets: state.presets, audio: state.audio.isEmpty ? nil : state.audio)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(file) else { return }

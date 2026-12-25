@@ -113,6 +113,14 @@ final class FXAudioModel {
         changes.send()
     }
 
+    /// Takes the tabs' sources from the storage again, after a layout replaced them there.
+    func reloadSources() {
+        sources = [:]
+        for (scope, path) in storage?.audioSources ?? [:] { sources[scope] = FXAudioSource(path: path) }
+        update()
+        changes.send()
+    }
+
     /// What the scope's effects hear, for the window's meters and moving dots.
     func listener(for scope: FXScope) -> FXAudioListener? {
         switch scope {

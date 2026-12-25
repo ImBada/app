@@ -267,6 +267,34 @@ final class FXMappingEngine {
         changed.send()
     }
 
+    // MARK: - Layouts
+
+    /// Every chain with its preset and audio source; nil without an autosave.
+    var layoutState: LayoutState.Effects? {
+        flush()
+        return autosave?.layoutState
+    }
+
+    /// Replaces every chain, preset and audio source with a layout's, FX disabled or not. A chain the
+    /// layout lacks ends up empty. A deck that is closed gets its chain when it opens.
+    func restore(_ saved: LayoutState.Effects) {
+        settle(Set(FXScope.all))
+        autosave?.replaceAll(with: saved)
+        audio.reloadSources()
+        for scope in decks.keys.map(FXScope.deck) + [.master] {
+            let chain = saved.chains[scope.path]?.withNewInstanceIDs() ?? FXChain()
+            guard isDisabled else {
+                set(chain, for: scope)
+                published.send(scope)
+                continue
+            }
+            switch scope {
+            case .deck(let number): decks[number]?.setFXChain(chain)
+            case .master: master.setFXChain(chain)
+            }
+        }
+    }
+
     // MARK: - Waiting for a beat (#243)
 
     /// Presses here wait for its beat or bar while it is on.

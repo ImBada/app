@@ -2,7 +2,7 @@ import Foundation
 
 /// What the decks, mini decks and Master Output have where they show no picture, or a transparent
 /// part of one.
-enum OutputBackground: String, CaseIterable, Sendable {
+enum OutputBackground: String, CaseIterable, Codable, Sendable {
     /// Nothing: their Syphon outputs carry the transparency, and the app's own windows show a
     /// checkerboard there. A screen cannot, so the fullscreen output is black. The default.
     case transparent

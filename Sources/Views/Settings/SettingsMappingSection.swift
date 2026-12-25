@@ -551,13 +551,11 @@ private struct OSCInputSettingsSection: View {
         .onAppear {
             localAddresses = OSCService.localIPv4Addresses()
         }
-        .onChange(of: settings.oscPort) { _, port in
-            if !isPortFocused { portText = String(port) }
-        }
+        // Also while a field has the focus: it would store its old text over a layout's value.
+        .onChange(of: settings.oscPort) { _, port in portText = String(port) }
         .onChange(of: settings.oscAllowedSenders) { _, senders in
-            if !isAllowedSendersFocused && invalidSenders.isEmpty {
-                allowedSendersText = senders
-            }
+            allowedSendersText = senders
+            invalidSenders = []
         }
         .onChange(of: isPortFocused) { _, isFocused in
             if !isFocused { applyPort() }

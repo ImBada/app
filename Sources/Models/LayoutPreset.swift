@@ -41,8 +41,8 @@ struct WindowLayout: Codable, Equatable {
     }
 }
 
-/// A named layout: the windows and every input mapping (MIDI, OSC and keyboard) of every
-/// mapping store, by store number (`MIDIMappingStore.shared`'s keys).
+/// A named layout: the windows, every input mapping (MIDI, OSC and keyboard) of every mapping
+/// store, by store number (`MIDIMappingStore.shared`'s keys), and how everything is set up.
 struct LayoutPreset: Identifiable {
     static let formatVersion = 1
 
@@ -50,10 +50,13 @@ struct LayoutPreset: Identifiable {
     var name: String
     var windows: WindowLayout
     var mappings: [Int: [MIDIMap]]
+    /// Nil in layouts from before they kept it (up to 2.0.0), and in `LayoutPresetLibrary.presets`
+    /// for those read from the file: `LayoutPresetLibrary.preset(id:)` has it.
+    var state: LayoutState?
 }
 
 extension LayoutPreset: Codable {
-    private enum CodingKeys: String, CodingKey { case formatVersion, id, name, windows, mappings }
+    private enum CodingKeys: String, CodingKey { case formatVersion, id, name, windows, mappings, state }
 
     /// A mapping this build cannot read, such as a later build's action, is left out instead of
     /// failing the whole preset.
@@ -69,6 +72,7 @@ extension LayoutPreset: Codable {
         windows = try container.decode(WindowLayout.self, forKey: .windows)
         let stored = try container.decodeIfPresent([Int: [LossyMap]].self, forKey: .mappings) ?? [:]
         mappings = stored.mapValues { $0.compactMap(\.map) }
+        state = try container.decodeIfPresent(LayoutState.self, forKey: .state)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -78,6 +82,7 @@ extension LayoutPreset: Codable {
         try container.encode(name, forKey: .name)
         try container.encode(windows, forKey: .windows)
         try container.encode(mappings, forKey: .mappings)
+        try container.encodeIfPresent(state, forKey: .state)
     }
 }
 
@@ -101,8 +106,14 @@ final class LayoutPresetLibrary {
         load()
     }
 
+    /// With its state, read only now: the menu lists every layout at launch, and each has every effect preset.
     func preset(id: UUID) -> LayoutPreset? {
-        presets.first { $0.id == id }
+        guard var preset = presets.first(where: { $0.id == id }) else { return nil }
+        if preset.state == nil, let state = records[id]?["state"] as? [String: Any],
+           let data = try? JSONSerialization.data(withJSONObject: state) {
+            preset.state = try? JSONDecoder().decode(LayoutState.self, from: data)
+        }
+        return preset
     }
 
     /// Why `name` cannot name a new preset, or `renaming` one, or nil if it can. Names compare as
@@ -117,19 +128,21 @@ final class LayoutPresetLibrary {
     }
 
     @discardableResult
-    func save(named name: String, windows: WindowLayout, mappings: [Int: [MIDIMap]]) throws -> LayoutPreset {
+    func save(named name: String, windows: WindowLayout, mappings: [Int: [MIDIMap]],
+              state: LayoutState? = nil) throws -> LayoutPreset {
         if let problem = problem(with: name) { throw problem }
         let preset = LayoutPreset(id: UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                                  windows: windows, mappings: mappings)
+                                  windows: windows, mappings: mappings, state: state)
         presets = Self.sorted(presets + [preset])
         write()
         return preset
     }
 
-    func overwrite(_ id: UUID, windows: WindowLayout, mappings: [Int: [MIDIMap]]) {
+    func overwrite(_ id: UUID, windows: WindowLayout, mappings: [Int: [MIDIMap]], state: LayoutState? = nil) {
         guard let index = presets.firstIndex(where: { $0.id == id }) else { return }
         presets[index].windows = windows
         presets[index].mappings = mappings
+        presets[index].state = state
         records[id] = nil
         write()
     }
@@ -164,8 +177,9 @@ final class LayoutPresetLibrary {
         for record in records {
             let version = (record as? [String: Any])?["formatVersion"] as? Int ?? 0
             guard version <= LayoutPreset.formatVersion,
-                  JSONSerialization.isValidJSONObject(record),
-                  let recordData = try? JSONSerialization.data(withJSONObject: record),
+                  let listed = (record as? [String: Any])?.filter({ $0.key != "state" }),
+                  JSONSerialization.isValidJSONObject(listed),
+                  let recordData = try? JSONSerialization.data(withJSONObject: listed),
                   let preset = try? JSONDecoder().decode(LayoutPreset.self, from: recordData),
                   !loaded.contains(where: { $0.id == preset.id }) else {
                 unreadableRecords.append(record)

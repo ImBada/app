@@ -29,6 +29,42 @@ final class DashboardProfileTests: DashboardTestCase {
         }
     }
 
+    // MARK: Layouts
+
+    func testALayoutReplacesEveryProfile() throws {
+        let kept = try knob(in: first, cc: 20)
+        let second = dashboards.add()
+        dashboards.rename(second, to: "Mixer")
+        let fader = try knob(in: second, cc: 21)
+        store.profile(second)?.setValue(0.4, of: fader)
+        dashboards.model(second).setOn(false)
+        windows.show(first)
+        let saved = try JSONDecoder().decode([LayoutState.Dashboard].self, from: JSONEncoder().encode(store.layoutState))
+        let mappings = MIDIMappingStore.allMappings()
+
+        // One changes, one goes, one is new.
+        store.profile(first)?.set([])
+        dashboards.rename(first, to: "Changed")
+        windows.delete(second)
+        let third = dashboards.add()
+        windows.show(third)
+        let sameModel = dashboards.model(first)
+
+        windows.restore(saved)
+        MIDIMappingStore.replaceAllMappings(with: mappings, hasControl: { self.store.control($0) != nil }, hasPreset: { _ in true })
+        XCTAssertEqual(store.profiles.map(\.id), [first, second])
+        XCTAssertEqual(store.profiles.map(\.name), [DashboardProfile.firstName, "Mixer"])
+        XCTAssertEqual(store.layoutState, saved)
+        XCTAssertNotNil(store.profile(first)?.control(kept))
+        XCTAssertEqual(store.profile(second)?.control(fader)?.value, 0.4)
+        XCTAssertEqual([ccs(first), ccs(second)], [[20], [21]])
+        XCTAssertFalse(dashboards.model(second).midi.store.isOn)
+        XCTAssertTrue(dashboards.model(first) === sameModel, "Its window goes on")
+        XCTAssertEqual(windows.open, [first], "The window of a profile the layout lacks closes")
+        XCTAssertGreaterThan(dashboards.add(), third, "No number is used again")
+        XCTAssertEqual(reopened().profiles.prefix(2).map(\.name), [DashboardProfile.firstName, "Mixer"])
+    }
+
     // MARK: Helpers
 
     private func write(_ json: String) throws {

@@ -460,6 +460,26 @@ final class CueListModel {
         changes.send()
     }
 
+    // MARK: - Layouts
+
+    var layoutState: LayoutState.CueLists {
+        .init(lists: library.lists, selected: library.selectedID, isArmed: isArmed, isLocked: isLocked)
+    }
+
+    /// Replaces every list with a layout's. Cues whose time went by already do not run.
+    func restore(_ saved: LayoutState.CueLists) {
+        disarm()
+        library.replaceAll(with: saved.lists, selecting: saved.selected)
+        isLocked = saved.isLocked
+        defaults.set(isLocked, forKey: Self.lockedKey)
+        isArmed = saved.isArmed
+        defaults.set(isArmed, forKey: Self.armedKey)
+        midi?.updateFeedback(action: .cueArmed, isOn: isArmed)
+        listDidChange()
+        startOver()
+        update()
+    }
+
     private func changeList(_ change: () throws -> Void) rethrows {
         update()
         let id = library.selectedID

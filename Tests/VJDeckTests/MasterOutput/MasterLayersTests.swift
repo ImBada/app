@@ -7,7 +7,7 @@ final class MasterLayersTests: XCTestCase {
     /// UserDefaults keys the Master Output view model and the Layers window write.
     private static let persistedKeys = [
         "masterOutputLayerStack", "masterOutputDeckA", "masterOutputDeckB",
-        "masterOutputCrossfade", "masterOutputBlendMode",
+        "masterOutputCrossfade", "masterOutputBlendMode", "masterOutputFadeBeats",
         LayersWindowController.stateKey, LayersWindowController.lastFrameKey,
     ]
 
@@ -1000,6 +1000,7 @@ extension MasterLayersTests {
         let saved = Self.persistedKeys.map { ($0, defaults.object(forKey: $0)) }
         let previousDecks = PlaylistViewModel.shared.activeDecks
         defaults.removeObject(forKey: "masterOutputLayerStack")
+        defaults.removeObject(forKey: "masterOutputFadeBeats")
         defaults.set(1, forKey: "masterOutputDeckA")
         defaults.set(2, forKey: "masterOutputDeckB")
         PlaylistViewModel.shared.activeDecks = [:]
@@ -1144,6 +1145,53 @@ extension MasterLayersTests {
         // After the restore, closing a deck takes its layer out as before.
         PlaylistViewModel.shared.activeDecks = decks.filter { $0.key != 3 }
         XCTAssertNil(vm.layerStack.node(for: tree.logo))
+    }
+
+    // A layout replaces everything set on Master Output and in the Layers window.
+    @MainActor
+    func testALayoutReplacesMasterAndItsLayers() throws {
+        let restoreMasterState = isolateMasterState()
+        defer { restoreMasterState() }
+        let tree = makeSavedTree()
+        try saveStack(tree.stack)
+        let decks = makeDecks(4)
+        defer { cleanup(decks) }
+        let vm = MasterOutputViewModel()
+        PlaylistViewModel.shared.activeDecks = decks
+        vm.setDeckA(2)
+        vm.setDeckB(nil)
+        vm.crossfade = 0.25
+        vm.masterOpacity = 0.5
+        vm.blendMode = .addition
+        vm.fadeBeats = 8
+        vm.setLayerOpacity(id: tree.logo, opacity: 0.3)
+        let saved = try JSONDecoder().decode(LayoutState.Master.self, from: JSONEncoder().encode(vm.layoutState))
+        let stack = vm.layerStack
+
+        vm.setDeckA(1)
+        vm.setDeckB(3)
+        vm.crossfade = 1
+        vm.masterOpacity = 1
+        vm.blendMode = .wipe
+        vm.fadeBeats = 0
+        vm.setLayersModeEnabled(false)
+        XCTAssertTrue(vm.removeGroupLayer(id: tree.group))
+        vm.addGroupLayer()
+
+        PlaylistViewModel.shared.activeDecks = [:]
+        vm.restore(saved) {
+            for count in 1...4 { PlaylistViewModel.shared.activeDecks = decks.filter { $0.key <= count } }
+        }
+        XCTAssertEqual(vm.deckA, 2)
+        XCTAssertNil(vm.deckB, "None is kept too")
+        XCTAssertEqual(vm.crossfade, 0.25)
+        XCTAssertEqual(vm.masterOpacity, 0.5)
+        XCTAssertEqual(vm.blendMode, .addition)
+        XCTAssertEqual(vm.fadeBeats, 8)
+        XCTAssertEqual(vm.layerStack, stack)
+        XCTAssertEqual(vm.layerStack.regularLayer(forDeck: 3)?.opacity, 0.3)
+        XCTAssertFalse(vm.isAwaitingInitialDeckRestore)
+        XCTAssertEqual(try loadSavedStack(), stack, "It comes back at the next launch")
     }
 
     // M1: no render snapshot may show a deck in both A/B and the layer list, or in neither.

@@ -14,7 +14,7 @@ final class DashboardProfile {
     private(set) var controls: [DashboardControl]
     /// Controls this build cannot read, such as a later build's kind. They are not shown but stay in
     /// the file as they were.
-    fileprivate let unreadControls: [JSONValue]
+    fileprivate var unreadControls: [JSONValue]
     fileprivate weak var store: DashboardStore?
 
     fileprivate init(id: Int, name: String, isOn: Bool = true, controls: [DashboardControl] = [], unreadControls: [JSONValue] = []) {
@@ -44,6 +44,13 @@ final class DashboardProfile {
         store?.objectWillChange.send()
         self.controls = controls
         store?.scheduleSave()
+    }
+
+    fileprivate func replace(name: String, isOn: Bool, controls: [DashboardControl], unreadControls: [JSONValue]) {
+        self.name = name
+        self.isOn = isOn
+        self.controls = controls
+        self.unreadControls = unreadControls
     }
 
     /// Where a knob or fader stands now.
@@ -178,6 +185,33 @@ final class DashboardStore: ObservableObject {
         scheduleSave()
     }
 
+    /// Every profile, as a layout keeps it.
+    var layoutState: [LayoutState.Dashboard] {
+        profiles.map { profile in
+            let controls = profile.controls.compactMap { Self.decode(JSONValue.self, from: $0) }
+            return .init(id: profile.id, name: profile.name, isOn: profile.isOn, controls: controls + profile.unreadControls)
+        }
+    }
+
+    /// Makes the profiles those of a layout, in its order. One that is there already stays the same
+    /// object.
+    func replaceAll(with saved: [LayoutState.Dashboard]) {
+        objectWillChange.send()
+        let old = profiles
+        profiles = []
+        for record in saved where MIDIMappingStore.isDashboard(record.id) && profile(record.id) == nil {
+            let (controls, unread) = Self.controls(from: record.controls)
+            if let profile = old.first(where: { $0.id == record.id }) {
+                profile.replace(name: record.name, isOn: record.isOn, controls: controls, unreadControls: unread)
+                profiles.append(profile)
+            } else {
+                insert(DashboardProfile(id: record.id, name: record.name, isOn: record.isOn, controls: controls, unreadControls: unread))
+            }
+        }
+        nextID = max(nextID, (profiles.map(\.id).max() ?? 0) + 1)
+        scheduleSave()
+    }
+
     private func insert(_ profile: DashboardProfile) {
         profile.store = self
         profiles.append(profile)
@@ -212,15 +246,21 @@ final class DashboardStore: ObservableObject {
     }
 
     private func insert(id: Int, name: String, isOn: Bool = true, records: [JSONValue]) {
+        let (controls, unread) = Self.controls(from: records)
+        insert(DashboardProfile(id: id, name: name, isOn: isOn, controls: controls, unreadControls: unread))
+    }
+
+    /// The controls this build can read, and the records of the rest.
+    private static func controls(from records: [JSONValue]) -> ([DashboardControl], unread: [JSONValue]) {
         var controls: [DashboardControl] = []
         var unread: [JSONValue] = []
         for record in records {
-            if let control = Self.decode(DashboardControl.self, from: record) { controls.append(control) } else { unread.append(record) }
+            if let control = decode(DashboardControl.self, from: record) { controls.append(control) } else { unread.append(record) }
         }
-        insert(DashboardProfile(id: id, name: name, isOn: isOn, controls: controls.separated, unreadControls: unread))
+        return (controls.separated, unread)
     }
 
-    private static func decode<T: Decodable>(_ type: T.Type, from record: JSONValue) -> T? {
+    private static func decode<T: Decodable>(_ type: T.Type, from record: some Encodable) -> T? {
         try? JSONDecoder().decode(type, from: JSONEncoder().encode(record))
     }
 
