@@ -272,6 +272,53 @@ final class DeckTimelineViewTests: XCTestCase {
         XCTAssertNil(bar.dragPosition)
     }
 
+    /// The marks stand half above the bar, in the gap its row leaves, which stays no part of it.
+    func testOverviewMarksReachAboveTheBarButTakeNoClicksThere() {
+        let bar = DeckOverviewBarView(player: makePlayer(), sync: nil, waveform: noWaveform(), showsHint: false)
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 60))
+        bar.frame = NSRect(x: 20, y: 20, width: 200, height: DeckOverviewBarView.height)
+        host.addSubview(bar)
+        bar.layoutSubtreeIfNeeded()
+
+        let above = NSPoint(x: 100, y: bar.frame.maxY + 2)
+        XCTAssertTrue(bar.subviews.contains { $0.convert($0.bounds, to: host).contains(above) })
+        XCTAssertLessThanOrEqual(DeckOverviewBarView.marksOverhang, DeckLayout.rowSpacing)
+        XCTAssertLessThanOrEqual(DeckOverviewBarView.marksOverhang, MiniDeckWindowRootView.rowSpacing)
+        XCTAssertIdentical(host.hitTest(above), host)
+        XCTAssertIdentical(host.hitTest(NSPoint(x: 100, y: bar.frame.midY)), bar)
+    }
+
+    // MARK: Marks
+
+    func testHotCueNumbersAreEachDrawnWholeInTheirCell() throws {
+        for side in [8, 10, 16, 20] {
+            let pixels = try XCTUnwrap(HotCueBadge.digitAtlas(side: side))
+            let width = side * HotCuePalette.slotCount
+            XCTAssertEqual(pixels.count, width * side)
+            var cells = Set<[UInt8]>()
+            for slot in 0..<HotCuePalette.slotCount {
+                let rows = (0..<side).map { row in Array(pixels[(row * width + slot * side)..<(row * width + (slot + 1) * side)]) }
+                XCTAssertGreaterThan(rows.joined().max() ?? 0, 200, "number \(slot + 1) at \(side) pixels")
+                XCTAssertEqual((rows.first ?? []).max(), 0, "it leaves the cell's edges empty")
+                XCTAssertEqual((rows.last ?? []).max(), 0)
+                XCTAssertEqual(rows.map { max($0[0], $0[side - 1]) }.max(), 0)
+                cells.insert(Array(rows.joined()))
+            }
+            XCTAssertEqual(cells.count, HotCuePalette.slotCount, "all different")
+        }
+    }
+
+    func testTheStripKeepsLanesForTheGridAtEveryHeight() {
+        for height in stride(from: Double(DeckWaveformStripView.minimumHeight),
+                             through: Double(DeckWaveformStripView.maximumHeight), by: 5) {
+            let lanes = WaveformLanes(stripHeight: height)
+            XCTAssertGreaterThanOrEqual(lanes.height, 2.5, "\(height)")
+            XCTAssertGreaterThan(height - 2 * lanes.height, height * 0.6, "\(height): most of it is the waveform")
+            XCTAssertLessThan(lanes.badgeSide, height * 0.6)
+        }
+        XCTAssertEqual(WaveformLanes(stripHeight: 80).height, 8, "no more than 8 points")
+    }
+
     // MARK: Hints
 
     func testHintDismissesOnlyOnATapInsideIt() {

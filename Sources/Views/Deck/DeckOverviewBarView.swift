@@ -2,12 +2,16 @@ import AppKit
 import Combine
 
 /// The thin whole-track bar under the waveform: a waveform silhouette, markers, cue and hot
-/// cues, the playback range with its brackets, the Auto Sync window and the playhead.
+/// cues, the playback range with its brackets, the Auto Sync window and the playhead. The marks'
+/// triangles and numbered squares stand on its top edge, half in the gap above the bar.
 ///
 /// Playback time only moves the played region and the playhead, which are layers; the rest is
 /// drawn again only when what it shows changes.
 final class DeckOverviewBarView: NSView {
     static let height: CGFloat = 14
+    /// How far the marks reach above the bar, into the gap its row leaves there.
+    static let marksOverhang: CGFloat = 5
+    static let hotCueSide: CGFloat = 9
     /// Pointer distance at which a range bracket takes a drag instead of seeking.
     private static let rangeBracketHitWidth: CGFloat = 6
     private static let rangeBracketWidth: CGFloat = 6
@@ -43,7 +47,13 @@ final class DeckOverviewBarView: NSView {
     /// The range whose brackets are shown; nil when the timeline cannot be edited.
     private(set) var editableRange: PlaybackRange?
 
-    private let movingView = DeckLayerHostView()
+    // From the bottom: the bar, the played region, the marks' lines, the brackets and the
+    // playhead, and the marks' heads. A bracket or the playhead shows on a mark it rests on,
+    // and the mark stays readable.
+    private let playedView = DeckLayerHostView()
+    private let linesView = DeckOverviewMarksView()
+    private let playheadView = DeckLayerHostView()
+    private let headsView = DeckOverviewMarksView()
     private let playedLayer = CALayer()
     private let bracketsLayer = CAShapeLayer()
     private let playheadLayer = CALayer()
@@ -80,15 +90,18 @@ final class DeckOverviewBarView: NSView {
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         toolTip = "Drag the [ ] brackets to set where playback starts and ends. Right-click a bracket to reset it."
 
-        playedLayer.backgroundColor = NSColor.systemCyan.withAlphaComponent(0.2).cgColor
+        // What was played is dark, so what is left stands out.
+        playedLayer.backgroundColor = NSColor(srgbRed: 0.03, green: 0.03, blue: 0.05, alpha: 0.55).cgColor
         playheadLayer.backgroundColor = NSColor.systemRed.cgColor
         playheadLayer.cornerRadius = 1
         for layer in [playedLayer, bracketsLayer, playheadLayer] {
             layer.actions = ["position": NSNull(), "bounds": NSNull(), "path": NSNull(),
                              "fillColor": NSNull(), "hidden": NSNull(), "frame": NSNull()]
-            movingView.layer?.addSublayer(layer)
+            (layer === playedLayer ? playedView : playheadView).layer?.addSublayer(layer)
         }
-        addSubview(movingView)
+        linesView.onDraw = { [weak self] in self?.drawLines() }
+        headsView.onDraw = { [weak self] in self?.drawHeads() }
+        for view in [playedView, linesView, playheadView, headsView] { addSubview(view) }
 
         hint.setContent(DeckHintOverlayView.inlineText([
             ("Right-click", .monospacedSystemFont(ofSize: 10, weight: .bold), .white),
@@ -177,7 +190,7 @@ final class DeckOverviewBarView: NSView {
         if next != content {
             content = next
             contentRevision += 1
-            needsDisplay = true
+            redraw()
         }
         let editable = player.canEditPlaybackRange ? (player.playbackRange ?? .full) : nil
         if editable != editableRange || bracketsLayer.path == nil {
@@ -194,13 +207,26 @@ final class DeckOverviewBarView: NSView {
         super.setFrameSize(newSize)
         if changed {
             needsLayout = true
-            needsDisplay = true
+            redraw()
         }
+    }
+
+    private func redraw() {
+        needsDisplay = true
+        linesView.needsDisplay = true
+        headsView.needsDisplay = true
     }
 
     override func layout() {
         super.layout()
-        movingView.frame = bounds
+        playedView.frame = bounds
+        playheadView.frame = bounds
+        for view in [linesView, headsView] {
+            view.frame = NSRect(x: -Self.hotCueSide, y: -Self.marksOverhang,
+                                width: bounds.width + Self.hotCueSide * 2, height: bounds.height + Self.marksOverhang)
+            // Drawn in the bar's coordinates.
+            view.bounds.origin = view.frame.origin
+        }
         hint.frame = bounds
         updateBrackets()
         updateMovingLayers()
@@ -209,15 +235,40 @@ final class DeckOverviewBarView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let width = bounds.width
         let height = bounds.height
-        NSColor.white.withAlphaComponent(0.1).setFill()
+        // Without a waveform to see (a mini deck, a web video, a silent track) the bar itself
+        // shows what is left to play, so it is bright enough to tell from the played part.
+        let showsSilhouette = content.samples.contains { $0 > 0.02 }
+        NSColor.white.withAlphaComponent(showsSilhouette ? 0.07 : 0.2).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 2, yRadius: 2).fill()
 
         if content.samples.count > 1, let context = NSGraphicsContext.current?.cgContext {
             context.addPath(silhouettePath(content.samples, size: bounds.size))
-            context.setFillColor(NSColor.systemCyan.withAlphaComponent(0.3).cgColor)
+            context.setFillColor(NSColor.systemCyan.withAlphaComponent(0.62).cgColor)
             context.fillPath()
         }
 
+        // Dim the waveform outside the playback range; the marks there stay bright.
+        if let range = content.range {
+            NSColor.black.withAlphaComponent(0.6).setFill()
+            NSRect(x: 0, y: 0, width: width * range.start, height: height).fill()
+            NSRect(x: width * range.end, y: 0, width: width * (1 - range.end), height: height).fill()
+        }
+    }
+
+    /// The marks in the order they are drawn: markers, the cue, then the hot cues with the
+    /// first slot on top. `slot` is nil for a triangle.
+    private var marks: [(position: Double, color: NSColor, slot: Int?)] {
+        content.markers.map { ($0, .systemGreen, nil) }
+            + (content.cue.map { [($0, .white, nil)] } ?? [])
+            + content.hotCues.enumerated().reversed().compactMap { slot, position in
+                position.map { ($0, HotCuePalette.nsColor(for: slot), slot) }
+            }
+    }
+
+    /// The Auto Sync window, and each mark's line down the bar at its exact position.
+    private func drawLines() {
+        let width = bounds.width
+        let height = bounds.height
         if let window = content.syncWindow {
             let color: NSColor = switch window.kind {
             case .listening: .systemRed
@@ -231,26 +282,47 @@ final class DeckOverviewBarView: NSView {
             NSRect(x: width * window.right, y: 0, width: 1, height: height).fill()
         }
 
-        func tick(_ position: Double, _ color: NSColor) {
-            color.setFill()
-            NSRect(x: width * position - 1, y: 0, width: 2, height: height).fill()
-        }
-        content.markers.forEach { tick($0, .systemGreen) }
-        if let cue = content.cue { tick(cue, .white) }
-        for (index, position) in content.hotCues.enumerated() {
-            guard let position else { continue }
-            tick(position, HotCuePalette.nsColor(for: index))
-        }
-
-        // Dim everything outside the playback range.
-        if let range = content.range {
+        for mark in marks {
+            let x = width * mark.position
             NSColor.black.withAlphaComponent(0.55).setFill()
-            NSRect(x: 0, y: 0, width: width * range.start, height: height).fill()
-            NSRect(x: width * range.end, y: 0, width: width * (1 - range.end), height: height).fill()
+            NSRect(x: x - 1.25, y: 0, width: 2.5, height: height).fill()
+            mark.color.setFill()
+            NSRect(x: x - 0.5, y: 0, width: 1, height: height).fill()
         }
     }
 
-    /// The waveform's peaks at no more points than the bar has pixels, as `MiniWaveformShape` drew it.
+    /// A hot cue's numbered square, and the cue's and markers' triangles.
+    private func drawHeads() {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        for mark in marks {
+            let x = bounds.width * mark.position
+            guard let slot = mark.slot else {
+                let triangle = CGMutablePath()
+                triangle.addLines(between: [CGPoint(x: x - 4, y: -4), CGPoint(x: x + 4, y: -4), CGPoint(x: x, y: 1.5)])
+                triangle.closeSubpath()
+                context.addPath(triangle)
+                context.setLineWidth(1.5)
+                context.setLineJoin(.round)
+                context.setStrokeColor(CGColor(gray: 0, alpha: 0.85))
+                context.strokePath()
+                context.addPath(triangle)
+                context.setFillColor(mark.color.cgColor)
+                context.fillPath()
+                continue
+            }
+            let side = Self.hotCueSide
+            let square = CGRect(x: x - side / 2, y: 0.75 - Self.marksOverhang, width: side, height: side)
+            NSColor.black.withAlphaComponent(0.8).setFill()
+            NSBezierPath(roundedRect: square.insetBy(dx: -0.75, dy: -0.75), xRadius: 2, yRadius: 2).fill()
+            mark.color.setFill()
+            NSBezierPath(roundedRect: square, xRadius: 1.5, yRadius: 1.5).fill()
+            context.addPath(HotCueBadge.digitPath(slot: slot, in: square, flipped: true))
+            context.setFillColor(HotCueBadge.digitColor.cgColor)
+            context.fillPath()
+        }
+    }
+
+    /// The waveform's peaks at no more points than the bar has pixels, a point short of the top.
     private func silhouettePath(_ samples: [Float], size: NSSize) -> CGPath {
         if let silhouette, silhouette.size == size, silhouette.samples == samples { return silhouette.path }
         let path = CGMutablePath()
@@ -264,7 +336,7 @@ final class DeckOverviewBarView: NSView {
             let end = min(start + step, samples.count)
             var peak = samples[start]
             for sample in samples[(start + 1)..<end] where sample > peak { peak = sample }
-            path.addLine(to: CGPoint(x: CGFloat(index) * stepWidth, y: size.height - CGFloat(peak) * size.height))
+            path.addLine(to: CGPoint(x: CGFloat(index) * stepWidth, y: size.height - CGFloat(peak) * (size.height - 1)))
         }
         path.addLine(to: CGPoint(x: size.width, y: size.height))
         path.closeSubpath()
@@ -309,7 +381,7 @@ final class DeckOverviewBarView: NSView {
         CATransaction.setDisableActions(true)
         playedLayer.frame = CGRect(x: width * playedStart, y: 0,
                                    width: max(0, width * (position - playedStart)), height: height)
-        playheadLayer.frame = CGRect(x: width * position - 1.5, y: 0, width: 3, height: height)
+        playheadLayer.frame = CGRect(x: width * position - 1, y: 0, width: 2, height: height)
         CATransaction.commit()
     }
 
@@ -561,6 +633,24 @@ final class DeckOverviewBarView: NSView {
         guard hint.isHidden else { return }
         (hoveredRangeEdge != nil || isRangeDrag ? NSCursor.resizeLeftRight : NSCursor.arrow).set()
     }
+}
+
+/// Draws part of the overview bar's marks over it, and never takes the mouse: the overhang above
+/// the bar is no part of it to click.
+private final class DeckOverviewMarksView: NSView {
+    var onDraw: () -> Void = {}
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) { onDraw() }
 }
 
 /// A view that only hosts layers and never takes the mouse.

@@ -39,8 +39,22 @@ private struct WaveformUniforms {
     var gridCount: Int32   // beat-grid lines in their buffer
     var gridBeatAlpha: Float
     var gridBarAlpha: Float
-    var gridBeatHalfWidth: Float
-    var gridBarHalfWidth: Float
+    var pointScale: Float    // pixels in a point
+    var laneHeight: Float    // the space above and below the waveform
+    var badgeSide: Float     // a hot cue's numbered square
+}
+
+/// The strip's space above and below the waveform, which the beat grid's ticks, the marks'
+/// triangles and most of a hot cue's square sit in, so the loudest audio never covers them.
+struct WaveformLanes: Equatable {
+    /// In points.
+    let height: Double
+    let badgeSide: Double
+
+    init(stripHeight: Double) {
+        height = min(8, max(2.5, stripHeight * 0.13))
+        badgeSide = stripHeight < 24 ? 8 : 10
+    }
 }
 
 /// The scrolling waveform: a Metal layer drawn on a display-link queue, off the main thread.
@@ -159,6 +173,8 @@ final class WaveformMetalDriver {
     }
 
     private var waveformPipeline: MTLRenderPipelineState?
+    /// The hot cues' numbers at the size they are drawn at.
+    private var hotCueDigits: MTLTexture?
     private var frameBuffers: [WaveformFrameBuffers] = []
     private var frameBufferIndex = 0
     private static let maxFramesInFlight = 3
@@ -263,7 +279,12 @@ final class WaveformMetalDriver {
             // A buffer the GPU did not give is asked for again next frame.
             if drawn != nil || waveform.map(Self.waitsForLevels) ?? true { uploadedVersion = version }
         }
-        guard let pipeline = waveformPipeline, !frameBuffers.isEmpty, let binsBuffer = drawn?.bins ?? noBins else {
+        // Marks and lanes are sized in points, whatever the display's scale.
+        let pointScale = max(Double(layer.contentsScale), 1)
+        let lanes = WaveformLanes(stripHeight: Double(h) / pointScale)
+        prepareHotCueDigits(side: Int((lanes.badgeSide * pointScale).rounded()), device: renderer.device)
+        guard let pipeline = waveformPipeline, !frameBuffers.isEmpty, let hotCueDigits,
+              let binsBuffer = drawn?.bins ?? noBins else {
             if let drawable = layer.nextDrawable() {
                 renderer.clearDrawable(drawable)
             }
@@ -380,8 +401,6 @@ final class WaveformMetalDriver {
         }
 
         // The beat grid's lines on screen, ascending, as strongly as the zoom leaves them.
-        // Beats are 1 pixel wide and bars 1.3 on a Retina display, no thinner on others.
-        let pointScale = max(Double(layer.contentsScale), 1)
         var gridCount = 0
         var gridStrength = (beats: 0.0, bars: 0.0)
         if let grid = waveform?.beatGrid {
@@ -431,10 +450,11 @@ final class WaveformMetalDriver {
             rangeStartX: rangeStartX,
             rangeEndX: rangeEndX,
             gridCount: Int32(gridCount),
-            gridBeatAlpha: Float(0.22 * gridStrength.beats),
-            gridBarAlpha: Float(0.6 * gridStrength.bars),
-            gridBeatHalfWidth: Float(max(1, 0.5 * pointScale) / 2),
-            gridBarHalfWidth: Float(max(1.3, 0.65 * pointScale) / 2)
+            gridBeatAlpha: Float(gridStrength.beats),
+            gridBarAlpha: Float(gridStrength.bars),
+            pointScale: Float(pointScale),
+            laneHeight: Float(lanes.height * pointScale),
+            badgeSide: Float(lanes.badgeSide * pointScale)
         )
 
         // Render directly to drawable
@@ -450,6 +470,7 @@ final class WaveformMetalDriver {
         enc.setFragmentBuffer(buffers.markers, offset: 0, index: 3)
         enc.setFragmentBuffer(buffers.hotCues, offset: 0, index: 4)
         enc.setFragmentBuffer(buffers.gridLines, offset: 0, index: 5)
+        enc.setFragmentTexture(hotCueDigits, index: 0)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
         enc.endEncoding()
         cb.addCompletedHandler { _ in
@@ -478,8 +499,23 @@ final class WaveformMetalDriver {
             hasBands: fileDetail != nil || waveform.bands.count == waveform.samples.count)
     }
 
+    /// Draws the hot cues' numbers again when their size in pixels changes.
+    private func prepareHotCueDigits(side: Int, device: MTLDevice) {
+        guard side > 0, hotCueDigits?.height != side else { return }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm, width: side * HotCuePalette.slotCount, height: side, mipmapped: false)
+        desc.usage = .shaderRead
+        // Without it the numbers keep their last size, and are asked for again next frame.
+        guard let pixels = HotCueBadge.digitAtlas(side: side), let texture = device.makeTexture(descriptor: desc)
+        else { return }
+        texture.replace(region: MTLRegionMake2D(0, 0, desc.width, side), mipmapLevel: 0,
+                        withBytes: pixels, bytesPerRow: desc.width)
+        hotCueDigits = texture
+    }
+
     private func setupPipeline(device: MTLDevice) {
-        guard let library = device.makeDefaultLibrary(),
+        guard let library = device.makeDefaultLibrary()
+                ?? (try? device.makeDefaultLibrary(bundle: Bundle(for: WaveformMetalDriver.self))),
               let vertFn = library.makeFunction(name: "waveformVertex"),
               let fragFn = library.makeFunction(name: "waveformFragment") else { return }
         let desc = MTLRenderPipelineDescriptor()
