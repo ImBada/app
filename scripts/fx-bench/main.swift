@@ -203,8 +203,11 @@ func sysctl(_ name: String) -> String {
 }
 
 let cases = FXDefinition.all.map { definition -> (FXDefinition, FXChain) in
-    // Without an address there is no page to show.
-    let chain = FXChain([FXInstance(definition, parameters: definition.webPage == nil ? [:] : ["page": .text("file:///page.html")])])
+    var parameters: [String: FXValue] = [:]
+    // Without an address there is no page to show, and uncut, Crop is skipped.
+    if definition.webPage != nil { parameters["page"] = .text("file:///page.html") }
+    if definition.id == FXDefinition.crop.id { parameters["left"] = .slider(0.25) }
+    let chain = FXChain([FXInstance(definition, parameters: parameters)])
     if chain.steps.isEmpty { fail("\(definition.displayName) does nothing at its defaults") }
     return (definition, chain)
 }

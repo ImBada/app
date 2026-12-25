@@ -29,7 +29,7 @@ final class FXPickerTests: XCTestCase {
     func testEveryEffectShowsByCategoryAndChipsFilter() {
         let picker = makePicker()
         XCTAssertEqual(picker.visible.map(\.id), FXDefinition.all.map(\.id))
-        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 6, 3, 3, 7, 5])
+        XCTAssertEqual(counts(picker), [FXDefinition.all.count, 6, 7, 3, 3, 7, 5])
         XCTAssertEqual(picker.chips.map(\.chip.isOn), [true, false, false, false, false, false, false])
         XCTAssertEqual(picker.selected?.id, "color-adjust")
         XCTAssertLessThanOrEqual(picker.chips.last?.chip.frame.maxX ?? .infinity, FXPicker.width - 12,
@@ -37,7 +37,7 @@ final class FXPickerTests: XCTestCase {
 
         picker.chips[2].chip.performClick(nil)
         XCTAssertEqual(picker.filter, .category(.geometry))
-        XCTAssertEqual(picker.visible.map(\.id), ["transform", "mirror", "kaleidoscope", "tile", "wave-warp", "displace"])
+        XCTAssertEqual(picker.visible.map(\.id), ["transform", "crop", "mirror", "kaleidoscope", "tile", "wave-warp", "displace"])
         XCTAssertEqual(picker.selected?.id, "transform")
         XCTAssertEqual(picker.chips.map(\.chip.isOn), [false, false, true, false, false, false, false])
         XCTAssertTrue(picker.tiles["invert"]?.isHidden == true)
@@ -130,8 +130,8 @@ final class FXPickerTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = picker.view
-        let tile = try XCTUnwrap(picker.tiles["glitch"])
-        XCTAssertFalse(try isInView("glitch", picker))
+        let tile = try XCTUnwrap(picker.tiles["blur"])
+        XCTAssertFalse(try isInView("blur", picker))
         func release(atY y: CGFloat) throws {
             let point = tile.convert(NSPoint(x: tile.bounds.midX, y: y), to: nil)
             tile.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(
@@ -141,7 +141,7 @@ final class FXPickerTests: XCTestCase {
         try release(atY: FXPickerTile.height - 4)
         XCTAssertEqual(chosen, [])
         try release(atY: 4)
-        XCTAssertEqual(chosen, ["glitch"])
+        XCTAssertEqual(chosen, ["blur"])
     }
 
     /// The arrows scroll tiles under a resting pointer, which must not take
@@ -199,9 +199,11 @@ final class FXPickerTests: XCTestCase {
             XCTAssertTrue(picker.tiles[id]?.isSelected == true, line: line)
         }
         move(#selector(NSResponder.moveRight(_:)), expect: "duotone")
-        move(#selector(NSResponder.moveDown(_:)), expect: "mirror")
-        move(#selector(NSResponder.moveDown(_:)), expect: "ascii-art")
-        move(#selector(NSResponder.moveDown(_:)), expect: "glow")
+        move(#selector(NSResponder.moveDown(_:)), expect: "crop")
+        move(#selector(NSResponder.moveDown(_:)), expect: "displace")
+        move(#selector(NSResponder.moveDown(_:)), expect: "pixelate")
+        move(#selector(NSResponder.moveDown(_:)), expect: "blur")
+        move(#selector(NSResponder.moveRight(_:)), expect: "glow")
         move(#selector(NSResponder.moveRight(_:)), expect: "edge-detect")
         // Right walks on into the next category.
         move(#selector(NSResponder.moveRight(_:)), expect: "rgb-shift")
@@ -209,13 +211,21 @@ final class FXPickerTests: XCTestCase {
         move(#selector(NSResponder.moveUp(_:)), expect: "pixelate")
         move(#selector(NSResponder.moveLeft(_:)), expect: "displace")
         move(#selector(NSResponder.moveLeft(_:)), expect: "wave-warp")
-        move(#selector(NSResponder.moveUp(_:)), expect: "luma-key")
+        move(#selector(NSResponder.moveUp(_:)), expect: "chroma-key")
+        move(#selector(NSResponder.moveLeft(_:)), expect: "luma-key")
         move(#selector(NSResponder.moveRight(_:)), expect: "chroma-key")
         move(#selector(NSResponder.moveUp(_:)), expect: "chroma-key")
+        move(#selector(NSResponder.moveDown(_:)), expect: "wave-warp")
         // From the end of a full row, a shorter row takes the tile closest in x.
         move(#selector(NSResponder.moveDown(_:)), expect: "displace")
-        move(#selector(NSResponder.moveDown(_:)), expect: "halftone")
+        move(#selector(NSResponder.moveRight(_:)), expect: "pixelate")
+        move(#selector(NSResponder.moveRight(_:)), expect: "ascii-art")
+        move(#selector(NSResponder.moveRight(_:)), expect: "halftone")
         move(#selector(NSResponder.moveDown(_:)), expect: "edge-detect")
+        for id in ["rgb-shift", "glitch", "time-glitch", "vhs", "feedback", "echo"] {
+            move(#selector(NSResponder.moveRight(_:)), expect: id)
+        }
+        move(#selector(NSResponder.moveUp(_:)), expect: "edge-detect")
         press(#selector(NSResponder.insertNewline(_:)), in: picker)
         XCTAssertEqual(chosen, ["edge-detect"])
     }

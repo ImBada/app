@@ -293,6 +293,9 @@ private final class FXPreviewRenderer {
             return (FXInstance(definition, parameters: ["size": .slider(0.08)]), 1)
         case FXDefinition.transform.id:
             return (FXInstance(definition, parameters: ["scale": .slider(0.75), "rotation": .slider(12)]), 1)
+        case FXDefinition.crop.id:
+            return (FXInstance(definition, parameters: ["left": .slider(0.2), "right": .slider(0.2),
+                                                        "top": .slider(0.15), "bottom": .slider(0.15)]), 1)
         case FXDefinition.displace.id:
             // Bent by its own shapes, at the sample's own deck.
             return (FXInstance(definition, parameters: ["source": .dropdown("Deck \(deck)"), "amount": .slider(0.12),

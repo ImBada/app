@@ -371,6 +371,18 @@ final class FXChainTests: XCTestCase {
         XCTAssertTrue(opaqueGeometry.isAnimated)
     }
 
+    /// Cut nowhere, Crop is skipped and the output stays opaque. Any side makes it clear there.
+    func testCropRunsAndProducesAlphaOnlyWhenASideIsCut() {
+        XCTAssertTrue(FXChain([FXInstance(.crop)]).steps.isEmpty)
+        XCTAssertFalse(FXChain([FXInstance(.crop)]).producesAlpha)
+        XCTAssertFalse(FXChain([FXInstance(.crop, blendMode: .screen)]).producesAlpha)
+        for side in ["left", "right", "top", "bottom"] {
+            let chain = FXChain([FXInstance(.crop, parameters: [side: .slider(0.01)])])
+            XCTAssertEqual(chain.steps.count, 1, side)
+            XCTAssertTrue(chain.producesAlpha, side)
+        }
+    }
+
     func testMipmapNeedsFollowThresholdsAndAllocationFollowsMembership() {
         func needs(_ effect: FXInstance) -> Bool { FXChain([effect]).steps[0].mipmappedInput }
         XCTAssertFalse(needs(FXInstance(.tile, parameters: ["columns": .slider(1), "rows": .slider(1.4)])))
