@@ -91,6 +91,7 @@ final class PlaylistSidebarTests: XCTestCase {
         XCTAssertNil(drop(.playlistItems(payload), on: fixture.open.id), "not onto a folder")
         XCTAssertNil(drop(.playlistItems(payload), on: fixture.history.id), "not into History")
         XCTAssertNil(drop(.playlistItems(payload), on: PlaylistLibrary.allPlaylistID), "not into ALL")
+        XCTAssertNil(drop(.playlistItems(payload), on: fixture.inOpen.id, readOnly: true))
         XCTAssertEqual(drop(.files, on: fixture.topLevel.id), .addFiles)
         XCTAssertNil(drop(.files, on: PlaylistSearchViewModel.sidebarID))
         XCTAssertNil(drop(.files, on: fixture.topLevel.id, readOnly: true))

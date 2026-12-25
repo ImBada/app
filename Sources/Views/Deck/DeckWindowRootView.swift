@@ -35,6 +35,8 @@ final class DeckWindowRootView: DeckModelView {
     private var isStillImageShown = false
     private var isLockNoticeShown = false
     private var isHotCueExpanded = false
+    /// The link that was dropped, while its video downloads.
+    private var droppedLink: URL?
     /// The Dual Deck window's content while the deck's parts are there; nil while they are here.
     private weak var partsHost: NSView?
     var hiddenWindow: NSWindow? { didSet { if hiddenWindow == nil { isNew = false } } }
@@ -127,7 +129,7 @@ final class DeckWindowRootView: DeckModelView {
             self?.needsLayout = true
         }
 
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes(NSPasteboard.deckMediaTypes)
         observe(player.$isStillImage)
         observe(player.$isPDF)
         // A longer page number widens a PDF's controls row, which the video makes room for.
@@ -135,6 +137,9 @@ final class DeckWindowRootView: DeckModelView {
         observe(player.mediaLoadPreflight.$state)
         observe(player.$isMediaChangeBlockedNoticeVisible)
         observe(importModel.$isPresented)
+        player.$webVideoDownloadState
+            .sink { [weak self] in self?.droppedLinkChanged($0) }
+            .store(in: &subscriptions)
         reconcile()
     }
 
@@ -386,23 +391,30 @@ final class DeckWindowRootView: DeckModelView {
 
     private var isSceneAnimating: Bool { !sceneView.departing.isEmpty }
 
-    // MARK: Dropping files
+    // MARK: Dropping media
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        droppedFileURL(sender) == nil ? [] : .copy
+        sender.draggingPasteboard.deckMediaURL == nil ? [] : .copy
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        droppedFileURL(sender) == nil ? [] : .copy
+        sender.draggingPasteboard.deckMediaURL == nil ? [] : .copy
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard let url = droppedFileURL(sender) else { return false }
+        guard let url = sender.draggingPasteboard.deckMediaURL else { return false }
         openDropped(url)
         return true
     }
 
-    private func droppedFileURL(_ sender: NSDraggingInfo) -> URL? { sender.draggedFileURL }
+    /// The importer opens when a dropped link's video cannot be downloaded: it says why and can retry.
+    private func droppedLinkChanged(_ state: WebVideoDownloadState) {
+        guard let link = droppedLink, !state.isActive else { return }
+        droppedLink = nil
+        guard case .failed = state else { return }
+        importModel.urlText = link.absoluteString
+        importModel.isPresented = true
+    }
 }
 
 // MARK: - In the Dual Deck Window
@@ -445,9 +457,10 @@ extension DeckWindowRootView: DualDeckGuest {
     }
 
     func openDropped(_ url: URL) {
-        // A locked deck shows why it kept its media.
-        guard let requestID = player.beginPendingLoad() else { return }
-        player.loadVideo(url: url, resolving: requestID)
+        guard player.openDropped(url) else { return }
+        // An importer still open, maybe for a link that failed before, would cover what loads now.
+        importModel.isPresented = false
+        if !url.isFileURL { droppedLink = url }
     }
 }
 

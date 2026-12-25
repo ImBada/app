@@ -42,15 +42,30 @@ protocol DualDeckGuest: AnyObject {
     /// Moves the parts into `host`, which lays them out until `takeBackParts()`.
     func lendParts(to host: NSView)
     func takeBackParts()
-    /// Opens a file dropped on the deck.
+    /// Opens a file or a web video's link dropped on the deck.
     func openDropped(_ url: URL)
 }
 
-extension NSDraggingInfo {
-    /// The first file dragged; nil without one.
-    var draggedFileURL: URL? {
-        let urls = draggingPasteboard.readObjects(forClasses: [NSURL.self],
-                                                  options: [.urlReadingFileURLsOnly: true]) as? [URL]
-        return urls?.first
+// MARK: - Dropping Media
+
+extension NSPasteboard {
+    /// What decks and mini decks take: files, and links to web videos.
+    static let deckMediaTypes: [PasteboardType] = [.fileURL, .URL]
+
+    /// The first file, or link that Open URL… takes; nil without one.
+    var deckMediaURL: URL? {
+        let urls = readObjects(forClasses: [NSURL.self]) as? [URL]
+        return urls?.first { $0.isFileURL || (try? WebVideoURLValidator.validate($0.absoluteString)) != nil }
+    }
+}
+
+extension PlayerViewModel {
+    /// Opens a dropped file, or downloads a dropped link's video. False on a locked deck, which shows
+    /// why it kept its media.
+    @discardableResult
+    func openDropped(_ url: URL) -> Bool {
+        guard url.isFileURL else { return startWebVideoLoad(urlString: url.absoluteString) }
+        guard let requestID = beginPendingLoad() else { return false }
+        return loadVideo(url: url, resolving: requestID)
     }
 }

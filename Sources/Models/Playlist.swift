@@ -43,12 +43,13 @@ struct PlaylistItem: Identifiable, Codable, Hashable {
     }
 
     /// Resolve the bookmark back to a URL. Returns nil if the file was moved/deleted or missing.
-    func resolveURL() -> URL? {
+    /// By default that can mount the volume the file is on.
+    func resolveURL(options: URL.BookmarkResolutionOptions = []) -> URL? {
         guard !isMissing else { return nil }
         var isStale = false
         guard let url = try? URL(
             resolvingBookmarkData: bookmark,
-            options: [],
+            options: options,
             relativeTo: nil,
             bookmarkDataIsStale: &isStale
         ) else { return nil }

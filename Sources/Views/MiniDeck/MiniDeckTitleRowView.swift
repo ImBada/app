@@ -36,7 +36,13 @@ final class MiniDeckTitleRowView: DeckModelView {
         numberBadge.text = MiniDeckNumbers.badge(for: deck.number)
 
         ejectButton.onPress = { [weak player = deck.player] in
-            _ = player?.unloadVideo()
+            guard let player else { return }
+            // A mini deck has no other place to stop a web video's download or put away its failure.
+            if player.webVideoDownloadState == .idle {
+                player.unloadVideo()
+            } else {
+                player.cancelWebVideoLoad()
+            }
         }
         openButton.onPress = { [weak player = deck.player] in player?.openFile(videoOnly: true) }
         closeButton.button.target = self
@@ -50,6 +56,7 @@ final class MiniDeckTitleRowView: DeckModelView {
         observe(player.$isVideoLoaded)
         observe(player.$isOpeningFile)
         observe(player.$isMediaLoadLocked)
+        observe(player.$webVideoDownloadState)
         observe(player.$playbackState)
         observe(master.$layerStack)
         reconcile()
@@ -61,20 +68,48 @@ final class MiniDeckTitleRowView: DeckModelView {
 
     override func reconcile() {
         super.reconcile()
-        let title = player.isVideoLoaded ? player.videoTitle : "No media loaded"
+        let title = shownTitle
         if titleLabel.stringValue != title {
             titleLabel.stringValue = title
             needsLayout = true
         }
         let blocked = player.isMediaChangeBlocked
-        ejectButton.isEnabled = (player.isVideoLoaded || player.isOpeningFile) && !blocked
-        ejectButton.toolTip = blocked ? "Pause playback or unlock to eject" : "Eject media"
+        switch player.webVideoDownloadState {
+        case .idle:
+            ejectButton.isEnabled = (player.isVideoLoaded || player.isOpeningFile) && !blocked
+            ejectButton.toolTip = blocked ? "Pause playback or unlock to eject" : "Eject media"
+            titleLabel.toolTip = nil
+        case .failed(let message):
+            ejectButton.isEnabled = true
+            ejectButton.toolTip = "Dismiss"
+            titleLabel.toolTip = message
+        case .validating, .downloading, .processing:
+            ejectButton.isEnabled = true
+            ejectButton.toolTip = "Cancel download"
+            titleLabel.toolTip = nil
+        }
         openButton.toolTip = "Open File (⌘O)"
 
         let layer = deck.layer
         blendPill.selection = layer?.blendMode ?? .normal
         // Dimmed while the deck has no layer.
         blendPill.isEnabled = layer != nil
+    }
+
+    /// What is loaded, or how the download of a dropped web video goes, which a mini deck shows
+    /// nowhere else. Those texts are short: the title has about 90 points at the default size.
+    private var shownTitle: String {
+        switch player.webVideoDownloadState {
+        case .idle:
+            return player.isVideoLoaded ? player.videoTitle : "No media loaded"
+        case .downloading(let progress):
+            guard let fraction = progress.fractionCompleted else { return "Loading…" }
+            return "Loading… \(Int((min(max(fraction, 0), 1) * 100).rounded()))%"
+        case .validating, .processing:
+            return "Loading…"
+        case .failed:
+            return "Load failed"
+        }
     }
 
     override func layout() {

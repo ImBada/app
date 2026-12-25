@@ -33,8 +33,11 @@ enum PlaylistFileDrop {
         return ((urls as? [URL]) ?? []).map(\.standardizedFileURL)
     }
 
+    /// Not for dragged playlist entries: they carry their files for decks and other apps, and
+    /// playlists take the entries themselves.
     static func hasFiles(_ pasteboard: NSPasteboard) -> Bool {
         let types = pasteboard.types ?? []
+        guard !types.contains(PlaylistItemsTable.Coordinator.itemType) else { return false }
         return types.contains(searchFilesType) || types.contains(.fileURL)
     }
 
@@ -105,7 +108,7 @@ struct PlaylistItemsTable {
         table.doubleAction = #selector(Coordinator.doubleClick(_:))
         table.registerForDraggedTypes([Coordinator.itemType])
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
-        table.setDraggingSourceOperationMask([], forLocal: false)
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
         let menu = NSMenu()
         // Items set their own enabled state (Rename is off while that row is being renamed).
         menu.autoenablesItems = false
@@ -234,7 +237,29 @@ struct PlaylistItemsTable {
             guard let data = try? JSONEncoder().encode(payload) else { return nil }
             let writer = NSPasteboardItem()
             writer.setData(data, forType: Self.itemType)
+            // What decks and other apps take: the file, as Finder drags it, or a web video's link, as a
+            // browser does. The video's file is in the cache, under another name, or gone from it.
+            let item = parent.items[row]
+            if let link = item.webSourceURL {
+                writer.setString(link.absoluteString, forType: .URL)
+            } else if let file = Self.fileURL(of: item) {
+                writer.setString(file.absoluteString, forType: .fileURL)
+            }
             return writer
+        }
+
+        /// Where the entry's file is now. Resolving a bookmark is slow for a drag of many rows, so the
+        /// location found earlier is used while a file is still there. A drag, which may only reorder,
+        /// never mounts a volume.
+        private static func fileURL(of item: PlaylistItem) -> URL? {
+            guard !item.isMissing else { return nil }
+            if let path = PlaylistItemLocationCache.shared.path(for: item), FileManager.default.fileExists(atPath: path) {
+                return URL(fileURLWithPath: path)
+            }
+            guard let url = item.resolveURL(options: [.withoutUI, .withoutMounting]) else { return nil }
+            // As a load does, so the row's deck number and ALL know the moved file.
+            PlaylistItemLocationCache.shared.update(url, for: item)
+            return url
         }
 
         func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,

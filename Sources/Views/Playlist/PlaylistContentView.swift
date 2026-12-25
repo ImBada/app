@@ -400,7 +400,7 @@ final class PlaylistContentView: NSView {
             playlistID: playlistID,
             items: rows.items,
             selection: Binding(get: { vm.selectedItemIDs }, set: { vm.selectedItemIDs = $0 }),
-            canDrag: !vm.isLibraryReadOnly && editingItemID == nil,
+            canDrag: editingItemID == nil,
             canReorder: canEdit && !vm.isSearchActive,
             onMove: { [weak self] source, destination in
                 guard vm.selectedPlaylistID == playlistID else { return }
