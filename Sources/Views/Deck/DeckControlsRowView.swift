@@ -34,6 +34,16 @@ final class DeckControlsRowView: DeckModelView {
     var isMinimal = false {
         didSet { if isMinimal != oldValue { reconcile() } }
     }
+    /// The Dual Deck window's, for the side the deck is on; nil in the deck's own window, where there is
+    /// no other deck to follow.
+    var beatSyncButton: MappableControlButton? {
+        didSet {
+            guard beatSyncButton !== oldValue else { return }
+            if oldValue?.superview === self { oldValue?.removeFromSuperview() }
+            if let beatSyncButton { addSubview(beatSyncButton) }
+            reconcile()
+        }
+    }
     /// Leaves loop and Auto Sync out of the minimal row too.
     var isMinimalNarrow = false {
         didSet { if isMinimalNarrow != oldValue { reconcile() } }
@@ -135,6 +145,8 @@ final class DeckControlsRowView: DeckModelView {
         observe(player.$browserVideoLinked)
         observe(player.$browserVideoSeekable)
         observe(player.webSound.$syncAudioURL)
+        observe(player.$canBeatSync)
+        observe(player.$isBeatSyncing)
         observe(sync.$state)
         observe(sync.$referenceAudio)
         observe(midi.mappingChanges)
@@ -142,6 +154,19 @@ final class DeckControlsRowView: DeckModelView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Starts or ends BEAT SYNC, for its button and its mapped inputs. Does nothing where the deck has
+    /// none to follow.
+    func toggleBeatSync() {
+        guard !player.isBeatSyncing else { return player.endBeatSync() }
+        guard player.canBeatSync else { return }
+        // One of them sets the rate.
+        if sync.isActive {
+            sync.stopSync()
+            player.endSyncRateControl()
+        }
+        player.beatSync?.start(player)
+    }
 
     override func reconcile() {
         super.reconcile()
@@ -169,6 +194,19 @@ final class DeckControlsRowView: DeckModelView {
         syncButton.isHidden = isNarrow
         loopButton.isEnabled = !isStill
         loopButton.contentTintColor = player.isLooping ? .systemCyan : .white.withAlphaComponent(0.5)
+
+        if let beatSyncButton {
+            let follows = player.isBeatSyncing
+            beatSyncButton.isHidden = isStill || isPDF
+            beatSyncButton.isActive = follows
+            let canPress = follows || player.canBeatSync
+            // It can be mapped before there is anything to follow.
+            beatSyncButton.isEnabled = canPress || beatSyncButton.midi.isMappingMode
+            beatSyncButton.setLines("BEAT", "SYNC", color: follows ? .systemCyan : .white.withAlphaComponent(0.86))
+            beatSyncButton.help = canPress
+                ? "BEAT SYNC: play at the other deck's tempo and on its beats"
+                : "BEAT SYNC: both decks need a track with beats, and a web video cannot follow"
+        }
 
         hotCueButton.isExpanded = isHotCueExpanded
         effectsButton.isHidden = isMinimal || player.isFXDisabled
@@ -205,9 +243,11 @@ final class DeckControlsRowView: DeckModelView {
         return leading.reduce(0, +) + spacing * CGFloat(leading.count) + spacing * 2 + trailingWidth
     }
 
-    /// The minimal row's width with a video, loop and Auto Sync shown.
+    /// The minimal row's width with a video, loop, BEAT SYNC and Auto Sync shown.
     static let minimalWidth = RoundedControlButton.defaultSize.width * 3 + cueWidth + spacing * 3
+        + (BeatSync.isSupported ? beatSyncWidth + spacing : 0)
     private static let cueWidth: CGFloat = 36
+    private static let beatSyncWidth: CGFloat = 36
 
     /// The minimal row's width with what it shows now.
     var minimalWidth: CGFloat {
@@ -219,6 +259,7 @@ final class DeckControlsRowView: DeckModelView {
         } else {
             widths.append(Self.cueWidth)
             if !isMinimalNarrow { widths.append(button) }
+            if beatSyncButton?.isHidden == false { widths.append(Self.beatSyncWidth) }
         }
         if !isMinimalNarrow { widths.append(button) }
         return widths.reduce(0, +) + Self.spacing * CGFloat(widths.count - 1)
@@ -268,6 +309,7 @@ final class DeckControlsRowView: DeckModelView {
         }
         place(cueButton, width: Self.cueWidth)
         place(loopButton, width: size.width)
+        if let beatSyncButton { place(beatSyncButton, width: Self.beatSyncWidth) }
         place(hotCueButton, width: 18)
 
         // A spacer at least 4 points wide, with the row's spacing either side, comes first.
@@ -322,6 +364,8 @@ enum DeckAutoSync {
             sync.stopSync()
             return
         }
+        // One of them sets the rate.
+        player.endBeatSync()
         sync.startSync(
             currentTime: { [weak player] in player?.autoSyncPlaybackTime ?? 0 },
             playbackRange: { [weak player] in player?.playbackRangeSeconds },

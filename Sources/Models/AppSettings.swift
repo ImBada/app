@@ -82,11 +82,11 @@ enum DeckPlaybackRate {
 
     /// Auto Sync owns the actual rate while active. The operator's fader value
     /// remains stored and becomes effective again when sync releases control.
-    static func resolvedRate(base: Float, autoSyncRate: Float?, in range: Range) -> Float {
+    static func resolvedRate(base: Float, autoSyncRate: Float?) -> Float {
         guard let autoSyncRate,
               autoSyncRate.isFinite,
               autoSyncRate > 0 else {
-            return clamped(base, in: range)
+            return base
         }
         return autoSyncRate
     }

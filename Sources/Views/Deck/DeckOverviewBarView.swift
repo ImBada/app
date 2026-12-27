@@ -745,7 +745,9 @@ final class DeckHintOverlayView: NSView {
         if content is DeckHintColumnsView {
             content.frame = bounds
         } else {
-            let size = content.fittingSize
+            var size = content.fittingSize
+            // The Dual Deck window's minimal view has less room; the text ends in an ellipsis there.
+            size.width = min(size.width, max(0, bounds.width - 4))
             content.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(),
                                    y: ((bounds.height - size.height) / 2).rounded(),
                                    width: size.width, height: size.height)
@@ -787,15 +789,19 @@ final class DeckHintOverlayView: NSView {
 
     /// Text runs side by side, 4 points apart.
     static func inlineText(_ runs: [(String, NSFont, NSColor)]) -> NSView {
-        let stack = NSStackView(views: runs.map { text, font, color in
-            let label = NSTextField(labelWithString: text)
-            label.font = font
-            label.textColor = color
-            return label
-        })
-        stack.orientation = .horizontal
-        stack.spacing = 4
-        return stack
+        let text = NSMutableAttributedString()
+        for (run, font, color) in runs {
+            if text.length > 0 {
+                text.append(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: 10), .kern: 1]))
+            }
+            text.append(NSAttributedString(string: run, attributes: [.font: font, .foregroundColor: color]))
+        }
+        // A label goes by its text's own line breaks.
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        let label = NSTextField(labelWithAttributedString: text)
+        return label
     }
 }
 

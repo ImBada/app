@@ -157,7 +157,7 @@ layouts in the same pull request:
 A layout leaves out, on purpose:
 
 - what is played: the videos on the decks and their positions, routed tabs and Syphon inputs, whether
-  the Timecode runs and where it is, Auto Sync, and which display Master Output fills;
+  the Timecode runs and where it is, Auto Sync, BEAT SYNC, and which display Master Output fills;
 - libraries that every layout shares: playlists, FastFind's folder and search options, hot cues and beat
   grids of files, and the Web Browser's tabs, bookmarks, history and settings;
 - what belongs to this Mac: cache and memory limits, updates, and which hints were shown;

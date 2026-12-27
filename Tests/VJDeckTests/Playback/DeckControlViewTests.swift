@@ -468,6 +468,31 @@ final class DeckControlViewTests: XCTestCase {
 
     // MARK: Rate fader
 
+    func testAClickOnTheFaderLeavesBeatSyncOnAndADragEndsIt() {
+        let player = makePlayer(), other = makePlayer()
+        let sync = BeatSync()
+        defer { sync.setDecks([]) }
+        player.shownBeatGrid = BeatGrid(bpm: 100, beats: [0, 0.6, 1.2], bars: [])
+        other.shownBeatGrid = BeatGrid(bpm: 125, beats: [0, 0.48, 0.96], bars: [])
+        sync.setDecks([player, other])
+        sync.start(player)
+        let fader = DeckRateFaderView(player: player, midi: makeMIDI(), settings: .shared)
+        fader.frame = NSRect(x: 0, y: 0, width: DeckRateFaderView.width, height: 100)
+        fader.layoutSubtreeIfNeeded()
+        XCTAssertEqual(fader.percentLabel.stringValue, "+25.0%", "past the range, as it is")
+        let track = fader.track
+        track.press(atY: 10)
+        track.drag(toY: 11)
+        track.endEditing()
+        XCTAssertTrue(player.isBeatSyncing)
+        track.press(atY: 10)
+        track.drag(toY: 6)
+        XCTAssertFalse(player.isBeatSyncing)
+        track.drag(toY: 0)
+        track.endEditing()
+        XCTAssertEqual(player.basePlaybackRate, player.rateRange.minimum, accuracy: 1e-5)
+    }
+
     func testRateFaderDragsRightClickResetsAndShowsThePercent() {
         let player = makePlayer()
         let midi = makeMIDI()

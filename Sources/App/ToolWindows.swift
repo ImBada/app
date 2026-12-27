@@ -65,12 +65,21 @@ final class ToolWindow {
         dualDeck,
     ].filter { $0.beta?.isEnabled ?? true }
 
-    /// Its decks' and Master Output's handlers have its mappings.
+    /// The Dual Deck window's own inputs, BEAT SYNC's. They do nothing without the window.
+    private static let dualDeckMIDI: MIDIViewModel? = {
+        guard BeatSync.isSupported else { return nil }
+        let midi = MIDIViewModel(deck: MIDIMappingStore.dualDeckDeck)
+        midi.isInputActive = { false }
+        return midi
+    }()
+
+    /// Its decks' and Master Output's handlers have the rest of its mappings.
     static let dualDeck = ToolWindow(DualDeckWindowController.windowTitle, section: .decks, symbol: "rectangle.split.2x1", beta: .dualDeck,
-                                     layoutFrame: \.dualDeck, midi: { nil }) {
+                                     layoutFrame: \.dualDeck, midi: { dualDeckMIDI }) {
         DualDeckWindowController(content: {
             let master = MasterOutputWindowController.shared
             return DualDeckWindowView(master: master.viewModel, masterMIDI: master.midiViewModel,
+                                      midi: dualDeckMIDI,
                                       deckNumbers: 1...AppDelegate.maxDeckWindows, deck: { AppDelegate.deckRoot($0) },
                                       openDeck: { AppDelegate.openHiddenDeck($0) },
                                       updater: .shared,

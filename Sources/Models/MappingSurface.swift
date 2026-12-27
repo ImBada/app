@@ -25,5 +25,7 @@ struct MappingSurface: Identifiable {
         MappingSurface(id: MIDIMappingStore.clockDeck, title: "BPM Clock", category: .clock),
         MappingSurface(id: MIDIMappingStore.timecodeDeck, title: "Timecode", category: .timecode),
         MappingSurface(id: MIDIMappingStore.cueListDeck, title: "Cue List", category: .cueList),
+        MappingSurface(id: MIDIMappingStore.dualDeckDeck, title: "Dual Deck", category: .dualDeck,
+                       isAvailable: BeatSync.isSupported),
     ]
 }

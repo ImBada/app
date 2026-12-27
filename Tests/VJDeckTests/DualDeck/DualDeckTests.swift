@@ -79,6 +79,7 @@ final class DualDeckTests: XCTestCase {
     private var savedDefaults: [(String, Any?)] = []
     private var master: MasterOutputViewModel!
     private var masterMIDI: MIDIViewModel!
+    private var midi: MIDIViewModel?
     private var decks: [Int: Deck] = [:]
     private var windows: [NSWindow] = []
     private var openedDecks: [Int] = []
@@ -101,6 +102,7 @@ final class DualDeckTests: XCTestCase {
         master.setDeckA(1)
         master.setDeckB(2)
         masterMIDI = MIDIViewModel(deck: 5, liveInputsEnabled: false)
+        midi = BeatSync.isSupported ? MIDIViewModel(deck: MIDIMappingStore.dualDeckDeck, liveInputsEnabled: false) : nil
     }
 
     override func tearDown() async throws {
@@ -114,6 +116,7 @@ final class DualDeckTests: XCTestCase {
         decks = [:]
         master = nil
         masterMIDI = nil
+        midi = nil
         let settled = expectation(description: "window saves")
         DispatchQueue.main.asyncAfter(deadline: .now() + WindowStateRecorder.settleDelay + 0.1) { settled.fulfill() }
         await fulfillment(of: [settled], timeout: 5)
@@ -125,7 +128,7 @@ final class DualDeckTests: XCTestCase {
     }
 
     private func makeView(quantize: DualDeckQuantize? = nil) -> DualDeckWindowView {
-        DualDeckWindowView(master: master, masterMIDI: masterMIDI, deckNumbers: 1...4, deck: { [weak self] in self?.decks[$0] },
+        DualDeckWindowView(master: master, masterMIDI: masterMIDI, midi: midi, deckNumbers: 1...4, deck: { [weak self] in self?.decks[$0] },
                            openDeck: { [weak self] in self?.openHiddenDeck($0) },
                            updater: .shared, moreActions: moreActions, quantize: quantize ?? DualDeckQuantize(isAvailable: true))
     }
@@ -245,6 +248,97 @@ final class DualDeckTests: XCTestCase {
         XCTAssertEqual(decks.filter(\.value.player.isQuantized).keys.sorted(), [2, 3])
         view.setActive(false)
         XCTAssertEqual(decks.filter(\.value.player.isQuantized).count, 0)
+    }
+
+    func testBeatSyncIsOnlyInTheWindowAndForOneDeckAtATime() throws {
+        try XCTSkipUnless(BeatSync.isSupported, "Beta builds only")
+        let one = try XCTUnwrap(decks[1]), two = try XCTUnwrap(decks[2])
+        XCTAssertNil(one.parts.controlsRow.beatSyncButton)
+        let view = makeShownView()
+        let buttons = try [one, two].map { try XCTUnwrap($0.parts.controlsRow.beatSyncButton) }
+        XCTAssertFalse(buttons.contains(where: \.isHidden))
+        XCTAssertFalse(buttons.contains(where: \.isEnabled), "no beats yet")
+        one.player.shownBeatGrid = BeatGrid(bpm: 100, beats: [0, 0.6, 1.2], bars: [])
+        two.player.shownBeatGrid = BeatGrid(bpm: 125, beats: [0, 0.48, 0.96], bars: [])
+        nextTurn()
+        nextTurn()
+        XCTAssertTrue(buttons.allSatisfy(\.isEnabled))
+        buttons[0].performClick(nil)
+        nextTurn()
+        XCTAssertEqual(buttons.map(\.isActive), [true, false])
+        XCTAssertEqual(one.player.basePlaybackRate, 1.25, accuracy: 1e-5)
+        buttons[1].performClick(nil)
+        nextTurn()
+        XCTAssertEqual(buttons.map(\.isActive), [false, true])
+        XCTAssertEqual(two.player.basePlaybackRate, 1, accuracy: 1e-5, "the other one stays at the tempo it got")
+
+        // The tempo stays as the deck leaves.
+        two.player.endBeatSync()
+        buttons[1].performClick(nil)
+        view.setActive(false)
+        XCTAssertFalse(two.player.isBeatSyncing)
+        XCTAssertFalse(two.player.canBeatSync)
+        XCTAssertNil(one.parts.controlsRow.beatSyncButton)
+        XCTAssertTrue(buttons.allSatisfy { $0.superview == nil })
+    }
+
+    /// Its inputs are the window's, for a side: no deck has them.
+    func testBeatSyncIsMappedToASideOfTheWindow() throws {
+        try XCTSkipUnless(BeatSync.isSupported, "Beta builds only")
+        for number in 1...4 {
+            XCTAssertFalse(AppControlTarget.all(on: number).contains { [.beatSyncA, .beatSyncB].contains($0.action) })
+        }
+        XCTAssertEqual(AppControlTarget.all(on: MIDIMappingStore.dualDeckDeck).map(\.action), [.beatSyncA, .beatSyncB])
+
+        let midi = try XCTUnwrap(midi)
+        let view = makeShownView()
+        // The button is mapped with the window's own link button, also before the decks have beats.
+        let button = try XCTUnwrap(decks[1]?.parts.controlsRow.beatSyncButton)
+        XCTAssertFalse(button.isEnabled)
+        view.mappingButton.performClick(nil)
+        nextTurn()
+        button.performClick(nil)
+        XCTAssertEqual(midi.store.pendingAction, .beatSyncA)
+        view.mappingButton.performClick(nil)
+        nextTurn()
+        XCTAssertFalse(button.isEnabled)
+
+        for (deck, bpm) in zip(decks.keys.sorted(), [100.0, 125, 110]) {
+            decks[deck]?.player.shownBeatGrid = BeatGrid(bpm: bpm, beats: (0..<3).map { Double($0) * 60 / bpm }, bars: [])
+        }
+        nextTurn()
+        nextTurn()
+        func values() -> [Float?] { [MIDIAction.beatSyncA, .beatSyncB].map { midi.onValueRequested?($0, false) ?? nil } }
+        func following() -> [Int] { decks.filter(\.value.player.isBeatSyncing).keys.sorted() }
+        XCTAssertEqual(values(), [0, 0])
+        midi.onAction?(.beatSyncB)
+        XCTAssertEqual(following(), [2])
+        XCTAssertEqual(values(), [0, 1])
+        midi.onAction?(.beatSyncA)
+        XCTAssertEqual(following(), [1])
+        midi.onAction?(.beatSyncA)
+        XCTAssertEqual(following(), [])
+
+        // Another deck on the side has its button and its input.
+        master.setDeckB(3)
+        nextTurn()
+        nextTurn()
+        XCTAssertNil(decks[2]?.parts.controlsRow.beatSyncButton)
+        XCTAssertEqual(decks[3]?.parts.controlsRow.beatSyncButton?.mappingAction, .beatSyncB)
+        midi.onAction?(.beatSyncB)
+        XCTAssertEqual(following(), [3])
+
+        view.mappingButton.performClick(nil)
+        button.performClick(nil)
+        XCTAssertEqual(following(), [3], "chosen, not pressed")
+        view.mappingButton.performClick(nil)
+
+        XCTAssertTrue(midi.isInputActive())
+        view.setActive(false)
+        XCTAssertFalse(midi.isInputActive())
+        XCTAssertEqual(values(), [nil, nil])
+        midi.onAction?(.beatSyncA)
+        XCTAssertEqual(following(), [])
     }
 
     func testADecksOwnQRestsInTheWindow() throws {
@@ -484,7 +578,8 @@ final class DualDeckTests: XCTestCase {
         let row = try XCTUnwrap(decks[1]).parts.controlsRow
         row.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(row.lockButton.frame.maxX, row.bounds.width + 1)
-        XCTAssertGreaterThan(row.syncButton.frame.minX, row.loopButton.frame.maxX)
+        let last = row.beatSyncButton ?? row.loopButton
+        XCTAssertGreaterThan(row.syncButton.frame.minX, last.frame.maxX)
         let pads = try XCTUnwrap(view.hotCues(for: .a))
         pads.layoutSubtreeIfNeeded()
         XCTAssertGreaterThan(pads.pads[0].shapeRect.width, 20)
@@ -639,7 +734,7 @@ final class DualDeckTests: XCTestCase {
                 for (rect, next) in zip(order, order.dropFirst()) {
                     XCTAssertGreaterThanOrEqual(next.minX - rect.maxX, DualDeckLayout.spacing - 0.5, "\(size)")
                 }
-                XCTAssertGreaterThan(side.overviewBar.width, 140, "\(size)")
+                XCTAssertGreaterThan(side.overviewBar.width, 130, "\(size)")
                 XCTAssertGreaterThanOrEqual(side.overviewBar.minY - side.titleRow.maxY, DeckOverviewBarView.marksOverhang)
                 XCTAssertGreaterThanOrEqual(side.strip.minY, header.maxY)
                 XCTAssertGreaterThanOrEqual(side.strip.height, DualDeckLayout.stripHeight.minimum - 0.5)
@@ -737,6 +832,7 @@ final class DualDeckTests: XCTestCase {
         XCTAssertTrue(row.loopButton.isHidden)
         XCTAssertTrue(row.syncButton.isHidden)
         XCTAssertFalse(row.cueButton.isHidden)
+        XCTAssertEqual(row.beatSyncButton?.isHidden, BeatSync.isSupported ? false : nil)
         view.viewButton.performClick(nil)
         view.layoutSubtreeIfNeeded()
         XCTAssertFalse(row.loopButton.isHidden, "The full view always has them")
@@ -912,7 +1008,7 @@ final class DualDeckTests: XCTestCase {
     func testOneButtonMapsBothDecksAndTheCrossfader() throws {
         let one = try XCTUnwrap(decks[1]), two = try XCTUnwrap(decks[2]), three = try XCTUnwrap(decks[3])
         let view = makeShownView()
-        let midis = [masterMIDI!, one.midi, two.midi]
+        let midis = [masterMIDI!, one.midi, two.midi] + [midi].compactMap { $0 }
         defer { (midis + [three.midi]).forEach { $0.cancelMapping() } }
         XCTAssertTrue(one.parts.controlsRow.mappingButton.isHidden)
         XCTAssertTrue(two.parts.controlsRow.mappingButton.isHidden)
@@ -921,17 +1017,17 @@ final class DualDeckTests: XCTestCase {
 
         view.mappingButton.performClick(nil)
         XCTAssertTrue(view.mappingButton.isActive)
-        XCTAssertEqual(midis.map(\.isMappingMode), [true, true, true])
+        XCTAssertEqual(midis.map(\.isMappingMode), midis.map { _ in true })
 
         // One control waits at a time, and the others stay ready to be clicked.
         one.midi.selectActionForMapping(.playPause)
         XCTAssertEqual(one.midi.store.pendingAction, .playPause)
         two.midi.selectActionForMapping(.cue)
         masterMIDI.selectActionForMapping(.masterCrossfade)
-        XCTAssertEqual(midis.map(\.store.pendingAction), [.masterCrossfade, nil, nil])
+        XCTAssertEqual(midis.compactMap(\.store.pendingAction), [.masterCrossfade])
         XCTAssertEqual(MIDIViewModel.activeMappingDeck, masterMIDI.store.deck)
         nextTurn()
-        XCTAssertEqual(midis.map(\.isMappingMode), [true, true, true])
+        XCTAssertEqual(midis.map(\.isMappingMode), midis.map { _ in true })
 
         // The deck that comes in can be mapped, and the one that left has ended.
         master.setDeckB(3)
@@ -975,7 +1071,7 @@ final class DualDeckTests: XCTestCase {
     func testMappingEndsForAllAtOnce() throws {
         let one = try XCTUnwrap(decks[1]), two = try XCTUnwrap(decks[2]), three = try XCTUnwrap(decks[3])
         let view = makeShownView()
-        let midis = [masterMIDI!, one.midi, two.midi]
+        let midis = [masterMIDI!, one.midi, two.midi] + [midi].compactMap { $0 }
         defer { (midis + [three.midi]).forEach { $0.cancelMapping() } }
 
         // Another window's button takes mapping mode over.
@@ -983,7 +1079,7 @@ final class DualDeckTests: XCTestCase {
         three.midi.toggleMappingMode()
         nextTurn()
         XCTAssertFalse(view.mappingButton.isActive)
-        XCTAssertEqual(midis.map(\.isMappingMode), [false, false, false])
+        XCTAssertEqual(midis.filter(\.isMappingMode).count, 0)
         XCTAssertTrue(three.midi.isMappingMode)
 
         // Master Output's own ends it here too.
@@ -992,13 +1088,13 @@ final class DualDeckTests: XCTestCase {
         masterMIDI.toggleMappingMode()
         nextTurn()
         XCTAssertFalse(view.mappingButton.isActive)
-        XCTAssertEqual(midis.map(\.isMappingMode), [false, false, false])
+        XCTAssertEqual(midis.filter(\.isMappingMode).count, 0)
 
         // Closing the window ends it. A deck's own button is then for that deck alone.
         view.mappingButton.performClick(nil)
         view.setActive(false)
         XCTAssertFalse(view.mappingButton.isActive)
-        XCTAssertEqual(midis.map(\.isMappingMode), [false, false, false])
+        XCTAssertEqual(midis.filter(\.isMappingMode).count, 0)
         one.midi.toggleMappingMode()
         two.midi.toggleMappingMode()
         XCTAssertFalse(one.midi.isMappingMode)

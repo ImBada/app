@@ -81,6 +81,69 @@ final class DeckControllerTests: XCTestCase {
                        DeckPlaybackRate.rate(forNormalizedPosition: 1, in: AppSettings.shared.playbackRateRange))
     }
 
+    /// The tempo does not jump to where the fader happens to be.
+    func testAMappedFaderEndsBeatSyncOnlyWhereTheOneOnScreenIs() throws {
+        let percent = AppSettings.shared.playbackRateRangePercent
+        AppSettings.shared.playbackRateRangePercent = 10
+        defer { AppSettings.shared.playbackRateRangePercent = percent }
+        let deck = makeController(), other = PlayerViewModel()
+        defer { other.cleanup() }
+        deck.start()
+        let player = deck.player, range = player.rateRange
+        let sync = BeatSync()
+        defer { sync.setDecks([]) }
+        sync.setDecks([player, other])
+        other.shownBeatGrid = BeatGrid(bpm: 103, beats: [0, 60.0 / 103, 120.0 / 103], bars: [])
+        player.shownBeatGrid = BeatGrid(bpm: 100, beats: [0, 0.6, 1.2], bars: [])
+
+        func start() {
+            sync.start(player)
+            XCTAssertTrue(player.isBeatSyncing)
+            XCTAssertEqual(player.basePlaybackRate, 1.03, accuracy: 1e-5)
+        }
+        let shown = DeckPlaybackRate.normalizedPosition(for: 1.03, in: range)
+        deck.midi.onCCValue?(.playbackRate, 0.2)
+        start()
+        for position in [0.3, 0.5, 0.6] as [Float] { deck.midi.onCCValue?(.playbackRate, position) }
+        XCTAssertTrue(player.isBeatSyncing)
+        XCTAssertEqual(player.basePlaybackRate, 1.03, accuracy: 1e-5)
+        deck.midi.onCCValue?(.playbackRate, shown + 0.004)
+        XCTAssertFalse(player.isBeatSyncing)
+        XCTAssertEqual(player.basePlaybackRate, 1.03, accuracy: 0.002)
+        // Moved fast, no message is from right there.
+        deck.midi.onCCValue?(.playbackRate, 0.1)
+        start()
+        deck.midi.onCCValue?(.playbackRate, 0.9)
+        XCTAssertFalse(player.isBeatSyncing)
+        XCTAssertEqual(player.basePlaybackRate, 1.08, accuracy: 1e-5)
+        // From where the one on screen is, it goes on from there.
+        deck.midi.onCCValue?(.playbackRate, shown)
+        start()
+        deck.midi.onCCValue?(.playbackRate, 0.9)
+        XCTAssertFalse(player.isBeatSyncing)
+        // The reset is the user's rate too.
+        start()
+        deck.perform(.playbackRateReset)
+        XCTAssertFalse(player.isBeatSyncing)
+        XCTAssertEqual(player.basePlaybackRate, 1)
+        deck.midi.onCCValue?(.playbackRate, 0.2)
+        start()
+        player.endBeatSync()
+        // Ended by its button, the mapped one is still somewhere else.
+        deck.midi.onCCValue?(.playbackRate, 0.21)
+        XCTAssertEqual(player.basePlaybackRate, 1.03, accuracy: 1e-5)
+        deck.midi.onCCValue?(.playbackRate, shown)
+        for position in [0.8, 0.1] as [Float] {
+            deck.midi.onCCValue?(.playbackRate, position)
+            XCTAssertEqual(player.basePlaybackRate, 0.9 + position * 0.2, accuracy: 1e-5, "met, it goes anywhere")
+        }
+        // One on screen elsewhere, as the Dashboard's, is where this one is.
+        start()
+        deck.midi.onScreenValue?(.playbackRate, 0.2)
+        XCTAssertFalse(player.isBeatSyncing)
+        XCTAssertEqual(player.basePlaybackRate, 0.94, accuracy: 1e-5)
+    }
+
     /// A copy of the fixture under a name of its own, and what the cache keeps of it.
     private func savedFile() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("deck-saved-\(UUID().uuidString).mp4")

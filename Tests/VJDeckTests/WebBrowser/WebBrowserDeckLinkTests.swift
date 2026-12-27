@@ -167,6 +167,30 @@ final class WebBrowserDeckLinkTests: XCTestCase {
         XCTAssertEqual(deck.currentRate, 1.0, accuracy: 0.001)
     }
 
+    /// A deck in BEAT SYNC goes along with a tab's Slow and Fast, as with a file's.
+    func testAFollowerGoesAlongWithATabsNudge() {
+        let follower = PlayerViewModel(), sync = BeatSync()
+        defer {
+            sync.setDecks([])
+            follower.cleanup()
+        }
+        deck.connectBrowserInput(tab: tab)
+        report(playing: true, time: 30)
+        sync.setDecks([deck, follower])
+        deck.shownBeatGrid = BeatGrid(bpm: 120, beats: (0..<200).map { Double($0) * 0.5 }, bars: [])
+        follower.shownBeatGrid = BeatGrid(bpm: 100, beats: (0..<200).map { Double($0) * 0.6 }, bars: [])
+        settle()
+        sync.start(follower)
+        XCTAssertEqual(follower.currentRate, 1.2, accuracy: 1e-4)
+        deck.setRate(1.2)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertEqual(follower.basePlaybackRate, 1.2, accuracy: 1e-4)
+        XCTAssertEqual(follower.currentRate, 1.44, accuracy: 1e-4)
+        deck.setRate(1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertEqual(follower.currentRate, 1.2, accuracy: 1e-4)
+    }
+
     func testHotCuesMarkersAndRangeLiveOnTheTab() {
         deck.connectBrowserInput(tab: tab)
         report(playing: false, time: 45)

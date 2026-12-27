@@ -316,6 +316,8 @@ final class DeckRateTrackView: NSView {
     private let settings: AppSettings
     var isHovering = false { didSet { if isHovering != oldValue { needsDisplay = true } } }
     private(set) var isEditing = false
+    /// Where the mouse went down on a fader that BEAT SYNC moves, until it has moved.
+    private var pressY: CGFloat?
     /// Stroked on the track's edge, half outside it.
     let mappingOutline = DeckPanelBackgroundView(cornerRadius: 4, fill: .clear, border: .clear)
 
@@ -344,6 +346,7 @@ final class DeckRateTrackView: NSView {
 
     /// Ends a drag the track can no longer finish.
     func endEditing() {
+        pressY = nil
         guard isEditing else { return }
         isEditing = false
         midi.setLocalEditing(.playbackRate, isEditing: false)
@@ -355,19 +358,28 @@ final class DeckRateTrackView: NSView {
             midi.selectActionForMapping(.playbackRate)
             return
         }
-        drag(to: event)
+        press(atY: convert(event.locationInWindow, from: nil).y)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard isEditing else { return }
-        drag(to: event)
+        guard isEditing || pressY != nil else { return }
+        drag(toY: convert(event.locationInWindow, from: nil).y)
     }
 
     override func mouseUp(with event: NSEvent) {
         endEditing()
     }
 
+    /// A click alone does not end BEAT SYNC.
+    func press(atY locationY: CGFloat) {
+        if player.isBeatSyncing { pressY = locationY } else { drag(toY: locationY) }
+    }
+
     func drag(toY locationY: CGFloat) {
+        if let pressY {
+            guard abs(locationY - pressY) >= 2 else { return }
+            self.pressY = nil
+        }
         if !isEditing {
             isEditing = true
             midi.setLocalEditing(.playbackRate, isEditing: true)
@@ -377,10 +389,6 @@ final class DeckRateTrackView: NSView {
         let y = min(usableHeight, max(0, locationY - Self.knobHeight / 2))
         let position = Float(y / usableHeight)
         player.setBasePlaybackRate(DeckPlaybackRate.rate(forNormalizedPosition: position, in: settings.playbackRateRange))
-    }
-
-    private func drag(to event: NSEvent) {
-        drag(toY: convert(event.locationInWindow, from: nil).y)
     }
 
     override func draw(_ dirtyRect: NSRect) {

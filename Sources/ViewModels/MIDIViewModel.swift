@@ -115,6 +115,8 @@ final class MIDIViewModel: ObservableObject {
     var onActionRelease: ((MIDIAction) -> Void)?
     /// Called for CC messages with normalized 0–1 value (fader controls)
     var onCCValue: ((MIDIAction, Float) -> Void)?
+    /// A value that a control on screen elsewhere sets; `onCCValue` gets it where this is nil.
+    var onScreenValue: ((MIDIAction, Float) -> Void)?
     /// Called for relative CC movement, such as a DJ jog wheel.
     var onRelativeCCValue: ((MIDIAction, Int, MIDIRelativeMode) -> Void)?
     /// Requests that the owner resend current state-backed LED values.
@@ -1623,7 +1625,7 @@ final class MIDIViewModel: ObservableObject {
 private extension MIDIAction {
     var usesStateFeedback: Bool {
         switch self {
-        case .playPause, .cue, .loopToggle, .muteToggle, .autoSync,
+        case .playPause, .cue, .loopToggle, .muteToggle, .autoSync, .beatSyncA, .beatSyncB,
              .nudgeSlow, .nudgeFast, .masterToggle, .layerVisible, .clockQuantize, .cueArmed,
              .hotCue1, .hotCue2, .hotCue3, .hotCue4,
              .hotCue5, .hotCue6, .hotCue7, .hotCue8:
