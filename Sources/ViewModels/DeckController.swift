@@ -226,7 +226,7 @@ final class DeckController: ObservableObject {
              .playlistLoadDeck1, .playlistLoadDeck2,
              .playlistLoadDeck3, .playlistLoadDeck4,
              .masterCrossfade, .masterCrossfadeA, .masterCrossfadeB,
-             .masterOpacity, .masterToggle, .dualDeckQuantize,
+             .masterOpacity, .masterToggle,
              .seekBackward, .seekForward, .restart, .layerOpacity, .layerVisible,
              .clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync,
              .clockQuantize, .cueArmed, .cueGo:

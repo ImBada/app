@@ -15,10 +15,11 @@ struct DeckParts {
     let rateFader: DeckRateFaderView
 
     /// Leaves out what the Dual Deck window shows its own way: its own close button, More
-    /// menu, tempo, times, zoom and input mapping buttons, and the hot cues of both decks.
+    /// menu, tempo, times, Q, zoom and input mapping buttons, and the hot cues of both decks.
     func setInDualDeck(_ isInDualDeck: Bool) {
         titleRow.showsCloseButton = !isInDualDeck
         titleRow.showsMoreButton = !isInDualDeck
+        titleRow.showsQuantizeButton = !isInDualDeck
         controlsRow.showsHotCueButton = !isInDualDeck
         controlsRow.showsMappingButton = !isInDualDeck
         statusLine.showsTimes = !isInDualDeck

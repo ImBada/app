@@ -31,6 +31,10 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var isMediaLoadLocked = false
     /// Play on Load: a video opened here plays as soon as it can. Kept for the deck's number.
     @Published private(set) var playsOnLoad = false
+    /// The deck's own Q. Kept for its number. Mini decks have none.
+    @Published private(set) var quantizes = false
+    /// The Dual Deck window's Q while the deck is in that window, where its own one rests.
+    var dualDeckQuantizes: Bool?
     @Published private(set) var isMediaChangeBlockedNoticeVisible = false
     @Published private(set) var isStillImage: Bool = false
     @Published private(set) var isPDF: Bool = false
@@ -235,6 +239,7 @@ final class PlayerViewModel: ObservableObject {
             self.syphonInstanceNumber = miniDeckNumber
         }
         playsOnLoad = Self.numbersPlayingOnLoad(in: defaults).contains(syphonInstanceNumber)
+        quantizes = Self.supportsQuantize && Self.quantizedNumbers(in: defaults).contains(syphonInstanceNumber)
         playerService.delegate = self
         mediaLoadPreflightObserver = mediaLoadPreflight.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -434,6 +439,28 @@ final class PlayerViewModel: ObservableObject {
     static var savedNumbersPlayingOnLoad: [Int] {
         get { numbersPlayingOnLoad(in: .standard).sorted() }
         set { UserDefaults.standard.set(newValue, forKey: playsOnLoadKey) }
+    }
+
+    /// Only where decks can have a beat grid.
+    nonisolated static let supportsQuantize = BetaFeature.deckQuantize.isEnabled && BeatAnalyzers.isSupported
+    private static let quantizedKey = "decksQuantized"
+
+    /// The numbers of the decks with Q on.
+    private static func quantizedNumbers(in defaults: UserDefaults) -> Set<Int> {
+        Set(defaults.array(forKey: quantizedKey) as? [Int] ?? [])
+    }
+
+    func toggleQuantize() {
+        quantizes.toggle()
+        var numbers = Self.quantizedNumbers(in: defaults)
+        if quantizes { numbers.insert(syphonInstanceNumber) } else { numbers.remove(syphonInstanceNumber) }
+        defaults.set(numbers.sorted(), forKey: Self.quantizedKey)
+    }
+
+    /// The numbers with Q on, for a layout, also where it is not available. Set before its decks open.
+    static var savedQuantizedNumbers: [Int] {
+        get { quantizedNumbers(in: .standard).sorted() }
+        set { UserDefaults.standard.set(newValue, forKey: quantizedKey) }
     }
 
     /// What is set on the deck, for a layout. While a tab is routed here, the deck's own.
@@ -1498,9 +1525,9 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Quantize
 
-    /// The Dual Deck window's Q, for the decks in it: a jump while playing goes on with the beat, and
-    /// points are set on beats. Nothing changes on a track without a beat grid.
-    var isQuantized = false
+    /// Whether a jump while playing goes on with the beat, and points are set on beats: the deck's own
+    /// Q, or the Dual Deck window's for the decks in it. Nothing changes on a track without a beat grid.
+    var isQuantized: Bool { dualDeckQuantizes ?? quantizes }
 
     /// The shown grid's, worked out when first asked for.
     private var beatPlaces: BeatPlaces? {

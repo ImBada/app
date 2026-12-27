@@ -1,6 +1,6 @@
 import XCTest
 
-/// Where the Dual Deck window's Q lands: with the beat that plays, and on beats.
+/// Where Q lands: with the beat that plays, and on beats.
 final class BeatPlacesTests: XCTestCase {
     private func places(_ beats: [Double], bpm: Double) throws -> BeatPlaces {
         try XCTUnwrap(BeatPlaces(XCTUnwrap(BeatGrid(bpm: bpm, beats: beats, bars: []))))

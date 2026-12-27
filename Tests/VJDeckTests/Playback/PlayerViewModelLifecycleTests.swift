@@ -220,6 +220,39 @@ final class PlayerViewModelLifecycleTests: XCTestCase {
         XCTAssertEqual(model.playbackState, .paused)
     }
 
+    /// Each deck keeps its own Q, by number, and the Dual Deck window's counts while the deck is in there.
+    @MainActor
+    func testQuantizeIsKeptForTheDecksNumberAndRestsInTheDualDeckWindow() throws {
+        try XCTSkipUnless(PlayerViewModel.supportsQuantize, "Only where decks have a beat grid")
+        let defaults = try makeDefaults()
+        // One at a time: two open decks have different numbers.
+        var model = PlayerViewModel(defaults: defaults)
+        defer { model.cleanup() }
+        func reopen() {
+            model.cleanup()
+            model = PlayerViewModel(defaults: defaults)
+        }
+        let number = model.syphonInstanceNumber
+        XCTAssertFalse(model.isQuantized, "off until the user turns it on")
+        model.toggleQuantize()
+        XCTAssertTrue(model.isQuantized)
+        reopen()
+        XCTAssertEqual(model.syphonInstanceNumber, number)
+        XCTAssertTrue(model.isQuantized, "the next one with its number")
+        let miniDeck = PlayerViewModel(miniDeckNumber: 101, defaults: defaults)
+        defer { miniDeck.cleanup() }
+        XCTAssertFalse(miniDeck.isQuantized)
+
+        model.dualDeckQuantizes = false
+        XCTAssertFalse(model.isQuantized)
+        model.dualDeckQuantizes = nil
+        XCTAssertTrue(model.isQuantized)
+        model.toggleQuantize()
+        XCTAssertFalse(model.isQuantized)
+        reopen()
+        XCTAssertFalse(model.isQuantized)
+    }
+
     /// Each deck and mini deck keeps its own, by number.
     @MainActor
     func testPlayOnLoadIsKeptForTheDecksNumber() throws {

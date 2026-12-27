@@ -89,6 +89,8 @@ struct LayoutState: Codable {
     let decks: [Int: Deck]?
     /// The numbers with Play on Load on, those of closed decks too.
     let decksPlayingOnLoad: [Int]?
+    /// The numbers with Q on, those of closed decks too.
+    let decksQuantized: [Int]?
     /// The seconds the decks' waveforms show.
     let waveformSeconds: Double?
     /// The Settings window's (`LayoutSetting`), by name.
@@ -115,6 +117,7 @@ extension LayoutState {
             clock: read(.clock),
             decks: read(.decks),
             decksPlayingOnLoad: read(.decksPlayingOnLoad),
+            decksQuantized: read(.decksQuantized),
             waveformSeconds: read(.waveformSeconds),
             settings: read(.settings)
         )

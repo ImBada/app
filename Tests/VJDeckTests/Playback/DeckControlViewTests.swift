@@ -809,6 +809,47 @@ final class DeckControlViewTests: XCTestCase {
         XCTAssertTrue(close.responds(to: NSSelectorFromString("_mouseInGroup:")))
     }
 
+    func testQSitsBeforeTheTitleAndIsLeftOutWhereItDoesNothing() async throws {
+        try XCTSkipUnless(PlayerViewModel.supportsQuantize, "Only where decks have a beat grid")
+        let suite = "DeckControlViewTests.quantize"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let player = PlayerViewModel(defaults: defaults)
+        players.append(player)
+        let row = DeckTitleRowView(player: player, servers: Just([]).eraseToAnyPublisher(), updater: .shared)
+        row.frame = NSRect(x: 0, y: 0, width: 300, height: DeckTitleRowView.height)
+        row.layoutSubtreeIfNeeded()
+        let button = try XCTUnwrap(row.quantizeButton)
+        XCTAssertGreaterThan(shape(button).minX, shape(row.playOnLoadButton).maxX)
+        XCTAssertGreaterThan(shape(row.titleLabel).minX, shape(button).maxX)
+        XCTAssertEqual(button.borderWidth, 0, "It can't be mapped")
+        XCTAssertEqual(button.size, row.playOnLoadButton.size)
+        XCTAssertFalse(button.isActive)
+        button.performClick(nil)
+        await nextTurn()
+        XCTAssertTrue(player.isQuantized)
+        XCTAssertTrue(button.isActive)
+
+        // However long, the title keeps clear of the buttons either side.
+        player.videoTitle = String(repeating: "Long title ", count: 20)
+        await nextTurn()
+        row.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(shape(row.titleLabel).minX, shape(button).maxX)
+        XCTAssertLessThan(shape(row.titleLabel).maxX, shape(row.ejectButton).minX)
+
+        row.showsQuantizeButton = false
+        row.layoutSubtreeIfNeeded()
+        XCTAssertTrue(button.isHidden, "the Dual Deck window has its own")
+        XCTAssertLessThan(shape(row.titleLabel).minX, shape(button).maxX, "the title takes its place")
+        row.showsQuantizeButton = true
+        XCTAssertFalse(button.isHidden)
+
+        XCTAssertTrue(player.loadVideo(url: try writePNG(), displayTitle: "Still"))
+        try await waitUntil({ player.isStillImage }, "still image did not load")
+        await nextTurn()
+        XCTAssertTrue(button.isHidden)
+    }
+
     func testPlayOnLoadButtonSitsBeforeTheTitleAndShowsItsState() throws {
         let suite = "DeckControlViewTests.playOnLoad"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

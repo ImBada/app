@@ -42,6 +42,7 @@ enum WindowLayouts {
             clock: BeatClockModel.shared.layoutState,
             decks: Dictionary(uniqueKeysWithValues: openPlayers().map { ($0.syphonInstanceNumber, $0.layoutState) }),
             decksPlayingOnLoad: PlayerViewModel.savedNumbersPlayingOnLoad,
+            decksQuantized: PlayerViewModel.savedQuantizedNumbers,
             waveformSeconds: WaveformZoom.stored(),
             settings: LayoutSetting.values(of: .shared)
         )
@@ -117,6 +118,7 @@ enum WindowLayouts {
         // would take the decks' sound. Before the new ones, which read some of these as they open.
         if let settings = state?.settings { LayoutSetting.apply(settings, to: .shared) }
         if let numbers = state?.decksPlayingOnLoad { PlayerViewModel.savedNumbersPlayingOnLoad = numbers }
+        if let numbers = state?.decksQuantized { PlayerViewModel.savedQuantizedNumbers = numbers }
         if let seconds = state?.waveformSeconds { UserDefaults.standard.set(seconds, forKey: WaveformZoom.defaultsKey) }
         // The decks are closed; the handlers that stay keep their controllers' LEDs in step.
         let stayingHandlers = [
