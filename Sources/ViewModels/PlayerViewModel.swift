@@ -276,6 +276,8 @@ final class PlayerViewModel: ObservableObject {
                     self.applyLinkedBrowserState(state, rateRange: range)
                     return
                 }
+                // BEAT SYNC goes past the range, and its tempo stays when it ends.
+                guard !self.isBeatSyncing, !self.isRateFromBeatSync else { return }
                 let base = self.basePlaybackRate
                 if DeckPlaybackRate.clamped(base, in: range) != base {
                     self.setBasePlaybackRate(base, in: range)
@@ -897,8 +899,10 @@ final class PlayerViewModel: ObservableObject {
             }
             return
         }
+        let wasPlaying = playbackState == .playing
         playerService.togglePlayPause()
         syncPlaybackStateFromService()
+        beatSync?.deckStarted(self, wasPlaying: wasPlaying)
         if audioProcessing == .ready { audioProcessing = .idle }
     }
 
@@ -932,8 +936,10 @@ final class PlayerViewModel: ObservableObject {
             startStillImageRotation()
             return
         }
+        let wasPlaying = playbackState == .playing
         playerService.play()
         syncPlaybackStateFromService()
+        beatSync?.deckStarted(self, wasPlaying: wasPlaying)
         if audioProcessing == .ready { audioProcessing = .idle }
     }
 
@@ -1137,6 +1143,8 @@ final class PlayerViewModel: ObservableObject {
         cuePlayLocked = true
         if playbackState != .playing {
             playInternal()
+        } else {
+            beatSync?.deckStarted(self, wasPlaying: true)
         }
     }
 
@@ -1336,23 +1344,90 @@ final class PlayerViewModel: ObservableObject {
     /// The tempo Auto Sync matched, without the phase correction its rate adds; nil when unknown.
     private var autoSyncTempo: Float?
 
+    // MARK: Beat Sync
+
+    /// What has the deck follow the other one in the Dual Deck window; nil in its own.
+    weak var beatSync: BeatSync?
+    /// Whether both decks there have beats.
+    @Published var canBeatSync = false
+    /// The deck plays at the other one's tempo. `basePlaybackRate` is that tempo, also outside the
+    /// fader's range, and stays it when this ends.
+    @Published private(set) var isBeatSyncing = false
+    /// The tempo with what keeps it on the beat.
+    private var beatSyncRate: Float?
+    /// `basePlaybackRate` is the tempo BEAT SYNC set, also after it has ended: a mapped fader is
+    /// somewhere else until it has met the one on screen.
+    private(set) var isRateFromBeatSync = false
+
+    /// A web video's speed is the page's, and its jumps take their own time.
+    var canFollowBeats: Bool { !browserInputActive && !syphonInputActive && !isStillImage }
+
+    /// Whether the deck plays on by itself: no CUE is held, and no hand moves it.
+    var keepsTime: Bool {
+        playbackState == .playing && !isCuePreviewing && !isScratching && previewSeekStartPosition == nil
+            // Slow and Fast on a stopped deck move it like a scrub.
+            && (!isNudging || wasPlayingBeforeNudge)
+    }
+    private var isScratching = false
+
+    func beginBeatSync() {
+        isBeatSyncing = true
+        beatSyncRate = basePlaybackRate
+    }
+
+    func followBeat(tempo: Float, rate: Float) {
+        guard isBeatSyncing else { return }
+        beatSyncRate = rate
+        isRateFromBeatSync = true
+        if basePlaybackRate != tempo { basePlaybackRate = tempo }
+        // Both give the rate back when they end.
+        guard !isNudging, autoSyncPlaybackRate == nil else { return }
+        guard currentRate != rate else { return syncRenderTempo() }
+        currentRate = rate
+        guard isVideoLoaded else { return }
+        playerService.setSoftSyncRate(rate)
+    }
+
+    /// The deck goes on by itself at the tempo it has.
+    func endBeatSync() {
+        guard isBeatSyncing else { return }
+        isBeatSyncing = false
+        beatSyncRate = nil
+        guard !isNudging, autoSyncPlaybackRate == nil else { return }
+        currentRate = basePlaybackRate
+        guard isVideoLoaded else { return }
+        applySustainedPlaybackRate()
+    }
+
+    /// Jumps back by `distance` seconds, onto the beat, or to another place on it `step` further where
+    /// that is outside the playback range.
+    func moveOntoBeat(by distance: Double, every step: Double, from playing: Double, at time: CFTimeInterval) {
+        guard hasSeekableTimeline else { return }
+        // On its way to the range, playback is where the range limits nothing.
+        let range = playbackSeconds.contains(playing) ? playbackSeconds : 0..<durationSeconds
+        let earliest = range.lowerBound - Self.beatRounding
+        var target = playing - distance
+        if target < earliest { target += step } else if target >= range.upperBound { target -= step }
+        guard (earliest..<range.upperBound).contains(target) else { return }
+        target = max(range.lowerBound, target)
+        guard playerService.seek(toSeconds: target, at: time) else { return }
+        updateVisiblePosition(toNormalized: target / durationSeconds)
+    }
+
     /// Gives the waveform's scale the deck's tempo: the rate it plays at,
-    /// without a nudge or Auto Sync's phase correction, which only push the
+    /// without a nudge or a sync's phase correction, which only push the
     /// waveform along faster or slower. A nudge sets the rate after marking
     /// itself active and is released before the sustained rate comes back.
     private func syncRenderTempo() {
         guard activeNudgeRate == nil, !isNudging else { return }
-        let tempo = Double(abs(autoSyncPlaybackRate != nil ? autoSyncTempo ?? currentRate : currentRate))
+        let tempo = Double(abs(autoSyncPlaybackRate != nil ? autoSyncTempo ?? currentRate
+            : beatSyncRate != nil ? basePlaybackRate : currentRate))
         frameOutput.setTempo(tempo)
         if sustainedTempo != tempo { sustainedTempo = tempo }
     }
 
     private var sustainedPlaybackRate: Float {
-        DeckPlaybackRate.resolvedRate(
-            base: basePlaybackRate,
-            autoSyncRate: autoSyncPlaybackRate,
-            in: rateRange
-        )
+        DeckPlaybackRate.resolvedRate(base: beatSyncRate ?? basePlaybackRate, autoSyncRate: autoSyncPlaybackRate)
     }
 
     private func applySustainedPlaybackRate() {
@@ -1363,12 +1438,15 @@ final class PlayerViewModel: ObservableObject {
 
     /// Changes the deck's sustained playback rate without entering the temporary
     /// nudge/scrub mode used by the waveform edges and mapped slow/fast controls.
+    /// It is the user's own rate, so it ends BEAT SYNC.
     func setBasePlaybackRate(_ rate: Float) {
+        endBeatSync()
         setBasePlaybackRate(rate, in: rateRange)
     }
 
     private func setBasePlaybackRate(_ rate: Float, in range: DeckPlaybackRate.Range) {
         let rate = DeckPlaybackRate.clamped(rate, in: range)
+        isRateFromBeatSync = false
         basePlaybackRate = rate
 
         if let tab = linkedBrowserTab {
@@ -1449,7 +1527,7 @@ final class PlayerViewModel: ObservableObject {
             return
         }
         guard !isNudging else { return }
-        currentRate = basePlaybackRate
+        currentRate = sustainedPlaybackRate
         guard isVideoLoaded,
               !isLiveExternalInputActive,
               !isStillImage else { return }
@@ -1530,7 +1608,7 @@ final class PlayerViewModel: ObservableObject {
     var isQuantized: Bool { dualDeckQuantizes ?? quantizes }
 
     /// The shown grid's, worked out when first asked for.
-    private var beatPlaces: BeatPlaces? {
+    var beatPlaces: BeatPlaces? {
         guard let grid = shownBeatGrid else { return nil }
         if keptBeatPlaces?.grid !== grid { keptBeatPlaces = (grid, BeatPlaces(grid)) }
         return keptBeatPlaces?.places
@@ -1548,7 +1626,7 @@ final class PlayerViewModel: ObservableObject {
     /// no beat to go on with: paused, backwards, without a grid, and for a web video, whose jumps take
     /// their own time.
     private func placeInStep(near position: Double) -> (seconds: Double, time: CFTimeInterval)? {
-        guard isQuantized, browserLink == nil, hasSeekableTimeline, playbackState == .playing,
+        guard isQuantized || isBeatSyncing, browserLink == nil, hasSeekableTimeline, playbackState == .playing,
               let rate = playerService.audioRate, rate > 0, let places = beatPlaces else { return nil }
         let now = CACurrentMediaTime()
         let range = playbackSeconds
@@ -1567,7 +1645,7 @@ final class PlayerViewModel: ObservableObject {
         return true
     }
 
-    /// A hot cue's or the timeline's jump: with the beat while Quantize is on, or right there.
+    /// A hot cue's or the timeline's jump: with the beat while Quantize or BEAT SYNC is on, or right there.
     @discardableResult
     func jump(toNormalized position: Double) -> Bool {
         jumpInStep(toNormalized: position) || seek(toNormalized: position)
@@ -1717,6 +1795,7 @@ final class PlayerViewModel: ObservableObject {
             return clampedToPlaybackRange(seconds / durationSeconds)
         }
         // Started whatever the duration, as `endScratch` always follows.
+        isScratching = true
         let seconds = playerService.startScratch(initialDisplacementSeconds: initialDisplacementSeconds)
         guard let seconds, durationSeconds > 0 else { return nil }
         return seconds / durationSeconds
@@ -1727,6 +1806,7 @@ final class PlayerViewModel: ObservableObject {
             link.flushScrubSeek()
             return
         }
+        isScratching = false
         playerService.endScratch()
     }
 
@@ -1794,6 +1874,8 @@ final class PlayerViewModel: ObservableObject {
         activeNudgeRate = nil
         isNudging = false
         wasPlayingBeforeNudge = false
+        isScratching = false
+        if isBeatSyncing { beatSyncRate = basePlaybackRate }
         currentRate = basePlaybackRate
         fallbackAudioSourceURL = nil
         loadedWebSourceURL = nil
@@ -1888,6 +1970,9 @@ final class PlayerViewModel: ObservableObject {
 
     private func linkBrowserTab(_ tab: WebBrowserTab) {
         guard browserLink?.tab !== tab else { return }
+        // From here the rate is the tab's.
+        endBeatSync()
+        isRateFromBeatSync = false
         if browserLink == nil {
             deckSettingsBeforeBrowserLink = (isLooping, basePlaybackRate, volume, isMuted)
             // A file's Auto Sync stops on the next view update; until then its rate and seek

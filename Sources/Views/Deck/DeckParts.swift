@@ -22,6 +22,7 @@ struct DeckParts {
         titleRow.showsQuantizeButton = !isInDualDeck
         controlsRow.showsHotCueButton = !isInDualDeck
         controlsRow.showsMappingButton = !isInDualDeck
+        if !isInDualDeck { controlsRow.beatSyncButton = nil }
         statusLine.showsTimes = !isInDualDeck
         waveformStrip.showsZoomButtons = !isInDualDeck
         waveformStrip.onChangeZoom = nil

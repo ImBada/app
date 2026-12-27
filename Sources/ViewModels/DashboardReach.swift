@@ -56,10 +56,11 @@ struct DashboardReach {
     }
 
     /// On/Off waits for the beat while Quantize is on.
-    func set(_ value: Float, of target: DashboardTarget, from button: UUID, at time: CFTimeInterval? = nil) {
+    func set(_ value: Float, of target: DashboardTarget, from button: UUID, at time: CFTimeInterval? = nil,
+             fromFader: Bool = false) {
         switch target {
         case .effect(let target): engine.set(value, of: target)
-        case .app(let target): app.set(value, of: target, from: button, at: time)
+        case .app(let target): app.set(value, of: target, from: button, at: time, fromFader: fromFader)
         case .preset: return
         }
     }

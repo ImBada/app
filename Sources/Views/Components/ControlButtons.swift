@@ -107,6 +107,18 @@ class RoundedControlButton: NSButton {
         attributedTitle = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
     }
 
+    /// Shows two small lines in the middle.
+    func setLines(_ first: String, _ second: String, color: NSColor) {
+        setText("", font: .systemFont(ofSize: 8))
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        (style.minimumLineHeight, style.maximumLineHeight) = (9, 9)
+        (cell as? NSButtonCell)?.wraps = true
+        attributedTitle = NSAttributedString(string: first + "\n" + second, attributes: [
+            .font: NSFont.systemFont(ofSize: 8, weight: .bold), .foregroundColor: color, .paragraphStyle: style,
+        ])
+    }
+
     @objc private func press() {
         pressed()
         // A click can move or hide the button, or run a modal panel that swallows the pointer

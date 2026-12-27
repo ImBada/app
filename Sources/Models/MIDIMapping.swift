@@ -57,6 +57,9 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
     // Cue List
     case cueArmed = "Cue List Armed"
     case cueGo = "Cue List Go"
+    // Dual Deck: BEAT SYNC for whichever deck is on that side
+    case beatSyncA = "Beat Sync A"
+    case beatSyncB = "Beat Sync B"
 
     var id: String { rawValue }
 
@@ -120,6 +123,7 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
         case clock = "BPM Clock"
         case timecode = "Timecode"
         case cueList = "Cue List"
+        case dualDeck = "Dual Deck"
 
         var actions: [MIDIAction] {
             switch self {
@@ -149,6 +153,8 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
             case .timecode: return [.restart, .playPause]
             // The Cue List window's bottom row, left to right.
             case .cueList: return [.cueArmed, .cueGo, .restart]
+            // What only the Dual Deck window has. The rest of it is its decks' and Master Output's.
+            case .dualDeck: return [.beatSyncA, .beatSyncB]
             }
         }
     }
@@ -840,6 +846,7 @@ final class MIDIMappingStore: ObservableObject {
     static let cueListDeck = 10
     /// The Dashboard's first profile. Those added after it count on from `addedDashboards` (#334).
     static let dashboardDeck = 11
+    static let dualDeckDeck = 12
     static let addedDashboards = 201...
 
     static func isDashboard(_ number: Int) -> Bool { number == dashboardDeck || addedDashboards ~= number }

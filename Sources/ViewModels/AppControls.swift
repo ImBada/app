@@ -89,11 +89,13 @@ final class AppControls {
         presses.removeValue(forKey: Press(target: target, button: button))?.endPress(target.action, from: button)
     }
 
-    /// Moves a fader, or presses a button that is not as `value` says.
-    func set(_ value: Float, of target: AppControlTarget, from button: UUID, at time: CFTimeInterval? = nil) {
+    /// Moves a fader, or presses a button that is not as `value` says. `fromFader`: a hardware one is there.
+    func set(_ value: Float, of target: AppControlTarget, from button: UUID, at time: CFTimeInterval? = nil,
+             fromFader: Bool = false) {
         switch target.action.linkKind {
         case .fader:
-            handler(target.surface)?.onCCValue?(target.action, value)
+            guard let handler = handler(target.surface) else { return }
+            (fromFader ? handler.onCCValue : handler.onScreenValue ?? handler.onCCValue)?(target.action, value)
         case .onOff:
             // What cannot be turned on yet gets the press too: the browser then loads its page.
             guard (self.value(of: target, afterWait: true) ?? 0 > 0) != (value > 0) else { return }

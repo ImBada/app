@@ -10,7 +10,11 @@ import Combine
 final class DualDeckWindowView: HeaderMovedWindowView {
     nonisolated static let title = "Dual Deck"
 
-    enum Side: CaseIterable { case a, b }
+    enum Side: CaseIterable {
+        case a, b
+
+        var beatSyncAction: MIDIAction { self == .a ? .beatSyncA : .beatSyncB }
+    }
 
     /// One side: the deck there and what this window adds to it.
     @MainActor
@@ -38,6 +42,9 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         /// What the minimal view's row makes room for.
         var rowContent: AnyCancellable?
         var mappingMode: AnyCancellable?
+        /// On the row of the deck that is there. Nil where decks cannot have a beat grid.
+        var beatSyncButton: MappableControlButton?
+        var beatSync: AnyCancellable?
 
         init(name: String, color: NSColor) {
             self.color = color
@@ -49,6 +56,9 @@ final class DualDeckWindowView: HeaderMovedWindowView {
     private let updater: AppUpdater
     /// Master Output's inputs, for the crossfader.
     private let masterMIDI: MIDIViewModel
+    /// The window's own inputs, for BEAT SYNC: they are a side's, whichever deck is there. Nil where decks
+    /// cannot have a beat grid.
+    private let midi: MIDIViewModel?
     /// The open deck with a number.
     private let deck: (Int) -> (any DualDeckGuest)?
     /// Every deck there can be: choosing one that is not open opens it.
@@ -61,6 +71,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
     /// Nil where decks cannot have a beat grid.
     let quantizeButton: DeckQuantizeButton?
     private let quantize: DualDeckQuantize
+    private let beatSync = BeatSync()
     private let titleLabel = NSTextField(labelWithString: DualDeckWindowView.title)
     private let headerBackground = NSView()
     private let headerHairline = NSView()
@@ -72,7 +83,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
     private(set) var isMinimal = false
     /// The window's one More menu, instead of one per deck.
     let moreButton = DeckMoreMenuButton(size: toolSize)
-    /// The window's one input mapping button: for both decks and the crossfader.
+    /// The window's one input mapping button: for both decks, BEAT SYNC and the crossfader.
     let mappingButton = ToolbarControlButton(symbol: "link", size: toolSize)
     /// Unfolds the hot cues and the crossfader: one for both decks too.
     let rowButton = DeckHotCueDisclosureButton(
@@ -98,12 +109,13 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         didSet { if dropSide != oldValue { needsLayout = true } }
     }
 
-    init(master: MasterOutputViewModel, masterMIDI: MIDIViewModel, deckNumbers: ClosedRange<Int>,
+    init(master: MasterOutputViewModel, masterMIDI: MIDIViewModel, midi: MIDIViewModel?, deckNumbers: ClosedRange<Int>,
          deck: @escaping (Int) -> (any DualDeckGuest)?, openDeck: @escaping (Int) -> Void,
          updater: AppUpdater, moreActions: DeckTitleRowView.Actions, quantize: DualDeckQuantize = .shared) {
         self.master = master
         self.updater = updater
         self.masterMIDI = masterMIDI
+        self.midi = midi
         self.deck = deck
         self.deckNumbers = deckNumbers
         self.openDeck = openDeck
@@ -183,6 +195,10 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         observe(master.$deckA)
         observe(master.$deckB)
         observe(masterMIDI.mappingModeChanges)
+        if let midi {
+            observe(midi.mappingModeChanges)
+            setUpBeatSync(midi)
+        }
         observe(updater.$availableRelease)
         observe(quantize.$isOn)
         setMinimal(false)
@@ -205,12 +221,14 @@ final class DualDeckWindowView: HeaderMovedWindowView {
     func setActive(_ active: Bool) {
         isActive = active
         reconcile()
+        midi?.valueChanges.send()
     }
 
     override func reconcile() {
         super.reconcile()
         updateDecks()
         for side in Side.allCases { guest(on: side)?.player.dualDeckQuantizes = quantize.isOn }
+        if BeatSync.isSupported { beatSync.setDecks(Side.allCases.compactMap { guest(on: $0)?.player }) }
         moreButton.hasUpdate = updater.availableVersion != nil
         // Ended for one of them, by another window's button or a deck closing, it ends for all. It ends
         // with the window too, also when no deck was there to leave.
@@ -233,6 +251,32 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         }
         updateZoomButtons()
         needsLayout = true
+    }
+
+    // MARK: BEAT SYNC
+
+    private func setUpBeatSync(_ midi: MIDIViewModel) {
+        for side in Side.allCases {
+            place(side).beatSyncButton = MappableControlButton(action: side.beatSyncAction, midi: midi) { [weak self] in
+                self?.guest(on: side)?.parts.controlsRow.toggleBeatSync()
+            }
+        }
+        midi.isInputActive = { [weak self] in self?.isActive ?? false }
+        midi.onAction = { [weak self] action in
+            guard let self, let side = Side.allCases.first(where: { $0.beatSyncAction == action }) else { return }
+            self.guest(on: side)?.parts.controlsRow.toggleBeatSync()
+        }
+        midi.onValueRequested = { [weak self] action, _ in
+            guard let side = Side.allCases.first(where: { $0.beatSyncAction == action }),
+                  let player = self?.guest(on: side)?.player, player.canBeatSync || player.isBeatSyncing else { return nil }
+            return player.isBeatSyncing ? 1 : 0
+        }
+        midi.onFeedbackSyncRequested = { [weak self, weak midi] in
+            for side in Side.allCases {
+                midi?.updateFeedback(action: side.beatSyncAction, isOn: self?.guest(on: side)?.player.isBeatSyncing ?? false)
+            }
+        }
+        AppControls.shared.add(midi)
     }
 
     private func updateDecks() {
@@ -265,6 +309,11 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         place.guest = guest
         guest.lendParts(to: self)
         guest.parts.setMinimal(isMinimal)
+        guest.parts.controlsRow.beatSyncButton = place.beatSyncButton
+        place.beatSync = guest.player.$isBeatSyncing.combineLatest(guest.player.$canBeatSync)
+            .sink { [weak midi] isOn, _ in
+                midi?.updateFeedback(action: side.beatSyncAction, isOn: isOn)
+            }
         // One zoom for both, so equal tempos have equally spaced beats.
         if let other = self.guest(on: side == .a ? .b : .a) {
             guest.parts.waveformStrip.show(seconds: other.parts.waveformStrip.visibleSeconds)
@@ -296,6 +345,8 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         place.stillImage = nil
         place.rowContent = nil
         place.mappingMode = nil
+        place.beatSync = nil
+        midi?.updateFeedback(action: side.beatSyncAction, isOn: false)
         place.numbers?.removeFromSuperview()
         place.numbers = nil
         place.hotCues?.removeFromSuperview()
@@ -400,7 +451,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
     // MARK: Input mapping
 
     private var mappingHandlers: [MIDIViewModel] {
-        [masterMIDI] + Side.allCases.compactMap { place($0).guest?.midi }
+        [masterMIDI] + [midi].compactMap { $0 } + Side.allCases.compactMap { place($0).guest?.midi }
     }
 
     private func toggleMapping() {

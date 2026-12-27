@@ -158,12 +158,23 @@ final class DashboardModel {
 
     // MARK: - Playing
 
-    func turn(_ id: UUID, to value: Float) {
+    /// `fromFader`: to where a hardware one is.
+    func turn(_ id: UUID, to value: Float, fromFader: Bool = false) {
         guard let control = profile.control(id), control.kind != .button else { return }
         let value = min(max(value, 0), 1)
         profile.setValue(value, of: id)
-        for link in control.links { reach.set(link.value(at: value), of: link.target, from: id) }
+        for link in control.links {
+            let value = link.value(at: value)
+            reach.set(value, of: link.target, from: id, fromFader: fromFader && !isAtEnd(of: link, value))
+        }
         valueChanges.send()
+    }
+
+    /// Whether `value` is at the link's end that its target is beyond: a hardware fader gets no nearer to it.
+    private func isAtEnd(of link: DashboardLink, _ value: Float) -> Bool {
+        guard let now = reach.value(of: link.target) else { return false }
+        let end = min(max(now, min(link.from, link.to)), max(link.from, link.to))
+        return now != end && abs(value - end) <= 1 / 127
     }
 
     /// Encoder ticks, each a 127th of the way.
@@ -249,7 +260,7 @@ final class DashboardModel {
 
     private func receive(_ event: FXInputEvent, for id: UUID, from input: MappingInputKind) {
         switch event {
-        case .value(let value), .nearest(let value): turn(id, to: value)
+        case .value(let value), .nearest(let value): turn(id, to: value, fromFader: true)
         case .steps(let steps): step(id, by: steps)
         case .press: press(id, from: .input(input))
         case .release: release(id, from: .input(input))

@@ -107,12 +107,12 @@ final class DeckPlaybackRateTests: XCTestCase {
 
     func testAutoSyncOwnsRateWhileActiveAndReleasesToBaseRate() {
         XCTAssertEqual(
-            DeckPlaybackRate.resolvedRate(base: 1.10, autoSyncRate: 0.98, in: standard),
+            DeckPlaybackRate.resolvedRate(base: 1.10, autoSyncRate: 0.98),
             0.98,
             accuracy: 0.0001
         )
         XCTAssertEqual(
-            DeckPlaybackRate.resolvedRate(base: 1.10, autoSyncRate: nil, in: standard),
+            DeckPlaybackRate.resolvedRate(base: 1.10, autoSyncRate: nil),
             1.10,
             accuracy: 0.0001
         )

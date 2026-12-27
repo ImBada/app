@@ -107,7 +107,7 @@ final class DashboardAppControlTests: DashboardTestCase {
         app.add(deck.midi)
         for target in AppControlTarget.all(on: surface) where target.action.linkKind != .press {
             // Nothing is loaded.
-            let isIdle = target.action == .playPause || target.action == .autoSync
+            let isIdle = [.playPause, .autoSync].contains(target.action)
             XCTAssertEqual(app.value(of: target) == nil, isIdle, target.action.rawValue)
             XCTAssertEqual(app.absence(of: target), isIdle ? "Not available now" : nil, target.action.rawValue)
         }
@@ -156,6 +156,36 @@ final class DashboardAppControlTests: DashboardTestCase {
             for _ in 0..<127 { model.step(knob, by: -1) }
             XCTAssertEqual(try XCTUnwrap(app.value(of: target)), 0, accuracy: 1e-3)
         }
+    }
+
+    /// A rate that BEAT SYNC set waits for a hardware fader, not for the mouse.
+    func testAControlOnScreenIsNotTakenForAHardwareFader() throws {
+        let window = open(1, [.playbackRate: 0.5, .volume: 0.5])
+        var onScreen: [Float] = []
+        window.midi.onScreenValue = { _, value in onScreen.append(value) }
+        let knob = add(.knob, [link(1, .playbackRate)]), button = add(.button, [link(1, .playbackRate, 0, 0.75)])
+        XCTAssertTrue(midi.store.setMapping(MIDIMap(target: .dashboard(try control(knob).mappingTarget), channel: 0, noteOrCC: 21,
+                                                    isCC: true, deviceID: 0, deviceName: "All")))
+        model.turn(knob, to: 0.25)
+        tap(button)
+        XCTAssertEqual(onScreen, [0.25, 0.75])
+        XCTAssertEqual(window.values[.playbackRate], 0.5)
+        cc(21, 127)
+        XCTAssertEqual(window.values[.playbackRate], 1)
+        XCTAssertEqual(onScreen.count, 2)
+
+        // One that reaches only a part of the way takes over at the end nearest to where the target is.
+        let part = add(.fader, [link(1, .playbackRate, 0.75, 0.25)])
+        XCTAssertTrue(midi.store.setMapping(MIDIMap(target: .dashboard(try control(part).mappingTarget), channel: 0, noteOrCC: 22,
+                                                    isCC: true, deviceID: 0, deviceName: "All")))
+        window.midi.onCCValue = { _, _ in }
+        window.values[.playbackRate] = 0.9
+        onScreen = []
+        cc(22, 127)
+        cc(22, 40)
+        XCTAssertEqual(onScreen, [])
+        cc(22, 0)
+        XCTAssertEqual(onScreen, [0.75])
     }
 
     // MARK: On and off

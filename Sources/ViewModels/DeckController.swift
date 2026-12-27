@@ -16,6 +16,8 @@ final class DeckController: ObservableObject {
     private var observed: Observed?
     private var needsReconcile = false
     private(set) var isStarted = false
+    /// Where a mapped rate fader was last, 0–1.
+    private var rateFaderPosition: Float?
     /// From a mapped Open File's press until its panel has closed.
     private var isOpeningFile = false
 
@@ -76,6 +78,7 @@ final class DeckController: ObservableObject {
         player.setFXSourceNumber(player.syphonInstanceNumber)
         midi.onAction = { [weak self] in self?.perform($0) }
         midi.onCCValue = { [weak self] in self?.setValue($1, for: $0) }
+        midi.onScreenValue = { [weak self] in self?.setValue($1, for: $0, fromFader: false) }
         midi.onRelativeCCValue = { [weak self] action, delta, mode in
             guard let self, action.isRelative else { return }
             self.holdState.applyJogWheel(action: action, delta: delta, mode: mode, on: self.player)
@@ -96,6 +99,7 @@ final class DeckController: ObservableObject {
             player.$isCueHeld.map { _ in () }.eraseToAnyPublisher(),
             player.$isMuted.map { _ in () }.eraseToAnyPublisher(),
             sync.$state.map { _ in () }.eraseToAnyPublisher(),
+            player.$isBeatSyncing.map { _ in () }.eraseToAnyPublisher(),
             player.$activeNudgeRate.map { _ in () }.eraseToAnyPublisher(),
             player.$basePlaybackRate.map { _ in () }.eraseToAnyPublisher(),
             player.$hotCues.map { _ in () }.eraseToAnyPublisher(),
@@ -159,6 +163,7 @@ final class DeckController: ObservableObject {
         midi.onAction = nil
         midi.onActionRelease = nil
         midi.onCCValue = nil
+        midi.onScreenValue = nil
         midi.onRelativeCCValue = nil
         midi.onFeedbackSyncRequested = nil
         midi.onValueRequested = nil
@@ -229,22 +234,36 @@ final class DeckController: ObservableObject {
              .masterOpacity, .masterToggle,
              .seekBackward, .seekForward, .restart, .layerOpacity, .layerVisible,
              .clockTap, .clockHalf, .clockDouble, .clockDown, .clockUp, .clockResync,
-             .clockQuantize, .cueArmed, .cueGo:
+             .clockQuantize, .cueArmed, .cueGo, .beatSyncA, .beatSyncB:
             break // Handled by respective controllers
         }
     }
 
-    func setValue(_ value: Float, for action: MIDIAction) {
+    /// `fromFader`: a mapped one, which may be somewhere else than the one on screen.
+    func setValue(_ value: Float, for action: MIDIAction, fromFader: Bool = true) {
         switch action {
         case .volume where !player.isStillImage:
             player.volume = value
         case .playbackRate:
+            guard !fromFader || picksUpRate(at: value) else { return }
             player.setBasePlaybackRate(
                 DeckPlaybackRate.rate(forNormalizedPosition: value, in: player.rateRange)
             )
         default:
             break
         }
+    }
+
+    /// Where BEAT SYNC has moved the fader on screen, a mapped one is somewhere else. It takes over, and
+    /// ends BEAT SYNC, once it gets to where that one is, so that the tempo does not jump.
+    private func picksUpRate(at position: Float) -> Bool {
+        let previous = rateFaderPosition
+        rateFaderPosition = position
+        guard player.isRateFromBeatSync else { return true }
+        let shown = DeckPlaybackRate.normalizedPosition(for: player.basePlaybackRate, in: player.rateRange)
+        // Within a step of a MIDI fader, or past it since the last message.
+        func isThere(_ position: Float) -> Bool { abs(position - shown) <= 1 / 127 }
+        return isThere(position) || previous.map { isThere($0) || ($0 < shown) != (position < shown) } ?? false
     }
 
     func release(_ action: MIDIAction) {
