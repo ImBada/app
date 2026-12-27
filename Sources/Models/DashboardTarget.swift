@@ -38,7 +38,7 @@ extension MIDIAction {
         switch self {
         case .volume, .playbackRate, .layerOpacity, .masterCrossfade, .masterOpacity:
             return .fader
-        case .playPause, .loopToggle, .muteToggle, .autoSync, .layerVisible, .masterToggle, .cueArmed:
+        case .playPause, .loopToggle, .muteToggle, .autoSync, .layerVisible, .masterToggle, .dualDeckQuantize, .cueArmed:
             return .onOff
         case .cue, .nudgeSlow, .nudgeFast, .hotCueShift:
             return .held

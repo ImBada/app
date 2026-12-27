@@ -140,6 +140,20 @@ final class WebBrowserDeckLinkTests: XCTestCase {
         XCTAssertEqual(scripts(containing: "__vjdeckCueStop(90").count, 1)
     }
 
+    /// The Dual Deck window's Q sets a tab's points on beats, but its jumps go right there.
+    func testQuantizeSetsATabsPointsOnBeats() {
+        deck.connectBrowserInput(tab: tab)
+        report(playing: false, time: 90.2)
+        deck.shownBeatGrid = BeatGrid(bpm: 120, beats: (0..<200).map { 60 + Double($0) * 0.5 }, bars: [])
+        deck.isQuantized = true
+        deck.cuePress()
+        XCTAssertEqual(tab.cuePointSeconds, 90, accuracy: 0.001)
+        deck.cueRelease()
+        deck.triggerHotCue(at: 1)
+        XCTAssertEqual((deck.hotCues[1] ?? 0) * deck.durationSeconds, 90, accuracy: 0.001)
+        XCTAssertFalse(deck.jumpInStep(toNormalized: 0.5))
+    }
+
     func testNudgeWhilePlayingBendsTabRate() {
         deck.connectBrowserInput(tab: tab)
         report(playing: true, time: 30)

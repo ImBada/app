@@ -441,6 +441,11 @@ final class VideoPlayerService: @unchecked Sendable {
         libPlayer?.updatePreviewSeek(toSeconds: seconds)
     }
 
+    /// `time`: as for `seek(toSeconds:at:)`.
+    func updatePreviewSeek(toSeconds seconds: Double, at time: CFTimeInterval) {
+        libPlayer?.updatePreviewSeek(toSeconds: seconds, at: time)
+    }
+
     @discardableResult
     func endPreviewSeek(toNormalized position: Double) -> Bool {
         let seconds = position * CMTimeGetSeconds(duration)
@@ -470,6 +475,12 @@ final class VideoPlayerService: @unchecked Sendable {
     func endScratch() {
         libPlayer?.endScratch()
         libPlayer?.finalizeScratchPosition()
+    }
+
+    /// Jumps while playing, to be at `seconds` at `time` and go on from there at once, without
+    /// waiting for the output. False where that cannot be.
+    func seek(toSeconds seconds: Double, at time: CFTimeInterval) -> Bool {
+        libPlayer?.seek(toSeconds: seconds, at: time) ?? false
     }
 
     @discardableResult

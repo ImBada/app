@@ -166,6 +166,8 @@ final class LayoutPresetTests: XCTestCase {
         json["isDualDeckMinimal"] = true
         layout.showsDualDeckRow = true
         json["showsDualDeckRow"] = true
+        layout.quantizesDualDeck = true
+        json["quantizesDualDeck"] = true
         let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(layout))
         XCTAssertEqual(encoded as? NSDictionary, json as NSDictionary)
         let data = try JSONSerialization.data(withJSONObject: json)

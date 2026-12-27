@@ -24,6 +24,7 @@ enum WindowLayouts {
         if layout.dualDeck != nil {
             layout.isDualDeckMinimal = DualDeckViewMode.isMinimal
             layout.showsDualDeckRow = DualDeckViewMode.showsRow
+            layout.quantizesDualDeck = DualDeckQuantize.isKeptOn
         }
         layout.dashboards = DashboardWindows.shared.layout
         return layout
@@ -167,6 +168,7 @@ enum WindowLayouts {
         // It is closed, and opens in the view it is to have.
         if layout.dualDeck != nil { DualDeckViewMode.isMinimal = layout.isDualDeckMinimal ?? false }
         if let showsRow = layout.showsDualDeckRow { DualDeckViewMode.showsRow = showsRow }
+        if let quantizes = layout.quantizesDualDeck { DualDeckQuantize.shared.set(quantizes) }
         for window in ToolWindow.all {
             if let frame = layout[keyPath: window.layoutFrame] {
                 window.controller.applyLayout(frame: frame)
