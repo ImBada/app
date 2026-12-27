@@ -1037,7 +1037,7 @@ final class PlayerViewModel: ObservableObject {
         if let tab = linkedBrowserTab {
             // A scratch seek still waiting lands first: paused, CUE takes the time shown.
             browserLink?.flushScrubSeek()
-            tab.cuePress()
+            tab.cuePress(placedAt: onBeat)
             return
         }
         guard !isStillImage else { return }
@@ -1045,9 +1045,7 @@ final class PlayerViewModel: ObservableObject {
             // Rule 3: jump to cue marker, pause. If no marker exists yet,
             // place one at the current position without changing playback.
             guard let cue = reachableCuePoint else {
-                cuePoint = currentAudioTime
-                frameOutput.setCuePoint(currentAudioTime)
-                saveCuePointToCache()
+                placeCuePoint(at: onBeat(currentAudioTime))
                 return
             }
             playerService.pause()
@@ -1065,10 +1063,20 @@ final class PlayerViewModel: ObservableObject {
             playInternal()
         } else {
             // Rule 1: not at marker → set marker here, do not play.
-            cuePoint = currentAudioTime
-            frameOutput.setCuePoint(currentAudioTime)
-            saveCuePointToCache()
+            let position = currentAudioTime
+            let cue = onBeat(position)
+            placeCuePoint(at: cue)
+            // Moved onto a beat, playback goes with it: the next press is to be at the marker.
+            if cue != position, seek(toNormalized: cue / durationSeconds) {
+                refinePausedScrubFrame(toNormalized: cue / durationSeconds)
+            }
         }
+    }
+
+    private func placeCuePoint(at seconds: Double) {
+        cuePoint = seconds
+        frameOutput.setCuePoint(seconds)
+        saveCuePointToCache()
     }
 
     func cueRelease() {
@@ -1488,6 +1496,99 @@ final class PlayerViewModel: ObservableObject {
         return true
     }
 
+    // MARK: - Quantize
+
+    /// The Dual Deck window's Q, for the decks in it: a jump while playing goes on with the beat, and
+    /// points are set on beats. Nothing changes on a track without a beat grid.
+    var isQuantized = false
+
+    /// The shown grid's, worked out when first asked for.
+    private var beatPlaces: BeatPlaces? {
+        guard let grid = shownBeatGrid else { return nil }
+        if keptBeatPlaces?.grid !== grid { keptBeatPlaces = (grid, BeatPlaces(grid)) }
+        return keptBeatPlaces?.places
+    }
+    private var keptBeatPlaces: (grid: BeatGrid, places: BeatPlaces?)?
+
+    /// Where jumps and points can be, in seconds. A beat a rounding error before it is on its first place.
+    private var playbackSeconds: Range<Double> {
+        let range = playbackRange ?? .full
+        return range.start * durationSeconds..<range.end * durationSeconds
+    }
+    private static let beatRounding = 0.001
+
+    /// Where a jump to `position` lands to go on with the beat heard at `time`, now. Nil where there is
+    /// no beat to go on with: paused, backwards, without a grid, and for a web video, whose jumps take
+    /// their own time.
+    private func placeInStep(near position: Double) -> (seconds: Double, time: CFTimeInterval)? {
+        guard isQuantized, browserLink == nil, hasSeekableTimeline, playbackState == .playing,
+              let rate = playerService.audioRate, rate > 0, let places = beatPlaces else { return nil }
+        let now = CACurrentMediaTime()
+        let range = playbackSeconds
+        guard let playing = playerService.playingAudioTime(at: now).seconds,
+              let place = places.place(nearest: position * durationSeconds, inStepWith: playing,
+                                       in: range.lowerBound - Self.beatRounding..<range.upperBound) else { return nil }
+        return (max(range.lowerBound, place), now)
+    }
+
+    /// Jumps to within half a beat of `position`, so that the beat goes on. False, and nothing moves,
+    /// where there is no beat to go on with.
+    func jumpInStep(toNormalized position: Double) -> Bool {
+        guard let place = placeInStep(near: clampedToPlaybackRange(position)),
+              playerService.seek(toSeconds: place.seconds, at: place.time) else { return false }
+        updateVisiblePosition(toNormalized: place.seconds / durationSeconds)
+        return true
+    }
+
+    /// A hot cue's or the timeline's jump: with the beat while Quantize is on, or right there.
+    @discardableResult
+    func jump(toNormalized position: Double) -> Bool {
+        jumpInStep(toNormalized: position) || seek(toNormalized: position)
+    }
+
+    /// `seconds`, moved to the nearest beat while Quantize is on: where a point set there goes.
+    private func onBeat(_ seconds: Double) -> Double {
+        guard isQuantized, hasSeekableTimeline, let places = beatPlaces,
+              let beat = places.beat(nearest: seconds) else { return seconds }
+        let range = playbackSeconds
+        let interval = places.interval(at: seconds)
+        // An edge set by ear or on a marker counts as on the beat it is next to.
+        let nearby = min(0.05, interval / 8)
+        // On its way to the range, playback is where the range limits nothing.
+        guard seconds >= range.lowerBound - nearby, seconds <= range.upperBound + nearby else {
+            return min(durationSeconds, max(0, beat))
+        }
+        // The beat a loop ends on is the one it starts on again.
+        if isLooping, abs(beat - range.upperBound) <= nearby,
+           let first = places.beat(nearest: range.lowerBound), abs(first - range.lowerBound) <= nearby {
+            return max(range.lowerBound, first)
+        }
+        func isInRange(_ beat: Double) -> Bool {
+            beat >= range.lowerBound - nearby && beat < range.upperBound - Self.beatRounding
+        }
+        if isInRange(beat) { return max(range.lowerBound, beat) }
+        // Else the next one into the range.
+        guard let other = places.beat(nearest: beat < range.lowerBound ? beat + interval : beat - interval),
+              isInRange(other) else { return seconds }
+        return max(range.lowerBound, other)
+    }
+
+    /// Where an edge of the playback range dragged to `position` goes while Quantize is on: to the
+    /// nearest beat, a beat or so from the other edge at least. The ends of the media stay in reach.
+    func positionOnBeat(_ position: Double, for edge: PlaybackRange.Edge) -> Double {
+        guard isQuantized, hasSeekableTimeline, position > 0, position < 1, let places = beatPlaces,
+              let beat = places.beat(nearest: position * durationSeconds) else { return position }
+        let interval = places.interval(at: beat)
+        let range = playbackSeconds
+        // The nearest beat to a beat away from the other edge, when that one is too near.
+        let nearest: Double
+        switch edge {
+        case .start: nearest = range.upperBound - beat < interval * 0.75 ? range.upperBound - interval : beat
+        case .end: nearest = beat - range.lowerBound < interval * 0.75 ? range.lowerBound + interval : beat
+        }
+        return (places.beat(nearest: nearest) ?? beat) / durationSeconds
+    }
+
     /// DJ scratch seek — updates position and renders frame while paused, with audio
     func scratchSeek(toNormalized position: Double) {
         let targetPosition = clampedToPlaybackRange(position)
@@ -1520,6 +1621,11 @@ final class PlayerViewModel: ObservableObject {
             link.scrubSeek(toSeconds: targetPosition * durationSeconds)
             return
         }
+        if let place = placeInStep(near: targetPosition) {
+            updateVisiblePosition(toNormalized: place.seconds / durationSeconds)
+            playerService.updatePreviewSeek(toSeconds: place.seconds, at: place.time)
+            return
+        }
         updateVisiblePosition(toNormalized: targetPosition)
         playerService.updatePreviewSeek(toNormalized: targetPosition)
     }
@@ -1532,6 +1638,7 @@ final class PlayerViewModel: ObservableObject {
             seek(toNormalized: targetPosition)
             return
         }
+        if jumpInStep(toNormalized: targetPosition) { return }
         updateVisiblePosition(toNormalized: targetPosition)
         guard playerService.endPreviewSeek(toNormalized: targetPosition) else {
             if let fallbackPosition {
@@ -1973,6 +2080,14 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
+    /// Where a marker set at `position` goes: to the nearest beat while Quantize is on. It only marks a
+    /// place, so unlike a hot cue it may be outside the playback range or on its out point.
+    private func markerPlace(_ position: Double) -> Double {
+        guard isQuantized, hasSeekableTimeline,
+              let beat = beatPlaces?.beat(nearest: position * durationSeconds) else { return position }
+        return max(0, min(1, beat / durationSeconds))
+    }
+
     /// Toggle marker at normalized position. If one exists nearby, remove it; otherwise add.
     func toggleMarker(at position: Double, removeRadius: Double? = nil) {
         if browserLink != nil {
@@ -1982,10 +2097,15 @@ final class PlayerViewModel: ObservableObject {
             guard isVideoLoaded, !isLiveExternalInputActive, !isStillImage else { return }
         }
         let threshold = removeRadius ?? (durationSeconds > 0 ? 2.0 / durationSeconds : 0.01)  // ~2 seconds
-        if let idx = markers.firstIndex(where: { abs($0 - position) < threshold }) {
+        let place = markerPlace(position)
+        // The nearest: on beats, two may be closer together than the radius.
+        let near = markers.indices.filter { abs(markers[$0] - position) < threshold }
+            .min { abs(markers[$0] - position) < abs(markers[$1] - position) }
+        // One on the same beat goes too, or a second click would put another on it.
+        if let idx = near ?? markers.firstIndex(where: { abs($0 - place) * durationSeconds < Self.beatRounding }) {
             markers.remove(at: idx)
         } else {
-            markers.append(position)
+            markers.append(place)
             markers.sort()
         }
         frameOutput.setMarkers(markers)
@@ -2022,15 +2142,15 @@ final class PlayerViewModel: ObservableObject {
         if removing {
             removeHotCue(at: index)
         } else if let position = hotCues[index] {
-            if seek(toNormalized: playbackStartPosition(position)) { play() }
+            if jump(toNormalized: playbackStartPosition(position)) { play() }
         } else {
-            let position = normalizedPosition
+            let position = isQuantized ? onBeat(normalizedPosition * durationSeconds) / durationSeconds : normalizedPosition
             guard position.isFinite else { return }
             if let url = markerSourceURL,
                let result = WaveformCache.mutateHotCue(at: index, mutation: .assignIfEmpty(position), for: url) {
                 restoreHotCues(result.hotCues)
                 if let existing = result.existingPosition,
-                   seek(toNormalized: playbackStartPosition(existing)) { play() }
+                   jump(toNormalized: playbackStartPosition(existing)) { play() }
                 return
             }
             hotCues[index] = min(1, max(0, position))

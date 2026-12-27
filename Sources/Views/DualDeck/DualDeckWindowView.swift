@@ -58,6 +58,9 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         .a: Place(name: "A", color: .systemOrange),
         .b: Place(name: "B", color: .systemCyan),
     ]
+    /// Mapped with the crossfader. Nil where decks cannot have a beat grid.
+    let quantizeButton: MappableControlButton?
+    private let quantize: DualDeckQuantize
     private let titleLabel = NSTextField(labelWithString: DualDeckWindowView.title)
     private let headerBackground = NSView()
     private let headerHairline = NSView()
@@ -97,7 +100,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
 
     init(master: MasterOutputViewModel, masterMIDI: MIDIViewModel, deckNumbers: ClosedRange<Int>,
          deck: @escaping (Int) -> (any DualDeckGuest)?, openDeck: @escaping (Int) -> Void,
-         updater: AppUpdater, moreActions: DeckTitleRowView.Actions) {
+         updater: AppUpdater, moreActions: DeckTitleRowView.Actions, quantize: DualDeckQuantize = .shared) {
         self.master = master
         self.updater = updater
         self.masterMIDI = masterMIDI
@@ -105,6 +108,10 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         self.deckNumbers = deckNumbers
         self.openDeck = openDeck
         crossfader = MasterFaderView(kind: .crossfade, viewModel: master, midi: masterMIDI)
+        self.quantize = quantize
+        quantizeButton = quantize.isAvailable
+            ? MappableControlButton(action: .dualDeckQuantize, midi: masterMIDI) { [weak quantize] in quantize?.toggle() }
+            : nil
         super.init(frame: NSRect(origin: .zero, size: DualDeckLayout.defaultSize))
         wantsLayer = true
         layer?.backgroundColor = DeckLayout.background.cgColor
@@ -133,6 +140,10 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         for view in [resizer, headerBackground, headerHairline, titleLabel, rowButton, zoomOutButton, zoomInButton,
                      viewButton, moreButton, mappingButton, row] {
             addSubview(view)
+        }
+        if let quantizeButton {
+            quantizeButton.help = "Quantize: hot cues and clicks on the timeline jump without losing the beat, and cue points, markers and loops are set on beats"
+            addSubview(quantizeButton)
         }
         row.addSubview(crossfader)
         resizer.onPanelHeightChange = { [weak self] height in
@@ -177,6 +188,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         observe(master.$deckB)
         observe(masterMIDI.mappingModeChanges)
         observe(updater.$availableRelease)
+        observe(quantize.$isOn)
         setMinimal(false)
     }
 
@@ -202,6 +214,10 @@ final class DualDeckWindowView: HeaderMovedWindowView {
     override func reconcile() {
         super.reconcile()
         updateDecks()
+        for side in Side.allCases { guest(on: side)?.player.isQuantized = quantize.isOn }
+        quantizeButton?.isActive = quantize.isOn
+        quantizeButton?.setText("Q", font: .systemFont(ofSize: 12, weight: .semibold),
+                                color: quantize.isOn ? .systemCyan : .white.withAlphaComponent(0.88))
         moreButton.hasUpdate = updater.availableVersion != nil
         // Ended for one of them, by another window's button or a deck closing, it ends for all. It ends
         // with the window too, also when no deck was there to leave.
@@ -291,6 +307,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         place.numbers = nil
         place.hotCues?.removeFromSuperview()
         place.hotCues = nil
+        guest.player.isQuantized = false
         guest.takeBackParts()
     }
 
@@ -507,6 +524,9 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         placeLabel(titleLabel, textRect: NSRect(x: WindowChrome.trafficLightInset,
                                                 y: midY - size.height / 2 - PlaylistWindowLayout.toolbarTitleRaise,
                                                 width: size.width, height: size.height))
+        // The minimal view has no title, and room at the left.
+        quantizeButton?.frame = NSRect(x: isMinimal ? WindowChrome.trafficLightInset : titleLabel.frame.maxX + 8,
+                                       y: midY - Self.toolSize.height / 2, width: Self.toolSize.width, height: Self.toolSize.height)
         var x = width - 6
         for button in [mappingButton, moreButton, viewButton, zoomInButton, zoomOutButton, rowButton] where !button.isHidden {
             x -= button.size.width

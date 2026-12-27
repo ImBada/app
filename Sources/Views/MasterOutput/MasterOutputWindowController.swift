@@ -9,6 +9,7 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
     let viewModel = MasterOutputViewModel()
     let midiViewModel = MIDIViewModel(deck: 5)
     private var midiFeedbackCancellable: AnyCancellable?
+    private var quantizeFeedbackCancellable: AnyCancellable?
     private var valueCancellable: AnyCancellable?
     /// Shared by the preview and the fullscreen output, which take turns
     /// rendering so Master runs once per refresh. An output on a slower
@@ -285,6 +286,8 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
                 if !self.midiViewModel.isLocallyEditing(.masterOpacity) {
                     self.viewModel.pressMasterToggle()
                 }
+            case .dualDeckQuantize:
+                DualDeckQuantize.shared.toggle()
             default:
                 break
             }
@@ -308,9 +311,17 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
             .sink { [weak self] isOn in
                 self?.midiViewModel.updateFeedback(action: .masterToggle, isOn: isOn)
             }
+        let quantize = DualDeckQuantize.shared
+        quantizeFeedbackCancellable = quantize.$isOn.sink { [weak midiViewModel] isOn in
+            midiViewModel?.updateFeedback(action: .dualDeckQuantize, isOn: isOn)
+        }
 
-        midiViewModel.onValueRequested = { [weak viewModel] in viewModel?.value(of: $0, afterWait: $1) }
-        valueCancellable = viewModel.valueChanges.sink { [weak midiViewModel] in midiViewModel?.valueChanges.send() }
+        midiViewModel.onValueRequested = { [weak viewModel] action, afterWait in
+            guard action == .dualDeckQuantize else { return viewModel?.value(of: action, afterWait: afterWait) }
+            return quantize.isAvailable ? (quantize.isOn ? 1 : 0) : nil
+        }
+        valueCancellable = viewModel.valueChanges.merge(with: quantize.$isOn.map { _ in () })
+            .sink { [weak midiViewModel] in midiViewModel?.valueChanges.send() }
         AppControls.shared.add(midiViewModel)
     }
 
@@ -319,6 +330,7 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
             action: .masterToggle,
             isOn: viewModel.masterOpacity > 0
         )
+        midiViewModel.updateFeedback(action: .dualDeckQuantize, isOn: DualDeckQuantize.shared.isOn)
     }
 }
 

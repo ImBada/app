@@ -90,7 +90,8 @@ final class DualDeckTests: XCTestCase {
         restoreMaster = MasterOutputViewModelLifecycleTests.isolateMasterOutputState()
         for key in ["masterOutputDeckA", "masterOutputDeckB", WaveformZoom.defaultsKey,
                     DualDeckWindowController.stateKey, DualDeckWindowController.lastFrameKey, DualDeckViewMode.minimalKey,
-                    DualDeckViewMode.heightKeys.full, DualDeckViewMode.heightKeys.minimal, DualDeckViewMode.rowKey] {
+                    DualDeckViewMode.heightKeys.full, DualDeckViewMode.heightKeys.minimal, DualDeckViewMode.rowKey,
+                    DualDeckQuantize.defaultsKey] {
             savedDefaults.append((key, UserDefaults.standard.object(forKey: key)))
             if key.hasPrefix("dualDeck") { UserDefaults.standard.removeObject(forKey: key) }
         }
@@ -123,10 +124,10 @@ final class DualDeckTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func makeView() -> DualDeckWindowView {
+    private func makeView(quantize: DualDeckQuantize? = nil) -> DualDeckWindowView {
         DualDeckWindowView(master: master, masterMIDI: masterMIDI, deckNumbers: 1...4, deck: { [weak self] in self?.decks[$0] },
                            openDeck: { [weak self] in self?.openHiddenDeck($0) },
-                           updater: .shared, moreActions: moreActions)
+                           updater: .shared, moreActions: moreActions, quantize: quantize ?? DualDeckQuantize(isAvailable: true))
     }
 
     /// As `AppDelegate`: nothing but the deck has its window.
@@ -149,8 +150,8 @@ final class DualDeckTests: XCTestCase {
     }
 
     /// A view in a window that is not on screen.
-    private func makeShownView(size: NSSize = DualDeckLayout.defaultSize) -> DualDeckWindowView {
-        let view = makeView()
+    private func makeShownView(size: NSSize = DualDeckLayout.defaultSize, quantize: DualDeckQuantize? = nil) -> DualDeckWindowView {
+        let view = makeView(quantize: quantize)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
@@ -223,6 +224,53 @@ final class DualDeckTests: XCTestCase {
         nextTurn()
         XCTAssertTrue(view.guest(on: .b) === decks[1])
         XCTAssertEqual(left, [1, 2])
+    }
+
+    // MARK: Quantize
+
+    func testQQuantizesTheDecksInTheWindowOnly() throws {
+        let quantize = DualDeckQuantize(isAvailable: true)
+        let view = makeShownView(quantize: quantize)
+        let button = try XCTUnwrap(view.quantizeButton)
+        XCTAssertFalse(button.isActive, "off until the user turns it on")
+        XCTAssertEqual(decks.values.filter(\.player.isQuantized).count, 0)
+        button.perform()
+        nextTurn()
+        XCTAssertTrue(button.isActive)
+        XCTAssertEqual(decks.filter(\.value.player.isQuantized).keys.sorted(), [1, 2])
+        XCTAssertTrue(DualDeckQuantize(isAvailable: true).isOn, "kept for the next launch")
+
+        master.setDeckA(3)
+        nextTurn()
+        XCTAssertEqual(decks.filter(\.value.player.isQuantized).keys.sorted(), [2, 3])
+        view.setActive(false)
+        XCTAssertEqual(decks.filter(\.value.player.isQuantized).count, 0)
+    }
+
+    func testQIsOnlyThereWhereDecksHaveABeatGrid() {
+        UserDefaults.standard.set(true, forKey: DualDeckQuantize.defaultsKey)
+        let quantize = DualDeckQuantize(isAvailable: false)
+        let view = makeShownView(quantize: quantize)
+        XCTAssertNil(view.quantizeButton)
+        quantize.toggle()
+        XCTAssertFalse(quantize.isOn)
+        XCTAssertFalse(decks.values.contains(where: \.player.isQuantized))
+        XCTAssertTrue(DualDeckQuantize.isKeptOn, "for a layout to take along to a system that has it")
+        XCTAssertEqual(DualDeckQuantize.isSupported, BetaFeature.dualDeck.isEnabled && BeatAnalyzers.isSupported)
+        XCTAssertEqual(MIDIAction.Category.master.actions.contains(.dualDeckQuantize), DualDeckQuantize.isSupported)
+    }
+
+    func testQHasItsPlaceInBothViews() throws {
+        let view = makeShownView(size: DualDeckLayout.minimumSize)
+        let button = try XCTUnwrap(view.quantizeButton)
+        let others: () -> [NSView] = { view.subviews.filter { $0 is ToolbarControlButton || $0 is NSPopUpButton || $0 is DeckControlsRowView } }
+        XCTAssertGreaterThan(button.frame.minX, WindowChrome.trafficLightInset)
+        XCTAssertFalse(others().contains { !$0.isHidden && $0.frame.intersects(button.frame) })
+        view.setMinimal(true)
+        view.setFrameSize(DualDeckLayout.minimalMinimumSize)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(button.frame.minX, WindowChrome.trafficLightInset)
+        XCTAssertFalse(others().contains { !$0.isHidden && $0.frame.intersects(button.frame) })
     }
 
     func testDecksChangingSidesStayInTheWindow() {

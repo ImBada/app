@@ -827,7 +827,8 @@ final class WebBrowserTab: Identifiable, ObservableObject {
     /// DJ-style CUE press:
     /// - While playing: jumps back to `cuePointSeconds` and pauses.
     /// - While paused: updates cue point if moved away, then plays while held.
-    func cuePress() {
+    /// `placedAt`: where a cue point set at a time goes, such as the nearest beat.
+    func cuePress(placedAt: (Double) -> Double = { $0 }) {
         guard let media = detectedMedia, media.isSeekable else { return }
         isCueHeld = true
         let clampedCue = max(0, min(media.duration, cuePointSeconds))
@@ -840,7 +841,7 @@ final class WebBrowserTab: Identifiable, ObservableObject {
         } else {
             // If paused at a different position, save it as the new cue point (DJ CDJ behavior).
             if let position = exactCurrentTime(), abs(position - clampedCue) > 0.15 {
-                cuePointSeconds = position
+                cuePointSeconds = placedAt(position)
             }
             isCuePreviewing = true
             let cue = cuePointSeconds

@@ -35,6 +35,8 @@ struct WindowLayout: Codable, Equatable {
     /// Whether its full view has the hot cues and the crossfader unfolded, which its frame is without.
     /// Nil without the window, and in layouts from before they kept it.
     var showsDualDeckRow: Bool?
+    /// Whether its Q is on. Nil without the window, and in layouts from before it had one.
+    var quantizesDualDeck: Bool?
     /// The Dashboard's windows, the one used last at the end. Nil without any.
     var dashboards: [Deck]?
     /// Only read, in layouts from before the Dashboard had profiles (#334): its one window.

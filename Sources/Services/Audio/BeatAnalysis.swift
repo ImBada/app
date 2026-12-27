@@ -16,6 +16,13 @@ protocol BeatAnalyzing: Sendable {
 }
 
 enum BeatAnalyzers {
+    /// Whether this system has a music analysis. Without one no deck gets a beat grid, so what needs
+    /// one does not show.
+    static var isSupported: Bool {
+        if #available(macOS 27.0, *) { return true }
+        return false
+    }
+
     /// The system's music analysis, on macOS 27 and later. Nil before it, where
     /// decks show no tempo or grid, and in tests, which give the waveform theirs.
     static let system: (any BeatAnalyzing)? = {

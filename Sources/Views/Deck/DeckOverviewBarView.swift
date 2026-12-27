@@ -69,6 +69,8 @@ final class DeckOverviewBarView: NSView {
     private var dragTarget: DragTarget?
     private var dragStartX: CGFloat = 0
     private var didMoveRangeEdge = false
+    /// The press jumped with the beat, and has not moved since.
+    private var jumpedInStep = false
     /// Whose range a bracket drag moves.
     private var dragRangeOwner: PlayerViewModel.PlaybackRangeOwner?
     private(set) var dragPosition: Double?
@@ -467,6 +469,9 @@ final class DeckOverviewBarView: NSView {
         didMoveRangeEdge = false
         dragTarget = rangeEdge(near: x).map(DragTarget.rangeEdge) ?? .seek
         updateCursor()
+        // With the beat, the press has jumped for good: held without moving, the deck plays on.
+        jumpedInStep = dragTarget == .seek && player.jumpInStep(toNormalized: seekPosition(atX: x))
+        if jumpedInStep { return updateMovingLayers() }
         continueDrag(toX: x)
     }
 
@@ -479,6 +484,10 @@ final class DeckOverviewBarView: NSView {
             didMoveRangeEdge = true
             moveRangeEdge(edge, toX: x)
             return
+        }
+        if jumpedInStep {
+            guard abs(x - dragStartX) >= 2 else { return }
+            jumpedInStep = false
         }
         let position = seekPosition(atX: x)
         dragPosition = position
@@ -502,18 +511,20 @@ final class DeckOverviewBarView: NSView {
         defer {
             dragTarget = nil
             didMoveRangeEdge = false
+            jumpedInStep = false
             updateCursor()
         }
         if case .rangeEdge(let edge) = target {
             finishRangeEdgeDrag(edge, atX: x)
             return
         }
+        if jumpedInStep, abs(x - dragStartX) < 2 { return }
         let position = seekPosition(atX: x)
         if isPreviewSeeking {
             player.endPreviewSeek(toNormalized: position)
         } else {
             // Keep immediate cached feedback. Refine only the image after release.
-            player.seek(toNormalized: position)
+            player.jump(toNormalized: position)
             if !isPlaying { player.refinePausedScrubFrame(toNormalized: position) }
         }
         isPreviewSeeking = false
@@ -530,7 +541,9 @@ final class DeckOverviewBarView: NSView {
     }
 
     private func moveRangeEdge(_ edge: PlaybackRange.Edge, toX x: CGFloat) {
-        player.setPlaybackRangeEdge(edge, to: snapToMarker(position(atX: x)), persist: false)
+        let pointed = position(atX: x), snapped = snapToMarker(pointed)
+        player.setPlaybackRangeEdge(edge, to: snapped == pointed ? player.positionOnBeat(pointed, for: edge) : snapped,
+                                    persist: false)
         // Paused: show the frame at the edge being placed.
         let edgePosition = (player.playbackRange ?? .full).position(of: edge)
         if !isPlaying, abs(player.normalizedPosition - edgePosition) > 1e-6 {
@@ -548,7 +561,7 @@ final class DeckOverviewBarView: NSView {
         } else {
             // A click on a bracket seeks like a click anywhere else on the bar.
             let position = snapToMarker(position(atX: x))
-            player.seek(toNormalized: position)
+            player.jump(toNormalized: position)
             if !isPlaying { player.refinePausedScrubFrame(toNormalized: position) }
         }
     }

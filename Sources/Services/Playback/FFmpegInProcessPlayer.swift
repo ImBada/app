@@ -692,13 +692,34 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         return true
     }
 
+    /// Jumps while playing, to be at `seconds` at `time` (`CACurrentMediaTime` seconds) and to go on
+    /// from there at once: the sound comes in where that has got to by the time it is heard, so the
+    /// output's latency does not hold a beat up. False where that cannot be; nothing has moved then.
+    func seek(toSeconds seconds: Double, at time: CFTimeInterval) -> Bool {
+        guard !isTearingDown, state == .playing, !isReversing, !isScratching else { return false }
+        cancelScrubRefinement()
+        return seekWhilePlaying(to: clampedPlaybackSeconds(seconds), at: time)
+    }
+
+    /// Moves the sound for a jump. With a `time` it plays on from there at once (see
+    /// `seek(toSeconds:at:)`), but not while the output is being switched, which `join` cannot follow.
+    private func moveSound(to seconds: Double, at time: CFTimeInterval?) {
+        guard let pcmAudio else { return }
+        if let time, pcmAudio.canJoin {
+            pcmAudio.join(at: seconds, time: time, notBefore: time)
+        } else {
+            pcmAudio.seek(to: seconds)
+            if time != nil { pcmAudio.play() }
+        }
+    }
+
     @discardableResult
-    private func seekWhilePlaying(to target: Double) -> Bool {
+    private func seekWhilePlaying(to target: Double, at time: CFTimeInterval? = nil) -> Bool {
         playbackSeekLock.lock()
         invalidateDecodeSeekForPreview()
         clock.restart(at: target)
         decodeSkipPTS = target
-        pcmAudio?.seek(to: target)
+        moveSound(to: target, at: time)
         playbackSeekLock.unlock()
 
         currentTime = CMTimeMakeWithSeconds(target, preferredTimescale: 600)
@@ -708,7 +729,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
         if isDecodeThreadActive {
             requestDecodeThreadSeek(to: target)
-            pcmAudio?.play()
+            if time == nil { pcmAudio?.play() }
             startDisplayLink()
             return true
         }
@@ -718,7 +739,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         let primedUntil = primeFrameQueueFromCache(startingAt: target)
         setDecodeSkipPTS(target: target, primedUntil: primedUntil)
         isSeekPreviewing = false
-        pcmAudio?.play()
+        if time == nil { pcmAudio?.play() }
         startDecodeThread()
         startDisplayLink()
         return true
@@ -870,7 +891,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         frameQueue.flush()
     }
 
-    func updatePreviewSeek(toSeconds seconds: Double) {
+    /// `time`: as for `seek(toSeconds:at:)`, while playing.
+    func updatePreviewSeek(toSeconds seconds: Double, at time: CFTimeInterval? = nil) {
         guard !isTearingDown else { return }
         cancelScrubRefinement()
         let target = clampedPlaybackSeconds(seconds)
@@ -880,7 +902,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             frameQueue.flush()
         }
         clock.move(to: target)
-        pcmAudio?.seek(to: target)
+        moveSound(to: target, at: state == .playing && !isReversing && !isScratching ? time : nil)
         playbackSeekLock.unlock()
 
         currentTime = CMTimeMakeWithSeconds(target, preferredTimescale: 600)

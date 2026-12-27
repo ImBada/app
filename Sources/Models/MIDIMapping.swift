@@ -46,6 +46,8 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
     case masterCrossfadeB = "→ B"
     case masterOpacity = "Opacity"
     case masterToggle = "On/Off"
+    /// The Dual Deck window's Q. That window's own controls are mapped with Master Output's.
+    case dualDeckQuantize = "Dual Deck Quantize"
     // BPM Clock. The raw values name saved mappings: never change them.
     case clockTap = "Tap Tempo"
     case clockHalf = "Half BPM"
@@ -130,7 +132,9 @@ enum MIDIAction: String, CaseIterable, Codable, Identifiable {
                     .autoSync, .openFile, .nudgeSlow, .jogWheel, .jogRing, .nudgeFast,
                 ] + MIDIAction.hotCueActions + [.hotCueShift]
             case .playlist: return [.playlistPrev, .playlistNext, .playlistLoadDeck1, .playlistLoadDeck2, .playlistLoadDeck3, .playlistLoadDeck4]
-            case .master: return [.masterCrossfade, .masterCrossfadeA, .masterCrossfadeB, .masterOpacity, .masterToggle]
+            case .master:
+                return [.masterCrossfade, .masterCrossfadeA, .masterCrossfadeB, .masterOpacity, .masterToggle]
+                    + (DualDeckQuantize.isSupported ? [.dualDeckQuantize] : [])
             // The Web Browser playback bar, left to right.
             case .browser:
                 return [
