@@ -52,7 +52,7 @@ final class DualDeckQuantizeTests: XCTestCase {
         XCTAssertEqual(player.durationSeconds, 2.5, accuracy: 0.01, "five beats, so a loop keeps the beat")
         let beats = (0..<Int(player.durationSeconds / interval)).map { firstBeat + Double($0) * interval }
         player.shownBeatGrid = BeatGrid(bpm: 120, beats: beats, bars: [])
-        player.isQuantized = true
+        player.dualDeckQuantizes = true
         pump = RealTimePump(try XCTUnwrap(player.playerService.currentAudioEngineForTesting))
     }
 
@@ -124,7 +124,7 @@ final class DualDeckQuantizeTests: XCTestCase {
 
     func testWithoutQNothingMovesToABeat() async throws {
         try await load()
-        player.isQuantized = false
+        player.dualDeckQuantizes = false
         player.jump(toNormalized: 0.43)
         XCTAssertEqual(player.positionOnBeat(0.43, for: .start), 0.43)
         player.triggerHotCue(at: 2)
@@ -269,11 +269,11 @@ final class DualDeckQuantizeTests: XCTestCase {
         // Past the end of the loop it stays by the click, and does not go to the loop's start.
         click(at: 1.75)
         XCTAssertEqual((player.markers.first ?? 0) * length, 1.6, accuracy: 1e-6)
-        player.isQuantized = false
+        player.dualDeckQuantizes = false
         click(at: 0.93)
         XCTAssertEqual((player.markers.first ?? 0) * length, 0.93, accuracy: 1e-6)
         // The waveform's is at the playhead.
-        player.isQuantized = true
+        player.dualDeckQuantizes = true
         player.restoreMarkers([])
         player.seek(toNormalized: 1.27 / length)
         player.toggleMarker(at: player.normalizedPosition)

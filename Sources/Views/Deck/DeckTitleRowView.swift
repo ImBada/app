@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 
-/// The deck's title row, where media comes in: Play on Load, what is loaded, which also drags the
+/// The deck's title row, where media comes in: Play on Load, Q, what is loaded, which also drags the
 /// window, then eject, the input menu, Web Browser, More and the close button at the trailing edge.
 /// Effects sit with the video controls (`DeckControlsRowView`), and in More.
 final class DeckTitleRowView: DeckModelView {
@@ -48,6 +48,11 @@ final class DeckTitleRowView: DeckModelView {
         didSet { if isURLImportPresented != oldValue { setNeedsReconcile() } }
     }
 
+    /// Off in the Dual Deck window, which has one for both decks.
+    var showsQuantizeButton = true {
+        didSet { if showsQuantizeButton != oldValue { reconcile() } }
+    }
+
     /// Off in the Dual Deck window, which closes as a whole.
     var showsCloseButton = true {
         didSet {
@@ -78,6 +83,9 @@ final class DeckTitleRowView: DeckModelView {
     }
 
     let playOnLoadButton: DeckPlayOnLoadButton
+    /// Here rather than in the controls row, which would take its width from the video. Nil where decks
+    /// cannot have a beat grid.
+    let quantizeButton: DeckQuantizeButton?
     let titleLabel = DeckWindowDragLabel()
     let ejectButton = DeckEjectButton()
     let inputButton: DeckInputMenuButton
@@ -90,6 +98,8 @@ final class DeckTitleRowView: DeckModelView {
         self.updater = updater
         inputButton = DeckInputMenuButton(player: player)
         playOnLoadButton = DeckPlayOnLoadButton(player: player, pointSize: 12, size: NSSize(width: 20, height: 22))
+        quantizeButton = PlayerViewModel.supportsQuantize
+            ? DeckQuantizeButton(isOn: player.$quantizes) { [weak player] in player?.toggleQuantize() } : nil
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: Self.height))
 
         ejectButton.onPress = { [weak player] in
@@ -110,6 +120,7 @@ final class DeckTitleRowView: DeckModelView {
         for view in [playOnLoadButton, titleLabel, ejectButton, inputButton, webBrowserButton, moreButton, closeButton] as [NSView] {
             addSubview(view)
         }
+        if let quantizeButton { addSubview(quantizeButton) }
 
         servers
             .sink { [weak self] servers in
@@ -117,6 +128,7 @@ final class DeckTitleRowView: DeckModelView {
             }
             .store(in: &subscriptions)
         observe(player.$videoTitle)
+        observe(player.$isStillImage)
         observe(player.$syphonInputActive)
         observe(player.$syphonInputServerName)
         observe(player.$browserInputActive)
@@ -148,6 +160,14 @@ final class DeckTitleRowView: DeckModelView {
         if titleLabel.stringValue != title {
             titleLabel.stringValue = title
             needsLayout = true
+        }
+
+        if let quantizeButton {
+            let isHidden = player.isStillImage || !showsQuantizeButton
+            if quantizeButton.isHidden != isHidden {
+                quantizeButton.isHidden = isHidden
+                needsLayout = true
+            }
         }
 
         let blocked = player.isMediaChangeBlocked
@@ -191,10 +211,14 @@ final class DeckTitleRowView: DeckModelView {
         x -= Self.spacing
 
         // The title takes what is left after a spacer, truncating in the middle.
-        let button = playOnLoadButton.size
-        playOnLoadButton.setFrame(shape: NSRect(x: 0, y: ((height - button.height) / 2).rounded(),
-                                                width: button.width, height: button.height))
-        let titleX = button.width + DeckPlayOnLoadButton.titleGap
+        var titleX: CGFloat = 0
+        for button in [playOnLoadButton, quantizeButton].compactMap({ $0 }) where !button.isHidden {
+            if titleX > 0 { titleX += ToolbarButtonLook.spacing }
+            let size = button.size
+            button.setFrame(shape: NSRect(x: titleX, y: ((height - size.height) / 2).rounded(), width: size.width, height: size.height))
+            titleX += size.width
+        }
+        titleX += DeckPlayOnLoadButton.titleGap
         let available = max(0, x - titleX - 8 - Self.spacing)
         let size = titleLabel.textSize
         let width = min(size.width, available)
@@ -279,6 +303,28 @@ final class DeckPlayOnLoadButton: ToolbarControlButton {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// Q: a deck's own, after Play on Load, or the Dual Deck window's. It can't be mapped either, and is as large.
+final class DeckQuantizeButton: ToolbarControlButton {
+    private var subscription: AnyCancellable?
+
+    init(isOn: Published<Bool>.Publisher, toggle: @escaping () -> Void) {
+        super.init(symbol: nil, size: NSSize(width: 20, height: 22))
+        restingTint = .white.withAlphaComponent(0.4)
+        cornerRadius = 5
+        toolTip = "Quantize: hot cues and clicks on the timeline jump without losing the beat, and cue points, markers and loops are set on beats"
+        onPress = toggle
+        // It sends the new value, so no next-turn read.
+        subscription = isOn.sink { [weak self] in self?.isActive = $0 }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func refresh() {
+        super.refresh()
+        setText("Q", font: .systemFont(ofSize: 11, weight: .semibold), color: contentTintColor ?? .white)
+    }
 }
 
 /// Ejects what the deck holds: a file, a Syphon input or a Web Browser tab.

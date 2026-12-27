@@ -58,8 +58,8 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         .a: Place(name: "A", color: .systemOrange),
         .b: Place(name: "B", color: .systemCyan),
     ]
-    /// Mapped with the crossfader. Nil where decks cannot have a beat grid.
-    let quantizeButton: MappableControlButton?
+    /// Nil where decks cannot have a beat grid.
+    let quantizeButton: DeckQuantizeButton?
     private let quantize: DualDeckQuantize
     private let titleLabel = NSTextField(labelWithString: DualDeckWindowView.title)
     private let headerBackground = NSView()
@@ -110,8 +110,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         crossfader = MasterFaderView(kind: .crossfade, viewModel: master, midi: masterMIDI)
         self.quantize = quantize
         quantizeButton = quantize.isAvailable
-            ? MappableControlButton(action: .dualDeckQuantize, midi: masterMIDI) { [weak quantize] in quantize?.toggle() }
-            : nil
+            ? DeckQuantizeButton(isOn: quantize.$isOn) { [weak quantize] in quantize?.toggle() } : nil
         super.init(frame: NSRect(origin: .zero, size: DualDeckLayout.defaultSize))
         wantsLayer = true
         layer?.backgroundColor = DeckLayout.background.cgColor
@@ -141,10 +140,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
                      viewButton, moreButton, mappingButton, row] {
             addSubview(view)
         }
-        if let quantizeButton {
-            quantizeButton.help = "Quantize: hot cues and clicks on the timeline jump without losing the beat, and cue points, markers and loops are set on beats"
-            addSubview(quantizeButton)
-        }
+        if let quantizeButton { addSubview(quantizeButton) }
         row.addSubview(crossfader)
         resizer.onPanelHeightChange = { [weak self] height in
             self?.panelHeight = height
@@ -214,10 +210,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
     override func reconcile() {
         super.reconcile()
         updateDecks()
-        for side in Side.allCases { guest(on: side)?.player.isQuantized = quantize.isOn }
-        quantizeButton?.isActive = quantize.isOn
-        quantizeButton?.setText("Q", font: .systemFont(ofSize: 12, weight: .semibold),
-                                color: quantize.isOn ? .systemCyan : .white.withAlphaComponent(0.88))
+        for side in Side.allCases { guest(on: side)?.player.dualDeckQuantizes = quantize.isOn }
         moreButton.hasUpdate = updater.availableVersion != nil
         // Ended for one of them, by another window's button or a deck closing, it ends for all. It ends
         // with the window too, also when no deck was there to leave.
@@ -307,7 +300,7 @@ final class DualDeckWindowView: HeaderMovedWindowView {
         place.numbers = nil
         place.hotCues?.removeFromSuperview()
         place.hotCues = nil
-        guest.player.isQuantized = false
+        guest.player.dualDeckQuantizes = nil
         guest.takeBackParts()
     }
 
@@ -525,8 +518,11 @@ final class DualDeckWindowView: HeaderMovedWindowView {
                                                 y: midY - size.height / 2 - PlaylistWindowLayout.toolbarTitleRaise,
                                                 width: size.width, height: size.height))
         // The minimal view has no title, and room at the left.
-        quantizeButton?.frame = NSRect(x: isMinimal ? WindowChrome.trafficLightInset : titleLabel.frame.maxX + 8,
-                                       y: midY - Self.toolSize.height / 2, width: Self.toolSize.width, height: Self.toolSize.height)
+        if let quantizeButton {
+            let origin = NSPoint(x: isMinimal ? WindowChrome.trafficLightInset : titleLabel.frame.maxX + 6,
+                                 y: midY - quantizeButton.size.height / 2)
+            quantizeButton.setFrame(shape: NSRect(origin: origin, size: quantizeButton.size))
+        }
         var x = width - 6
         for button in [mappingButton, moreButton, viewButton, zoomInButton, zoomOutButton, rowButton] where !button.isHidden {
             x -= button.size.width

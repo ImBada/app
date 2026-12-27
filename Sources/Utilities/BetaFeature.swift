@@ -5,6 +5,8 @@ import Foundation
 /// Taking a case out, and with it the checks that no longer compile, makes the feature final.
 enum BetaFeature {
     case dualDeck
+    /// A deck's own Q; the Dual Deck window's comes with that window.
+    case deckQuantize
 
     var isEnabled: Bool { Self.areEnabled }
 

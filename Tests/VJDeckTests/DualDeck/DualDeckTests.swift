@@ -234,7 +234,7 @@ final class DualDeckTests: XCTestCase {
         let button = try XCTUnwrap(view.quantizeButton)
         XCTAssertFalse(button.isActive, "off until the user turns it on")
         XCTAssertEqual(decks.values.filter(\.player.isQuantized).count, 0)
-        button.perform()
+        button.performClick(nil)
         nextTurn()
         XCTAssertTrue(button.isActive)
         XCTAssertEqual(decks.filter(\.value.player.isQuantized).keys.sorted(), [1, 2])
@@ -247,6 +247,23 @@ final class DualDeckTests: XCTestCase {
         XCTAssertEqual(decks.filter(\.value.player.isQuantized).count, 0)
     }
 
+    func testADecksOwnQRestsInTheWindow() throws {
+        try XCTSkipUnless(PlayerViewModel.supportsQuantize, "Only where decks have a beat grid")
+        let saved = PlayerViewModel.savedQuantizedNumbers
+        defer { PlayerViewModel.savedQuantizedNumbers = saved }
+        let one = try XCTUnwrap(decks[1]), two = try XCTUnwrap(decks[2])
+        one.player.toggleQuantize()
+        defer { if one.player.quantizes { one.player.toggleQuantize() } }
+        XCTAssertTrue(one.player.isQuantized)
+        let view = makeShownView(quantize: DualDeckQuantize(isAvailable: true))
+        XCTAssertFalse(one.player.isQuantized, "the window's Q is off")
+        XCTAssertEqual(one.parts.titleRow.quantizeButton?.isHidden, true)
+        view.setActive(false)
+        XCTAssertTrue(one.player.isQuantized)
+        XCTAssertFalse(two.player.isQuantized)
+        XCTAssertEqual(one.parts.titleRow.quantizeButton?.isHidden, false)
+    }
+
     func testQIsOnlyThereWhereDecksHaveABeatGrid() {
         UserDefaults.standard.set(true, forKey: DualDeckQuantize.defaultsKey)
         let quantize = DualDeckQuantize(isAvailable: false)
@@ -257,13 +274,12 @@ final class DualDeckTests: XCTestCase {
         XCTAssertFalse(decks.values.contains(where: \.player.isQuantized))
         XCTAssertTrue(DualDeckQuantize.isKeptOn, "for a layout to take along to a system that has it")
         XCTAssertEqual(DualDeckQuantize.isSupported, BetaFeature.dualDeck.isEnabled && BeatAnalyzers.isSupported)
-        XCTAssertEqual(MIDIAction.Category.master.actions.contains(.dualDeckQuantize), DualDeckQuantize.isSupported)
     }
 
     func testQHasItsPlaceInBothViews() throws {
         let view = makeShownView(size: DualDeckLayout.minimumSize)
         let button = try XCTUnwrap(view.quantizeButton)
-        let others: () -> [NSView] = { view.subviews.filter { $0 is ToolbarControlButton || $0 is NSPopUpButton || $0 is DeckControlsRowView } }
+        let others: () -> [NSView] = { view.subviews.filter { $0 !== button && ($0 is ToolbarControlButton || $0 is NSPopUpButton || $0 is DeckControlsRowView) } }
         XCTAssertGreaterThan(button.frame.minX, WindowChrome.trafficLightInset)
         XCTAssertFalse(others().contains { !$0.isHidden && $0.frame.intersects(button.frame) })
         view.setMinimal(true)

@@ -91,6 +91,7 @@ final class LayoutStateTests: XCTestCase {
             decks: [2: .init(volume: 0.5, isMuted: true, isLooping: false, rate: 1.05, isMediaLoadLocked: true,
                              audioOutput: .device(uid: "uid", name: "Speakers"))],
             decksPlayingOnLoad: [1, 101],
+            decksQuantized: [2],
             waveformSeconds: 8,
             settings: ["slowRate": .number(0.7)]
         )
@@ -113,6 +114,7 @@ final class LayoutStateTests: XCTestCase {
         XCTAssertEqual(read.effects?.chains["deck1"]?.effects.map(\.kindID), ["invert"])
         XCTAssertEqual(read.effectPresets, state.effectPresets)
         XCTAssertEqual(read.decksPlayingOnLoad, [1, 101])
+        XCTAssertEqual(read.decksQuantized, [2])
         XCTAssertEqual(read.waveformSeconds, 8)
         XCTAssertEqual(read.settings, state.settings)
         XCTAssertNil(read.cueLists, "It costs only itself")

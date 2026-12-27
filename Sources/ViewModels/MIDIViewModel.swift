@@ -1624,7 +1624,7 @@ private extension MIDIAction {
     var usesStateFeedback: Bool {
         switch self {
         case .playPause, .cue, .loopToggle, .muteToggle, .autoSync,
-             .nudgeSlow, .nudgeFast, .masterToggle, .dualDeckQuantize, .layerVisible, .clockQuantize, .cueArmed,
+             .nudgeSlow, .nudgeFast, .masterToggle, .layerVisible, .clockQuantize, .cueArmed,
              .hotCue1, .hotCue2, .hotCue3, .hotCue4,
              .hotCue5, .hotCue6, .hotCue7, .hotCue8:
             return true

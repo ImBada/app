@@ -145,7 +145,7 @@ final class WebBrowserDeckLinkTests: XCTestCase {
         deck.connectBrowserInput(tab: tab)
         report(playing: false, time: 90.2)
         deck.shownBeatGrid = BeatGrid(bpm: 120, beats: (0..<200).map { 60 + Double($0) * 0.5 }, bars: [])
-        deck.isQuantized = true
+        deck.dualDeckQuantizes = true
         deck.cuePress()
         XCTAssertEqual(tab.cuePointSeconds, 90, accuracy: 0.001)
         deck.cueRelease()
