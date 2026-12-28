@@ -1,4 +1,5 @@
 import AppKit
+import ColorSync
 import Combine
 
 @MainActor
@@ -27,6 +28,9 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
     private var lastClosedFrame: NSRect?
     private var reopenLayersWithMaster = UserDefaults.standard.bool(forKey: MasterOutputWindowController.reopenLayersKey)
     private var fullscreenWindow: NSWindow?
+    /// The display chosen for the fullscreen output, kept while it is unplugged so that the output
+    /// comes back with it. By UUID: a display can get another ID when it is plugged in again.
+    private var fullscreenDisplayUUID: CFUUID?
     private lazy var stateRecorder = WindowStateRecorder(
         matching: { [weak self] in $0 === self?.window },
         save: { [weak self] in self?.saveWindowState() }
@@ -44,14 +48,14 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.viewModel.refreshScreens()
-                self?.restoreFullscreenOutputPlacement()
+                self?.followFullscreenDisplay()
             }
         }
         activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.restoreFullscreenOutputPlacement() }
+            Task { @MainActor in self?.followFullscreenDisplay() }
         }
     }
 
@@ -184,10 +188,16 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
         fsWindow.orderFrontRegardless()
 
         fullscreenWindow = fsWindow
-        viewModel.fullscreenDisplayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        viewModel.fullscreenDisplayID = Self.displayID(of: screen)
+        fullscreenDisplayUUID = Self.displayUUID(of: screen)
     }
 
     func exitFullscreen() {
+        fullscreenDisplayUUID = nil
+        closeFullscreenOutput()
+    }
+
+    private func closeFullscreenOutput() {
         guard let fsWin = fullscreenWindow else { return }
         fullscreenWindow = nil
         viewModel.fullscreenDisplayID = nil
@@ -203,16 +213,31 @@ final class MasterOutputWindowController: NSObject, NSWindowDelegate, Restorable
         }
     }
 
-    private func restoreFullscreenOutputPlacement() {
-        guard let fsWindow = fullscreenWindow,
-              let displayID = viewModel.fullscreenDisplayID,
-              let screen = NSScreen.screens.first(where: {
-                  ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == displayID
-              }) else { return }
-
+    /// Keeps the fullscreen output on its display. When that display is unplugged, macOS moves the
+    /// output's window to another screen, where it covers the app and takes every click: close it
+    /// until the display is back.
+    private func followFullscreenDisplay() {
+        guard let uuid = fullscreenDisplayUUID else { return }
+        guard let screen = NSScreen.screens.first(where: { Self.displayUUID(of: $0) == uuid }) else {
+            closeFullscreenOutput()
+            return
+        }
+        guard let fsWindow = fullscreenWindow else {
+            goFullscreen(on: screen)
+            return
+        }
+        viewModel.fullscreenDisplayID = Self.displayID(of: screen)
         applyFullscreenOutputWindowPolicy(to: fsWindow)
         fsWindow.setFrame(screen.frame, display: true)
         fsWindow.orderFrontRegardless()
+    }
+
+    private static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
+        screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+    }
+
+    private static func displayUUID(of screen: NSScreen) -> CFUUID? {
+        displayID(of: screen).flatMap { CGDisplayCreateUUIDFromDisplayID($0)?.takeRetainedValue() }
     }
 
     private func applyFullscreenOutputWindowPolicy(to window: NSWindow) {
