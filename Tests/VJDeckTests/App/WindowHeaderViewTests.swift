@@ -130,11 +130,11 @@ final class WindowHeaderViewTests: XCTestCase {
             XCTAssertNil(hit(subject, NSPoint(x: -20, y: 17)), subject.name)
             guard subject.name != "Playlist" else { continue }
 
-            // The Dashboard has a menu in place of its title, and Clips the name of its tab.
-            let name = subject.name == "Clips" ? "Bank 1" : subject.name
-            let title = view.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == name }
-            XCTAssertEqual(title == nil, subject.name == "Dashboard", subject.name)
-            if let title {
+            // The Dashboard has a menu in place of its title, and Clips the name of its tab too.
+            let names = subject.name == "Clips" ? ["Clips", "Bank 1"] : subject.name == "Dashboard" ? [] : [subject.name]
+            let titles = view.subviews.compactMap { $0 as? NSTextField }.filter { names.contains($0.stringValue) }
+            XCTAssertEqual(titles.count, names.count, subject.name)
+            for title in titles {
                 XCTAssertTrue(hit(subject, NSPoint(x: title.frame.midX, y: title.frame.midY)) === view, subject.name)
             }
             let hairlines = view.subviews.filter { $0.frame.height == 1 && $0.frame.maxY <= subject.headerHeight }
@@ -142,7 +142,9 @@ final class WindowHeaderViewTests: XCTestCase {
             for line in hairlines {
                 XCTAssertTrue(hit(subject, NSPoint(x: line.frame.midX, y: line.frame.midY)) === view, subject.name)
             }
-            let controls = view.subviews.filter { !$0.isHidden && $0 !== title && $0.frame.maxY < 34 && $0.frame.width > 0 }
+            let controls = view.subviews.filter { part in
+                !part.isHidden && !titles.contains { $0 === part } && part.frame.maxY < 34 && part.frame.width > 0
+            }
             XCTAssertFalse(controls.isEmpty, subject.name)
             for control in controls {
                 let hit = hit(subject, NSPoint(x: control.frame.midX, y: control.frame.midY))

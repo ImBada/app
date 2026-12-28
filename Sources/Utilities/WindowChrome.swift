@@ -15,6 +15,27 @@ enum WindowChrome {
     /// Height of the buttons and pickers in those headers, centered in them.
     static let headerControlHeight: CGFloat = 22
 
+    /// The window's name in its header.
+    @MainActor static func nameLabel(_ name: String) -> NSTextField {
+        let label = NSTextField(labelWithString: name)
+        setLook(of: label, isWindowName: true)
+        return label
+    }
+
+    /// The name of the list or tab shown, beside the window's name and quieter than it.
+    @MainActor static func shownNameLabel(_ name: String = "") -> NSTextField {
+        let label = NSTextField(labelWithString: name)
+        setLook(of: label, isWindowName: false)
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        return label
+    }
+
+    @MainActor static func setLook(of label: NSTextField, isWindowName: Bool) {
+        label.font = .systemFont(ofSize: 12, weight: isWindowName ? .semibold : .medium)
+        label.textColor = .white.withAlphaComponent(isWindowName ? 0.88 : 0.6)
+    }
+
     /// A tool window without content: Master Output, Layers, Effects, BPM Clock, Timecode, Cue List or Dashboard.
     @MainActor static func makeToolWindow(title: String, contentSize: NSSize, isResizable: Bool = true) -> NSWindow {
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]

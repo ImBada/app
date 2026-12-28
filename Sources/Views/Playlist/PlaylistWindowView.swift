@@ -43,8 +43,11 @@ final class PlaylistWindowView: HeaderMovedWindowView {
     /// The hairline under the header, drawn once across the sidebar, the resize handle and the
     /// pane. The panes keep a hidden divider in its place.
     private let headerHairline = PassthroughView()
+    /// Above the panes: over the sidebar's header, or before the pane's toolbar without it. FastFind's
+    /// own name stands alone there.
+    let nameLabel = WindowChrome.nameLabel(PlaylistWindowLayout.windowTitle)
     private(set) var fastFindView: PlaylistSearchView?
-    private(set) var sidebarWidth: CGFloat = 180
+    private(set) var sidebarWidth = PlaylistWindowLayout.usualSidebarWidth
     private weak var persistenceAlert: NSAlert?
 
     init(vm: PlaylistViewModel) {
@@ -60,7 +63,7 @@ final class PlaylistWindowView: HeaderMovedWindowView {
         headerBackground.layer?.backgroundColor = FXLook.background.cgColor
         headerHairline.wantsLayer = true
         headerHairline.layer?.backgroundColor = FXLook.hairline.cgColor
-        [headerBackground, sidebar, resizeHandle, content, headerHairline].forEach(addSubview)
+        [headerBackground, sidebar, resizeHandle, content, headerHairline, nameLabel].forEach(addSubview)
         subscribe()
         reconcile()
     }
@@ -99,6 +102,10 @@ final class PlaylistWindowView: HeaderMovedWindowView {
         let hairlineY = PlaylistWindowLayout.toolbarHeight
         headerBackground.frame = NSRect(x: 0, y: 0, width: bounds.width, height: hairlineY + 1)
         headerHairline.frame = NSRect(x: 0, y: hairlineY, width: bounds.width, height: 1)
+        let nameHeight = ceil(nameLabel.intrinsicContentSize.height)
+        nameLabel.frame = NSRect(x: PlaylistWindowLayout.nameX,
+                                 y: ((hairlineY - nameHeight) / 2).rounded() - PlaylistWindowLayout.toolbarTitleRaise,
+                                 width: PlaylistWindowLayout.nameWidth, height: nameHeight)
         var x: CGFloat = 0
         if vm.isSidebarVisible {
             let width = max(0, min(sidebarWidth, maxSidebarWidth))
@@ -111,7 +118,7 @@ final class PlaylistWindowView: HeaderMovedWindowView {
         fastFindView?.frame = mainFrame
     }
 
-    private func dragSidebar(to x: CGFloat) {
+    func dragSidebar(to x: CGFloat) {
         sidebarWidth = max(PlaylistWindowLayout.minSidebarWidth, min(maxSidebarWidth, x))
         needsLayout = true
     }
@@ -135,6 +142,7 @@ final class PlaylistWindowView: HeaderMovedWindowView {
             resizeHandle.isHidden = !showsSidebar
             needsLayout = true
         }
+        nameLabel.isHidden = !showsSidebar && vm.isFastFindSelected
         updateFastFind()
         updatePersistenceAlert()
     }

@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 
-/// The Clips window's content: the tabs in a sidebar, and beside it the tab shown: its name and
+/// The Clips window's content: the tabs in a sidebar under the window's name, and beside it the tab shown: its name and
 /// buttons in the header, and the clips, a Bank's under the deck they play on, a Matrix's between the
 /// heads of its rows and columns. While inputs are mapped, a line at the bottom says what waits.
 @MainActor
@@ -33,7 +33,8 @@ final class ClipsWindowView: HeaderMovedWindowView {
     private let headerLine = NSView()
     let addTabButton = ToolbarControlButton(symbol: "plus", pointSize: 11, weight: .medium, size: toolSize)
     let sidebarButton = ToolbarControlButton(symbol: "sidebar.left", pointSize: 11, weight: .medium, size: toolSize)
-    private let titleLabel = NSTextField(labelWithString: "")
+    let titleLabel = WindowChrome.nameLabel(ClipsWindowController.windowTitle)
+    let tabLabel = WindowChrome.shownNameLabel()
     let smallerButton = ToolbarControlButton(symbol: "minus", pointSize: 11, weight: .medium, size: toolSize)
     let largerButton = ToolbarControlButton(symbol: "plus", pointSize: 11, weight: .medium, size: toolSize)
     let moreButton = ToolbarControlButton(symbol: "ellipsis", pointSize: 12, weight: .bold, size: toolSize)
@@ -75,13 +76,10 @@ final class ClipsWindowView: HeaderMovedWindowView {
         for view in [sidebarHeader, headerLine] { view.wantsLayer = true }
         sidebarHeader.layer?.backgroundColor = FXLook.background.cgColor
         headerLine.layer?.backgroundColor = FXLook.hairline.cgColor
-        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        titleLabel.textColor = .white.withAlphaComponent(0.88)
-        titleLabel.lineBreakMode = .byTruncatingTail
         moreButton.rotatesSymbolQuarterTurn = true
         problemLabel.isHidden = true
 
-        for view in [sidebarHeader, sidebar, deckRow, grid.scrollView, deckHeads, columnHeads, resizeHandle, headerLine, addTabButton, sidebarButton, titleLabel,
+        for view in [sidebarHeader, sidebar, deckRow, grid.scrollView, deckHeads, columnHeads, resizeHandle, headerLine, addTabButton, sidebarButton, titleLabel, tabLabel,
                      smallerButton, largerButton, moreButton, mappingButton, mappingBar, problemLabel] as [NSView] {
             addSubview(view)
         }
@@ -146,7 +144,7 @@ final class ClipsWindowView: HeaderMovedWindowView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var headerDecorations: [NSView] { [sidebarHeader, titleLabel, headerLine] }
+    override var headerDecorations: [NSView] { [sidebarHeader, titleLabel, tabLabel, headerLine] }
 
     // MARK: State
 
@@ -155,7 +153,7 @@ final class ClipsWindowView: HeaderMovedWindowView {
 
     override func reconcile() {
         super.reconcile()
-        titleLabel.stringValue = model.library.selected.name
+        tabLabel.stringValue = model.library.selected.name
         let hasRows = !model.library.selected.rows.isEmpty
         deckRow.isHidden = isMatrix
         deckHeads.isHidden = !isMatrix
@@ -209,11 +207,14 @@ final class ClipsWindowView: HeaderMovedWindowView {
             place(button, x: right)
             right -= ToolbarButtonLook.spacing
         }
-        let toggleX = model.isSidebarVisible ? left + 6 : WindowChrome.trafficLightInset
+        // As in the other windows, and in the same place without the sidebar.
+        let titleSize = titleLabel.intrinsicContentSize
+        let titleY = ((WindowChrome.headerHeight - titleSize.height) / 2).rounded() - PlaylistWindowLayout.toolbarTitleRaise
+        titleLabel.frame = NSRect(x: WindowChrome.trafficLightInset, y: titleY, width: ceil(titleSize.width) + 2, height: ceil(titleSize.height))
+        let toggleX = model.isSidebarVisible ? left + 6 : titleLabel.frame.maxX + 6
         place(sidebarButton, x: toggleX)
-        let titleX = toggleX + Self.toolSize.width + 5
-        let titleHeight = ceil(titleLabel.intrinsicContentSize.height)
-        titleLabel.frame = NSRect(x: titleX, y: ((WindowChrome.headerHeight - titleHeight) / 2).rounded(), width: max(right - titleX - 4, 0), height: titleHeight)
+        let tabX = toggleX + Self.toolSize.width + 5
+        tabLabel.frame = NSRect(x: tabX, y: titleY, width: max(right - tabX - 4, 0), height: ceil(tabLabel.intrinsicContentSize.height))
 
         let mainWidth = width - left
         // Before another size can move it.
