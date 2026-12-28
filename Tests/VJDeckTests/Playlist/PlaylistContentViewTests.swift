@@ -232,6 +232,77 @@ final class PlaylistContentViewTests: XCTestCase {
                          isARepeat: false, keyCode: keyCode)!
     }
 
+    /// Or it looks like the Clips window. Beside the sidebar's buttons, and before the pane's without the sidebar.
+    func testTheWindowsHeaderSaysPlaylistBesideTheListsName() throws {
+        let scope = try Scope(itemNames: ["Alpha"])
+        defer { scope.vm.isSidebarVisible = true }
+        let view = makeWindowView(scope)
+        func frame(_ part: NSView) -> NSRect { part.convert(part.bounds, to: view) }
+        for isFastFind in [false, true] {
+            scope.vm.selectedPlaylistID = isFastFind ? PlaylistSearchViewModel.sidebarID : scope.playlistID
+            scope.vm.isSidebarVisible = true
+            view.reconcile()
+            view.layoutSubtreeIfNeeded()
+            let name = frame(view.nameLabel)
+            XCTAssertEqual(view.nameLabel.stringValue, "Playlist")
+            XCTAssertFalse(view.nameLabel.isHidden)
+            XCTAssertEqual(name.minX, WindowChrome.trafficLightInset)
+            XCTAssertLessThan(name.maxX, frame(try XCTUnwrap(view.sidebar.headerButtons.first)).minX)
+
+            scope.vm.isSidebarVisible = false
+            nextTurn()
+            view.layoutSubtreeIfNeeded()
+            if isFastFind {
+                let pane = try XCTUnwrap(view.fastFindView)
+                XCTAssertTrue(view.nameLabel.isHidden, "FastFind's name is enough")
+                XCTAssertEqual(frame(pane.sidebarButton).minX, WindowChrome.trafficLightInset)
+                XCTAssertEqual(pane.titleLabel.font, view.nameLabel.font)
+            } else {
+                XCTAssertFalse(view.nameLabel.isHidden)
+                XCTAssertEqual(frame(view.nameLabel), name, "It stays where it is")
+                XCTAssertLessThan(name.maxX, frame(view.content.sidebarButton).minX)
+            }
+        }
+        view.windowWillClose()
+    }
+
+    /// Down to the + and back; the menu under the list has what is gone.
+    func testANarrowSidebarLosesItsButtonsOneByOne() throws {
+        let scope = try Scope(itemNames: ["Alpha"])
+        let view = makeWindowView(scope)
+        let buttons = view.sidebar.headerButtons
+        func shown(at width: CGFloat) -> [Bool] {
+            view.dragSidebar(to: width)
+            view.layoutSubtreeIfNeeded()
+            for button in buttons where !button.isHidden {
+                XCTAssertGreaterThan(button.convert(button.bounds, to: view).minX, view.nameLabel.frame.maxX, "\(width)")
+            }
+            return buttons.map { !$0.isHidden }
+        }
+        XCTAssertEqual(shown(at: 180), [true, true, true])
+        XCTAssertEqual(shown(at: 170), [false, true, true])
+        XCTAssertEqual(shown(at: 145), [false, false, true])
+        XCTAssertEqual(shown(at: 0), [false, false, true])
+        XCTAssertEqual(view.sidebarWidth, PlaylistWindowLayout.minSidebarWidth)
+        XCTAssertLessThan(view.sidebarWidth, 150)
+        XCTAssertEqual(shown(at: 180), [true, true, true])
+        let items = ["New Playlist", "New Group", "", "Import M3U…"]
+        let menu = try XCTUnwrap(view.sidebar.table.menu)
+        XCTAssertEqual(view.sidebar.table.clickedRow, -1)
+        view.sidebar.menuNeedsUpdate(menu)
+        XCTAssertEqual(menu.items.map(\.title), items)
+        let fastFind = try XCTUnwrap(view.sidebar.rows.first { $0.kind == .fastFind })
+        XCTAssertEqual(view.sidebar.contextMenuItems(for: fastFind).map(\.title), items, "A long list leaves no room under it")
+        view.windowWillClose()
+    }
+
+    private func makeWindowView(_ scope: Scope) -> PlaylistWindowView {
+        let view = PlaylistWindowView(vm: scope.vm)
+        view.setFrameSize(NSSize(width: 500, height: 333))
+        view.layoutSubtreeIfNeeded()
+        return view
+    }
+
     /// A playlist in the shared library, selected and shown, removed again when the test ends.
     @MainActor private final class Scope {
         let vm = PlaylistViewModel.shared

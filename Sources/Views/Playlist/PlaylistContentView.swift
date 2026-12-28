@@ -3,11 +3,20 @@ import Combine
 import SwiftUI
 
 enum PlaylistWindowLayout {
-    /// Leading space the title-bar traffic lights take. Toolbars that start
-    /// at the window's left edge (sidebar hidden) begin after it.
-    static let trafficLightInset = WindowChrome.trafficLightInset
-    /// Narrowest sidebar that still fits the traffic lights beside its header buttons.
-    static let minSidebarWidth: CGFloat = 150
+    static let windowTitle = "Playlist"
+    /// The window's name, after the title-bar traffic lights. A little wider than its text measures.
+    static let nameX = WindowChrome.trafficLightInset
+    @MainActor static let nameWidth = ceil(WindowChrome.nameLabel(windowTitle).intrinsicContentSize.width) + 2
+    /// Toolbars that start at the window's left edge (sidebar hidden) begin after the name.
+    @MainActor static let toolbarInset = nameX + nameWidth + 6
+    static let usualSidebarWidth: CGFloat = 180
+    /// The narrowest one has only the last of its header's buttons beside the name.
+    @MainActor static let minSidebarWidth = sidebarWidth(forButtons: 1)
+    static let sidebarHeaderTrailing: CGFloat = 8
+    /// How wide the sidebar must be for this many of its header's buttons to clear the name.
+    @MainActor static func sidebarWidth(forButtons count: Int) -> CGFloat {
+        nameX + nameWidth + 4 + CGFloat(count) * toolbarButtonSize.width + sidebarHeaderTrailing
+    }
     /// The top bars of the sidebar and the pane beside it, down to their dividers: one height,
     /// so the dividers line up. Toolbar buttons sit in their middle.
     static let toolbarHeight = WindowChrome.headerHeight
@@ -63,9 +72,9 @@ final class PlaylistContentView: NSView {
     private var editingItemPlaylistID: UUID?
     private(set) var itemEditName = ""
 
-    private let sidebarButton = ToolbarControlButton(symbol: "sidebar.left", pointSize: 12, weight: .medium,
-                                                     size: PlaylistWindowLayout.toolbarButtonSize)
-    private let titleLabel = NSTextField(labelWithString: "")
+    let sidebarButton = ToolbarControlButton(symbol: "sidebar.left", pointSize: 12, weight: .medium,
+                                             size: PlaylistWindowLayout.toolbarButtonSize)
+    private let titleLabel = WindowChrome.shownNameLabel()
     private let readOnlyButton = NSButton()
     /// The first, under the toolbar, only keeps its place: the window draws the header's hairline.
     private let dividers = [PlaylistDivider.headerPlaceholder(), PlaylistDivider(), PlaylistDivider()]
@@ -129,10 +138,6 @@ final class PlaylistContentView: NSView {
 
     private func buildViews() {
         sidebarButton.onPress = { [weak self] in self?.toggleSidebar() }
-        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        titleLabel.textColor = .white.withAlphaComponent(0.88)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.maximumNumberOfLines = 1
 
         let orange = NSColor.systemOrange.withAlphaComponent(0.8)
         readOnlyButton.image = SymbolImageCache.image("exclamationmark.triangle.fill", pointSize: 10, weight: .semibold)
@@ -204,7 +209,7 @@ final class PlaylistContentView: NSView {
         // The sidebar toggle is a toolbar button level with the sidebar header's.
         let buttonY = PlaylistWindowLayout.toolbarButtonInset
         let rowMidY = buttonY + sidebarButton.size.height / 2
-        var x = isSidebarVisible ? 8 : PlaylistWindowLayout.trafficLightInset
+        var x = isSidebarVisible ? 8 : PlaylistWindowLayout.toolbarInset
         sidebarButton.frame = NSRect(origin: NSPoint(x: x, y: buttonY), size: sidebarButton.size)
         x += sidebarButton.size.width + 4
         var trailing = width - 10

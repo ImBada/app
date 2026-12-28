@@ -49,7 +49,7 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
     private var needsReconcile = false
     private var subscriptions: Set<AnyCancellable> = []
     private let scrollView = NSScrollView()
-    private var headerButtons: [ToolbarControlButton] = []
+    private(set) var headerButtons: [ToolbarControlButton] = []
 
     init(vm: PlaylistViewModel) {
         self.vm = vm
@@ -75,10 +75,9 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
         // Toolbar buttons, as in the Web Browser and the deck's title row, in a header as tall as
         // the pane's toolbar beside it.
         let inset = PlaylistWindowLayout.toolbarButtonInset
-        // Touching, so the icons keep the places they had before and clear the traffic lights in
-        // the narrowest sidebar; only one highlight shows at a time.
+        // Touching, so that more of them fit beside the window's name; only one highlight shows at a time.
         header.spacing = 0
-        header.edgeInsets = NSEdgeInsets(top: inset, left: 10, bottom: inset, right: 8)
+        header.edgeInsets = NSEdgeInsets(top: inset, left: 10, bottom: inset, right: PlaylistWindowLayout.sidebarHeaderTrailing)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         header.addArrangedSubview(spacer)
@@ -121,6 +120,15 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        // A narrow sidebar loses them one by one, the first one first. `headerMenuItems` has them all.
+        for (index, button) in headerButtons.enumerated() {
+            let isHidden = newSize.width < PlaylistWindowLayout.sidebarWidth(forButtons: headerButtons.count - index)
+            if button.isHidden != isHidden { button.isHidden = isHidden }
+        }
     }
 
     private func configureTable() {
@@ -309,15 +317,25 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let row = table.clickedRow
-        guard rows.indices.contains(row) else { return }
-        contextMenuItems(for: rows[row]).forEach(menu.addItem)
+        (rows.indices.contains(row) ? contextMenuItems(for: rows[row]) : headerMenuItems()).forEach(menu.addItem)
+    }
+
+    /// What the header's buttons do: under the rows, and on FastFind's, as a long list leaves no room under them.
+    func headerMenuItems() -> [NSMenuItem] {
+        guard !vm.isLibraryReadOnly else { return [] }
+        return [
+            PlaylistMenuItem("New Playlist") { [weak self] in self?.addPlaylist() },
+            PlaylistMenuItem("New Group") { [weak self] in self?.addGroup() },
+            .separator(),
+            PlaylistMenuItem("Import M3U…") { [weak self] in self?.importPlaylist() },
+        ]
     }
 
     func contextMenuItems(for row: PlaylistSidebarRow) -> [NSMenuItem] {
         let id = row.id
         switch row.kind {
         case .fastFind:
-            return []
+            return headerMenuItems()
         case .group:
             guard row.canEdit else { return [] }
             return [

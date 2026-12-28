@@ -235,7 +235,7 @@ final class PlaylistSidebarTests: XCTestCase {
         XCTAssertEqual(try titles(scope.groupID), ["Add Playlist", "Rename", "", "Delete"])
         XCTAssertEqual(try titles(scope.playlistID), ["Rename", "Export M3U…", "", "Delete"])
         XCTAssertEqual(try titles(PlaylistLibrary.allPlaylistID), ["Export M3U…"])
-        XCTAssertEqual(try titles(PlaylistSearchViewModel.sidebarID), [])
+        XCTAssertEqual(try titles(PlaylistSearchViewModel.sidebarID), ["New Playlist", "New Group", "", "Import M3U…"])
         XCTAssertEqual(try titles(PlaylistLibrary.historyGroupID), [])
     }
 

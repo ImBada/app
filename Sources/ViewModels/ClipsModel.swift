@@ -11,7 +11,8 @@ final class ClipsModel {
     /// How wide the tiles are at least: they fill the window's width.
     nonisolated static let tileWidths: [CGFloat] = [92, 116, 144, 180, 226, 284]
     nonisolated static let usualTileStep = 1
-    nonisolated static let sidebarWidths: ClosedRange<CGFloat> = 100...260
+    /// The window's name and the button for a new tab fit in its header.
+    nonisolated static let sidebarWidths: ClosedRange<CGFloat> = 122...260
     nonisolated static let usualSidebarWidth: CGFloat = 122
     nonisolated static let tileStepKey = "clipsTileStep"
     nonisolated static let sidebarHiddenKey = "clipsSidebarHidden"

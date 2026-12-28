@@ -169,6 +169,26 @@ final class ClipsWindowTests: XCTestCase {
         waitUntil("released") { autoreleasepool { settle() }; return grid == nil && closed == nil && tile == nil }
     }
 
+    // MARK: Header
+
+    /// Or it looks like the Playlist.
+    func testTheHeaderSaysClipsBesideTheTabsName() {
+        window.setContentSize(ClipsWindowView.minimumSize)
+        model.setSidebarWidth(0)
+        settle()
+        XCTAssertEqual(view.titleLabel.stringValue, "Clips")
+        XCTAssertEqual(view.tabLabel.stringValue, library.selected.name)
+        let name = view.titleLabel.frame
+        XCTAssertEqual(name.minX, WindowChrome.trafficLightInset)
+        XCTAssertLessThan(name.maxX, view.addTabButton.frame.minX)
+        model.setSidebarVisible(false)
+        settle()
+        XCTAssertEqual(view.titleLabel.frame, name, "It stays where it is")
+        XCTAssertLessThan(name.maxX, view.sidebarButton.frame.minX)
+        XCTAssertLessThan(view.sidebarButton.frame.maxX, view.tabLabel.frame.minX)
+        XCTAssertGreaterThan(view.tabLabel.frame.width, 60)
+    }
+
     // MARK: Tiles
 
     func testTheTilesFillTheWidthAndOnlyThoseInSightAreMade() throws {

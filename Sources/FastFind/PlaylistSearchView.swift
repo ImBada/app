@@ -17,9 +17,9 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
     let resultsScrollView: PlaylistSearchResultsTable.ScrollView
     var resultsTable: NSTableView { resultsScrollView.documentView as! NSTableView }
 
-    private let sidebarButton = ToolbarControlButton(symbol: "sidebar.left", pointSize: 12, weight: .medium,
-                                                     size: PlaylistWindowLayout.toolbarButtonSize)
-    private let titleLabel = NSTextField(labelWithString: "FastFind")
+    let sidebarButton = ToolbarControlButton(symbol: "sidebar.left", pointSize: 12, weight: .medium,
+                                             size: PlaylistWindowLayout.toolbarButtonSize)
+    let titleLabel = WindowChrome.shownNameLabel("FastFind")
     /// The first, under the toolbar, only keeps its place: the window draws the header's hairline.
     private let dividers = [PlaylistDivider.headerPlaceholder()] + (1..<4).map { _ in PlaylistDivider() }
     private let depthLabel = NSTextField(labelWithString: "Search in")
@@ -83,8 +83,6 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
 
     private func buildViews() {
         sidebarButton.onPress = { [weak self] in self?.toggleSidebar() }
-        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        titleLabel.textColor = .white.withAlphaComponent(0.88)
 
         searchBar.onTextChange = { [weak self] text in
             guard let self else { return }
@@ -180,7 +178,7 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
         // The playlist pane's toolbar: the sidebar toggle level with the sidebar header's buttons.
         let buttonY = PlaylistWindowLayout.toolbarButtonInset
         let rowMidY = buttonY + sidebarButton.size.height / 2
-        let x = isSidebarVisible ? 8 : PlaylistWindowLayout.trafficLightInset
+        let x = isSidebarVisible ? 8 : WindowChrome.trafficLightInset
         sidebarButton.frame = NSRect(origin: NSPoint(x: x, y: buttonY), size: sidebarButton.size)
         let titleX = x + sidebarButton.size.width + 4
         place(titleLabel, x: titleX, midY: rowMidY - PlaylistWindowLayout.toolbarTitleRaise,
@@ -367,6 +365,8 @@ final class PlaylistSearchView: NSView, QLPreviewPanelDataSource, QLPreviewPanel
 
         if isSidebarVisible != playlist.isSidebarVisible {
             isSidebarVisible = playlist.isSidebarVisible
+            // Without the sidebar it is the window's only name.
+            WindowChrome.setLook(of: titleLabel, isWindowName: !isSidebarVisible)
             relayout = true
         }
 

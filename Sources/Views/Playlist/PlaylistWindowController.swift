@@ -4,10 +4,8 @@ import AppKit
 @MainActor
 final class PlaylistWindowController: NSObject, NSWindowDelegate, RestorableWindowController {
     static let shared = PlaylistWindowController()
-    nonisolated static let windowTitle = "Playlist"
+    nonisolated static let windowTitle = PlaylistWindowLayout.windowTitle
     nonisolated static let stateKey = "playlistWindowState"
-    nonisolated static let trafficLightInset = PlaylistWindowLayout.trafficLightInset
-    nonisolated static let minSidebarWidth = PlaylistWindowLayout.minSidebarWidth
 
     private var window: NSWindow?
     private lazy var stateRecorder = WindowStateRecorder(
