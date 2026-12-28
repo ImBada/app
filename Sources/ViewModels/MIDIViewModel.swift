@@ -138,7 +138,7 @@ final class MIDIViewModel: ObservableObject {
     /// A Dashboard profile's mappings, on its handler (`MIDIMappingStore.isDashboard`). Its buttons get
     /// presses and releases, and their own mode says what those do.
     var onDashboard: ((DashboardMappingTarget, FXInputEvent, MappingInputKind) -> Void)?
-    /// A press of a mapping of the Clips window, on its handler (`MIDIMappingStore.clipsDeck`).
+    /// A press of a mapping of a Clips window, on its handler (`MIDIMappingStore.isClips`).
     var onClip: ((ClipMappingTarget) -> Void)?
     /// Asked before a learned mapping is stored: false leaves it out, and what waits goes on waiting.
     var canLearn: ((MIDIMap) -> Bool)?
@@ -440,16 +440,16 @@ final class MIDIViewModel: ObservableObject {
         store.pendingDashboard = control
     }
 
-    /// The Clips window's handler waits for input to one of its places, tabs or decks.
+    /// The handler of a Clips window waits for input to one of its places, tabs or decks.
     func selectClipForMapping(_ clip: ClipMappingTarget) {
-        guard store.deck == MIDIMappingStore.clipsDeck, beginMappingSelection() else { return }
+        guard store.isClips, beginMappingSelection() else { return }
         store.pendingClip = clip
     }
 
     /// The same right after another one was learned, whose press still goes on: it is not learned
     /// again here.
     func goOnMapping(with clip: ClipMappingTarget) {
-        guard store.deck == MIDIMappingStore.clipsDeck, store.isMappingMode,
+        guard store.isClips, store.isMappingMode,
               MIDIViewModel.activeMappingHandlerID == handlerId else { return }
         store.pendingClip = clip
         isGoingOnMapping = true
@@ -1408,8 +1408,9 @@ final class MIDIViewModel: ObservableObject {
     }
 
     /// Lights the LEDs of these of the Clips window's mappings, and puts out those lit before.
-    /// `again`: also sends what is lit already, which a controller may have missed.
-    func showClipFeedback(for clips: Set<ClipMappingTarget>, again: Bool = false) {
+    /// `again`: also sends what is lit already, which a controller may have missed. `others`: the handlers
+    /// of the other Clips windows, which can use the same inputs. What one of them lights stays lit.
+    func showClipFeedback(for clips: Set<ClipMappingTarget>, again: Bool = false, beside others: [MIDIViewModel] = []) {
         var lit: [(map: MIDIMap, packet: FeedbackPacket)] = []
         for clip in clips.sorted() {
             guard let map = store.mappings(for: .clip(clip)).first(where: \.isMIDI) else { continue }
@@ -1420,7 +1421,8 @@ final class MIDIViewModel: ObservableObject {
             )))
         }
         // First those that go out. One that another window uses now shows that one's state.
-        for old in litClips where !lit.contains(where: { $0.packet == old.packet }) && store.otherUsers(of: old.map).isEmpty {
+        for old in litClips where !lit.contains(where: { $0.packet == old.packet }) && store.otherUsers(of: old.map).isEmpty
+            && !others.contains(where: { $0.litClips.contains { $0.packet == old.packet } }) {
             let packet = old.packet
             _ = send(FeedbackPacket(number: packet.number, velocity: 0, channel: packet.channel, isCC: packet.isCC,
                                     deviceID: packet.deviceID, group: packet.group))

@@ -128,7 +128,7 @@ class DashboardTestCase: XCTestCase {
 extension MIDIMappingStore {
     /// No Dashboard is there any more, nor what its launch reads.
     static func removeDashboardsForTesting() {
-        for number in shared.keys where isDashboard(number) { removeDashboard(number) }
+        for number in shared.keys where isDashboard(number) { removeProfile(number) }
         UserDefaults.standard.removeObject(forKey: Dashboards.recentKey)
     }
 }

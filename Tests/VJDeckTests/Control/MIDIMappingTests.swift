@@ -6,6 +6,8 @@ final class MIDIMappingTests: XCTestCase {
     func testEveryMappingStoreKeepsItsNumber() {
         XCTAssertEqual(MIDIMappingStore.shared.keys.filter { !MIDIMappingStore.isDashboard($0) }.sorted(), Array(0...10) + [12, 13] + Array(101...108))
         XCTAssertEqual((0...205).filter(MIDIMappingStore.isDashboard), [11, 201, 202, 203, 204, 205], "one for each of its profiles")
+        XCTAssertEqual((0...1003).filter(MIDIMappingStore.isClips), [13, 1001, 1002, 1003])
+        XCTAssertFalse(MIDIMappingStore.isDashboard(1001))
         for (number, store) in MIDIMappingStore.shared { XCTAssertEqual(store.deck, number) }
         XCTAssertEqual([MIDIMappingStore.masterDeck, MIDIMappingStore.browserDeck, MIDIMappingStore.effectsDeck,
                         MIDIMappingStore.clockDeck, MIDIMappingStore.timecodeDeck, MIDIMappingStore.cueListDeck,
@@ -19,7 +21,8 @@ final class MIDIMappingTests: XCTestCase {
         XCTAssertEqual(surfaces.map { String(localized: $0.title) },
                        ["Playlist", "Master", "Browser", "FX", "BPM Clock", "Timecode", "Cue List", "Dual Deck", "Clips"])
         XCTAssertEqual(surfaces.map(\.category), [.playlist, .master, .browser, nil, .clock, .timecode, .cueList, .dualDeck, nil])
-        XCTAssertEqual(surfaces.map(\.isAvailable), [true, true, WebBrowserFeature.isEnabled, true, true, true, true, BeatSync.isSupported, BetaFeature.clips.isEnabled])
+        XCTAssertEqual(surfaces.map(\.isAvailable), [true, true, WebBrowserFeature.isEnabled, true, true, true, true, BeatSync.isSupported, false],
+                       "Settings lists every Clips by its name")
         // Decks and mini decks have the other two; a new category needs its surface.
         XCTAssertEqual(Set(surfaces.compactMap(\.category)), Set(MIDIAction.Category.allCases).subtracting([.transport, .miniDeck]))
     }

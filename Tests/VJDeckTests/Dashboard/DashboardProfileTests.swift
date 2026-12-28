@@ -251,7 +251,7 @@ final class DashboardProfileTests: DashboardTestCase {
         try stored(MIDIMappingStore.effectsDeck, [22, 24].map {
             MIDIMap(target: .effect(target("blur", $0 == 22 ? .mix : .on)), channel: 0, noteOrCC: $0, isCC: true, deviceID: 0, deviceName: "All")
         }, MIDIMappingStore.effectStorageKey)
-        MIDIMappingStore.addDashboards([])
+        MIDIMappingStore.addProfiles([])
         XCTAssertEqual([ccs(1), ccs(first), ccs(other), ccs(MIDIMappingStore.effectsDeck)], [[23], [21], [21, 22], [24]])
     }
 

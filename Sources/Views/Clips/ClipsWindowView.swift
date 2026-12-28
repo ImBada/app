@@ -14,6 +14,8 @@ final class ClipsWindowView: HeaderMovedWindowView {
     private static let dividerWidth: CGFloat = 3
     /// What the clips keep beside the sidebar.
     private static let minimumMainWidth: CGFloat = 200
+    /// What the tab's name keeps beside a long one of the window.
+    private static let minimumTabNameWidth: CGFloat = 60
     private static let problemDuration: TimeInterval = 3
 
     let model: ClipsModel
@@ -33,7 +35,7 @@ final class ClipsWindowView: HeaderMovedWindowView {
     private let headerLine = NSView()
     let addTabButton = ToolbarControlButton(symbol: "plus", pointSize: 11, weight: .medium, size: toolSize)
     let sidebarButton = ToolbarControlButton(symbol: "sidebar.left", pointSize: 11, weight: .medium, size: toolSize)
-    let titleLabel = WindowChrome.nameLabel(ClipsWindowController.windowTitle)
+    let nameButton = WindowNameButton()
     let tabLabel = WindowChrome.shownNameLabel()
     let smallerButton = ToolbarControlButton(symbol: "minus", pointSize: 11, weight: .medium, size: toolSize)
     let largerButton = ToolbarControlButton(symbol: "plus", pointSize: 11, weight: .medium, size: toolSize)
@@ -41,6 +43,8 @@ final class ClipsWindowView: HeaderMovedWindowView {
     let mappingButton: InputMappingButton
     private let problemLabel = ClipsProblemLabel()
     private var problemEnd: DispatchWorkItem?
+    /// The menu of the name.
+    var makeNameMenu: () -> NSMenu = { NSMenu() }
     private var progressTimer: Timer?
     private var occlusionObserver: NSObjectProtocol?
 
@@ -79,11 +83,16 @@ final class ClipsWindowView: HeaderMovedWindowView {
         moreButton.rotatesSymbolQuarterTurn = true
         problemLabel.isHidden = true
 
-        for view in [sidebarHeader, sidebar, deckRow, grid.scrollView, deckHeads, columnHeads, resizeHandle, headerLine, addTabButton, sidebarButton, titleLabel, tabLabel,
+        for view in [sidebarHeader, sidebar, deckRow, grid.scrollView, deckHeads, columnHeads, resizeHandle, headerLine, addTabButton, sidebarButton, nameButton, tabLabel,
                      smallerButton, largerButton, moreButton, mappingButton, mappingBar, problemLabel] as [NSView] {
             addSubview(view)
         }
 
+        nameButton.onPress = { [weak self] in
+            guard let self else { return }
+            self.endRenaming()
+            self.nameButton.popUp(self.makeNameMenu(), at: NSPoint(x: 0, y: self.nameButton.bounds.maxY + 4))
+        }
         addTabButton.toolTip = "New Tab"
         addTabButton.onPress = { [weak self] in
             guard let self else { return }
@@ -144,15 +153,20 @@ final class ClipsWindowView: HeaderMovedWindowView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var headerDecorations: [NSView] { [sidebarHeader, titleLabel, tabLabel, headerLine] }
+    override var headerDecorations: [NSView] { [sidebarHeader, tabLabel, headerLine] }
 
     // MARK: State
+
+    /// Not while its window is closed: nothing is laid out that no one sees.
+    private var isShown = true { didSet { grid.isShown = isShown } }
 
     private var isMapping: Bool { model.midi.store.isMappingMode }
     private var isMatrix: Bool { model.library.selected.kind == .matrix }
 
     override func reconcile() {
         super.reconcile()
+        guard isShown else { return deckHeads.letGo() }
+        nameButton.name = model.library.name
         tabLabel.stringValue = model.library.selected.name
         let hasRows = !model.library.selected.rows.isEmpty
         deckRow.isHidden = isMatrix
@@ -208,13 +222,16 @@ final class ClipsWindowView: HeaderMovedWindowView {
             right -= ToolbarButtonLook.spacing
         }
         // As in the other windows, and in the same place without the sidebar.
-        let titleSize = titleLabel.intrinsicContentSize
-        let titleY = ((WindowChrome.headerHeight - titleSize.height) / 2).rounded() - PlaylistWindowLayout.toolbarTitleRaise
-        titleLabel.frame = NSRect(x: WindowChrome.trafficLightInset, y: titleY, width: ceil(titleSize.width) + 2, height: ceil(titleSize.height))
-        let toggleX = model.isSidebarVisible ? left + 6 : titleLabel.frame.maxX + 6
+        let nameX = WindowChrome.trafficLightInset - WindowNameButton.inset
+        let nameEnd = model.isSidebarVisible ? addTabButton.frame.minX : right - Self.toolSize.width - 9 - Self.minimumTabNameWidth
+        nameButton.setFrame(shape: NSRect(x: nameX, y: controlY, width: max(min(nameButton.fittingWidth, nameEnd - nameX), 0),
+                                          height: Self.toolSize.height))
+        let toggleX = model.isSidebarVisible ? left + 6 : nameButton.frame.maxX
         place(sidebarButton, x: toggleX)
         let tabX = toggleX + Self.toolSize.width + 5
-        tabLabel.frame = NSRect(x: tabX, y: titleY, width: max(right - tabX - 4, 0), height: ceil(tabLabel.intrinsicContentSize.height))
+        let tabHeight = ceil(tabLabel.intrinsicContentSize.height)
+        tabLabel.frame = NSRect(x: tabX, y: ((WindowChrome.headerHeight - tabHeight) / 2).rounded() - PlaylistWindowLayout.toolbarTitleRaise,
+                                width: max(right - tabX - 4, 0), height: tabHeight)
 
         let mainWidth = width - left
         // Before another size can move it.
@@ -312,7 +329,10 @@ final class ClipsWindowView: HeaderMovedWindowView {
         progressTimer?.invalidate()
         progressTimer = nil
         guard isNeeded else { return }
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.grid.updateProgress() } }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            MainActor.assumeIsolated { self.grid.updateProgress() }
+        }
         timer.tolerance = 0.03
         RunLoop.main.add(timer, forMode: .common)
         progressTimer = timer
@@ -324,8 +344,16 @@ final class ClipsWindowView: HeaderMovedWindowView {
         sidebar.endRenaming(saving: true)
     }
 
+    /// The window opens, with what changed while it was closed.
+    func start() {
+        guard !isShown else { return }
+        isShown = true
+        reconcile()
+    }
+
     /// The window closes.
     func stop() {
+        defer { isShown = false }
         // An alert would stay on the closed window until it opens again.
         let onTakenName = sidebar.onTakenName
         sidebar.onTakenName = {}

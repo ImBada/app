@@ -27,6 +27,7 @@ enum WindowLayouts {
             layout.quantizesDualDeck = DualDeckQuantize.isKeptOn
         }
         layout.dashboards = DashboardWindows.shared.layout
+        if BetaFeature.clips.isEnabled { layout.clipsWindows = ClipsWindows.shared.layout }
         return layout
     }
 
@@ -37,7 +38,7 @@ enum WindowLayouts {
             effects: FXMappingEngine.shared.layoutState,
             effectPresets: FXPresetLibrary.shared.layoutState,
             cueLists: CueListModel.shared.layoutState,
-            clips: BetaFeature.clips.isEnabled ? ClipsModel.shared.layoutState : nil,
+            clips: BetaFeature.clips.isEnabled ? ClipsProfiles.shared.layoutState : nil,
             dashboards: DashboardStore.shared.layoutState,
             timecode: TimecodeModel.shared.layoutState,
             clock: BeatClockModel.shared.layoutState,
@@ -79,7 +80,7 @@ enum WindowLayouts {
         if let timecode = state?.timecode { TimecodeModel.shared.restore(timecode) }
         // Before the mappings, which go by its controls.
         if let dashboards = state?.dashboards { DashboardWindows.shared.restore(dashboards) }
-        if BetaFeature.clips.isEnabled, let clips = state?.clips { ClipsModel.shared.restore(clips) }
+        if BetaFeature.clips.isEnabled, let clips = state?.clips { ClipsWindows.shared.restore(clips) }
 
         // The preset's single windows open or move first; the others close last.
         let playlist = PlaylistWindowController.shared
@@ -180,11 +181,12 @@ enum WindowLayouts {
                 window.loaded?.applyLayout(frame: nil)
             }
         }
+        if BetaFeature.clips.isEnabled { ClipsWindows.shared.applyLayout(layout.openClips) }
         DashboardWindows.shared.applyLayout(layout.openDashboards)
     }
 
     private static var toolWindowHandlers: [MIDIViewModel] {
-        ToolWindow.all.compactMap { $0.midi() } + Dashboards.shared.handlers
+        ToolWindow.all.compactMap { $0.midi() } + Dashboards.shared.handlers + (BetaFeature.clips.isEnabled ? ClipsProfiles.shared.handlers : [])
     }
 
     /// Ends input learning wherever it waits, so the alerts' keys and the mappings about to change

@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // timecode work, with their windows closed too.
         for window in ToolWindow.all { _ = window.midi() }
         _ = Dashboards.shared
+        if BetaFeature.clips.isEnabled { _ = ClipsProfiles.shared }
 
         NSWindow.allowsAutomaticWindowTabbing = false
         let mainMenu = makeMainMenu()
@@ -94,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         WebBrowserWindowController.shared.restoreIfNeeded()
         for window in ToolWindow.all { window.controller.restoreIfNeeded() }
+        if BetaFeature.clips.isEnabled { ClipsWindows.shared.restore() }
         DashboardWindows.shared.restore()
     }
 
@@ -182,6 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WebBrowserWindowController.shared.saveState()
         EffectsWindowController.loaded?.saveState()
         for window in ToolWindow.all { window.loaded?.saveState() }
+        if BetaFeature.clips.isEnabled { ClipsWindows.shared.saveState() }
         DashboardWindows.shared.saveState()
         if !WaveformCache.flushPendingHotCueWrites() {
             print("[Waveform] Some hot cue edits could not be saved before termination")
@@ -506,7 +509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openMenu.addItem(menuItem("New Mini Deck", action: #selector(openNewMiniDeck), key: "N"))
         addToolWindows(.decks, to: openMenu)
         openMenu.addItem(menuItem("Playlist", action: #selector(openPlaylist), key: "p"))
-        addToolWindows(.media, to: openMenu)
+        if BetaFeature.clips.isEnabled { openMenu.addItem(menuItem(ClipLibrary.firstName, action: #selector(openClips), key: "")) }
         openMenu.addItem(effectsMenuItem)
         openMenu.addItem(menuItem("Master Output", action: #selector(openMasterOutput), key: "m"))
         openMenu.addItem(menuItem("Layers", action: #selector(openMasterLayers), key: "l"))
@@ -580,6 +583,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openToolWindow(_ sender: NSMenuItem) {
         (sender.representedObject as? ToolWindow)?.controller.showWindow()
+    }
+
+    @objc private func openClips() {
+        ClipsWindows.shared.showFront()
     }
 
     @objc private func openDashboard() {

@@ -254,7 +254,7 @@ struct ClipTab: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// What an input of the Clips window drives. Clips are mapped by their place: it is the tab shown
+/// What an input of a Clips window drives. Clips are mapped by their place: it is the tab shown
 /// that says which clip is there, so the same pads play every Bank, and every Matrix.
 enum ClipMappingTarget: Hashable, Sendable {
     /// The clip at that place.
@@ -268,13 +268,13 @@ enum ClipMappingTarget: Hashable, Sendable {
     /// Has the Bank shown play on that deck or mini deck.
     case deck(Int)
 
-    /// As in "Bank · 5", in the Clips window.
+    /// As in "Bank · 5", in a Clips window.
     var name: String {
         switch self {
         case .place(.bank(let index)): return "Bank · \(index + 1)"
         case .place(.matrix(let deck, let column)): return "Matrix · \(MiniDeckNumbers.title(for: deck)) · \(column + 1)"
         case .column(let index): return "Matrix · Column \(index + 1)"
-        case .tab(let id): return "Tab · \(ClipLibrary.shared.tab(id)?.name ?? "Deleted")"
+        case .tab(let id): return "Tab · \(ClipLibraries.shared.tab(id)?.name ?? "Deleted")"
         case .previousTab: return "Previous Tab"
         case .nextTab: return "Next Tab"
         case .deck(let number): return "To · \(MiniDeckNumbers.title(for: number))"

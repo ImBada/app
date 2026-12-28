@@ -3,17 +3,18 @@ import Combine
 import Foundation
 import UniformTypeIdentifiers
 
-/// The Clips window (VDMX's and Resolume's way of playing): clips laid out in tabs, each played on a
+/// A Clips window (VDMX's and Resolume's way of playing): clips laid out in tabs, each played on a
 /// deck or mini deck by one press. It knows which clip is open where, downloads those from the web,
-/// and takes the window's MIDI, OSC and key inputs, which go to the tab shown.
+/// and takes the window's MIDI, OSC and key inputs, which go to the tab shown. There can be several
+/// (`ClipsProfiles`).
 @MainActor
 final class ClipsModel {
     /// How wide the tiles are at least: they fill the window's width.
     nonisolated static let tileWidths: [CGFloat] = [92, 116, 144, 180, 226, 284]
     nonisolated static let usualTileStep = 1
-    /// The window's name and the button for a new tab fit in its header.
-    nonisolated static let sidebarWidths: ClosedRange<CGFloat> = 122...260
-    nonisolated static let usualSidebarWidth: CGFloat = 122
+    /// "Clips" and the button for a new tab fit in the header of the smallest, "Clips 12" in the usual one.
+    nonisolated static let sidebarWidths: ClosedRange<CGFloat> = 134...260
+    nonisolated static let usualSidebarWidth: CGFloat = 150
     nonisolated static let tileStepKey = "clipsTileStep"
     nonisolated static let sidebarHiddenKey = "clipsSidebarHidden"
     nonisolated static let sidebarWidthKey = "clipsSidebarWidth"
@@ -21,6 +22,8 @@ final class ClipsModel {
     static let mappedPlaces = 16
 
     let library: ClipLibrary
+    /// The other Clips.
+    var others: () -> [ClipsModel] = { [] }
     let midi: MIDIViewModel
     let pictures: ClipPictures
     private let downloads: ClipDownloads
@@ -72,9 +75,9 @@ final class ClipsModel {
         self.downloads = downloads ?? ClipDownloads()
         self.pictures = pictures ?? ClipPictures()
         self.defaults = defaults
-        tileStep = Self.tileStep(defaults.object(forKey: Self.tileStepKey) as? Int)
-        isSidebarVisible = !defaults.bool(forKey: Self.sidebarHiddenKey)
-        sidebarWidth = Self.sidebarWidth(defaults.object(forKey: Self.sidebarWidthKey) as? Double)
+        tileStep = Self.tileStep(defaults.object(forKey: ClipLibrary.key(Self.tileStepKey, library.id)) as? Int)
+        isSidebarVisible = !defaults.bool(forKey: ClipLibrary.key(Self.sidebarHiddenKey, library.id))
+        sidebarWidth = Self.sidebarWidth(defaults.object(forKey: ClipLibrary.key(Self.sidebarWidthKey, library.id)) as? Double)
 
         (decks ?? MiniDeckRegistry.decksAndMiniDecks()).sink { [weak self] in self?.follow($0) }.store(in: &subscriptions)
         library.changes.sink { [weak self] in self?.libraryDidChange() }.store(in: &subscriptions)
@@ -83,7 +86,7 @@ final class ClipsModel {
             self?.setNeedsUpdate()
         }.store(in: &subscriptions)
         self.downloads.changes.sink { [weak self] in self?.changes.send() }.store(in: &subscriptions)
-        self.downloads.onDone = { [weak self] in self?.didDownload($0, to: $1, title: $2) }
+        self.downloads.done.sink { [weak self] in self?.didDownload($0.link, to: $0.file, title: $0.title) }.store(in: &subscriptions)
         // Published values are stored after they are sent: what shows is worked out in the next turn.
         Publishers.MergeMany(
             master.$isActive.map { _ in }.eraseToAnyPublisher(),
@@ -123,7 +126,7 @@ final class ClipsModel {
         midi.store.clipKind = kind
         if let waiting = midi.store.pendingClip?.kind, waiting != kind { midi.store.pendingClip = nil }
         if hasBeenOpen { files.follow(Set(library.clips.compactMap(\.file))) }
-        downloads.keep(Set(library.clips.filter(\.isWeb).compactMap { $0.file?.path.map { URL(fileURLWithPath: $0).standardizedFileURL } }))
+        downloads.keep(Set(library.clips.filter(\.isWeb).compactMap { $0.file?.path.map { URL(fileURLWithPath: $0).standardizedFileURL } }), for: self)
         updateDownloads()
         showFeedback()
         changes.send()
@@ -141,10 +144,21 @@ final class ClipsModel {
 
     func windowDidClose() {
         isWindowOpen = false
-        pictures.wantStrip(of: nil)
+        pictures.wantStrip(of: nil, for: self)
+        pictures.want([], for: self)
         // Input mapping belongs to the window.
         if midi.isMappingMode { midi.cancelMapping() }
         showFeedback()
+    }
+
+    /// The Clips is deleted, and its window closed. Nothing of it is kept.
+    func willDelete() {
+        midi.cancelMapping()
+        (subscriptions, deckSubscriptions) = ([], [])
+        downloads.forget(self)
+        for key in [Self.tileStepKey, Self.sidebarHiddenKey, Self.sidebarWidthKey] {
+            defaults.removeObject(forKey: ClipLibrary.key(key, library.id))
+        }
     }
 
     private static func tileStep(_ step: Int?) -> Int { min(max(step ?? usualTileStep, 0), tileWidths.count - 1) }
@@ -156,14 +170,14 @@ final class ClipsModel {
         let step = Self.tileStep(step)
         guard step != tileStep else { return }
         tileStep = step
-        defaults.set(step, forKey: Self.tileStepKey)
+        defaults.set(step, forKey: ClipLibrary.key(Self.tileStepKey, library.id))
         changes.send()
     }
 
     func setSidebarVisible(_ isVisible: Bool) {
         guard isVisible != isSidebarVisible else { return }
         isSidebarVisible = isVisible
-        defaults.set(!isVisible, forKey: Self.sidebarHiddenKey)
+        defaults.set(!isVisible, forKey: ClipLibrary.key(Self.sidebarHiddenKey, library.id))
         changes.send()
     }
 
@@ -171,7 +185,7 @@ final class ClipsModel {
         let width = Self.sidebarWidth(Double(width))
         guard width != sidebarWidth else { return }
         sidebarWidth = width
-        defaults.set(Double(width), forKey: Self.sidebarWidthKey)
+        defaults.set(Double(width), forKey: ClipLibrary.key(Self.sidebarWidthKey, library.id))
         changes.send()
     }
 
@@ -215,7 +229,14 @@ final class ClipsModel {
 
     private func didOpen(_ clip: Open, on number: Int, _ player: PlayerViewModel) {
         open[number] = clip
+        for other in others() { other.anotherOpened(on: number) }
         if let isLooping = library.clip(clip.clip)?.isLooping { player.isLooping = isLooping }
+    }
+
+    /// Another Clips has a clip on the deck now, maybe of the same file.
+    private func anotherOpened(on number: Int) {
+        asked[number] = nil
+        if open.removeValue(forKey: number) != nil { setNeedsUpdate() }
     }
 
     /// Whether the file is open there and seen.
@@ -376,6 +397,8 @@ final class ClipsModel {
             asked[number] = nil
             if player.mediaLoadPreflight.isActive {
                 asked[number] = clipOnDeck
+                // It asks about this one instead.
+                for other in others() { other.asked[number] = nil }
             } else {
                 didOpen(clipOnDeck, on: number, player)
             }
@@ -467,7 +490,7 @@ final class ClipsModel {
             let isThere = clip.file.map { file in files.infos[file].map { $0.url != nil } ?? true } ?? false
             if !isThere { links.append(link) }
         }
-        downloads.want(links)
+        downloads.want(links, for: self)
     }
 
     private func didDownload(_ link: URL, to file: URL, title: String) {
@@ -485,15 +508,24 @@ final class ClipsModel {
     // MARK: - Layouts
 
     var layoutState: LayoutState.Clips {
-        .init(tabs: library.records, selected: library.selectedID, tileStep: tileStep, isSidebarVisible: isSidebarVisible,
+        .init(id: library.id, name: library.name, tabs: library.records, selected: library.selectedID, tileStep: tileStep, isSidebarVisible: isSidebarVisible,
               sidebarWidth: Double(sidebarWidth))
     }
 
+    /// All but its name (`ClipLibraries.arrange`).
     func restore(_ saved: LayoutState.Clips) {
         setTileStep(saved.tileStep)
         setSidebarVisible(saved.isSidebarVisible)
         setSidebarWidth(CGFloat(saved.sidebarWidth))
         library.replaceAll(with: saved.tabs, selecting: saved.selected)
+    }
+
+    /// The same tabs as another Clips has, with clips of its own, and the same look.
+    func show(copyOf other: ClipsModel) {
+        setTileStep(other.tileStep)
+        setSidebarVisible(other.isSidebarVisible)
+        setSidebarWidth(other.sidebarWidth)
+        library.replaceAll(withCopyOf: other.library)
     }
 
     // MARK: - Mapping
@@ -524,6 +556,8 @@ final class ClipsModel {
     /// before they take an input, as the window's own do. The window says which keys they learn.
     var mappedMinis: [MIDIViewModel] = [] {
         didSet {
+            // One window maps at a time. The one before may not know yet, and would end this one's too.
+            if !mappedMinis.isEmpty { for other in others() where !other.mappedMinis.isEmpty { other.mappedMinis = [] } }
             for midi in oldValue {
                 midi.canLearn = nil
                 midi.learnsKeys = { true }
@@ -563,7 +597,7 @@ final class ClipsModel {
             let clips = Set(open.values.map(\.clip))
             for (place, clip) in tab.placedClips where clips.contains(clip.id) { lit.insert(.place(place)) }
         }
-        midi.showClipFeedback(for: lit, again: again)
+        midi.showClipFeedback(for: lit, again: again, beside: others().map(\.midi))
     }
 
     private func canLearn(_ map: MIDIMap, in store: MIDIMappingStore?) -> Bool {
@@ -683,6 +717,16 @@ extension ClipsModel {
         pasteboard.availableType(from: [.clips, .fileURL, .URL, .string]) != nil
     }
 
+    /// Moves a clip here from another Clips. It stays on the decks that it is open on.
+    private func take(_ id: UUID, from other: ClipsModel, to tab: UUID, at place: ClipPlace?) {
+        guard library.tab(tab)?.hasRoom(at: place) == true, let clip = other.library.clip(id) else { return }
+        let decks = other.open.filter { $0.value.clip == id }
+        library.add([clip], to: tab, at: place)
+        for (number, clip) in decks { (open[number], other.open[number]) = (clip, nil) }
+        other.library.remove(id)
+        setNeedsUpdate()
+    }
+
     /// Puts what is on it into a tab, as `ClipLibrary.add` does: clips, `moving` those that are in a tab
     /// already, else files and links. Whether there was any.
     @discardableResult
@@ -691,9 +735,12 @@ extension ClipsModel {
         guard clips.isEmpty else {
             if moving, let clip = clips.first, library.clip(clip.id) != nil {
                 library.move(clip.id, to: tab, at: place)
+            } else if moving, let clip = clips.first, let other = others().first(where: { $0.library.clip(clip.id) != nil }) {
+                take(clip.id, from: other, to: tab, at: place)
             } else {
                 // One that was cut is still the same.
-                library.add(clips.map { library.clip($0.id) == nil ? $0 : $0.copy }, to: tab, at: place)
+                let isThere = { [library, others] id in library.clip(id) != nil || others().contains { $0.library.clip(id) != nil } }
+                library.add(clips.map { isThere($0.id) ? $0.copy : $0 }, to: tab, at: place)
             }
             return true
         }

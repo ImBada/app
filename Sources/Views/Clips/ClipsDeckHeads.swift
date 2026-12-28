@@ -38,12 +38,19 @@ final class ClipsDeckHeads: NSView {
         heads.sorted { $0.key < $1.key }.compactMap { $0.value.mini?.midi }
     }
 
-    func update() {
+    /// Drops the heads of rows that are gone, and of mini decks that closed or opened: a head holds its mini
+    /// deck, whose inputs would go on working.
+    func letGo() {
         let rows = model.library.selected.rows
         for (number, head) in heads where !rows.contains(where: { $0.deck == number }) || head.mini !== miniDeck(number) {
             head.removeFromSuperview()
             heads[number] = nil
         }
+    }
+
+    func update() {
+        letGo()
+        let rows = model.library.selected.rows
         for row in rows {
             let head = heads[row.deck] ?? makeHead(row.deck)
             head.update()

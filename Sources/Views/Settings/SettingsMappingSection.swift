@@ -4,6 +4,7 @@ struct SettingsMappingSectionView: View {
     @ObservedObject var settings: AppSettings
     @Binding var selectedDeck: Int
     @ObservedObject private var dashboard = DashboardStore.shared
+    @ObservedObject private var clips = ClipLibraries.shared
 
     private var deckStore: MIDIMappingStore { .forDeck(selectedDeck) }
 
@@ -16,7 +17,7 @@ struct SettingsMappingSectionView: View {
         MappingSurface.all.filter { $0.isAvailable && !(settings.isFXDisabled && $0.id == MIDIMappingStore.effectsDeck) }
     }
 
-    /// Deck 1 once the Dashboard profile that was picked is deleted.
+    /// Deck 1 once the Dashboard profile or Clips that was picked is deleted.
     private var selection: Binding<Int> {
         Binding(get: { deckStore.deck }, set: { selectedDeck = $0 })
     }
@@ -32,6 +33,10 @@ struct SettingsMappingSectionView: View {
                     ForEach(Array(MiniDeckNumbers.all), id: \.self) { Text(MiniDeckNumbers.title(for: $0)).tag($0) }
                     Divider()
                     ForEach(surfaces) { Text($0.title).tag($0.id) }
+                    if BetaFeature.clips.isEnabled {
+                        Divider()
+                        ForEach(clips.all, id: \.id) { Text($0.title).tag($0.id) }
+                    }
                     Divider()
                     ForEach(dashboard.profiles, id: \.id) { Text($0.title).tag($0.id) }
                 } label: {
@@ -46,7 +51,7 @@ struct SettingsMappingSectionView: View {
                 FXMappingAssignmentsSection(store: deckStore)
             } else if deckStore.isDashboard {
                 DashboardMappingAssignmentsSection(store: deckStore)
-            } else if selectedDeck == MIDIMappingStore.clipsDeck {
+            } else if deckStore.isClips {
                 ClipsMappingAssignmentsSection(store: deckStore)
             } else {
                 MIDIMappingAssignmentsSection(
@@ -201,7 +206,7 @@ private struct DashboardMappingAssignmentsSection: View {
     }
 }
 
-/// The assignments of the Clips window's places, columns, tabs and decks, learned with its link button.
+/// The assignments of a Clips window's places, columns, tabs and decks, learned with its link button.
 private struct ClipsMappingAssignmentsSection: View {
     @ObservedObject var store: MIDIMappingStore
     @ObservedObject private var midiService = MIDIService.shared
@@ -210,7 +215,7 @@ private struct ClipsMappingAssignmentsSection: View {
         let targets = store.mappings.keys.compactMap(\.clip).sorted()
         Section {
             if targets.isEmpty {
-                Text("No assignments. Turn on mapping with the link button in the Clips window, then click a clip’s place, a column, a tab or a deck.")
+                Text("No assignments. Turn on mapping with the link button in its window, then click a clip’s place, a column, a tab or a deck.")
                     .foregroundStyle(.secondary)
             }
             ForEach(targets, id: \.self) { target in
@@ -223,13 +228,13 @@ private struct ClipsMappingAssignmentsSection: View {
         } header: {
             Text("Assignments")
         } footer: {
-            Text("“Bank · 5” plays the fifth clip of whichever Bank the Clips window shows, “Matrix · Mini 1 · 5” that of Mini 1’s row in any Matrix. These inputs work only while that window is open.")
+            Text("“Bank · 5” plays the fifth clip of whichever Bank this Clips window shows, “Matrix · Mini 1 · 5” that of Mini 1’s row in any Matrix. These inputs work only while the window is open.")
         }
     }
 }
 
 private struct FXMappingRow: View {
-    /// An effect control, a preset load, a Dashboard control or something of the Clips window.
+    /// An effect control, a preset load, a Dashboard control or something of a Clips window.
     let target: MappingTarget
     @ObservedObject var store: MIDIMappingStore
     let availableDevices: [MIDIDeviceOption]

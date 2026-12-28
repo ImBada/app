@@ -95,11 +95,7 @@ final class CueListLibrary {
         guard let data = try? Data(contentsOf: url) else { return }
         guard let file = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let records = file["lists"] as? [Any] else {
-            // The next change writes a new file: this one is kept beside it.
-            let kept = url.deletingPathExtension().appendingPathExtension("unreadable.json")
-            try? FileManager.default.removeItem(at: kept)
-            try? FileManager.default.moveItem(at: url, to: kept)
-            print("[Cue List] Could not read \(url.lastPathComponent): kept as \(kept.lastPathComponent)")
+            FXStorage.setAside(url, for: "Cue List")
             return
         }
         for record in records {

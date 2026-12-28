@@ -2,8 +2,8 @@ import Foundation
 
 /// Which windows a layout preset opens, and where. Settings is not part of it.
 struct WindowLayout: Codable, Equatable {
-    /// One open deck, mini deck or Dashboard profile: its number (1–4, 101–108, or
-    /// `DashboardProfile.id`) and frame.
+    /// One open deck, mini deck, Dashboard profile or Clips window: its number (1–4, 101–108,
+    /// `DashboardProfile.id` or `ClipLibrary.id`) and frame.
     struct Deck: Codable, Equatable {
         /// Nil for a deck saved for launch, which reopens under the lowest free number.
         var number: Int?
@@ -29,7 +29,6 @@ struct WindowLayout: Codable, Equatable {
     var bpmClock: NSRect?
     var timecode: NSRect?
     var cueList: NSRect?
-    var clips: NSRect?
     var dualDeck: NSRect?
     /// Whether that is its minimal view's frame. Nil without the window, and in layouts from before it had that view.
     var isDualDeckMinimal: Bool?
@@ -44,6 +43,14 @@ struct WindowLayout: Codable, Equatable {
     var dashboard: NSRect?
     var openDashboards: [Deck] {
         dashboards ?? dashboard.map { [Deck(number: MIDIMappingStore.dashboardDeck, frame: $0)] } ?? []
+    }
+
+    /// The Clips windows, the one used last at the end. Nil without any.
+    var clipsWindows: [Deck]?
+    /// Only read, in layouts from before there could be more than one (up to 2.1.0-b5).
+    var clips: NSRect?
+    var openClips: [Deck] {
+        clipsWindows ?? clips.map { [Deck(number: MIDIMappingStore.clipsDeck, frame: $0)] } ?? []
     }
 
     /// No window at all: nothing a layout could bring back.

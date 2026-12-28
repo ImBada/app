@@ -5,14 +5,14 @@ import Combine
 /// with a layout, with an input mappings handler that works while it is closed too. `AppDelegate`
 /// and `WindowLayouts` go through `all`, so a new one is an entry there.
 ///
-/// Layers, Effects and the Dashboard are not here: Layers follows Master Output, Effects opens on a
-/// tab, and the Dashboard can have several windows.
+/// Layers, Effects, the Dashboard and Clips are not here: Layers follows Master Output, Effects opens on
+/// a tab, and the other two can have several windows (`ProfileWindows`).
 @MainActor
 final class ToolWindow {
     typealias Controller = ToolWindowController & RestorableWindowController
 
     /// Where the Open menu and a deck's More menu list it.
-    enum MenuSection { case decks, media, control }
+    enum MenuSection { case decks, control }
 
     let title: String
     let section: MenuSection
@@ -62,15 +62,6 @@ final class ToolWindow {
         ToolWindow(CueListWindowController.windowTitle, symbol: "list.number", layoutFrame: \.cueList, midi: { CueListModel.shared.midi }) {
             CueListWindowController(model: .shared, presets: .shared)
         },
-        ToolWindow(ClipsWindowController.windowTitle, section: .media, symbol: "square.grid.2x2", beta: .clips,
-                   layoutFrame: \.clips, midi: { ClipsModel.shared.midi }) {
-            ClipsWindowController(model: .shared, openLink: WebBrowserFeature.isEnabled ? { link in
-                WebBrowserWindowController.shared.showWindow()
-                WebBrowserWindowController.shared.viewModel.openNewTab(url: link)
-            } : nil, miniDeck: { MiniDeckWindows.root($0)?.deck }, showDeck: { number in
-                if MiniDeckNumbers.isMini(number) { MiniDeckWindows.show(number) } else { AppDelegate.showDeck(number) }
-            })
-        },
         dualDeck,
     ].filter { $0.beta?.isEnabled ?? true }
 
@@ -113,7 +104,8 @@ extension DeckTitleRowView.Actions {
             newMiniDeck: { MiniDeckWindows.openNew() },
             deckWindows: entries(.decks),
             showPlaylist: { PlaylistWindowController.shared.showWindow() },
-            mediaWindows: entries(.media),
+            mediaWindows: BetaFeature.clips.isEnabled
+                ? [.init(title: ClipLibrary.firstName, symbol: "square.grid.2x2", show: { ClipsWindows.shared.showFront() })] : [],
             showEffects: showEffects,
             showMasterOutput: { MasterOutputWindowController.shared.showWindow() },
             showMasterLayers: { LayersWindowController.showWithMasterOutput() },
@@ -151,14 +143,26 @@ extension CueListModel {
 }
 
 @MainActor
-extension ClipsModel {
-    /// Knows from launch which clips are open: its window can close and open again meanwhile.
-    static let shared = ClipsModel(
-        library: .shared,
-        master: MasterOutputWindowController.shared.viewModel,
-        midi: MIDIViewModel(deck: MIDIMappingStore.clipsDeck),
-        pictures: ClipPictures(store: .standard)
-    )
+extension ClipsProfiles {
+    /// They know from launch which clips are open: their windows can close and open again meanwhile. Only
+    /// in builds with that window (`BetaFeature.clips`).
+    static let shared: ClipsProfiles = {
+        let (pictures, downloads) = (ClipPictures(store: .standard), ClipDownloads())
+        return ClipsProfiles(libraries: .shared) { library in
+            ClipsModel(library: library, master: MasterOutputWindowController.shared.viewModel, midi: MIDIViewModel(deck: library.id),
+                       downloads: downloads, pictures: pictures)
+        }
+    }()
+}
+
+@MainActor
+extension ClipsWindows {
+    static let shared = ClipsWindows(clips: .shared, openLink: WebBrowserFeature.isEnabled ? { link in
+        WebBrowserWindowController.shared.showWindow()
+        WebBrowserWindowController.shared.viewModel.openNewTab(url: link)
+    } : nil, miniDeck: { MiniDeckWindows.root($0)?.deck }, showDeck: { number in
+        if MiniDeckNumbers.isMini(number) { MiniDeckWindows.show(number) } else { AppDelegate.showDeck(number) }
+    })
 }
 
 @MainActor

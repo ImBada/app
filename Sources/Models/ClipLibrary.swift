@@ -1,29 +1,46 @@
 import Combine
 import Foundation
 
-/// The Clips window's tabs with their clips, all in one file (`clips.json` beside the cue lists),
-/// read once and written on every change. There is always a tab. One this build cannot read, such
-/// as one of a kind that a later build has, is not shown but stays in the file as it was.
+/// One Clips: its name, and its tabs with their clips, all in one file (`clips.json` beside the cue
+/// lists), read once and written on every change. There is always a tab. One this build cannot read, such
+/// as one of a kind that a later build has, is not shown but stays in the file as it was. `ClipLibraries`
+/// has every Clips.
 final class ClipLibrary {
-    static let shared = ClipLibrary()
+    static let firstName = "Clips"
     static let selectedKey = "clipsSelectedTab"
 
+    /// The number of the store with its input mappings too (`MIDIMappingStore.deck`). A deleted one's is
+    /// not used again: layouts know a Clips by it.
+    let id: Int
+    fileprivate(set) var name: String
     let url: URL
     private let defaults: UserDefaults
     private(set) var tabs: [ClipTab] = []
     /// The tab shown. Kept outside of the file: it changes much more often than the clips do.
     private(set) var selectedID: UUID
     private var unreadTabs: [JSONValue] = []
+    /// It was deleted: what still comes, such as files that were being read, is not written.
+    private var isDeleted = false
     /// Sent after anything above changed.
     let changes = PassthroughSubject<Void, Never>()
 
-    init(url: URL = FXStorage.directory.appendingPathComponent("clips.json"), defaults: UserDefaults = .standard) {
+    init(id: Int = MIDIMappingStore.clipsDeck, name: String = firstName, url: URL, defaults: UserDefaults = .standard) {
+        self.id = id
+        self.name = name
         self.url = url
         self.defaults = defaults
-        selectedID = defaults.string(forKey: Self.selectedKey).flatMap(UUID.init) ?? UUID()
+        selectedID = defaults.string(forKey: Self.key(Self.selectedKey, id)).flatMap(UUID.init) ?? UUID()
         load()
         keepOneTab()
     }
+
+    /// What is kept for each Clips under `name`. The first one's keep the names from before there were more.
+    static func key(_ name: String, _ id: Int) -> String { id == MIDIMappingStore.clipsDeck ? name : "\(name)_\(id)" }
+
+    static func fileName(of id: Int) -> String { id == MIDIMappingStore.clipsDeck ? "clips.json" : "clips-\(id).json" }
+
+    /// Its name where other things are listed too, such as Settings: "Clips · Logos", but not "Clips · Clips 2".
+    var title: String { name.hasPrefix(Self.firstName) ? name : "\(Self.firstName) · \(name)" }
 
     private func keepOneTab() {
         if tabs.isEmpty { tabs = [ClipTab(name: "Bank 1")] }
@@ -199,6 +216,14 @@ final class ClipLibrary {
         didChange()
     }
 
+    /// Replaces every tab with copies of another library's, and shows the one that it shows.
+    func replaceAll(withCopyOf other: ClipLibrary) {
+        tabs = other.tabs.map { $0.copy(named: $0.name) }
+        if let index = other.tabs.firstIndex(where: { $0.id == other.selectedID }) { selectedID = tabs[index].id }
+        saveSelection()
+        didChange()
+    }
+
     // MARK: - File
 
     private struct File: Codable {
@@ -224,12 +249,7 @@ final class ClipLibrary {
     private func load() {
         guard let data = try? Data(contentsOf: url) else { return }
         guard let file = try? JSONDecoder().decode(File.self, from: data) else {
-            // The next change writes a new file: this one is kept beside it.
-            let kept = url.deletingPathExtension().appendingPathExtension("unreadable.json")
-            try? FileManager.default.removeItem(at: kept)
-            try? FileManager.default.moveItem(at: url, to: kept)
-            print("[Clips] Could not read \(url.lastPathComponent): kept as \(kept.lastPathComponent)")
-            return
+            return FXStorage.setAside(url, for: "Clips")
         }
         read(file.tabs)
     }
@@ -245,15 +265,165 @@ final class ClipLibrary {
         }
     }
 
-    private func saveSelection() { defaults.set(selectedID.uuidString, forKey: Self.selectedKey) }
+    private func saveSelection() {
+        if !isDeleted { defaults.set(selectedID.uuidString, forKey: Self.key(Self.selectedKey, id)) }
+    }
+
+    /// Nothing of it is kept.
+    fileprivate func delete() {
+        isDeleted = true
+        FXStorage.remove(url)
+        defaults.removeObject(forKey: Self.key(Self.selectedKey, id))
+    }
 
     private func didChange() {
+        defer { changes.send() }
+        guard !isDeleted else { return }
         let contents = Contents(tabs: tabs, unread: unreadTabs)
         FXStorage.write(to: url) {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             return try encoder.encode(contents)
         }
-        changes.send()
+    }
+}
+
+/// Every Clips. Their names and order are in one file (`clips-windows.json`), read once and written on
+/// every change, and the tabs of each in one of its own (`clips.json`, `clips-1001.json`). The first launch
+/// has one, and all can be deleted.
+final class ClipLibraries: ObservableObject {
+    static let shared = ClipLibraries(directory: FXStorage.directory)
+
+    private let directory: URL
+    private let defaults: UserDefaults
+    /// In the order they were added.
+    private(set) var all: [ClipLibrary] = []
+    /// What this build cannot read as one, written back as it was.
+    private var unread: [JSONValue] = []
+    private var nextID = MIDIMappingStore.addedClips.lowerBound
+
+    init(directory: URL, defaults: UserDefaults = .standard) {
+        self.directory = directory
+        self.defaults = defaults
+        // Before there could be more, only its tabs were in a file.
+        if !load() {
+            insert(MIDIMappingStore.clipsDeck, ClipLibrary.firstName)
+            // The files of those in a list that could not be read stay theirs.
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            let ids = files.compactMap { Int($0.dropFirst("clips-".count).dropLast(".json".count)) }.filter(MIDIMappingStore.isClips)
+            nextID = max(nextID, (ids.max() ?? 0) + 1)
+        }
+    }
+
+    func library(_ id: Int) -> ClipLibrary? { all.first { $0.id == id } }
+    /// The tab with that ID, whichever it is in.
+    func tab(_ id: UUID) -> ClipTab? { all.lazy.compactMap { $0.tab(id) }.first }
+
+    /// Why `name` cannot name a new one, or `renaming` one, or nil if it can.
+    func problem(with name: String, renaming id: Int? = nil) -> FXPresetNameProblem? {
+        let key = FXPreset.key(for: name)
+        guard !key.isEmpty else { return .empty }
+        return all.first { $0.id != id && FXPreset.key(for: $0.name) == key }.map { .taken($0.name) }
+    }
+
+    /// Adds one named `name`, or with a number after it where that is taken.
+    func add(named name: String) -> ClipLibrary {
+        var free = name
+        var number = 2
+        while problem(with: free) != nil {
+            free = "\(name) \(number)"
+            number += 1
+        }
+        objectWillChange.send()
+        let library = insert(nextID, free)
+        nextID += 1
+        save()
+        return library
+    }
+
+    func rename(_ id: Int, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let library = library(id), library.name != name, problem(with: name, renaming: id) == nil else { return }
+        objectWillChange.send()
+        library.name = name
+        save()
+        library.changes.send()
+    }
+
+    func remove(_ id: Int) {
+        guard let index = all.firstIndex(where: { $0.id == id }) else { return }
+        objectWillChange.send()
+        all.remove(at: index).delete()
+        save()
+    }
+
+    /// Makes them those of a layout, by its names and in its order. The ones it lacks were removed. Their
+    /// tabs come with `ClipLibrary.replaceAll`. One that is there already stays the same object.
+    func arrange(as saved: [(id: Int, name: String)]) {
+        objectWillChange.send()
+        let old = all
+        all = []
+        for (id, name) in saved where MIDIMappingStore.isClips(id) && library(id) == nil {
+            if let library = old.first(where: { $0.id == id }) {
+                library.name = name
+                all.append(library)
+            } else {
+                insert(id, name)
+            }
+        }
+        nextID = max(nextID, (all.map(\.id).max() ?? 0) + 1)
+        save()
+    }
+
+    @discardableResult
+    private func insert(_ id: Int, _ name: String) -> ClipLibrary {
+        let library = ClipLibrary(id: id, name: name, url: directory.appendingPathComponent(ClipLibrary.fileName(of: id)), defaults: defaults)
+        all.append(library)
+        return library
+    }
+
+    // MARK: - File
+
+    private var url: URL { directory.appendingPathComponent("clips-windows.json") }
+
+    private struct Entry: Codable {
+        let id: Int
+        let name: String
+    }
+
+    private struct File: Codable {
+        var formatVersion = 1
+        var nextID: Int
+        var clips: [JSONValue]
+    }
+
+    /// False without a file that this build can read.
+    private func load() -> Bool {
+        guard let data = try? Data(contentsOf: url) else { return false }
+        guard let file = try? JSONDecoder().decode(File.self, from: data) else {
+            FXStorage.setAside(url, for: "Clips")
+            return false
+        }
+        for record in file.clips {
+            guard let entry = try? JSONDecoder().decode(Entry.self, from: JSONEncoder().encode(record)), MIDIMappingStore.isClips(entry.id),
+                  library(entry.id) == nil else {
+                unread.append(record)
+                continue
+            }
+            insert(entry.id, entry.name)
+        }
+        nextID = max(file.nextID, nextID, (all.map(\.id).max() ?? 0) + 1)
+        return true
+    }
+
+    private func save() {
+        let entries = all.map { Entry(id: $0.id, name: $0.name) }
+        let (unread, nextID) = (unread, nextID)
+        FXStorage.write(to: url) {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let records = try entries.map { try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode($0)) }
+            return try encoder.encode(File(nextID: nextID, clips: records + unread))
+        }
     }
 }
