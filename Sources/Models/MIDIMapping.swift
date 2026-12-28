@@ -391,7 +391,7 @@ enum MappingTarget: Hashable {
     case preset(FXPresetTarget)
     /// A knob, fader or button of the Dashboard (#132).
     case dashboard(DashboardMappingTarget)
-    /// A clip's place, a tab or a deck in the Clips window.
+    /// A clip's place, a column, a tab or a deck in the Clips window.
     case clip(ClipMappingTarget)
 
     var action: MIDIAction? {
@@ -815,6 +815,7 @@ struct MIDIMap: Codable, Identifiable {
     }
 
     func conflicts(with other: MIDIMap) -> Bool {
+        if let clip, let other = other.clip, clip.canShareInput(with: other) { return false }
         switch (kind, other.kind) {
         case (.keyboard, .keyboard):
             guard let lhs = keyboardInput, let rhs = other.keyboardInput else { return false }
@@ -936,7 +937,7 @@ final class MIDIMappingStore: ObservableObject {
 
     /// A learned mapping on an address takes it over from the fixed effect addresses.
     static func hasLearnedOSCAddress(_ address: String) -> Bool {
-        shared.values.contains { $0.mapping(forOSCAddress: address) != nil }
+        shared.values.contains { $0.isOn && $0.oscIndex[address] != nil }
     }
 
     let deck: Int
@@ -944,6 +945,12 @@ final class MIDIMappingStore: ObservableObject {
     /// While off, inputs find no mapping here. They can still be learned, and stay taken for other
     /// decks and effects. Only a Dashboard profile is ever off (`DashboardModel.setOn`).
     var isOn = true
+
+    /// The kind of tab that the Clips window shows. A Bank and a Matrix can use the same input: only
+    /// what is in sight takes it.
+    var clipKind = ClipTab.Kind.bank
+
+    private func isInSight(_ map: MIDIMap) -> Bool { map.clip?.kind.map { $0 == clipKind } ?? true }
 
     typealias MappingTable = [MappingTarget: [MIDIMap]]
 
@@ -1001,7 +1008,7 @@ final class MIDIMappingStore: ObservableObject {
     }
     /// Lookups for every incoming message, rebuilt when mappings change.
     private var midiIndex: [MIDIInputKey: [MIDIMap]] = [:]
-    private var oscIndex: [String: MIDIMap] = [:]
+    private var oscIndex: [String: [MIDIMap]] = [:]
     private var keyboardMaps: [MIDIMap] = []
 
     private init(deck: Int) {
@@ -1243,18 +1250,18 @@ final class MIDIMappingStore: ObservableObject {
         for map in maps {
             guard map.deviceID == 0 || map.deviceID == msg.sourceID,
                   map.group == nil || map.group == msg.group,
-                  map.channel == 255 || map.channel == channel else { continue }
+                  map.channel == 255 || map.channel == channel, isInSight(map) else { continue }
             return map
         }
         return nil
     }
 
     func mapping(forOSCAddress address: String) -> MIDIMap? {
-        isOn ? oscIndex[address] : nil
+        isOn ? oscIndex[address]?.first(where: isInSight) : nil
     }
 
     func mapping(forKeyboardInput input: KeyboardInput) -> MIDIMap? {
-        isOn ? keyboardMaps.first { $0.keyboardInput?.matches(input) == true } : nil
+        isOn ? keyboardMaps.first { $0.keyboardInput?.matches(input) == true && isInSight($0) } : nil
     }
 
     private func indexMappings() {
@@ -1264,7 +1271,7 @@ final class MIDIMappingStore: ObservableObject {
         for map in mappings.values.joined() {
             switch map.kind {
             case .midi: midiIndex[MIDIInputKey(isCC: map.isCC, number: map.noteOrCC), default: []].append(map)
-            case .osc: map.oscAddress.map { oscIndex[$0] = map }
+            case .osc: if let address = map.oscAddress { oscIndex[address, default: []].append(map) }
             case .keyboard: keyboardMaps.append(map)
             }
         }

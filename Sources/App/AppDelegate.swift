@@ -261,6 +261,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .first { $0.deck.player.syphonInstanceNumber == number }
     }
 
+    /// Brings that deck's window to the front, or opens it. A deck in the Dual Deck window shows that one.
+    static func showDeck(_ number: Int) {
+        guard let root = deckRoot(number) else {
+            guard openDecks().count < maxDeckWindows else { return }
+            openDeckWindow(frame: freeDeckFrame(), number: number)
+            return
+        }
+        if root.hiddenWindow != nil {
+            ToolWindow.dualDeck.controller.showWindow()
+        } else {
+            root.window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
     /// Opens the deck with `number` for the Dual Deck window, without showing its own window.
     static func openHiddenDeck(_ number: Int) {
         guard deckRoot(number) == nil, openDecks().count < maxDeckWindows else { return }

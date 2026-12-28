@@ -201,7 +201,7 @@ private struct DashboardMappingAssignmentsSection: View {
     }
 }
 
-/// The assignments of the Clips window's places, tabs and decks, learned with its link button.
+/// The assignments of the Clips window's places, columns, tabs and decks, learned with its link button.
 private struct ClipsMappingAssignmentsSection: View {
     @ObservedObject var store: MIDIMappingStore
     @ObservedObject private var midiService = MIDIService.shared
@@ -210,7 +210,7 @@ private struct ClipsMappingAssignmentsSection: View {
         let targets = store.mappings.keys.compactMap(\.clip).sorted()
         Section {
             if targets.isEmpty {
-                Text("No assignments. Turn on mapping with the link button in the Clips window, then click a clip’s place, a tab or a deck.")
+                Text("No assignments. Turn on mapping with the link button in the Clips window, then click a clip’s place, a column, a tab or a deck.")
                     .foregroundStyle(.secondary)
             }
             ForEach(targets, id: \.self) { target in
@@ -223,7 +223,7 @@ private struct ClipsMappingAssignmentsSection: View {
         } header: {
             Text("Assignments")
         } footer: {
-            Text("“Bank · 5” plays the fifth clip of whichever Bank the Clips window shows. These inputs work only while that window is open.")
+            Text("“Bank · 5” plays the fifth clip of whichever Bank the Clips window shows, “Matrix · Mini 1 · 5” that of Mini 1’s row in any Matrix. These inputs work only while that window is open.")
         }
     }
 }

@@ -47,6 +47,21 @@ enum MiniDeckWindows {
         open(frame: anchor.frame.offsetBy(dx: 30, dy: -30))
     }
 
+    /// The content of the open mini deck with `number`.
+    static func root(_ number: Int) -> MiniDeckWindowRootView? {
+        all().lazy.compactMap { $0.contentView as? MiniDeckWindowRootView }.first { $0.deck.number == number }
+    }
+
+    /// Brings that mini deck's window to the front, or opens it.
+    static func show(_ number: Int) {
+        if let window = root(number)?.window {
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            let frame = AppDelegate.centeredFrame(size: MiniDeckWindowRootView.defaultSize)
+            open(frame: SavedWindowFrame.cascaded(frame, past: all().map(\.frame)), number: number)
+        }
+    }
+
     static func all() -> [NSWindow] {
         NSApplication.shared.windows.filter { $0.identifier == tag }
     }

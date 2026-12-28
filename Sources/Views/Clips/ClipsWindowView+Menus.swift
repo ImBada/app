@@ -61,12 +61,16 @@ extension ClipsWindowView {
         return menu(items)
     }
 
-    /// Beside the clips, and at the place for the next one.
-    func emptyMenu() -> NSMenu {
-        menu([
-            item("Add Files…") { [weak self] in self?.chooseFiles() },
-            item("Add Web Link…") { [weak self] in self?.askForLink() },
-            item("Paste", isEnabled: model.canPaste(), key: "v") { [model] in model.paste(to: model.library.selectedID) },
+    /// Beside a Bank's clips and at the place for its next one, or at an empty place of a Matrix.
+    func emptyMenu(at place: ClipPlace? = nil) -> NSMenu {
+        var place = place
+        if case .bank? = place { place = nil }
+        // A mapped pad can show another tab while the menu is open.
+        let tab = model.library.selectedID
+        return menu([
+            item("Add Files…") { [weak self, place] in self?.chooseFiles(for: tab, at: place) },
+            item("Add Web Link…") { [weak self, place] in self?.askForLink(for: tab, at: place) },
+            item("Paste", isEnabled: model.canPaste(), key: "v") { [model, place] in model.paste(to: tab, at: place) },
         ])
     }
 
@@ -74,15 +78,14 @@ extension ClipsWindowView {
         menu([item("Clear Mapping", isEnabled: model.midi.store.hasMapping(for: .clip(target))) { [model] in model.clearInputs(of: target) }])
     }
 
-    private func chooseFiles() {
+    private func chooseFiles(for tab: UUID, at place: ClipPlace?) {
         guard let window else { return }
-        let tab = model.library.selectedID
         MIDIMappingStore.stopWaitingForInput()
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = MediaFileSupport.pickerContentTypes
         panel.beginSheetModal(for: window) { [model] response in
-            if response == .OK { model.add(panel.urls, to: tab) }
+            if response == .OK { model.add(panel.urls, to: tab, at: place) }
         }
     }
 
@@ -97,14 +100,90 @@ extension ClipsWindowView {
         }
     }
 
-    private func askForLink() {
+    private func askForLink(for tab: UUID, at place: ClipPlace?) {
         guard let window else { return }
-        let tab = model.library.selectedID
         MIDIMappingStore.stopWaitingForInput()
-        ClipLinkSheet().begin(in: window) { [model] in model.add([$0], to: tab) }
+        ClipLinkSheet().begin(in: window) { [model] in model.add([$0], to: tab, at: place) }
+    }
+
+    // MARK: A Matrix's rows and columns
+
+    /// The decks that have no row yet. One that is closed opens with it.
+    func newRowMenu() -> NSMenu {
+        let tab = model.library.selected
+        let numbers = (Array(BeatClockModel.deckNumbers) + Array(MiniDeckNumbers.all)).filter { tab.row(of: $0) == nil }
+        var items = numbers.map { number in
+            let title = MiniDeckNumbers.title(for: number)
+            let isOpen = model.decks[number] != nil
+            return item(isOpen ? title : "Open \(title)") { [weak self] in
+                guard let self else { return }
+                self.model.library.addRow(number, to: tab.id)
+                guard !isOpen else { return }
+                self.showDeck(number)
+                self.window?.makeKeyAndOrderFront(nil)
+            }
+        }
+        if let first = numbers.firstIndex(where: MiniDeckNumbers.isMini), first > 0 { items.insert(.separator(), at: first) }
+        return menu(items)
+    }
+
+    func rowMenu(_ number: Int) -> NSMenu {
+        let (library, tab) = (model.library, model.library.selected)
+        let title = MiniDeckNumbers.title(for: number)
+        let places = tab.placedClips.map(\.place).filter { if case .matrix(number, _) = $0 { true } else { false } }
+        return menu([
+            item(model.decks[number] == nil ? "Open \(title)" : "Show \(title) Window") { [showDeck] in showDeck(number) },
+            .separator(),
+            item("Clear Clips in Row", isEnabled: !places.isEmpty) { [weak self] in
+                self?.confirm("Clear the row of \(title)?", "Clear", losing: places.count) { library.clear(places, of: tab.id) }
+            },
+            item("Remove Row", isRed: true) { [weak self] in
+                self?.confirm("Remove the row of \(title)?", "Remove", losing: places.count) { library.removeRow(number, from: tab.id) }
+            },
+        ])
+    }
+
+    func columnMenu(_ column: Int) -> NSMenu {
+        let (library, tab) = (model.library, model.library.selected)
+        let places = tab.placedClips.map(\.place).filter { if case .matrix(_, column) = $0 { true } else { false } }
+        return menu([
+            item("Insert Column Before") { library.addColumn(to: tab.id, at: column) },
+            .separator(),
+            item("Clear Clips in Column", isEnabled: !places.isEmpty) { [weak self] in
+                self?.confirm("Clear column \(column + 1)?", "Clear", losing: places.count) { library.clear(places, of: tab.id) }
+            },
+            item("Remove Column", isEnabled: tab.columns > 1, isRed: true) { [weak self] in
+                self?.confirm("Remove column \(column + 1)?", "Remove", losing: places.count) { library.removeColumn(column, from: tab.id) }
+            },
+        ])
+    }
+
+    /// There is no way back, so it asks when clips go too.
+    private func confirm(_ question: String, _ button: String, losing count: Int, action: @escaping () -> Void) {
+        guard count > 0 else { return action() }
+        guard let window else { return }
+        MIDIMappingStore.stopWaitingForInput()
+        let alert = NSAlert()
+        alert.messageText = question
+        alert.informativeText = count == 1 ? "Its clip is removed. The file stays where it is."
+            : "Its \(count) clips are removed. The files stay where they are."
+        alert.addButton(withTitle: button).hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { action() } }
     }
 
     // MARK: A tab
+
+    func newTabMenu() -> NSMenu {
+        menu([ClipTab.Kind.bank, .matrix].map { kind in
+            let item = item("New \(kind.title)") { [weak self] in
+                guard let self else { return }
+                self.renameTab(self.model.addTab(kind))
+            }
+            item.image = NSImage(systemSymbolName: kind.symbol, accessibilityDescription: nil)
+            return item
+        })
+    }
 
     func tabMenu(_ id: UUID) -> NSMenu {
         let library = model.library
@@ -132,18 +211,9 @@ extension ClipsWindowView {
         alert.beginSheetModal(for: window)
     }
 
-    /// One without clips goes at once.
     private func deleteTab(_ id: UUID) {
-        guard let window, let tab = model.library.tab(id) else { return }
-        guard !tab.clips.isEmpty else { return model.deleteTab(id) }
-        MIDIMappingStore.stopWaitingForInput()
-        let alert = NSAlert()
-        alert.messageText = "Delete “\(tab.name)”?"
-        alert.informativeText = tab.clips.count == 1 ? "Its clip is removed too. The file stays where it is."
-            : "Its \(tab.clips.count) clips are removed too. The files stay where they are."
-        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { [model] in if $0 == .alertFirstButtonReturn { model.deleteTab(id) } }
+        guard let tab = model.library.tab(id) else { return }
+        confirm("Delete “\(tab.name)”?", "Delete", losing: tab.allClips.count) { [model] in model.deleteTab(id) }
     }
 }
 

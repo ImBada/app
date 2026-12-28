@@ -80,8 +80,7 @@ final class ClipsSidebarView: NSView, NSDraggingSource {
         let selected = model.library.selectedID
         let old = rows
         rows = model.library.tabs.map { tab in
-            let clips = Set(tab.clips.map(\.id))
-            let decks = model.open.filter { clips.contains($0.value.clip) }.keys.sorted()
+            let decks = model.decks(with: tab)
             return Row(id: tab.id, name: tab.name, symbol: tab.kind.symbol, isSelected: tab.id == selected, presence: model.presence(of: tab),
                        mark: store.isMappingMode ? ClipMappingMark(.tab(tab.id), in: store) : nil,
                        help: decks.isEmpty ? tab.name : "\(tab.name): on \(decks.map(MiniDeckNumbers.title).joined(separator: ", "))")
@@ -246,7 +245,8 @@ final class ClipsSidebarView: NSView, NSDraggingSource {
             RunLoop.main.add(timer, forMode: .common)
             openTimer = timer
         }
-        return operation
+        // In a Matrix it needs a place: that opens meanwhile.
+        return model.library.tab(id)?.kind == .matrix ? [] : operation
     }
 
     fileprivate func endDrop() {
