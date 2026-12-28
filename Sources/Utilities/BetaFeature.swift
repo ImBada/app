@@ -7,6 +7,8 @@ enum BetaFeature {
     case dualDeck
     /// A deck's own Q; the Dual Deck window's comes with that window.
     case deckQuantize
+    /// The Clips window.
+    case clips
 
     var isEnabled: Bool { Self.areEnabled }
 

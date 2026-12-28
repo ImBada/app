@@ -135,7 +135,7 @@ menu item, button or shortcut for it and does not bring it back at launch or wit
 
 A layout (the Layout menu) keeps everything as it is set up, and loading one replaces all of it: the
 windows, every input mapping, Master Output and the layers, the effects and their presets, the cue lists,
-the Dashboard's profiles, the Timecode, the BPM Clock, what is set on each deck, and the Settings window.
+the Clips window's tabs, the Dashboard's profiles, the Timecode, the BPM Clock, what is set on each deck, and the Settings window.
 
 **Check this in every change.** Whatever a change adds that a user can set and that lasts (a setting, a
 window, an effect chain's field, a list, a value in `UserDefaults` or in a file of its own) goes into the

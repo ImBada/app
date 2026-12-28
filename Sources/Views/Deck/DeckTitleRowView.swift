@@ -29,6 +29,8 @@ final class DeckTitleRowView: DeckModelView {
         /// The Dual Deck window, listed with the decks.
         var deckWindows: [ToolWindowEntry] = []
         var showPlaylist: () -> Void = {}
+        /// The Clips window, listed with the Playlist.
+        var mediaWindows: [ToolWindowEntry] = []
         var showEffects: () -> Void = {}
         var showMasterOutput: () -> Void = {}
         var showMasterLayers: () -> Void = {}
@@ -576,6 +578,9 @@ final class DeckMoreMenuButton: ToolbarControlButton {
         }
         menu.addItem(.sectionHeader(title: "Media"))
         menu.addItem(item("Playlist", symbol: "list.bullet", perform: actions.showPlaylist))
+        for window in actions.mediaWindows {
+            menu.addItem(item(window.title, symbol: window.symbol, perform: window.show))
+        }
         if WebBrowserFeature.isEnabled {
             menu.addItem(item("Web Browser", symbol: "globe", perform: actions.showWebBrowserWindow))
         }

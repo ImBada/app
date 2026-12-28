@@ -126,6 +126,8 @@ final class PlayerViewModel: ObservableObject {
     private var nextLoadID: Int = 0
     /// The load Play on Load may start, which no cue's is.
     private var loadIDToPlay: Int?
+    /// The load that plays either way.
+    private var loadIDThatPlays: Int?
     private let defaults: UserDefaults
     /// Video-only clock: the newest time from the display link, and whether a
     /// main-actor update is already queued to apply it.
@@ -181,7 +183,7 @@ final class PlayerViewModel: ObservableObject {
             && pendingLoadRequestID == nil
     }
 
-    private var isLiveExternalInputActive: Bool {
+    var isLiveExternalInputActive: Bool {
         syphonInputActive || browserInputActive
     }
 
@@ -577,6 +579,8 @@ final class PlayerViewModel: ObservableObject {
     /// shown before the file is there. `checksLength`: false for a file whose length is known not to
     /// need a confirmation; it opens before this returns, instead of once its length was read.
     /// `allowsPlayOnLoad`: false for a cue, which says itself whether the file plays.
+    /// `plays`: it plays as soon as it can, whether or not Play on Load is on. Not a still image,
+    /// which that would turn.
     @discardableResult
     func loadVideo(
         url: URL,
@@ -584,13 +588,15 @@ final class PlayerViewModel: ObservableObject {
         playlistItemID: UUID? = nil,
         holdsPicture: Bool = true,
         checksLength: Bool = true,
-        allowsPlayOnLoad: Bool = true
+        allowsPlayOnLoad: Bool = true,
+        plays: Bool = false,
+        webSourceURL: URL? = nil
     ) -> Bool {
         guard permitMediaChangeOrPresentNotice() else { return false }
         cancelWebVideoLoad()
         pendingLoadRequestID = nil
-        prepareVideoLoad(url: url, displayTitle: displayTitle, playlistItemID: playlistItemID, holdsPicture: holdsPicture,
-                         checksLength: checksLength, allowsPlayOnLoad: allowsPlayOnLoad)
+        prepareVideoLoad(url: url, displayTitle: displayTitle, webSourceURL: webSourceURL, playlistItemID: playlistItemID,
+                         holdsPicture: holdsPicture, checksLength: checksLength, allowsPlayOnLoad: allowsPlayOnLoad, plays: plays)
         return true
     }
 
@@ -763,7 +769,8 @@ final class PlayerViewModel: ObservableObject {
         playlistItemID: UUID? = nil,
         holdsPicture: Bool = true,
         checksLength: Bool = true,
-        allowsPlayOnLoad: Bool = true
+        allowsPlayOnLoad: Bool = true,
+        plays: Bool = false
     ) {
         mediaLoadPreflight.cancel()
         // Keep cached web media alive while the confirmation is pending.
@@ -785,7 +792,8 @@ final class PlayerViewModel: ObservableObject {
                 preacquiredCacheLease: lease,
                 webSourceURL: webSourceURL,
                 holdsPicture: holdsPicture,
-                allowsPlayOnLoad: allowsPlayOnLoad
+                allowsPlayOnLoad: allowsPlayOnLoad,
+                plays: plays
             )
         }
         if !checksLength || MediaFileSupport.kind(for: url).isStillVisual {
@@ -809,7 +817,8 @@ final class PlayerViewModel: ObservableObject {
         preacquiredCacheLease: WebVideoCacheLease? = nil,
         webSourceURL: URL? = nil,
         holdsPicture: Bool,
-        allowsPlayOnLoad: Bool
+        allowsPlayOnLoad: Bool,
+        plays: Bool
     ) {
         let loadCacheLease = preacquiredCacheLease
             ?? WebVideoCache.shared.acquireLease(for: url)
@@ -825,6 +834,7 @@ final class PlayerViewModel: ObservableObject {
         previousTask?.cancel()
         let loadID = beginExpectedLoad()
         loadIDToPlay = allowsPlayOnLoad ? loadID : nil
+        loadIDThatPlays = plays ? loadID : nil
         // The deck, Master and Syphon keep the picture until the file has one.
         resetVideoState(holdsPicture: holdsPicture)
         isOpeningFile = true
@@ -2517,7 +2527,8 @@ extension PlayerViewModel: VideoPlayerServiceDelegate {
             if !item.isStillImage { self.applySettingsToLoadedVideo() }
             if let saved { self.restore(saved) }
             // Last, from the in point just put back. A still image's play would turn it.
-            if self.playsOnLoad, self.loadIDToPlay == loadID, !item.isStillImage { self.playInternal() }
+            let plays = self.loadIDThatPlays == loadID || (self.playsOnLoad && self.loadIDToPlay == loadID)
+            if plays, !item.isStillImage { self.playInternal() }
         }
     }
 

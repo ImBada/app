@@ -36,6 +36,17 @@ struct LayoutState: Codable {
         var isLocked: Bool
     }
 
+    /// The Clips window.
+    struct Clips: Codable, Equatable {
+        /// As in the Clips window's file, those this build cannot read too.
+        var tabs: [JSONValue]
+        var selected: UUID
+        /// Into `ClipsModel.tileWidths`.
+        var tileStep: Int
+        var isSidebarVisible: Bool
+        var sidebarWidth: Double
+    }
+
     /// One profile of the Dashboard, under the number that `WindowLayout.dashboards` and the
     /// mappings know it by.
     struct Dashboard: Codable, Equatable {
@@ -82,6 +93,8 @@ struct LayoutState: Codable {
     /// The whole library of effect presets, each as in its file.
     let effectPresets: [JSONValue]?
     let cueLists: CueLists?
+    /// Nil in a build without that window (`BetaFeature.clips`).
+    let clips: Clips?
     let dashboards: [Dashboard]?
     let timecode: Timecode?
     let clock: Clock?
@@ -112,6 +125,7 @@ extension LayoutState {
             effects: read(.effects),
             effectPresets: read(.effectPresets),
             cueLists: read(.cueLists),
+            clips: read(.clips),
             dashboards: read(.dashboards),
             timecode: read(.timecode),
             clock: read(.clock),

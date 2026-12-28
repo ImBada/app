@@ -12,7 +12,7 @@ final class ToolWindow {
     typealias Controller = ToolWindowController & RestorableWindowController
 
     /// Where the Open menu and a deck's More menu list it.
-    enum MenuSection { case decks, control }
+    enum MenuSection { case decks, media, control }
 
     let title: String
     let section: MenuSection
@@ -62,6 +62,13 @@ final class ToolWindow {
         ToolWindow(CueListWindowController.windowTitle, symbol: "list.number", layoutFrame: \.cueList, midi: { CueListModel.shared.midi }) {
             CueListWindowController(model: .shared, presets: .shared)
         },
+        ToolWindow(ClipsWindowController.windowTitle, section: .media, symbol: "square.grid.2x2", beta: .clips,
+                   layoutFrame: \.clips, midi: { ClipsModel.shared.midi }) {
+            ClipsWindowController(model: .shared, openLink: WebBrowserFeature.isEnabled ? { link in
+                WebBrowserWindowController.shared.showWindow()
+                WebBrowserWindowController.shared.viewModel.openNewTab(url: link)
+            } : nil)
+        },
         dualDeck,
     ].filter { $0.beta?.isEnabled ?? true }
 
@@ -104,6 +111,7 @@ extension DeckTitleRowView.Actions {
             newMiniDeck: { MiniDeckWindows.openNew() },
             deckWindows: entries(.decks),
             showPlaylist: { PlaylistWindowController.shared.showWindow() },
+            mediaWindows: entries(.media),
             showEffects: showEffects,
             showMasterOutput: { MasterOutputWindowController.shared.showWindow() },
             showMasterLayers: { LayersWindowController.showWithMasterOutput() },
@@ -137,6 +145,17 @@ extension CueListModel {
         timecode: .shared,
         stage: CueStage(master: MasterOutputWindowController.shared.viewModel, effects: .shared),
         midi: MIDIViewModel(deck: MIDIMappingStore.cueListDeck)
+    )
+}
+
+@MainActor
+extension ClipsModel {
+    /// Knows from launch which clips are open: its window can close and open again meanwhile.
+    static let shared = ClipsModel(
+        library: .shared,
+        master: MasterOutputWindowController.shared.viewModel,
+        midi: MIDIViewModel(deck: MIDIMappingStore.clipsDeck),
+        pictures: ClipPictures(store: .standard)
     )
 }
 

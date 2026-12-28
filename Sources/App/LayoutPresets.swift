@@ -37,6 +37,7 @@ enum WindowLayouts {
             effects: FXMappingEngine.shared.layoutState,
             effectPresets: FXPresetLibrary.shared.layoutState,
             cueLists: CueListModel.shared.layoutState,
+            clips: BetaFeature.clips.isEnabled ? ClipsModel.shared.layoutState : nil,
             dashboards: DashboardStore.shared.layoutState,
             timecode: TimecodeModel.shared.layoutState,
             clock: BeatClockModel.shared.layoutState,
@@ -78,6 +79,7 @@ enum WindowLayouts {
         if let timecode = state?.timecode { TimecodeModel.shared.restore(timecode) }
         // Before the mappings, which go by its controls.
         if let dashboards = state?.dashboards { DashboardWindows.shared.restore(dashboards) }
+        if BetaFeature.clips.isEnabled, let clips = state?.clips { ClipsModel.shared.restore(clips) }
 
         // The preset's single windows open or move first; the others close last.
         let playlist = PlaylistWindowController.shared
@@ -272,7 +274,7 @@ final class LayoutMenuController: NSObject, NSMenuDelegate {
         let sheet = FXPresetNameSheet(title: "Save Layout", confirm: "Save", name: "", placeholder: "Layout Name",
                                       problem: { [library] in library.problem(with: $0) })
         sheet.alert.informativeText = "The layout keeps everything as it is now: the open windows, layers, effects "
-            + "and effect presets, cue lists, Dashboard profiles, settings, and every MIDI, OSC and keyboard mapping. "
+            + "and effect presets, cue lists, clips, Dashboard profiles, settings, and every MIDI, OSC and keyboard mapping. "
             + "It does not keep the videos on the decks."
         guard hasWindowsToSave() else { return }
         guard let name = sheet.runModal() else { return }
@@ -293,8 +295,8 @@ final class LayoutMenuController: NSObject, NSMenuDelegate {
             + "decks open empty. Windows not in the layout close, and every mapping is replaced by the layout's."
             + (preset.state == nil
                 ? "\n\nThis layout is from an earlier version and has nothing else. Layers, effects, effect presets, "
-                    + "cue lists, Dashboard profiles and settings stay as they are."
-                : "\n\nLayers, effects, effect presets, cue lists, Dashboard profiles and settings are replaced "
+                    + "cue lists, clips, Dashboard profiles and settings stay as they are."
+                : "\n\nLayers, effects, effect presets, cue lists, clips, Dashboard profiles and settings are replaced "
                     + "too. What you changed or added since is lost, unless another layout has it.")
         alert.addButton(withTitle: "Load")
         alert.addButton(withTitle: "Cancel")
@@ -309,7 +311,7 @@ final class LayoutMenuController: NSObject, NSMenuDelegate {
         let alert = NSAlert()
         alert.messageText = "Overwrite “\(preset.name)”?"
         alert.informativeText = "The layout will hold everything as it is now: the open windows, layers, effects "
-            + "and effect presets, cue lists, Dashboard profiles, settings and mappings."
+            + "and effect presets, cue lists, clips, Dashboard profiles, settings and mappings."
         alert.addButton(withTitle: "Overwrite")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }

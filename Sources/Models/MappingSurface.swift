@@ -9,8 +9,8 @@ struct MappingSurface: Identifiable {
     let id: Int
     /// Its name in Settings.
     let title: LocalizedStringResource
-    /// The actions Settings lists for it. Nil for Effects, whose store holds effect and preset
-    /// mappings instead.
+    /// The actions Settings lists for it. Nil for Effects and Clips, whose stores hold mappings of
+    /// their own kinds instead.
     let category: MIDIAction.Category?
     /// Whether Settings offers it in this build. Its store is there in every build.
     var isAvailable = true
@@ -27,5 +27,6 @@ struct MappingSurface: Identifiable {
         MappingSurface(id: MIDIMappingStore.cueListDeck, title: "Cue List", category: .cueList),
         MappingSurface(id: MIDIMappingStore.dualDeckDeck, title: "Dual Deck", category: .dualDeck,
                        isAvailable: BeatSync.isSupported),
+        MappingSurface(id: MIDIMappingStore.clipsDeck, title: "Clips", category: nil, isAvailable: BetaFeature.clips.isEnabled),
     ]
 }

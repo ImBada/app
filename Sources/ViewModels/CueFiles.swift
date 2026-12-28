@@ -8,6 +8,8 @@ final class CueFiles {
     struct Info: Equatable, Sendable {
         /// Nil: the file is gone.
         let url: URL?
+        /// Another one at the same place is another file.
+        var modified: Date?
         var isStill = false
         /// Nil when it could not be read.
         var duration: Double?
@@ -23,9 +25,10 @@ final class CueFiles {
         fileprivate static func read(_ file: CueFile, last: Info?) -> Info {
             guard let url = file.resolve() else { return Info(url: nil) }
             var info = Info(url: url)
+            info.modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
             info.isStill = MediaFileSupport.kind(for: url).isStillVisual
             guard !info.isStill else { return info }
-            info.duration = last?.url == url && last?.duration != nil ? last?.duration : MediaDurationProbe.duration(of: url)
+            info.duration = last?.url == url && last?.modified == info.modified && last?.duration != nil ? last?.duration : MediaDurationProbe.duration(of: url)
             info.hotCues = WaveformCache.loadHotCues(for: url)
             return info
         }
