@@ -394,6 +394,7 @@ targets:
       - path: Sources/Views/Components/HeaderMovedWindowView.swift
       - path: Sources/Views/Components/ChoicePillControlButton.swift
       - path: Sources/Views/Components/SegmentedPicker.swift
+      - path: Sources/Views/Components/WindowNameButton.swift
       - path: Sources/Views/Deck/AudioOutputPopover.swift
       - path: Sources/Views/Deck/DeckControlsRowView.swift
       - path: Sources/Views/Deck/DeckHotCueRowView.swift

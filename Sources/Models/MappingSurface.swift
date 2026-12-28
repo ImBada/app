@@ -1,8 +1,8 @@
 import Foundation
 
-/// A window with input mappings of its own, beside the decks, the mini decks and the Dashboard's
-/// profiles. The mapping stores (`MIDIMappingStore.shared`) and Settings' mapping target picker both
-/// follow `all`.
+/// A window with input mappings of its own, beside the decks, the mini decks, the Dashboard's
+/// profiles and the Clips added to the first. The mapping stores (`MIDIMappingStore.shared`) and
+/// Settings' mapping target picker both follow `all`.
 struct MappingSurface: Identifiable {
     /// The number of its store (`MIDIMappingStore.deck`). Saved mappings and layouts carry it:
     /// never change one.
@@ -27,6 +27,7 @@ struct MappingSurface: Identifiable {
         MappingSurface(id: MIDIMappingStore.cueListDeck, title: "Cue List", category: .cueList),
         MappingSurface(id: MIDIMappingStore.dualDeckDeck, title: "Dual Deck", category: .dualDeck,
                        isAvailable: BeatSync.isSupported),
-        MappingSurface(id: MIDIMappingStore.clipsDeck, title: "Clips", category: nil, isAvailable: BetaFeature.clips.isEnabled),
+        // Settings lists every Clips by its name instead (`ClipLibraries`).
+        MappingSurface(id: MIDIMappingStore.clipsDeck, title: "Clips", category: nil, isAvailable: false),
     ]
 }

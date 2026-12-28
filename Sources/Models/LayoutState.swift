@@ -36,9 +36,11 @@ struct LayoutState: Codable {
         var isLocked: Bool
     }
 
-    /// The Clips window.
+    /// One Clips window, under the number that `WindowLayout.clipsWindows` and the mappings know it by.
     struct Clips: Codable, Equatable {
-        /// As in the Clips window's file, those this build cannot read too.
+        var id: Int
+        var name: String
+        /// As in its file, those this build cannot read too.
         var tabs: [JSONValue]
         var selected: UUID
         /// Into `ClipsModel.tileWidths`.
@@ -94,7 +96,7 @@ struct LayoutState: Codable {
     let effectPresets: [JSONValue]?
     let cueLists: CueLists?
     /// Nil in a build without that window (`BetaFeature.clips`).
-    let clips: Clips?
+    let clips: [Clips]?
     let dashboards: [Dashboard]?
     let timecode: Timecode?
     let clock: Clock?
@@ -125,7 +127,7 @@ extension LayoutState {
             effects: read(.effects),
             effectPresets: read(.effectPresets),
             cueLists: read(.cueLists),
-            clips: read(.clips),
+            clips: (read(.clips) as SavedClips?)?.all,
             dashboards: read(.dashboards),
             timecode: read(.timecode),
             clock: read(.clock),
@@ -135,6 +137,32 @@ extension LayoutState {
             waveformSeconds: read(.waveformSeconds),
             settings: read(.settings)
         )
+    }
+}
+
+extension LayoutState.Clips {
+    /// One from before there could be more has neither number nor name.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decodeIfPresent(Int.self, forKey: .id) ?? MIDIMappingStore.clipsDeck,
+            name: try container.decodeIfPresent(String.self, forKey: .name) ?? ClipLibrary.firstName,
+            tabs: try container.decode([JSONValue].self, forKey: .tabs),
+            selected: try container.decode(UUID.self, forKey: .selected),
+            tileStep: try container.decode(Int.self, forKey: .tileStep),
+            isSidebarVisible: try container.decode(Bool.self, forKey: .isSidebarVisible),
+            sidebarWidth: try container.decode(Double.self, forKey: .sidebarWidth)
+        )
+    }
+}
+
+/// A list, or the only one in layouts from before there could be more (up to 2.1.0-b5).
+private struct SavedClips: Decodable {
+    let all: [LayoutState.Clips]
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let one = try? container.decode(LayoutState.Clips.self) { all = [one] } else { all = try container.decode([LayoutState.Clips].self) }
     }
 }
 

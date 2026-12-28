@@ -176,15 +176,17 @@ final class ClipsWindowTests: XCTestCase {
         window.setContentSize(ClipsWindowView.minimumSize)
         model.setSidebarWidth(0)
         settle()
-        XCTAssertEqual(view.titleLabel.stringValue, "Clips")
+        XCTAssertEqual(view.nameButton.name, "Clips")
+        XCTAssertEqual(view.nameButton.borderWidth, 0, "It takes no input")
         XCTAssertEqual(view.tabLabel.stringValue, library.selected.name)
-        let name = view.titleLabel.frame
-        XCTAssertEqual(name.minX, WindowChrome.trafficLightInset)
-        XCTAssertLessThan(name.maxX, view.addTabButton.frame.minX)
+        let name = view.nameButton.frame
+        XCTAssertEqual(name.minX, WindowChrome.trafficLightInset - WindowNameButton.inset)
+        XCTAssertEqual(name.width, view.nameButton.fittingWidth, accuracy: 1, "All of it, also with the smallest list of tabs")
+        XCTAssertLessThanOrEqual(name.maxX, view.addTabButton.frame.minX)
         model.setSidebarVisible(false)
         settle()
-        XCTAssertEqual(view.titleLabel.frame, name, "It stays where it is")
-        XCTAssertLessThan(name.maxX, view.sidebarButton.frame.minX)
+        XCTAssertEqual(view.nameButton.frame, name, "It stays where it is")
+        XCTAssertLessThanOrEqual(name.maxX, view.sidebarButton.frame.minX)
         XCTAssertLessThan(view.sidebarButton.frame.maxX, view.tabLabel.frame.minX)
         XCTAssertGreaterThan(view.tabLabel.frame.width, 60)
     }

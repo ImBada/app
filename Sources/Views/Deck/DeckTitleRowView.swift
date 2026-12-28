@@ -29,7 +29,7 @@ final class DeckTitleRowView: DeckModelView {
         /// The Dual Deck window, listed with the decks.
         var deckWindows: [ToolWindowEntry] = []
         var showPlaylist: () -> Void = {}
-        /// The Clips window, listed with the Playlist.
+        /// Clips, listed with the Playlist.
         var mediaWindows: [ToolWindowEntry] = []
         var showEffects: () -> Void = {}
         var showMasterOutput: () -> Void = {}

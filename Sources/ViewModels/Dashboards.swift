@@ -4,15 +4,12 @@ import Foundation
 /// The Dashboard's profiles at work (#334), each with a model of its own. All that are ON follow their
 /// inputs, whether or not they have a window, until they are deleted.
 @MainActor
-final class Dashboards {
+final class Dashboards: WindowProfiles {
     /// Where `recent` is kept for the next launch.
     static let recentKey = "dashboardRecentProfiles"
 
     let store: DashboardStore
-    /// Every profile, the one whose window was used last at the end. New ones come first.
-    private(set) var recent: [Int]
-    /// Those with a window.
-    private var open: Set<Int> = []
+    let recent: RecentProfiles
     private var models: [Int: DashboardModel] = [:]
     private var subscriptions: [Int: AnyCancellable] = [:]
     /// Sent after a profile was added or deleted, and after `DashboardModel.changes` of any.
@@ -30,9 +27,8 @@ final class Dashboards {
         self.engine = engine
         self.app = app
         self.makeMIDI = makeMIDI
-        let saved = UserDefaults.standard.array(forKey: Self.recentKey) as? [Int] ?? []
-        recent = store.profiles.map(\.id).reversed().filter { !saved.contains($0) } + saved.filter { store.profile($0) != nil }
-        MIDIMappingStore.addDashboards(store.profiles.map(\.id))
+        recent = RecentProfiles(store.profiles.map(\.id), key: Self.recentKey)
+        MIDIMappingStore.addProfiles(store.profiles.map(\.id))
         for profile in store.profiles { makeModel(of: profile) }
     }
 
@@ -57,9 +53,7 @@ final class Dashboards {
     }
 
     /// The one used last, of those with a window if any has one. Nil without profiles.
-    var front: DashboardModel? {
-        (recent.last(where: open.contains) ?? recent.last).map(model)
-    }
+    var front: DashboardModel? { recent.front.map(model) }
 
     /// `front`, or a new profile's where there is none.
     var frontOrNew: DashboardModel { front ?? model(add()) }
@@ -69,26 +63,6 @@ final class Dashboards {
 
     /// The profiles' input handlers.
     var handlers: [MIDIViewModel] { models.values.map(\.midi) }
-
-    // MARK: - Windows
-
-    func windowDidOpen(_ id: Int) {
-        open.insert(id)
-        setRecent(recent.filter { $0 != id } + [id])
-    }
-
-    func windowDidBecomeKey(_ id: Int) {
-        guard open.contains(id) else { return }
-        setRecent(recent.filter { $0 != id } + [id])
-    }
-
-    func windowDidClose(_ id: Int) { open.remove(id) }
-
-    private func setRecent(_ ids: [Int]) {
-        guard ids != recent else { return }
-        recent = ids
-        UserDefaults.standard.set(ids, forKey: Self.recentKey)
-    }
 
     func endEditing() {
         for model in models.values { model.setEditing(false) }
@@ -101,6 +75,10 @@ final class Dashboards {
 
     // MARK: - Profiles
 
+    var names: [(id: Int, name: String)] { store.profiles.map { ($0.id, $0.name) } }
+
+    func problem(with name: String, renaming id: Int?) -> FXPresetNameProblem? { store.problem(with: name, renaming: id) }
+
     /// Adds a profile without controls.
     func add() -> Int { added(store.add(named: DashboardProfile.firstName)) }
 
@@ -112,9 +90,9 @@ final class Dashboards {
     }
 
     private func added(_ profile: DashboardProfile) -> Int {
-        MIDIMappingStore.addDashboards([profile.id])
+        MIDIMappingStore.addProfiles([profile.id])
         makeModel(of: profile)
-        setRecent([profile.id] + recent)
+        recent.add([profile.id])
         changes.send()
         return profile.id
     }
@@ -134,9 +112,9 @@ final class Dashboards {
         }
         store.replaceAll(with: saved)
         let added = store.profiles.filter { models[$0.id] == nil }
-        MIDIMappingStore.addDashboards(added.map(\.id))
+        MIDIMappingStore.addProfiles(added.map(\.id))
         for profile in added { makeModel(of: profile) }
-        setRecent(added.map(\.id).reversed() + recent)
+        recent.add(added.map(\.id))
         for model in models.values { model.profileWasReplaced() }
         changes.send()
     }
@@ -148,9 +126,9 @@ final class Dashboards {
         model.releaseAll()
         model.midi.cancelMapping()
         store.remove(id)
-        setRecent(recent.filter { $0 != id })
+        recent.remove(id)
         subscriptions[id] = nil
-        MIDIMappingStore.removeDashboard(id)
+        MIDIMappingStore.removeProfile(id)
         changes.send()
     }
 }

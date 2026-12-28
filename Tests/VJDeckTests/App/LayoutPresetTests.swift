@@ -349,7 +349,7 @@ final class LayoutPresetTests: XCTestCase {
         let maps = [kept, gone].enumerated().map { i, control in
             MIDIMap(target: .dashboard(control), channel: 0, noteOrCC: UInt8(60 + i), isCC: true, deviceID: 0, deviceName: "All")
         }
-        MIDIMappingStore.addDashboards([MIDIMappingStore.dashboardDeck])
+        MIDIMappingStore.addProfiles([MIDIMappingStore.dashboardDeck])
         MIDIMappingStore.replaceAllMappings(with: [MIDIMappingStore.dashboardDeck: maps], hasControl: { $0 == kept.id },
                                             hasPreset: { _ in true })
         XCTAssertEqual(MIDIMappingStore.forDeck(MIDIMappingStore.dashboardDeck).mappings.keys.compactMap(\.dashboard), [kept])

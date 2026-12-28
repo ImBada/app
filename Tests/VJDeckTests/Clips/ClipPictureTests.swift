@@ -177,10 +177,10 @@ final class ClipPictureTests: XCTestCase {
         var count = 0
         let subscription = pictures.changes.sink {
             count += 1
-            pictures.want(keys)
+            pictures.want(keys, for: self)
         }
         defer { subscription.cancel() }
-        pictures.want(keys)
+        pictures.want(keys, for: self)
         for _ in 0..<1000 where count < 200 { try await Task.sleep(for: .milliseconds(10)) }
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(count, 200)
@@ -189,8 +189,8 @@ final class ClipPictureTests: XCTestCase {
         // Out of sight, the oldest go for one more.
         let one = ClipPictures.Key(url: TestPaths.fixture("core-red-silent.mp4"))
         subscription.cancel()
-        pictures.want(Array(keys[100...]))
-        pictures.want([one])
+        pictures.want(Array(keys[100...]), for: self)
+        pictures.want([one], for: self)
         for _ in 0..<500 where pictures.picture(one) == nil { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(keys.filter { pictures.picture($0) != nil }.count, 159)
         XCTAssertTrue(keys[100...].allSatisfy { pictures.picture($0) != nil })
@@ -201,14 +201,14 @@ final class ClipPictureTests: XCTestCase {
         let pictures = ClipPictures()
         let there = ClipPictures.Key(url: TestPaths.fixture("core-red-silent.mp4"))
         let gone = ClipPictures.Key(url: URL(fileURLWithPath: "/nowhere.mp4"))
-        pictures.want([there, gone])
+        pictures.want([there, gone], for: self)
         for _ in 0..<500 where pictures.picture(there) == nil || !pictures.hasFailed(gone) { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNotNil(pictures.picture(there))
         XCTAssertTrue(pictures.hasFailed(gone))
         pictures.retry()
         XCTAssertFalse(pictures.hasFailed(gone))
 
-        pictures.wantStrip(of: there)
+        pictures.wantStrip(of: there, for: self)
         for _ in 0..<500 where pictures.stripFrame(of: there, at: 0) == nil { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNotNil(pictures.stripFrame(of: there, at: 1))
     }
@@ -224,7 +224,7 @@ final class ClipPictureTests: XCTestCase {
         let date = Date(timeIntervalSinceReferenceDate: 1000.25)
         func read(_ key: ClipPictures.Key) async throws -> CGImage? {
             let pictures = ClipPictures(store: store)
-            pictures.want([key])
+            pictures.want([key], for: self)
             for _ in 0..<500 where pictures.picture(key) == nil && !pictures.hasFailed(key) { try await Task.sleep(for: .milliseconds(10)) }
             return pictures.picture(key)
         }

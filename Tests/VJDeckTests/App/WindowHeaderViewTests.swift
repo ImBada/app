@@ -130,8 +130,8 @@ final class WindowHeaderViewTests: XCTestCase {
             XCTAssertNil(hit(subject, NSPoint(x: -20, y: 17)), subject.name)
             guard subject.name != "Playlist" else { continue }
 
-            // The Dashboard has a menu in place of its title, and Clips the name of its tab too.
-            let names = subject.name == "Clips" ? ["Clips", "Bank 1"] : subject.name == "Dashboard" ? [] : [subject.name]
+            // The Dashboard and Clips have a menu in place of their title, and Clips the name of its tab.
+            let names = subject.name == "Clips" ? ["Bank 1"] : subject.name == "Dashboard" ? [] : [subject.name]
             let titles = view.subviews.compactMap { $0 as? NSTextField }.filter { names.contains($0.stringValue) }
             XCTAssertEqual(titles.count, names.count, subject.name)
             for title in titles {

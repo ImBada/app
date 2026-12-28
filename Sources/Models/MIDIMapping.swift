@@ -863,13 +863,16 @@ final class MIDIMappingStore: ObservableObject {
     /// The Dashboard's first profile. Those added after it count on from `addedDashboards` (#334).
     static let dashboardDeck = 11
     static let dualDeckDeck = 12
+    /// The first Clips. Those added after it count on from `addedClips`.
     static let clipsDeck = 13
-    static let addedDashboards = 201...
+    static let addedDashboards = 201...1000
+    static let addedClips = 1001...
 
     static func isDashboard(_ number: Int) -> Bool { number == dashboardDeck || addedDashboards ~= number }
+    static func isClips(_ number: Int) -> Bool { number == clipsDeck || addedClips ~= number }
 
     /// One store per deck (1-4), mini deck (101-108) and mapping surface (the rest), and one per
-    /// profile of the Dashboard once that is there (`addDashboards`).
+    /// profile of the Dashboard and per Clips once that is there (`addProfiles`).
     static private(set) var shared: [Int: MIDIMappingStore] = {
         var stores: [Int: MIDIMappingStore] = [:]
         for i in Array(1...4) + MappingSurface.all.map(\.id) + Array(MiniDeckNumbers.all) {
@@ -883,15 +886,15 @@ final class MIDIMappingStore: ObservableObject {
     static var browser: MIDIMappingStore { shared[browserDeck]! }
     static var effects: MIDIMappingStore { shared[effectsDeck]! }
 
-    /// Makes the stores of these profiles of the Dashboard.
-    static func addDashboards(_ numbers: [Int]) {
+    /// Makes the stores of these profiles of the Dashboard, or of these Clips.
+    static func addProfiles(_ numbers: [Int]) {
         for number in numbers where shared[number] == nil { shared[number] = MIDIMappingStore(deck: number) }
         deduplicateMappings(in: shared)
     }
 
     /// The profile is deleted, and its mappings with it.
-    static func removeDashboard(_ number: Int) {
-        guard isDashboard(number), let store = shared.removeValue(forKey: number) else { return }
+    static func removeProfile(_ number: Int) {
+        guard isDashboard(number) || isClips(number), let store = shared.removeValue(forKey: number) else { return }
         store.clearPendingTargets()
         store.isMappingMode = false
         store.mappings = [:]
@@ -942,6 +945,12 @@ final class MIDIMappingStore: ObservableObject {
 
     let deck: Int
     var isDashboard: Bool { Self.isDashboard(deck) }
+    var isClips: Bool { Self.isClips(deck) }
+
+    /// Several windows of a kind, each with inputs of its own. The same one can be used in any of them.
+    private enum Family { case dashboards, clips }
+    private var family: Family? { isDashboard ? .dashboards : isClips ? .clips : nil }
+
     /// While off, inputs find no mapping here. They can still be learned, and stay taken for other
     /// decks and effects. Only a Dashboard profile is ever off (`DashboardModel.setOn`).
     var isOn = true
@@ -1017,7 +1026,8 @@ final class MIDIMappingStore: ObservableObject {
         case Self.effectsDeck: Self.effectStorageKey
         case Self.dashboardDeck: Self.dashboardStorageKey
         case Self.clipsDeck: Self.clipsStorageKey
-        default: Self.isDashboard(deck) ? "\(Self.dashboardStorageKey)_\(deck)" : nil
+        default: Self.isDashboard(deck) ? "\(Self.dashboardStorageKey)_\(deck)"
+            : Self.isClips(deck) ? "\(Self.clipsStorageKey)_\(deck)" : nil
         }
         storedLists = ownKey.map { [StoredMappingList(key: $0, kinds: [.midi, .keyboard, .osc])] }
             ?? [StoredMappingList(key: "MIDIMappings_deck\(deck)", kinds: [.midi, .keyboard]),
@@ -1076,8 +1086,8 @@ final class MIDIMappingStore: ObservableObject {
 
     /// Stores a learned or edited mapping. Any other mapping with the same
     /// input, on any deck or effect, is removed: one input drives one target,
-    /// and the last one learned wins. Only the Dashboard's profiles leave each other's alone: each
-    /// can use the same knob its own way.
+    /// and the last one learned wins. Only the Dashboard's profiles leave each other's alone, and so do
+    /// several Clips: each can use the same knob its own way.
     @discardableResult
     func setMapping(_ map: MIDIMap) -> Bool {
         guard canStore(map) else { return false }
@@ -1149,23 +1159,23 @@ final class MIDIMappingStore: ObservableObject {
     }
 
     /// Effect and preset mappings belong to the Effects store, those of the Dashboard's controls to
-    /// its profiles', those of the Clips window to its, and actions to the others.
+    /// its profiles', those of a Clips window to its own, and actions to the others.
     private func canStore(_ map: MIDIMap) -> Bool {
         guard map.isValidForAction else { return false }
         switch map.target {
         case .action: return !hasOneList
         case .effect, .preset: return deck == Self.effectsDeck
         case .dashboard: return isDashboard
-        case .clip: return deck == Self.clipsDeck
+        case .clip: return isClips
         }
     }
 
     /// Whether it holds something else than actions.
-    private var hasOneList: Bool { deck == Self.effectsDeck || deck == Self.clipsDeck || isDashboard }
+    private var hasOneList: Bool { deck == Self.effectsDeck || family != nil }
 
     /// Whether an input can have only one target in this store and `other` together.
     private func competesForInputs(with other: MIDIMappingStore) -> Bool {
-        other === self || !isDashboard || !other.isDashboard
+        other === self || family == nil || family != other.family
     }
 
     /// Whether `map` can be stored here without taking its input from another mapping.
@@ -1187,20 +1197,25 @@ final class MIDIMappingStore: ObservableObject {
             .flatMap { deck, store in store.sortedMappings.filter { $0.conflicts(with: map) }.map { InputUser(deck: deck, map: $0) } }
     }
 
-    /// Lower deck numbers win. The Dashboard's stores come after the mini decks' too and the effects
-    /// store last, so actions keep an input over a Dashboard control, and both over an effect.
+    /// Lower deck numbers win. The Dashboard's stores come after the mini decks' too, then the effects store,
+    /// so actions keep an input over a Dashboard control, and both over an effect. Those of the Clips come last:
+    /// a build without that window does not know them, so what was mapped there since took its input from them.
     private static func deduplicateMappings(in stores: [Int: MIDIMappingStore]) {
         var claimedMaps: [MIDIMap] = []
-        for (deck, store) in stores.sorted(by: { $0.key < $1.key }) where deck != effectsDeck && !store.isDashboard {
+        for (deck, store) in stores.sorted(by: { $0.key < $1.key }) where deck != effectsDeck && store.family == nil {
             store.removeDuplicateMappings(claimedBy: &claimedMaps)
         }
-        let actionMaps = claimedMaps
-        for store in stores.values where store.isDashboard {
-            var ownMaps = actionMaps
-            store.removeDuplicateMappings(claimedBy: &ownMaps)
-            claimedMaps += ownMaps.dropFirst(actionMaps.count)
+        func claim(_ family: Family) {
+            let othersMaps = claimedMaps
+            for store in stores.values where store.family == family {
+                var ownMaps = othersMaps
+                store.removeDuplicateMappings(claimedBy: &ownMaps)
+                claimedMaps += ownMaps.dropFirst(othersMaps.count)
+            }
         }
+        claim(.dashboards)
         stores[effectsDeck]?.removeDuplicateMappings(claimedBy: &claimedMaps)
+        claim(.clips)
     }
 
     private func removeConflictingMappings(with map: MIDIMap) {
@@ -1279,17 +1294,21 @@ final class MIDIMappingStore: ObservableObject {
 
     // MARK: - Layout presets
 
+    /// Whether a layout says that it knew this store also when it has no mappings: the Dashboard's
+    /// profiles and all Clips but the first, which come and go.
+    private var isKnownToLayouts: Bool { isDashboard || Self.addedClips ~= deck }
+
     /// Every store's mappings by store number, as a layout preset keeps them. Stores without any
-    /// are left out, but not a Dashboard profile's: a layout says which profiles it knew.
+    /// are left out, but not those of `isKnownToLayouts`.
     static func allMappings() -> [Int: [MIDIMap]] {
         shared.compactMapValues { store in
             let maps = store.sortedMappings
-            return maps.isEmpty && !store.isDashboard ? nil : maps
+            return maps.isEmpty && !store.isKnownToLayouts ? nil : maps
         }
     }
 
     /// Replaces every store's mappings with `maps` (a layout preset's), after ending mapping
-    /// mode everywhere. A store missing from `maps` ends up with none, but a Dashboard profile added
+    /// mode everywhere. A store missing from `maps` ends up with none, but a Dashboard profile or Clips added
     /// since the layout was saved keeps its own, except the inputs the layout uses. Inputs that load an effect
     /// preset that is gone (`hasPreset` false) are left out, as deleting the preset would have, and
     /// so are those of a Dashboard control that is gone (`hasControl`).
@@ -1299,12 +1318,13 @@ final class MIDIMappingStore: ObservableObject {
             store.clearPendingTargets()
             store.isMappingMode = false
         }
-        for (deck, store) in shared where maps[deck] != nil || !store.isDashboard {
+        for (deck, store) in shared where maps[deck] != nil || !store.isKnownToLayouts {
             store.replaceMappings(with: maps[deck] ?? [], hasControl: hasControl, hasPreset: hasPreset)
         }
-        let actionsAndEffects = shared.values.filter { !$0.isDashboard }.flatMap(\.sortedMappings)
-        for (deck, store) in shared where maps[deck] == nil && store.isDashboard {
-            for map in actionsAndEffects { store.removeConflictingMappings(with: map) }
+        for (deck, store) in shared where maps[deck] == nil && store.isKnownToLayouts {
+            for (number, other) in shared where maps[number] != nil && store.competesForInputs(with: other) {
+                for map in other.sortedMappings { store.removeConflictingMappings(with: map) }
+            }
         }
         // One input drives one target, as when mappings load at launch.
         deduplicateMappings(in: shared)

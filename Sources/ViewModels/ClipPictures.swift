@@ -4,7 +4,7 @@ import Foundation
 
 /// The pictures of the Clips window: one for each clip in sight, and a strip of them over the whole
 /// video for the one under the pointer. Made off the main thread and kept as far as there is room;
-/// the first kind on disk too.
+/// the first kind on disk too. One for every Clips, so that they share what is kept.
 @MainActor
 final class ClipPictures {
     struct Key: Hashable {
@@ -37,6 +37,8 @@ final class ClipPictures {
     private var lastSeen: [Key: Int] = [:]
     /// Counts what `want` was asked.
     private var turn = 0
+    /// By the window that shows them, in order.
+    private var shown: [ObjectIdentifier: [Key]] = [:]
     private var inSight: Set<Key> = []
     /// Files without a picture, such as damaged ones. Not tried again until `retry`.
     private var failed: Set<Key> = []
@@ -48,6 +50,7 @@ final class ClipPictures {
     private var stripOrder: [Key] = []
     private var finishedStrips: Set<Key> = []
     private var stripKey: Key?
+    private var stripOwner: ObjectIdentifier?
     private var stripRequest: StripRequest?
 
     private let queue = DispatchQueue(label: "com.bada.VJDeck.clip-pictures", qos: .utility)
@@ -65,12 +68,16 @@ final class ClipPictures {
     func picture(_ key: Key) -> CGImage? { pictures[key] }
     func hasFailed(_ key: Key) -> Bool { failed.contains(key) }
 
-    /// The clips in sight, the first ones first. What was wanted before and is not any more is left out.
-    func want(_ keys: [Key]) {
+    /// The clips in sight in one window, the first ones first. What was wanted there before and is not any
+    /// more is left out. The other windows' come after them.
+    func want(_ keys: [Key], for owner: AnyObject) {
         turn += 1
-        inSight = Set(keys)
-        for key in keys where pictures[key] != nil { lastSeen[key] = turn }
-        wanted = keys.filter { pictures[$0] == nil && !failed.contains($0) }
+        shown[ObjectIdentifier(owner)] = nil
+        let all = keys + shown.values.joined()
+        if !keys.isEmpty { shown[ObjectIdentifier(owner)] = keys }
+        inSight = Set(all)
+        for key in inSight where pictures[key] != nil { lastSeen[key] = turn }
+        wanted = all.filter { pictures[$0] == nil && !failed.contains($0) }
         readNext()
     }
 
@@ -130,8 +137,11 @@ final class ClipPictures {
         func cancel() { lock.withLock { isCancelled = true } }
     }
 
-    /// Reads the video's strip, for the pointer over it; nil once that is gone.
-    func wantStrip(of key: Key?) {
+    /// Reads the video's strip, for the pointer over it in a window; nil once that is gone from there. It
+    /// can be over another one's by then.
+    func wantStrip(of key: Key?, for owner: AnyObject) {
+        guard key != nil || stripOwner == ObjectIdentifier(owner) else { return }
+        stripOwner = key == nil ? nil : ObjectIdentifier(owner)
         guard key != stripKey else { return }
         stripRequest?.cancel()
         stripRequest = nil

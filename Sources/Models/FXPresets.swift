@@ -31,6 +31,19 @@ enum FXStorage {
         }
     }
 
+    /// Removes a file, after what is still to be written to it.
+    static func remove(_ url: URL) {
+        queue.async { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// Keeps a file that this build cannot read beside the new one that the next change writes.
+    static func setAside(_ url: URL, for name: String) {
+        let kept = url.deletingPathExtension().appendingPathExtension("unreadable.json")
+        try? FileManager.default.removeItem(at: kept)
+        try? FileManager.default.moveItem(at: url, to: kept)
+        print("[\(name)] Could not read \(url.lastPathComponent): kept as \(kept.lastPathComponent)")
+    }
+
     /// Waits for every write queued so far.
     static func flush() {
         queue.sync {}

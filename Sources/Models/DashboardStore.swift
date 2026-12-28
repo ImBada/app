@@ -223,11 +223,7 @@ final class DashboardStore: ObservableObject {
     private func load() -> Bool {
         guard let data = try? Data(contentsOf: url) else { return false }
         guard let file = try? JSONDecoder().decode(File.self, from: data), file.profiles != nil || file.controls != nil else {
-            // The next change writes a new file: this one is kept beside it.
-            let kept = url.deletingPathExtension().appendingPathExtension("unreadable.json")
-            try? FileManager.default.removeItem(at: kept)
-            try? FileManager.default.moveItem(at: url, to: kept)
-            print("[Dashboard] Could not read \(url.lastPathComponent): kept as \(kept.lastPathComponent)")
+            FXStorage.setAside(url, for: "Dashboard")
             return false
         }
         if let controls = file.controls {

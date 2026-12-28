@@ -120,7 +120,7 @@ final class ToolWindowControllerTests: XCTestCase {
             let library = ClipLibrary(url: cueListURL.deletingLastPathComponent().appendingPathComponent("clips.json"), defaults: defaults)
             let model = ClipsModel(library: library, master: MasterOutputViewModel(), midi: midi,
                                    decks: Just([:]).eraseToAnyPublisher(), defaults: defaults)
-            let controller = ClipsWindowController(model: model)
+            let controller = ClipsWindowController(model: model, recent: RecentProfiles([library.id], key: "recent", defaults: defaults))
             return Subject(name: name, controller: controller, show: { controller.showWindow() },
                            save: { controller.saveState() }, midi: midi)
         case "Dashboard":

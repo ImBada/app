@@ -89,6 +89,7 @@ extension MIDIMap {
 extension MIDIMappingStore.InputUser {
     /// "Deck 1 · Volume" or "Master · Blur · Mix".
     var name: String {
+        if let clip = map.clip, let library = ClipLibraries.shared.library(deck) { return "\(library.title) · \(clip.name)" }
         guard case .action(let action) = map.target else { return map.target.title }
         return DashboardTarget.app(AppControlTarget(surface: deck, action: action)).title
     }

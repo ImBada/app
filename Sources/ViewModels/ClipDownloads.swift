@@ -2,7 +2,8 @@ import Combine
 import Foundation
 
 /// Downloads the web videos of clips ahead, so that they play at once, and keeps their files in the
-/// web video cache for as long as there is a clip of them.
+/// web video cache for as long as there is a clip of them. One for every Clips: each says what it needs,
+/// and the same video is downloaded once.
 @MainActor
 final class ClipDownloads {
     typealias Download = (_ url: URL, _ report: @escaping @Sendable (WebVideoDownloadState) -> Void) async throws -> WebVideoDownloadResult
@@ -14,8 +15,8 @@ final class ClipDownloads {
     private(set) var states: [URL: WebVideoDownloadState] = [:]
     /// Sent after `states` changed.
     let changes = PassthroughSubject<Void, Never>()
-    /// A video is there.
-    var onDone: (_ link: URL, _ file: URL, _ title: String) -> Void = { _, _, _ in }
+    /// Sent when a video is there.
+    let done = PassthroughSubject<(link: URL, file: URL, title: String), Never>()
 
     private let download: Download
     private let cache: WebVideoCache
@@ -23,6 +24,9 @@ final class ClipDownloads {
     private var waiting: [URL] = []
     /// By the file they keep.
     private var leases: [URL: WebVideoCacheLease] = [:]
+    /// What each Clips asked for and has last.
+    private var wanted: [ObjectIdentifier: Set<URL>] = [:]
+    private var kept: [ObjectIdentifier: Set<URL>] = [:]
 
     init(cache: WebVideoCache = .shared, download: Download? = nil) {
         self.cache = cache
@@ -30,9 +34,10 @@ final class ClipDownloads {
         self.download = download ?? { url, report in try await service.download(urlString: url.absoluteString, onStateChange: report) }
     }
 
-    /// Downloads those that neither are on their way nor failed, and stops those not asked for any more.
-    func want(_ links: [URL]) {
-        let wanted = Set(links)
+    /// Downloads those that neither are on their way nor failed, and stops those that no one asks for any more.
+    func want(_ links: [URL], for owner: AnyObject) {
+        self.wanted[ObjectIdentifier(owner)] = Set(links)
+        let wanted = self.wanted.values.reduce(into: Set()) { $0.formUnion($1) }
         var didChange = false
         for (link, _) in states where !wanted.contains(link) {
             tasks.removeValue(forKey: link)?.cancel()
@@ -93,7 +98,7 @@ final class ClipDownloads {
             if let lease = done.cacheLease {
                 if let old = leases.updateValue(lease, forKey: file) { cache.releaseLease(old) }
             }
-            onDone(link, file, done.title)
+            self.done.send((link, file, done.title))
         case .failure(let error):
             states[link] = .failed(error.localizedDescription)
         }
@@ -101,12 +106,21 @@ final class ClipDownloads {
         startNext()
     }
 
-    /// Keeps these files of the cache from being removed, and no others.
-    func keep(_ files: Set<URL>) {
-        for (file, lease) in leases where !files.contains(file) {
+    /// Keeps these files of the cache from being removed, and no others but those that others keep.
+    func keep(_ files: Set<URL>, for owner: AnyObject) {
+        kept[ObjectIdentifier(owner)] = files
+        let all = kept.values.reduce(into: Set()) { $0.formUnion($1) }
+        for (file, lease) in leases where !all.contains(file) {
             leases[file] = nil
             cache.releaseLease(lease)
         }
         for file in files where leases[file] == nil { leases[file] = cache.acquireLease(for: file) }
+    }
+
+    /// It is deleted.
+    func forget(_ owner: AnyObject) {
+        want([], for: owner)
+        keep([], for: owner)
+        (wanted[ObjectIdentifier(owner)], kept[ObjectIdentifier(owner)]) = (nil, nil)
     }
 }

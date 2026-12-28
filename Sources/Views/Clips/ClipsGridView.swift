@@ -44,6 +44,8 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
     private var hover: Hover?
     private var stripStart: DispatchWorkItem?
     private(set) var nameField: ClipNameField?
+    /// Whether the window is open (`ClipsWindowView`).
+    var isShown = true
     private var subscriptions: Set<AnyCancellable> = []
 
     init(model: ClipsModel) {
@@ -57,7 +59,10 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
         addSubview(emptyLabel)
         addSubview(insertLine)
         registerForDraggedTypes([.clips] + NSPasteboard.deckMediaTypes)
-        model.pictures.changes.sink { [weak self] in self?.showTiles() }.store(in: &subscriptions)
+        model.pictures.changes.sink { [weak self] in
+            guard let self, isShown else { return }
+            showTiles()
+        }.store(in: &subscriptions)
         model.pictures.stripChanges.sink { [weak self] in self?.showPicture(of: self?.hover?.clip) }.store(in: &subscriptions)
     }
 
@@ -241,7 +246,7 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
         placeNameField()
         updateProgress()
         guard window?.isVisible ?? false else { return }
-        model.pictures.want(keys)
+        model.pictures.want(keys, for: model)
     }
 
     private func makeTile() -> ClipTileView {
@@ -358,11 +363,11 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
         if hover?.clip != last?.clip {
             stripStart?.cancel()
             stripStart = nil
-            model.pictures.wantStrip(of: nil)
+            model.pictures.wantStrip(of: nil, for: model)
             if let clip, hover != nil, let key = model.stripKey(of: clip) {
                 let start = DispatchWorkItem { [weak self] in
                     guard let self, self.hover?.clip == clip.id else { return }
-                    self.model.pictures.wantStrip(of: key)
+                    self.model.pictures.wantStrip(of: key, for: self.model)
                 }
                 stripStart = start
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: start)
