@@ -84,8 +84,8 @@ extension ClipsWindowView {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = MediaFileSupport.pickerContentTypes
-        panel.beginSheetModal(for: window) { [model] response in
-            if response == .OK { model.add(panel.urls, to: tab, at: place) }
+        panel.beginSheetModal(for: window) { [weak model] response in
+            if response == .OK { model?.add(panel.urls, to: tab, at: place) }
         }
     }
 
@@ -95,15 +95,15 @@ extension ClipsWindowView {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = MediaFileSupport.pickerContentTypes
         if keepsName, let name = model.library.clip(id)?.file?.name { panel.message = "Find “\(name)”" }
-        panel.beginSheetModal(for: window) { [model] response in
-            if response == .OK, let url = panel.url { model.setFile(url, of: id, keepsName: keepsName) }
+        panel.beginSheetModal(for: window) { [weak model] response in
+            if response == .OK, let url = panel.url { model?.setFile(url, of: id, keepsName: keepsName) }
         }
     }
 
     private func askForLink(for tab: UUID, at place: ClipPlace?) {
         guard let window else { return }
         MIDIMappingStore.stopWaitingForInput()
-        ClipLinkSheet().begin(in: window) { [model] in model.add([$0], to: tab, at: place) }
+        ClipLinkSheet().begin(in: window) { [weak model] in model?.add([$0], to: tab, at: place) }
     }
 
     // MARK: A Matrix's rows and columns
@@ -213,7 +213,7 @@ extension ClipsWindowView {
 
     private func deleteTab(_ id: UUID) {
         guard let tab = model.library.tab(id) else { return }
-        confirm("Delete “\(tab.name)”?", "Delete", losing: tab.allClips.count) { [model] in model.deleteTab(id) }
+        confirm("Delete “\(tab.name)”?", "Delete", losing: tab.allClips.count) { [weak model] in model?.deleteTab(id) }
     }
 }
 

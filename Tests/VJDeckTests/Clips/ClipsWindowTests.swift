@@ -52,8 +52,12 @@ final class ClipsWindowTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        weak var closedModel = model
+        weak var closedMaster = master
         view.stop()
         window.close()
+        // AppKit keeps a window that had a sheet.
+        window.contentView = nil
         (window, view) = (nil, nil)
         model.windowDidClose()
         model.midi.cancelMapping()
@@ -70,6 +74,15 @@ final class ClipsWindowTests: XCTestCase {
         for player in players.values { player.cleanup() }
         players = [:]
         MiniDeckRegistry.shared.unregister(101)
+        // One that stays goes on following the decks, and saves its layers over those of later tests.
+        // What this method released itself goes once it gives way.
+        let deadline = CACurrentMediaTime() + 5
+        while closedModel != nil || closedMaster != nil, CACurrentMediaTime() < deadline {
+            await Task.yield()
+            autoreleasepool { settle(0.005) }
+        }
+        XCTAssertNil(closedModel)
+        XCTAssertNil(closedMaster)
         restoreMaster()
         FXStorage.flush()
         try? FileManager.default.removeItem(at: directory)
@@ -136,6 +149,24 @@ final class ClipsWindowTests: XCTestCase {
         XCTAssertTrue(item.isEnabled, item.title)
         _ = item.target?.perform(item.action, with: item)
         settle()
+    }
+
+    func testAClosedWindowIsReleased() throws {
+        weak var grid: ClipsGridView?
+        weak var closed: ClipsWindowView?
+        weak var tile: ClipTileView?
+        autoreleasepool {
+            let view = ClipsWindowView(model: model)
+            let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            settle()
+            view.stop()
+            window.close()
+            (grid, closed, tile) = (view.grid, view, view.grid.tiles.values.first)
+            XCTAssertNotNil(tile)
+        }
+        waitUntil("released") { autoreleasepool { settle() }; return grid == nil && closed == nil && tile == nil }
     }
 
     // MARK: Tiles

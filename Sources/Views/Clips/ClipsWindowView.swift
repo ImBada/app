@@ -24,6 +24,7 @@ final class ClipsWindowView: HeaderMovedWindowView {
     let sidebar: ClipsSidebarView
     let deckRow: ClipsDeckRow
     let grid: ClipsGridView
+    private let gridScrollView: NSScrollView
     let deckHeads: ClipsDeckHeads
     let columnHeads: ClipsColumnHeads
     let mappingBar = ClipsMappingBar()
@@ -63,6 +64,7 @@ final class ClipsWindowView: HeaderMovedWindowView {
         sidebar = ClipsSidebarView(model: model)
         deckRow = ClipsDeckRow(model: model)
         grid = ClipsGridView(model: model)
+        gridScrollView = grid.makeScrollView()
         deckHeads = ClipsDeckHeads(model: model, grid: grid, miniDeck: miniDeck)
         columnHeads = ClipsColumnHeads(model: model, grid: grid)
         mappingButton = InputMappingButton(midi: model.midi, pointSize: 11, size: Self.toolSize)

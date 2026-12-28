@@ -14,7 +14,8 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
     static let addColumnWidth: CGFloat = 40
 
     let model: ClipsModel
-    let scrollView = NSScrollView()
+    /// Weak: it holds this view. The window holds it.
+    private(set) weak var scrollView: NSScrollView!
     /// The menus are the window's.
     var makeMenu: (_ clip: UUID?, _ frameTime: Double?, _ place: ClipPlace?) -> NSMenu? = { _, _, _ in nil }
     /// After it was scrolled, or its tiles changed their size.
@@ -56,7 +57,14 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
         addSubview(emptyLabel)
         addSubview(insertLine)
         registerForDraggedTypes([.clips] + NSPasteboard.deckMediaTypes)
+        model.pictures.changes.sink { [weak self] in self?.showTiles() }.store(in: &subscriptions)
+        model.pictures.stripChanges.sink { [weak self] in self?.showPicture(of: self?.hover?.clip) }.store(in: &subscriptions)
+    }
 
+    /// The view that this one scrolls in, once.
+    func makeScrollView() -> NSScrollView {
+        let scrollView = NSScrollView()
+        self.scrollView = scrollView
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
@@ -65,16 +73,15 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.documentView = self
         scrollView.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification, object: scrollView.contentView)
-            .sink { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.showTiles()
-                    self?.onScroll()
-                }
-            }
-            .store(in: &subscriptions)
-        model.pictures.changes.sink { [weak self] in self?.showTiles() }.store(in: &subscriptions)
-        model.pictures.stripChanges.sink { [weak self] in self?.showPicture(of: self?.hover?.clip) }.store(in: &subscriptions)
+        // Not a publisher: that would hold the content view, which holds this one.
+        NotificationCenter.default.addObserver(self, selector: #selector(wasScrolled), name: NSView.boundsDidChangeNotification,
+                                               object: scrollView.contentView)
+        return scrollView
+    }
+
+    @objc private func wasScrolled() {
+        showTiles()
+        onScroll()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -290,8 +297,8 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
     // MARK: What the tiles do
 
     private func connect(_ tile: ClipTileView, _ place: ClipPlace, _ clip: Clip?) {
-        tile.onPress = { [weak self] in
-            guard let self else { return }
+        tile.onPress = { [weak self, weak tile] in
+            guard let self, let tile else { return }
             self.window?.makeFirstResponder(self)
             if self.isMapping {
                 self.model.midi.selectClipForMapping(.place(place))
