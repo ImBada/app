@@ -9,10 +9,16 @@ final class ClipsWindowController: ToolWindowController, RestorableWindowControl
 
     let model: ClipsModel
     private let openLink: ((URL) -> Void)?
+    private let miniDeck: (Int) -> MiniDeckController?
+    private let showDeck: (Int) -> Void
 
-    init(model: ClipsModel, openLink: ((URL) -> Void)? = nil) {
+    /// `showDeck` shows the window of a deck or mini deck, which opens if it was closed.
+    init(model: ClipsModel, openLink: ((URL) -> Void)? = nil, miniDeck: @escaping (Int) -> MiniDeckController? = { _ in nil },
+         showDeck: @escaping (Int) -> Void = { _ in }) {
         self.model = model
         self.openLink = openLink
+        self.miniDeck = miniDeck
+        self.showDeck = showDeck
         super.init(stateKey: Self.stateKey, lastFrameKey: Self.lastFrameKey)
     }
 
@@ -31,7 +37,7 @@ final class ClipsWindowController: ToolWindowController, RestorableWindowControl
     override func makeWindow() -> NSWindow {
         let window = WindowChrome.makeToolWindow(title: Self.windowTitle, contentSize: ClipsWindowView.defaultSize)
         window.contentMinSize = ClipsWindowView.minimumSize
-        window.contentView = ClipsWindowView(model: model, openLink: openLink)
+        window.contentView = ClipsWindowView(model: model, openLink: openLink, miniDeck: miniDeck, showDeck: showDeck)
         return window
     }
 

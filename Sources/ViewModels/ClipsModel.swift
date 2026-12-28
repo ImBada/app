@@ -24,7 +24,8 @@ final class ClipsModel {
     let pictures: ClipPictures
     private let downloads: ClipDownloads
     private let files = CueFiles()
-    private let master: MasterOutputViewModel
+    /// Its layers and what is on its decks are shown beside a Matrix too.
+    let master: MasterOutputViewModel
     private let defaults: UserDefaults
 
     /// A clip on a deck, or on its way there.
@@ -116,6 +117,10 @@ final class ClipsModel {
 
     private func libraryDidChange() {
         if let selectedClip, library.tab(of: selectedClip)?.id != library.selectedID { self.selectedClip = nil }
+        // The inputs of the other kind of tab rest, and what waited there is out of sight.
+        let kind = library.selected.kind
+        midi.store.clipKind = kind
+        if let waiting = midi.store.pendingClip?.kind, waiting != kind { midi.store.pendingClip = nil }
         if hasBeenOpen { files.follow(Set(library.clips.compactMap(\.file))) }
         downloads.keep(Set(library.clips.filter(\.isWeb).compactMap { $0.file?.path.map { URL(fileURLWithPath: $0).standardizedFileURL } }))
         updateDownloads()
@@ -228,6 +233,13 @@ final class ClipsModel {
     /// The decks the clip is open on, in order.
     func decks(with clip: UUID) -> [Int] { open.filter { $0.value.clip == clip }.keys.sorted() }
 
+    /// The decks that clips of the tab are open on, in order.
+    func decks(with tab: ClipTab) -> [Int] {
+        guard !open.isEmpty else { return [] }
+        let clips = Set(tab.allClips.map(\.id))
+        return open.filter { clips.contains($0.value.clip) }.keys.sorted()
+    }
+
     /// How far playback of the clip is on a deck, 0–1; nil while it is not there yet or has no length.
     func progress(on number: Int) -> Double? {
         guard let open = open[number], let player = decks[number], Self.has(open.url, player), player.hasPlayableTimeline,
@@ -243,21 +255,20 @@ final class ClipsModel {
     }
 
     func presence(of tab: ClipTab) -> Presence {
-        let clips = Set(tab.clips.map(\.id))
-        let numbers = open.filter { clips.contains($0.value.clip) }.keys
+        let numbers = decks(with: tab)
         return numbers.isEmpty ? .none : numbers.contains(where: decksOnMaster.contains) ? .onMaster : .open
     }
 
-    /// The deck that the tab's clips play on. Not another one in place of one that is closed: that
+    /// The deck that a Bank's clips play on. Not another one in place of one that is closed: that
     /// could be on Master now.
     func deck(of tab: ClipTab) -> Int? { tab.deck ?? decks.keys.min() }
 
-    /// Has the tab shown play on that deck from now on. Its clips stay where they are open.
+    /// Has the Bank shown play on that deck from now on. Its clips stay where they are open.
     func setDeck(_ number: Int) { library.setDeck(number, of: library.selectedID) }
 
-    /// Empties the deck of the tab shown.
-    func ejectDeck() {
-        guard let number = deck(of: library.selected), let player = decks[number] else { return }
+    /// Empties a deck.
+    func eject(_ number: Int) {
+        guard let player = decks[number] else { return }
         if player.syphonInputActive { player.disconnectSyphonInput() }
         if player.browserInputActive { player.disconnectBrowserInput() }
         player.unloadVideo()
@@ -305,35 +316,50 @@ final class ClipsModel {
 
     func isStill(_ clip: Clip) -> Bool { clip.file.flatMap { files.infos[$0]?.isStill } ?? false }
 
-    /// A press on a clip: it plays from its start on the tab's deck, or on `deck`. On a mini deck, which
-    /// lies over the picture, a press on what is there already takes it off.
+    /// A press on a clip: it plays from its start on its tab's deck, or its row's, or on `deck`. On a mini
+    /// deck, which lies over the picture, a press on what is there already takes it off.
     func press(_ id: UUID, on deck: Int? = nil) {
-        guard let tab = library.tab(of: id), let clip = library.clip(id) else { return }
+        if let problem = play(id, on: deck, takesOff: true) { problems.send(problem) }
+    }
+
+    /// Plays every clip in a column of the Matrix shown, each on its row's deck. None is taken off.
+    func pressColumn(_ column: Int) {
+        let failed = library.selected.placedClips.compactMap { place, clip -> String? in
+            guard case .matrix(deck: _, column: column) = place else { return nil }
+            return play(clip.id, takesOff: false)
+        }
+        if !failed.isEmpty { problems.send(failed.joined(separator: " · ")) }
+    }
+
+    /// Returns why it could not.
+    private func play(_ id: UUID, on deck: Int? = nil, takesOff: Bool) -> String? {
+        guard let tab = library.tab(of: id), let place = tab.place(of: id), let clip = tab.clip(at: place) else { return nil }
         switch state(of: clip) {
         case .ready: break
-        case .missing: return problems.send("“\(clip.title)” is missing")
-        case .downloading: return problems.send("“\(clip.title)” is still downloading")
-        case .failed: return problems.send("“\(clip.title)” could not be downloaded")
+        case .missing: return "“\(clip.title)” is missing"
+        case .downloading: return "“\(clip.title)” is still downloading"
+        case .failed: return "“\(clip.title)” could not be downloaded"
         }
-        guard let number = deck ?? self.deck(of: tab) else { return problems.send("No deck is open") }
-        guard let player = decks[number] else { return problems.send("\(MiniDeckNumbers.title(for: number)) is closed") }
+        let own = if case .matrix(let row, _) = place { Optional(row) } else { self.deck(of: tab) }
+        guard let number = deck ?? own else { return "No deck is open" }
+        guard let player = decks[number] else { return "\(MiniDeckNumbers.title(for: number)) is closed" }
         // A press right after the clip came, before its file was looked for.
-        guard let file = clip.file, let info = files.infos[file], let url = info.url else { return }
-        // The first deck that a tab's clips play on stays it.
-        if deck == nil, tab.deck == nil { library.setDeck(number, of: tab.id) }
+        guard let file = clip.file, let info = files.infos[file], let url = info.url else { return nil }
+        // The first deck that a Bank's clips play on stays it.
+        if deck == nil, tab.kind == .bank, tab.deck == nil { library.setDeck(number, of: tab.id) }
 
         // The deck asks about it.
-        if asked[number]?.clip == id, player.mediaLoadPreflight.isActive { return }
+        if asked[number]?.clip == id, player.mediaLoadPreflight.isActive { return nil }
         if let open = open[number], open.clip == id {
-            if MiniDeckNumbers.isMini(number) {
+            if takesOff, MiniDeckNumbers.isMini(number) {
                 player.unloadVideo()
-                return
+                return nil
             }
             // Still on its way, it plays as soon as it is there. A file that was moved or saved again
             // since opens again.
-            if open.url == url, open.modified == info.modified, !Self.has(url, player) { return }
+            if open.url == url, open.modified == info.modified, !Self.has(url, player) { return nil }
         }
-        guard !player.isMiniDeck || !info.isStill else { return problems.send("Mini decks play videos only") }
+        guard !player.isMiniDeck || !info.isStill else { return "Mini decks play videos only" }
         let clipOnDeck = Open(clip: id, url: url, modified: info.modified)
         let isOld = open[number].map { $0.url == url && $0.modified != info.modified } ?? false
         if Self.has(url, player), !isOld {
@@ -344,7 +370,7 @@ final class ClipsModel {
             // Its length is known already. Reading it again would only take longer.
             guard player.loadVideo(url: url, displayTitle: clip.title, checksLength: info.asksBeforeOpening, plays: true,
                                    webSourceURL: clip.webURL) else {
-                return problems.send("\(MiniDeckNumbers.title(for: number))’s media is locked")
+                return "\(MiniDeckNumbers.title(for: number))’s media is locked"
             }
             asked[number] = nil
             if player.mediaLoadPreflight.isActive {
@@ -356,6 +382,7 @@ final class ClipsModel {
         setNeedsUpdate()
         showFeedback()
         changes.send()
+        return nil
     }
 
     /// Also on the decks that it plays on now.
@@ -374,9 +401,13 @@ final class ClipsModel {
         return [.movie, .video, .image, .pdf].contains { type.conforms(to: $0) } || !type.isDeclared || type == .data
     }
 
-    /// Adds files and links to web videos to a tab, before `next` or at its end, once their files
-    /// were read off the main thread.
-    func add(_ urls: [URL], to tab: UUID, before next: UUID? = nil) {
+    /// Adds files and links to web videos to a tab, as `ClipLibrary.add` does, once their files were
+    /// read off the main thread.
+    func add(_ urls: [URL], to tab: UUID, at place: ClipPlace? = nil) {
+        // Before that clip in a Bank, instead of it in a Matrix. It can have moved on by then, and another
+        // one can be at that place of a Matrix, which stays.
+        let there = place.flatMap { library.tab(tab)?.clip(at: $0)?.id }
+        let place = if case .bank? = place { ClipPlace?.none } else { place }
         Self.queue.async { [weak self] in
             let clips = urls.compactMap { url -> Clip? in
                 guard url.isFileURL else {
@@ -388,7 +419,8 @@ final class ClipsModel {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     guard !clips.isEmpty else { return self.problems.send("Clips are videos, images and PDFs") }
-                    self.library.add(clips, to: tab, at: next.flatMap { id in self.library.tab(tab)?.clips.firstIndex { $0.id == id } })
+                    guard let now = self.library.tab(tab) else { return }
+                    self.library.add(clips, to: tab, at: there.flatMap(now.place) ?? now.freePlace(from: place))
                 }
             }
         }
@@ -469,6 +501,8 @@ final class ClipsModel {
     struct TakenInput {
         let map: MIDIMap
         let users: [MIDIMappingStore.InputUser]
+        /// Where it would go: the window's own store, or a mini deck's.
+        fileprivate let store: MIDIMappingStore
     }
     private(set) var takenInput: TakenInput?
     /// How many places the window has room for, for the next one that waits.
@@ -478,21 +512,38 @@ final class ClipsModel {
         midi.isInputActive = { [weak self] in self?.isWindowOpen ?? false }
         midi.onClip = { [weak self] in self?.perform($0) }
         midi.onFeedbackSyncRequested = { [weak self] in self?.showFeedback(again: true) }
-        midi.canLearn = { [weak self] in self?.canLearn($0) ?? true }
+        midi.canLearn = { [weak self] in self?.canLearn($0, in: self?.midi.store) ?? true }
         midi.onLearned = { [weak self] in self?.waitForNext(after: $0) }
         let store = midi.store
         store.$pendingClip.removeDuplicates().dropFirst().sink { [weak self] _ in self?.takenInput = nil }.store(in: &subscriptions)
         store.$mappings.dropFirst().sink { [weak self] _ in self?.setNeedsUpdate() }.store(in: &subscriptions)
     }
 
+    /// The mini decks whose own inputs are mapped here too, together with the window's. They ask
+    /// before they take an input, as the window's own do. The window says which keys they learn.
+    var mappedMinis: [MIDIViewModel] = [] {
+        didSet {
+            for midi in oldValue {
+                midi.canLearn = nil
+                midi.learnsKeys = { true }
+            }
+            // What asked does not wait any more.
+            if let store = takenInput?.store, store !== midi.store, !mappedMinis.contains(where: { $0.store === store }) { takenInput = nil }
+            miniSubscriptions = mappedMinis.map { mini in
+                mini.canLearn = { [weak self, weak mini] in self?.canLearn($0, in: mini?.store) ?? true }
+                return mini.store.$pendingAction.removeDuplicates().dropFirst().sink { [weak self] _ in self?.takenInput = nil }
+            }
+        }
+    }
+    private var miniSubscriptions: [AnyCancellable] = []
+
     /// A press of a mapped input. It means what the window shows, so it does nothing without it.
     func perform(_ target: ClipMappingTarget) {
         guard isWindowOpen else { return }
         switch target {
-        case .bank(let index):
-            let tab = library.selected
-            guard tab.kind == .bank, tab.clips.indices.contains(index) else { return }
-            press(tab.clips[index].id)
+        case .place(let place):
+            if let clip = library.selected.clip(at: place) { press(clip.id) }
+        case .column(let index): pressColumn(index)
         case .tab(let id): library.select(id)
         case .previousTab: library.select(offset: -1)
         case .nextTab: library.select(offset: 1)
@@ -501,38 +552,42 @@ final class ClipsModel {
         }
     }
 
-    /// The mapped LEDs: the clips of the tab shown that are open, that tab, and its deck.
+    /// The mapped LEDs: the clips of the tab shown that are open, that tab, and a Bank's deck.
     private func showFeedback(again: Bool = false) {
         var lit: Set<ClipMappingTarget> = []
         if isWindowOpen {
             let tab = library.selected
             lit.insert(.tab(tab.id))
-            if let number = deck(of: tab), decks[number] != nil { lit.insert(.deck(number)) }
+            if tab.kind == .bank, let number = deck(of: tab), decks[number] != nil { lit.insert(.deck(number)) }
             let clips = Set(open.values.map(\.clip))
-            for (index, clip) in tab.clips.enumerated() where clips.contains(clip.id) { lit.insert(.bank(index)) }
+            for (place, clip) in tab.placedClips where clips.contains(clip.id) { lit.insert(.place(place)) }
         }
         midi.showClipFeedback(for: lit, again: again)
     }
 
-    private func canLearn(_ map: MIDIMap) -> Bool {
-        let store = midi.store
+    private func canLearn(_ map: MIDIMap, in store: MIDIMappingStore?) -> Bool {
+        guard let store else { return true }
         let own = store.sortedMappings.filter { $0.target != map.target && $0.conflicts(with: map) }
             .map { MIDIMappingStore.InputUser(deck: store.deck, map: $0) }
         let users = own + store.otherUsers(of: map)
-        takenInput = users.isEmpty ? nil : TakenInput(map: map, users: users)
+        takenInput = users.isEmpty ? nil : TakenInput(map: map, users: users, store: store)
         changes.send()
         return users.isEmpty
     }
 
     /// Takes the input from what used it.
     func moveTakenInput() {
-        guard let taken = takenInput, midi.store.setMapping(taken.map) else { return }
-        midi.store.pendingClip = nil
+        guard let taken = takenInput, taken.store.setMapping(taken.map) else { return }
+        takenInput = nil
+        taken.store.clearPendingTargets()
         waitForNext(after: taken.map)
     }
 
     /// Takes every input from what waits, and goes on waiting.
     func clearWaitingInputs() {
+        if let store = mappedMinis.map(\.store).first(where: { $0.pendingAction != nil }), let action = store.pendingAction {
+            for map in store.mappings(for: action) { store.removeMapping(for: action, kind: map.kind) }
+        }
         guard let target = midi.store.pendingClip else { return }
         takenInput = nil
         clearInputs(of: target)
@@ -552,7 +607,11 @@ final class ClipsModel {
     func nextFree(after target: ClipMappingTarget) -> ClipMappingTarget? {
         let all: [ClipMappingTarget]
         switch target {
-        case .bank: all = (0..<shownPlaces).map(ClipMappingTarget.bank)
+        case .place(.bank): all = (0..<shownPlaces).map { .place(.bank($0)) }
+        case .place(.matrix):
+            let tab = library.selected
+            all = tab.rows.flatMap { row in (0..<tab.columns).map { .place(.matrix(deck: row.deck, column: $0)) } }
+        case .column: all = (0..<library.selected.columns).map(ClipMappingTarget.column)
         case .tab: all = library.tabs.map { .tab($0.id) }
         case .previousTab, .nextTab: all = [.previousTab, .nextTab]
         case .deck: all = decks.keys.sorted().map(ClipMappingTarget.deck)
@@ -561,7 +620,11 @@ final class ClipsModel {
         return all[(index + 1)...].first { !midi.store.hasMapping(for: .clip($0)) }
     }
 
-    /// The clips' places and tabs that are gone keep no inputs.
+    /// A new Matrix has a row for every deck and mini deck that is open now, with no clips yet.
+    @discardableResult
+    func addTab(_ kind: ClipTab.Kind) -> UUID { library.addTab(kind, rows: kind == .matrix ? decks.keys.sorted() : []) }
+
+    /// A tab that is gone keeps no inputs.
     func deleteTab(_ id: UUID) {
         midi.store.removeClipTabMappings(of: id)
         if midi.store.pendingClip == .tab(id) { midi.store.pendingClip = nil }
@@ -619,18 +682,17 @@ extension ClipsModel {
         pasteboard.availableType(from: [.clips, .fileURL, .URL, .string]) != nil
     }
 
-    /// Puts what is on it into a tab, before `next` or at its end: clips, `moving` those that are in a
-    /// tab already, else files and links. Whether there was any.
+    /// Puts what is on it into a tab, as `ClipLibrary.add` does: clips, `moving` those that are in a tab
+    /// already, else files and links. Whether there was any.
     @discardableResult
-    func paste(_ pasteboard: NSPasteboard = .general, moving: Bool = false, to tab: UUID, before next: UUID? = nil) -> Bool {
+    func paste(_ pasteboard: NSPasteboard = .general, moving: Bool = false, to tab: UUID, at place: ClipPlace? = nil) -> Bool {
         let clips = Self.clips(on: pasteboard)
         guard clips.isEmpty else {
-            let index = next.flatMap { id in library.tab(tab)?.clips.firstIndex { $0.id == id } }
             if moving, let clip = clips.first, library.clip(clip.id) != nil {
-                library.move(clip.id, to: tab, at: index)
+                library.move(clip.id, to: tab, at: place)
             } else {
                 // One that was cut is still the same.
-                library.add(clips.map { library.clip($0.id) == nil ? $0 : $0.copy }, to: tab, at: index)
+                library.add(clips.map { library.clip($0.id) == nil ? $0 : $0.copy }, to: tab, at: place)
             }
             return true
         }
@@ -639,7 +701,7 @@ extension ClipsModel {
             problems.send("No clips, files or links to add")
             return false
         }
-        add(urls, to: tab, before: next)
+        add(urls, to: tab, at: place)
         return true
     }
 }

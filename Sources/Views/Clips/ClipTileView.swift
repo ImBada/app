@@ -56,7 +56,8 @@ enum ClipMappingMark: Equatable {
 }
 
 /// A clip in the Clips window: its picture, which plays it on the press already, and its name, which
-/// selects, drags and renames it. Also the place for the next one, and an empty one while inputs are mapped.
+/// selects, drags and renames it. Also the place for the next one, and an empty one, of a Matrix or while
+/// inputs are mapped.
 @MainActor
 final class ClipTileView: NSView {
     static let nameHeight: CGFloat = 15
@@ -79,8 +80,12 @@ final class ClipTileView: NSView {
         var state = ClipsModel.State.ready
         var hasNoPicture = false
         var mark: ClipMappingMark?
+        var drop: Drop?
         var help: String?
     }
+
+    /// Something dragged goes here. `text`: what that does to the clip there.
+    struct Drop: Equatable { var text: String? }
 
     private(set) var content = Content()
     private let pictureView = NSView()
@@ -256,7 +261,11 @@ final class ClipTileView: NSView {
         let picture = pictureRect
         switch content.kind {
         case .empty:
-            outline(.white.withAlphaComponent(0.07), width: 1)
+            if content.mark == nil {
+                NSColor.white.withAlphaComponent(isPictureHovered ? 0.06 : 0.025).setFill()
+                NSBezierPath(roundedRect: picture, xRadius: Self.radius, yRadius: Self.radius).fill()
+            }
+            if content.isSelected { outline(ClipsLook.blue, width: 1.5) } else { outline(.white.withAlphaComponent(0.07), width: 1) }
         case .add:
             outline(.white.withAlphaComponent(isPictureHovered ? 0.25 : 0.11), width: 1)
             SymbolImageCache.draw("plus", pointSize: 13, weight: .medium, color: .white.withAlphaComponent(isPictureHovered ? 1 : 0.38),
@@ -273,6 +282,13 @@ final class ClipTileView: NSView {
             }
         }
         content.mark?.draw(in: picture, radius: Self.radius, isHovering: isPictureHovered, font: .systemFont(ofSize: 9.5, weight: .semibold))
+        guard let drop = content.drop else { return }
+        if let text = drop.text {
+            NSColor(srgbRed: 0.08, green: 0.2, blue: 0.48, alpha: 0.8).setFill()
+            NSBezierPath(roundedRect: picture, xRadius: Self.radius, yRadius: Self.radius).fill()
+            ClipsLook.draw(text, font: .systemFont(ofSize: 11, weight: .bold), color: .white, in: picture)
+        }
+        outline(ClipsLook.blue, width: 2)
     }
 
     private func drawState(in rect: NSRect) {

@@ -32,8 +32,10 @@ final class ClipsMappingBar: NSView {
     override var isFlipped: Bool { true }
 
     func show(_ model: ClipsModel) {
-        let store = model.midi.store
-        let maps = store.pendingClip.map { store.mappings(for: .clip($0)) } ?? []
+        let mini = model.mappedMinis.first { $0.store.pendingAction != nil }
+        let store = mini?.store ?? model.midi.store
+        let target = store.pendingTarget
+        let maps = target.map(store.mappings) ?? []
         let taken = model.takenInput
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
@@ -46,11 +48,12 @@ final class ClipsMappingBar: NSView {
         let text = NSMutableAttributedString()
         if let taken {
             text.append(part(taken.map.text(usedBy: taken.users), isBright: true))
-        } else if let target = store.pendingClip {
-            text.append(part(target.name, isBright: true))
-            text.append(part("  " + (maps.isEmpty ? "Press a pad, key or OSC control" : maps.map(\.shortInput).joined(separator: " / ")), isBright: false))
+        } else if let target {
+            text.append(part(target.clip?.name ?? "\(MiniDeckNumbers.title(for: store.deck)) · \(target.title)", isBright: true))
+            let ask = target.acceptsButtons ? "Press a pad, key or OSC control" : "Move a knob, fader or OSC control"
+            text.append(part("  " + (maps.isEmpty ? ask : maps.map(\.shortInput).joined(separator: " / ")), isBright: false))
         } else {
-            text.append(part("Click a place to map it. Every Bank tab has the same places", isBright: false))
+            text.append(part("Click a place to map it. Every \(model.library.selected.kind.title) tab has the same places", isBright: false))
         }
         label.attributedStringValue = text
         toolTip = text.string

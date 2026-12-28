@@ -16,7 +16,9 @@ final class ClipsDeckRow: NSView {
     init(model: ClipsModel) {
         self.model = model
         super.init(frame: .zero)
-        ejectButton.onPress = { [weak model] in model?.ejectDeck() }
+        ejectButton.onPress = { [weak model] in
+            if let model, let number = model.deck(of: model.library.selected) { model.eject(number) }
+        }
         addSubview(label)
         addSubview(ejectButton)
     }

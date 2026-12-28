@@ -208,7 +208,7 @@ final class ClipsModelTests: XCTestCase {
         try await waitUntil("gone") { self.model.open.isEmpty }
         model.press(clips[0])
         try await waitUntil("plays") { self.isPlaying(deck, "a") }
-        model.ejectDeck()
+        model.eject(1)
         try await waitUntil("gone") { self.model.open.isEmpty }
         XCTAssertFalse(deck.isVideoLoaded)
         model.press(clips[0])
@@ -287,22 +287,22 @@ final class ClipsModelTests: XCTestCase {
 
     func testKeysAreLearnedOnlyWhereTheyAreMeant() throws {
         midi.toggleMappingMode()
-        midi.selectClipForMapping(.bank(0))
+        midi.selectClipForMapping(.place(.bank(0)))
         press(36)
-        XCTAssertEqual(midi.store.pendingClip, .bank(1))
+        XCTAssertEqual(midi.store.pendingClip, .place(.bank(1)))
         // Typed in another window.
         midi.learnsKeys = { false }
         XCTAssertFalse(midi.processKeyboardEventForTesting(try key("i", 34)))
         midi.learnsKeys = { true }
         // For the menu: nobody picked this place for it.
         XCTAssertFalse(midi.processKeyboardEventForTesting(try key("p", 35, .command)))
-        XCTAssertEqual(midi.store.pendingClip, .bank(1))
-        XCTAssertFalse(midi.store.hasMapping(for: .clip(.bank(1))))
+        XCTAssertEqual(midi.store.pendingClip, .place(.bank(1)))
+        XCTAssertFalse(midi.store.hasMapping(for: .clip(.place(.bank(1)))))
         midi.processKeyboardEventForTesting(try key("i", 34))
-        XCTAssertTrue(midi.store.hasMapping(for: .clip(.bank(1))))
-        midi.selectClipForMapping(.bank(5))
+        XCTAssertTrue(midi.store.hasMapping(for: .clip(.place(.bank(1)))))
+        midi.selectClipForMapping(.place(.bank(5)))
         midi.processKeyboardEventForTesting(try key("p", 35, .command))
-        XCTAssertTrue(midi.store.hasMapping(for: .clip(.bank(5))))
+        XCTAssertTrue(midi.store.hasMapping(for: .clip(.place(.bank(5)))))
     }
 
     /// A file without a length asks as a long one does.
@@ -475,10 +475,10 @@ final class ClipsModelTests: XCTestCase {
         XCTAssertEqual(names(), ["a", "b", "c", "a"])
         XCTAssertNotEqual(library.selected.clips[3].id, clips[0])
         library.remove(clips[0])
-        XCTAssertTrue(model.paste(pasteboard, to: tab, before: clips[2]))
+        XCTAssertTrue(model.paste(pasteboard, to: tab, at: library.selected.place(of: clips[2])))
         XCTAssertEqual(names(), ["b", "a", "c", "a"])
         XCTAssertEqual(library.selected.clips[1].id, clips[0], "Cut and pasted it is the same")
-        XCTAssertTrue(model.paste(pasteboard, moving: true, to: tab, before: clips[1]))
+        XCTAssertTrue(model.paste(pasteboard, moving: true, to: tab, at: library.selected.place(of: clips[1])))
         XCTAssertEqual(names(), ["a", "b", "c", "a"])
         let other = library.addTab()
         XCTAssertTrue(model.paste(pasteboard, moving: true, to: other))
@@ -490,7 +490,7 @@ final class ClipsModelTests: XCTestCase {
         try Data("x".utf8).write(to: text)
         pasteboard.clearContents()
         pasteboard.writeObjects([text as NSURL, directory as NSURL, directory.appendingPathComponent("b.mp4") as NSURL])
-        XCTAssertTrue(model.paste(pasteboard, to: other, before: clips[0]))
+        XCTAssertTrue(model.paste(pasteboard, to: other, at: library.selected.place(of: clips[0])))
         try await waitUntil("added") { names() == ["b", "a"] }
         pasteboard.clearContents()
         pasteboard.writeObjects([text as NSURL])
@@ -525,8 +525,8 @@ final class ClipsModelTests: XCTestCase {
         let second = library.addTab()
         try await addClips(["x"])
         library.setDeck(2, of: second)
-        map(.bank(0), 36)
-        map(.bank(1), 37)
+        map(.place(.bank(0)), 36)
+        map(.place(.bank(1)), 37)
         map(.nextTab, 38)
         map(.tab(first), 39)
         map(.deck(2), 40)
@@ -553,30 +553,30 @@ final class ClipsModelTests: XCTestCase {
     }
 
     func testTheNextPlaceWaitsAfterEachPad() async throws {
-        map(.bank(2), 50)
+        map(.place(.bank(2)), 50)
         midi.toggleMappingMode()
-        midi.selectClipForMapping(.bank(0))
+        midi.selectClipForMapping(.place(.bank(0)))
         press(36)
-        XCTAssertEqual(midi.store.pendingClip, .bank(1))
+        XCTAssertEqual(midi.store.pendingClip, .place(.bank(1)))
         press(37)
-        XCTAssertEqual(midi.store.pendingClip, .bank(3), "Past the one that has an input")
+        XCTAssertEqual(midi.store.pendingClip, .place(.bank(3)), "Past the one that has an input")
         XCTAssertNil(model.takenInput)
 
         // One that is used here goes only when told to.
         press(36)
-        XCTAssertEqual(midi.store.pendingClip, .bank(3))
+        XCTAssertEqual(midi.store.pendingClip, .place(.bank(3)))
         XCTAssertEqual(model.takenInput?.map.text(usedBy: model.takenInput?.users ?? []), "Note 36: Clips · Bank · 1 uses it")
-        XCTAssertTrue(midi.store.hasMapping(for: .clip(.bank(0))))
+        XCTAssertTrue(midi.store.hasMapping(for: .clip(.place(.bank(0)))))
         model.moveTakenInput()
-        XCTAssertFalse(midi.store.hasMapping(for: .clip(.bank(0))))
-        XCTAssertTrue(midi.store.hasMapping(for: .clip(.bank(3))))
-        XCTAssertEqual(midi.store.pendingClip, .bank(4))
+        XCTAssertFalse(midi.store.hasMapping(for: .clip(.place(.bank(0)))))
+        XCTAssertTrue(midi.store.hasMapping(for: .clip(.place(.bank(3)))))
+        XCTAssertEqual(midi.store.pendingClip, .place(.bank(4)))
         XCTAssertNil(model.takenInput)
 
-        midi.selectClipForMapping(.bank(3))
+        midi.selectClipForMapping(.place(.bank(3)))
         model.clearWaitingInputs()
-        XCTAssertFalse(midi.store.hasMapping(for: .clip(.bank(3))))
-        XCTAssertEqual(midi.store.pendingClip, .bank(3))
+        XCTAssertFalse(midi.store.hasMapping(for: .clip(.place(.bank(3)))))
+        XCTAssertEqual(midi.store.pendingClip, .place(.bank(3)))
         midi.cancelMapping()
         XCTAssertNil(midi.store.pendingClip)
         XCTAssertEqual(model.open, [:], "Nothing played meanwhile")
@@ -604,8 +604,8 @@ final class ClipsModelTests: XCTestCase {
         let first = library.selectedID
         let second = library.addTab()
         library.select(first)
-        map(.bank(0), 36)
-        map(.bank(1), 37)
+        map(.place(.bank(0)), 36)
+        map(.place(.bank(1)), 37)
         map(.tab(first), 38)
         map(.tab(second), 39)
         map(.deck(1), 40)
@@ -645,13 +645,213 @@ final class ClipsModelTests: XCTestCase {
         XCTAssertEqual(midi.store.mappings.count, 0)
     }
 
+    // MARK: Matrix
+
+    /// Copies in the row of a deck, from its first column.
+    private func fill(_ deck: Int, _ names: [String]) async throws -> [UUID] {
+        let urls = try names.map { name in
+            let url = directory.appendingPathComponent("\(name).mp4")
+            try FileManager.default.copyItem(at: TestPaths.fixture("core-long-silent.mp4"), to: url)
+            return url
+        }
+        model.add(urls, to: library.selectedID, at: .matrix(deck: deck, column: 0))
+        func clips() -> [Clip] { names.indices.compactMap { library.selected.clip(at: .matrix(deck: deck, column: $0)) } }
+        try await waitUntil("found") { clips().count == names.count && clips().allSatisfy { self.model.url(of: $0) != nil } }
+        return clips().map(\.id)
+    }
+
+    func testAMatrixPlaysEachRowOnItsDeck() async throws {
+        let one = openDeck(1)
+        let mini = openDeck(101)
+        model.addTab(.matrix)
+        XCTAssertEqual(library.selected.rows.map(\.deck), [101, 1], "Those that are open")
+        let bottom = try await fill(1, ["a", "b"])
+        let top = try await fill(101, ["m", "n"])
+        model.press(bottom[0])
+        model.press(top[0])
+        try await waitUntil("plays") { self.isPlaying(one, "a") && self.isPlaying(mini, "m") }
+        XCTAssertEqual(model.decks(with: library.selected), [1, 101])
+        XCTAssertNil(library.selected.deck)
+
+        // A column takes nothing off: it starts again what is there.
+        try await waitUntil("goes on") { mini.normalizedPosition * mini.durationSeconds > 0.3 }
+        model.pressColumn(0)
+        try await waitUntil("starts again") { mini.normalizedPosition * mini.durationSeconds < 0.2 }
+        XCTAssertTrue(isPlaying(one, "a") && isPlaying(mini, "m"))
+        library.clear([.matrix(deck: 1, column: 1)], of: library.selectedID)
+        model.pressColumn(1)
+        try await waitUntil("plays") { self.isPlaying(mini, "n") }
+        XCTAssertTrue(isPlaying(one, "a"), "An empty place leaves its deck alone")
+        model.pressColumn(5)
+        XCTAssertEqual(problems, [])
+
+        model.press(top[1])
+        try await waitUntil("off") { !mini.isVideoLoaded }
+        // On the deck of its row, wherever it is moved.
+        library.move(top[1], to: library.selectedID, at: .matrix(deck: 1, column: 3))
+        model.press(top[1])
+        try await waitUntil("plays") { self.isPlaying(one, "n") }
+        model.eject(1)
+        try await waitUntil("empty") { !one.isVideoLoaded }
+
+        players.removeValue(forKey: 1)?.cleanup()
+        PlaylistViewModel.shared.activeDecks[1] = nil
+        decks.send(players)
+        model.press(top[1])
+        XCTAssertEqual(problems, ["Deck 1 is closed"])
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("m.mp4"))
+        model.windowDidOpen()
+        try await waitUntil("missing") { self.model.state(of: self.library.clip(top[0])!) == .missing }
+        library.move(bottom[0], to: library.selectedID, at: .matrix(deck: 1, column: 0))
+        model.pressColumn(0)
+        XCTAssertEqual(problems.last, "“m” is missing · Deck 1 is closed")
+    }
+
+    /// The pads of the Banks play a Matrix too: only the tab shown takes them.
+    func testABankAndAMatrixShareInputs() async throws {
+        let one = openDeck(1)
+        try await addClips(["bank"])
+        let bank = library.selectedID
+        let matrix = model.addTab(.matrix)
+        _ = try await fill(1, ["matrix"])
+        map(.place(.bank(0)), 36)
+        midi.toggleMappingMode()
+        midi.selectClipForMapping(.place(.matrix(deck: 1, column: 0)))
+        press(36)
+        XCTAssertNil(model.takenInput)
+        XCTAssertTrue(midi.store.hasMapping(for: .clip(.place(.matrix(deck: 1, column: 0)))))
+        XCTAssertTrue(midi.store.hasMapping(for: .clip(.place(.bank(0)))))
+        XCTAssertEqual(midi.store.pendingClip, .place(.matrix(deck: 1, column: 1)), "The next one in the row")
+        // A tab's is there with both.
+        map(.tab(bank), 38)
+        press(38)
+        XCTAssertNotNil(model.takenInput)
+        library.select(bank)
+        XCTAssertNil(midi.store.pendingClip, "It is out of sight")
+        midi.cancelMapping()
+
+        press(36)
+        try await waitUntil("plays") { self.isPlaying(one, "bank") }
+        library.select(matrix)
+        press(36)
+        try await waitUntil("plays") { self.isPlaying(one, "matrix") }
+        XCTAssertEqual(midi.store.mappings(for: .clip(.place(.bank(0)))).count, 1)
+
+        // One place of a Matrix cannot have another's.
+        midi.toggleMappingMode()
+        midi.selectClipForMapping(.column(0))
+        press(36)
+        XCTAssertEqual(model.takenInput?.users.count, 1)
+        press(50)
+        XCTAssertEqual(midi.store.pendingClip, .column(1))
+        midi.cancelMapping()
+        one.pause()
+        press(50)
+        try await waitUntil("the column plays") { self.isPlaying(one, "matrix") }
+    }
+
+    func testKeysAndOSCAreSharedToo() async throws {
+        let one = openDeck(1)
+        try await addClips(["bank"])
+        let bank = library.selectedID
+        let matrix = model.addTab(.matrix)
+        _ = try await fill(1, ["matrix"])
+        for (tab, target) in [(bank, ClipMappingTarget.place(.bank(0))), (matrix, .place(.matrix(deck: 1, column: 0)))] {
+            library.select(tab)
+            midi.toggleMappingMode()
+            midi.selectClipForMapping(target)
+            midi.processKeyboardEventForTesting(try key("i", 34))
+            midi.cancelMapping()
+            XCTAssertTrue(midi.store.setMapping(MIDIMap(target: .clip(target), oscAddress: "/clip")), target.name)
+        }
+        for (tab, name) in [(bank, "bank"), (matrix, "matrix")] {
+            library.select(tab)
+            midi.processKeyboardEventForTesting(try key("i", 34))
+            midi.processKeyboardEventForTesting(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "i", charactersIgnoringModifiers: "i", isARepeat: false, keyCode: 34)))
+            try await waitUntil("by key") { self.isPlaying(one, name) }
+            model.eject(1)
+            try await waitUntil("empty") { self.model.open.isEmpty }
+            midi.processOSCForTesting(OSCInputMessage(address: "/clip", arguments: [.int32(1)]))
+            midi.processOSCForTesting(OSCInputMessage(address: "/clip", arguments: [.int32(0)]))
+            try await waitUntil("by OSC") { self.isPlaying(one, name) }
+        }
+    }
+
+    func testTheLEDsOfAMatrix() async throws {
+        openDeck(1)
+        try await addClips(["a"])
+        map(.place(.bank(0)), 36)
+        map(.deck(1), 40)
+        model.addTab(.matrix)
+        let clip = try await fill(1, ["m"])[0]
+        map(.place(.matrix(deck: 1, column: 0)), 37)
+        map(.tab(library.selectedID), 38)
+        var lit: [UInt8: UInt8] = [:]
+        midi.feedbackSenderForTesting = {
+            lit[$0.data1] = $0.data2
+            return true
+        }
+        model.windowDidClose()
+        model.windowDidOpen()
+        try await settle()
+        XCTAssertEqual(lit.filter { $0.value > 0 }.keys.sorted(), [38])
+        model.press(clip)
+        XCTAssertEqual(lit.filter { $0.value > 0 }.keys.sorted(), [37, 38])
+        library.select(offset: 1)
+        XCTAssertEqual(lit.filter { $0.value > 0 }.keys.sorted(), [40])
+    }
+
+    func testClipsAreCutAndDraggedInAMatrix() async throws {
+        let pasteboard = NSPasteboard(name: .init("ClipsModelTests-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        openDeck(1)
+        let matrix = model.addTab(.matrix)
+        let clips = try await fill(1, ["a", "b"])
+        func names() -> [String?] { library.selected.rows[0].clips.prefix(4).map { $0?.name } }
+        model.copy(clips[0], to: pasteboard)
+        XCTAssertTrue(model.paste(pasteboard, moving: true, to: matrix, at: .matrix(deck: 1, column: 1)))
+        XCTAssertEqual(names(), ["b", "a", nil, nil])
+        XCTAssertTrue(model.paste(pasteboard, to: matrix, at: .matrix(deck: 1, column: 3)))
+        XCTAssertEqual(names(), ["b", "a", nil, "a"])
+        XCTAssertNotEqual(library.selected.clip(at: .matrix(deck: 1, column: 3))?.id, clips[0])
+        pasteboard.clearContents()
+        pasteboard.writeObjects(["a", "b"].map { directory.appendingPathComponent("\($0).mp4") as NSURL })
+        XCTAssertTrue(model.paste(pasteboard, to: matrix, at: .matrix(deck: 1, column: 2)))
+        try await waitUntil("added") { names()[2] == "a" && self.library.selected.clip(at: .matrix(deck: 1, column: 4))?.name == "b" }
+    }
+
+    /// Files are read off the main thread: the place can have another clip by then.
+    func testFilesThatComeLateTakeNoOtherClipsPlace() async throws {
+        openDeck(1)
+        let matrix = model.addTab(.matrix)
+        let clips = try await fill(1, ["a", "b", "c", "d"])
+        for id in clips { library.remove(id) }
+        func file(_ name: String) -> URL { directory.appendingPathComponent("\(name).mp4") }
+        func names() -> [String?] { library.selected.rows[0].clips.map { $0?.name } }
+        model.add(["a", "b", "c"].map(file), to: matrix, at: .matrix(deck: 1, column: 1))
+        model.add([file("d")], to: matrix, at: .matrix(deck: 1, column: 2))
+        try await waitUntil("added") { self.library.selected.allClips.count == 4 }
+        XCTAssertEqual(names(), [nil, "a", "b", "c", "d", nil])
+
+        // A column comes before the empty place, and before the clip that is replaced.
+        model.add([file("a")], to: matrix, at: .matrix(deck: 1, column: 0))
+        library.addColumn(to: matrix, at: 0)
+        model.add([file("d")], to: matrix, at: .matrix(deck: 1, column: 2))
+        library.addColumn(to: matrix, at: 0)
+        try await waitUntil("added") { self.library.selected.allClips.count == 5 && names()[3] == "d" }
+        XCTAssertEqual(names(), ["a", nil, nil, "d", "b", "c", "d", nil])
+    }
+
     // MARK: Layouts
 
     func testALayoutBringsEverythingBack() async throws {
         try await addClips(["a", "b"])
         let first = library.selectedID
         library.setDeck(2, of: first)
-        library.addTab()
+        let matrix = library.addTab(.matrix, rows: [1, 101])
+        library.add([Clip(name: "m", file: nil)], to: matrix, at: .matrix(deck: 101, column: 7))
         library.select(first)
         model.setTileStep(4)
         model.setSidebarVisible(false)

@@ -67,7 +67,9 @@ final class ToolWindow {
             ClipsWindowController(model: .shared, openLink: WebBrowserFeature.isEnabled ? { link in
                 WebBrowserWindowController.shared.showWindow()
                 WebBrowserWindowController.shared.viewModel.openNewTab(url: link)
-            } : nil)
+            } : nil, miniDeck: { MiniDeckWindows.root($0)?.deck }, showDeck: { number in
+                if MiniDeckNumbers.isMini(number) { MiniDeckWindows.show(number) } else { AppDelegate.showDeck(number) }
+            })
         },
         dualDeck,
     ].filter { $0.beta?.isEnabled ?? true }

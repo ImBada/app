@@ -32,15 +32,15 @@ final class ClipLibrary {
 
     var selected: ClipTab { tab(selectedID) ?? tabs[0] }
     func tab(_ id: UUID) -> ClipTab? { tabs.first { $0.id == id } }
-    var clips: [Clip] { tabs.flatMap(\.clips) }
+    var clips: [Clip] { tabs.flatMap(\.allClips) }
 
     func clip(_ id: UUID) -> Clip? {
-        for tab in tabs { if let clip = tab.clips.first(where: { $0.id == id }) { return clip } }
+        for tab in tabs { if let place = tab.place(of: id) { return tab.clip(at: place) } }
         return nil
     }
 
     /// The tab that has the clip.
-    func tab(of clip: UUID) -> ClipTab? { tabs.first { $0.clips.contains { $0.id == clip } } }
+    func tab(of clip: UUID) -> ClipTab? { tabs.first { $0.place(of: clip) != nil } }
 
     // MARK: - Tabs
 
@@ -64,12 +64,12 @@ final class ClipLibrary {
         return tabs.first { $0.id != id && FXPreset.key(for: $0.name) == key }.map { .taken($0.name) }
     }
 
-    /// Adds an empty tab at the end, "Bank 2", and shows it.
+    /// Adds an empty tab at the end, "Bank 2", and shows it. `rows`: the decks of a Matrix.
     @discardableResult
-    func addTab(_ kind: ClipTab.Kind = .bank, on deck: Int? = nil) -> UUID {
+    func addTab(_ kind: ClipTab.Kind = .bank, rows: [Int] = []) -> UUID {
         var number = 1
         while problem(with: "\(kind.title) \(number)") != nil { number += 1 }
-        return insert(ClipTab(kind: kind, name: "\(kind.title) \(number)", deck: deck), at: tabs.count)
+        return insert(ClipTab(kind: kind, name: "\(kind.title) \(number)", rows: rows), at: tabs.count)
     }
 
     /// Adds a copy after the tab and shows it.
@@ -116,35 +116,60 @@ final class ClipLibrary {
 
     // MARK: - Clips
 
-    /// Adds clips to the tab before the clip at `index`, at the end without one.
-    func add(_ clips: [Clip], to id: UUID, at index: Int? = nil) {
+    /// Adds clips to the tab at a place, as `ClipTab.put` does.
+    func add(_ clips: [Clip], to id: UUID, at place: ClipPlace? = nil) {
         guard !clips.isEmpty else { return }
-        edit(id) { $0.clips.insert(contentsOf: clips, at: min(index ?? $0.clips.count, $0.clips.count)) }
+        edit(id) { $0.put(clips, at: place) }
     }
 
-    /// Puts a clip before the one at `index` of the tab, counted as they are now, wherever it was.
-    func move(_ clip: UUID, to id: UUID, at index: Int? = nil) {
-        guard let source = tabs.firstIndex(where: { $0.clips.contains { $0.id == clip } }),
-              let target = tabs.firstIndex(where: { $0.id == id }),
-              let from = tabs[source].clips.firstIndex(where: { $0.id == clip }) else { return }
-        var index = min(index ?? tabs[target].clips.count, tabs[target].clips.count)
-        if source == target {
-            if from < index { index -= 1 }
-            guard from != index else { return }
+    /// Moves a clip to a place of the tab, counted as they are now, wherever it was. In a Matrix it
+    /// takes the place: of a clip of the same tab, which goes where this one was, else instead of it.
+    func move(_ clip: UUID, to id: UUID, at place: ClipPlace? = nil) {
+        guard let source = tabs.firstIndex(where: { $0.place(of: clip) != nil }), let from = tabs[source].place(of: clip),
+              let moved = tabs[source].clip(at: from), let target = tab(id), target.hasRoom(at: place),
+              tabs[source].id != id || from != place else { return }
+        guard tabs[source].id == id else {
+            tabs[source].set(nil, at: from)
+            // Both at once: a file between the two would have lost it.
+            return edit(id) { $0.put([moved], at: place) }
         }
-        let moved = tabs[source].clips.remove(at: from)
-        tabs[target].clips.insert(moved, at: index)
-        didChange()
+        edit(id) { tab in
+            switch (from, place) {
+            case (.matrix, let place?):
+                tab.set(tab.clip(at: place), at: from)
+                tab.set(moved, at: place)
+            case (.bank(let old), _):
+                var index = tab.clips.count
+                if case .bank(let place)? = place { index = min(place, index) }
+                tab.set(nil, at: from)
+                tab.put([moved], at: .bank(old < index ? index - 1 : index))
+            default: break
+            }
+        }
     }
 
     func remove(_ clip: UUID) {
-        guard let tab = tab(of: clip) else { return }
-        edit(tab.id) { $0.clips.removeAll { $0.id == clip } }
+        guard let tab = tab(of: clip), let place = tab.place(of: clip) else { return }
+        edit(tab.id) { $0.set(nil, at: place) }
     }
 
     func editClip(_ id: UUID, _ change: (inout Clip) -> Void) {
-        guard let tab = tab(of: id), let index = tab.clips.firstIndex(where: { $0.id == id }) else { return }
-        edit(tab.id) { change(&$0.clips[index]) }
+        guard let tab = tab(of: id), let place = tab.place(of: id), var clip = tab.clip(at: place) else { return }
+        change(&clip)
+        edit(tab.id) { $0.set(clip, at: place) }
+    }
+
+    // MARK: - Rows and columns of a Matrix
+
+    func addRow(_ deck: Int, to id: UUID) { edit(id) { $0.addRow(deck) } }
+    func removeRow(_ deck: Int, from id: UUID) { edit(id) { $0.removeRow(deck) } }
+    /// Before the column at `index`, at the end without one.
+    func addColumn(to id: UUID, at index: Int? = nil) { edit(id) { $0.addColumn(at: index) } }
+    func removeColumn(_ index: Int, from id: UUID) { edit(id) { $0.removeColumn(index) } }
+    /// Takes the clips at these places away.
+    func clear(_ places: [ClipPlace], of id: UUID) {
+        guard tab(id)?.kind == .matrix else { return }
+        edit(id) { tab in for place in places { tab.set(nil, at: place) } }
     }
 
     private func edit(_ id: UUID, _ change: (inout ClipTab) -> Void) {

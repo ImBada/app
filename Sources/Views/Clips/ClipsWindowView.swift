@@ -2,8 +2,8 @@ import AppKit
 import Combine
 
 /// The Clips window's content: the tabs in a sidebar, and beside it the tab shown: its name and
-/// buttons in the header, the deck its clips play on, and the clips. While inputs are mapped, a line
-/// at the bottom says what waits.
+/// buttons in the header, and the clips, a Bank's under the deck they play on, a Matrix's between the
+/// heads of its rows and columns. While inputs are mapped, a line at the bottom says what waits.
 @MainActor
 final class ClipsWindowView: HeaderMovedWindowView {
     static let defaultSize = NSSize(width: 700, height: 430)
@@ -19,9 +19,13 @@ final class ClipsWindowView: HeaderMovedWindowView {
     let model: ClipsModel
     /// Shows a web video's page; nil in a build without the Web Browser.
     let openLink: ((URL) -> Void)?
+    /// Shows a deck's or mini deck's window, which opens if it was closed.
+    let showDeck: (Int) -> Void
     let sidebar: ClipsSidebarView
     let deckRow: ClipsDeckRow
     let grid: ClipsGridView
+    let deckHeads: ClipsDeckHeads
+    let columnHeads: ClipsColumnHeads
     let mappingBar = ClipsMappingBar()
     private let sidebarHeader = NSView()
     private let resizeHandle = PlaylistSidebarResizeHandle()
@@ -38,12 +42,29 @@ final class ClipsWindowView: HeaderMovedWindowView {
     private var progressTimer: Timer?
     private var occlusionObserver: NSObjectProtocol?
 
-    init(model: ClipsModel, openLink: ((URL) -> Void)? = nil) {
+    /// The mini decks' handlers that are in mapping mode together with the window's own.
+    private var mappedMinis: [MIDIViewModel] {
+        get { model.mappedMinis }
+        set {
+            model.mappedMinis = newValue
+            for mini in newValue {
+                mini.learnsKeys = { [weak self, weak mini] in self?.learnsKeys(for: mini, typedIn: NSApp.keyWindow) ?? true }
+            }
+            miniSubscriptions = newValue.map { $0.mappingChanges.sink { [weak self] in self?.setNeedsReconcile() } }
+        }
+    }
+    private var miniSubscriptions: [AnyCancellable] = []
+
+    init(model: ClipsModel, openLink: ((URL) -> Void)? = nil, miniDeck: @escaping (Int) -> MiniDeckController? = { _ in nil },
+         showDeck: @escaping (Int) -> Void = { _ in }) {
         self.model = model
         self.openLink = openLink
+        self.showDeck = showDeck
         sidebar = ClipsSidebarView(model: model)
         deckRow = ClipsDeckRow(model: model)
         grid = ClipsGridView(model: model)
+        deckHeads = ClipsDeckHeads(model: model, grid: grid, miniDeck: miniDeck)
+        columnHeads = ClipsColumnHeads(model: model, grid: grid)
         mappingButton = InputMappingButton(midi: model.midi, pointSize: 11, size: Self.toolSize)
         super.init(frame: NSRect(origin: .zero, size: Self.defaultSize))
         appearance = NSAppearance(named: .darkAqua)
@@ -58,23 +79,23 @@ final class ClipsWindowView: HeaderMovedWindowView {
         moreButton.rotatesSymbolQuarterTurn = true
         problemLabel.isHidden = true
 
-        for view in [sidebarHeader, sidebar, deckRow, grid.scrollView, resizeHandle, headerLine, addTabButton, sidebarButton, titleLabel,
+        for view in [sidebarHeader, sidebar, deckRow, grid.scrollView, deckHeads, columnHeads, resizeHandle, headerLine, addTabButton, sidebarButton, titleLabel,
                      smallerButton, largerButton, moreButton, mappingButton, mappingBar, problemLabel] as [NSView] {
             addSubview(view)
         }
 
-        addTabButton.toolTip = "New Bank"
+        addTabButton.toolTip = "New Tab"
         addTabButton.onPress = { [weak self] in
             guard let self else { return }
             self.endRenaming()
-            self.renameTab(self.model.library.addTab())
+            self.addTabButton.popUp(self.newTabMenu(), at: NSPoint(x: 0, y: self.addTabButton.bounds.maxY + 4))
         }
         sidebarButton.onPress = { [weak model] in if let model { model.setSidebarVisible(!model.isSidebarVisible) } }
         smallerButton.toolTip = "Smaller Clips"
         smallerButton.onPress = { [weak model] in if let model { model.setTileStep(model.tileStep - 1) } }
         largerButton.toolTip = "Larger Clips"
         largerButton.onPress = { [weak model] in if let model { model.setTileStep(model.tileStep + 1) } }
-        moreButton.toolTip = "Bank Options"
+        moreButton.toolTip = "Tab Options"
         moreButton.onPress = { [weak self] in
             guard let self else { return }
             self.moreButton.popUp(self.tabMenu(self.model.library.selectedID), at: NSPoint(x: 0, y: self.moreButton.bounds.maxY + 4))
@@ -92,12 +113,30 @@ final class ClipsWindowView: HeaderMovedWindowView {
         sidebar.onTakenName = { [weak self] in self?.showTakenName() }
         sidebar.focusTarget = grid
         sidebar.makePlaceMenu = { [weak self] in self?.placeMenu($0) }
-        grid.makeMenu = { [weak self] clip, time in
-            clip.map { self?.clipMenu($0, frameTime: time) } ?? self?.emptyMenu()
+        grid.makeMenu = { [weak self] clip, time, place in
+            clip.map { self?.clipMenu($0, frameTime: time) } ?? self?.emptyMenu(at: place)
         }
+        grid.onScroll = { [weak self] in
+            self?.deckHeads.placeHeads()
+            self?.columnHeads.needsDisplay = true
+        }
+        deckHeads.addRowButton.onPress = { [weak self] in
+            guard let self else { return }
+            self.endRenaming()
+            let button = self.deckHeads.addRowButton
+            self.newRowMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+        }
+        deckHeads.willPress = { [weak self] in self?.endRenaming() }
+        deckHeads.makeMenu = { [weak self] in self?.rowMenu($0) }
+        columnHeads.willPress = { [weak self] in self?.endRenaming() }
+        columnHeads.makeMenu = { [weak self] in self?.columnMenu($0) }
+        columnHeads.makePlaceMenu = { [weak self] in self?.placeMenu($0) }
         grid.makePlaceMenu = { [weak self] in self?.placeMenu($0) }
 
         observe(model.changes)
+        // What is on the decks of a Matrix, and an eye that waits for Quantize.
+        observe(model.master.$deckSubtitles)
+        observe(model.master.quantizer.changes)
         model.midi.mappingChanges.sink { [weak self] in self?.setNeedsReconcile() }.store(in: &subscriptions)
         model.problems.sink { [weak self] in self?.showProblem($0) }.store(in: &subscriptions)
         reconcile()
@@ -110,10 +149,19 @@ final class ClipsWindowView: HeaderMovedWindowView {
     // MARK: State
 
     private var isMapping: Bool { model.midi.store.isMappingMode }
+    private var isMatrix: Bool { model.library.selected.kind == .matrix }
 
     override func reconcile() {
         super.reconcile()
         titleLabel.stringValue = model.library.selected.name
+        let hasRows = !model.library.selected.rows.isEmpty
+        deckRow.isHidden = isMatrix
+        deckHeads.isHidden = !isMatrix
+        columnHeads.isHidden = !isMatrix || !hasRows
+        grid.scrollView.isHidden = isMatrix && !hasRows
+        // For a Bank too, so it lets go of mini decks.
+        deckHeads.update()
+        updateMappedMinis()
         // A hidden field takes no keys.
         if !model.isSidebarVisible { sidebar.endRenaming(saving: true) }
         sidebarButton.toolTip = model.isSidebarVisible ? "Hide Tabs" : "Show Tabs"
@@ -123,7 +171,7 @@ final class ClipsWindowView: HeaderMovedWindowView {
         mappingBar.isHidden = !isMapping
         if isMapping { mappingBar.show(model) }
         sidebar.update()
-        deckRow.update()
+        if !isMatrix { deckRow.update() }
         needsLayout = true
         // The places depend on the size; both together, so that nothing jumps.
         layoutSubtreeIfNeeded()
@@ -166,15 +214,63 @@ final class ClipsWindowView: HeaderMovedWindowView {
         titleLabel.frame = NSRect(x: titleX, y: ((WindowChrome.headerHeight - titleHeight) / 2).rounded(), width: max(right - titleX - 4, 0), height: titleHeight)
 
         let mainWidth = width - left
-        let rowHeight = deckRow.height(forWidth: mainWidth)
-        deckRow.frame = NSRect(x: left, y: header, width: mainWidth, height: rowHeight)
-        grid.scrollView.frame = NSRect(x: left, y: header + rowHeight, width: mainWidth, height: max(bottom - header - rowHeight, 0))
+        // Before another size can move it.
+        grid.keepOrigin()
+        if isMatrix {
+            let hasRows = !columnHeads.isHidden
+            let (top, headsWidth) = hasRows ? (header + ClipsColumnHeads.height, ClipsDeckHeads.width) : (header, mainWidth)
+            columnHeads.frame = NSRect(x: left + headsWidth, y: header, width: mainWidth - headsWidth, height: ClipsColumnHeads.height)
+            deckHeads.frame = NSRect(x: left, y: top, width: headsWidth, height: max(bottom - top, 0))
+            grid.scrollView.frame = NSRect(x: left + headsWidth, y: top, width: mainWidth - headsWidth, height: max(bottom - top, 0))
+        } else {
+            let rowHeight = deckRow.height(forWidth: mainWidth)
+            deckRow.frame = NSRect(x: left, y: header, width: mainWidth, height: rowHeight)
+            grid.scrollView.frame = NSRect(x: left, y: header + rowHeight, width: mainWidth, height: max(bottom - header - rowHeight, 0))
+        }
         grid.update()
+        if isMatrix {
+            deckHeads.placeHeads()
+            columnHeads.needsDisplay = true
+        }
         mappingBar.frame = NSRect(x: 0, y: bounds.height - ClipsMappingBar.height, width: width, height: ClipsMappingBar.height)
         let problemSize = problemLabel.fittingSize
         let problemWidth = min(problemSize.width, mainWidth - 16)
         problemLabel.frame = NSRect(x: (left + (mainWidth - problemWidth) / 2).rounded(), y: bottom - problemSize.height - 10,
                                     width: problemWidth, height: problemSize.height)
+    }
+
+    // MARK: Input mapping
+
+    /// The eye and the opacity of a mini deck are mapped in its own window too, so their inputs are the
+    /// mini deck's: while a Matrix with its row is shown, both are in mapping mode together.
+    private func updateMappedMinis() {
+        guard isMapping else { return endMappedMinis() }
+        let minis = isMatrix ? deckHeads.miniMIDIs : []
+        if !minis.elementsEqual(mappedMinis, by: ===) {
+            let left = mappedMinis.filter { old in !minis.contains { $0 === old } }
+            mappedMinis = minis
+            for midi in left where midi.isMappingMode { midi.cancelMapping() }
+            // What waits in this window goes on waiting.
+            let waiting = model.midi.store.pendingClip
+            MIDIViewModel.startMapping(together: [model.midi] + minis)
+            if let waiting { model.midi.selectClipForMapping(waiting) }
+        } else if !minis.allSatisfy(\.isMappingMode) {
+            // A mini deck's own button ended it.
+            model.midi.cancelMapping()
+            endMappedMinis()
+        }
+    }
+
+    /// A mini deck learns what is typed here and in its own window.
+    func learnsKeys(for mini: MIDIViewModel?, typedIn typed: NSWindow?) -> Bool {
+        typed === window || (typed?.contentView as? MiniDeckWindowRootView)?.deck.midi === mini
+    }
+
+    private func endMappedMinis() {
+        let minis = mappedMinis
+        guard !minis.isEmpty else { return }
+        mappedMinis = []
+        for midi in minis where midi.isMappingMode { midi.cancelMapping() }
     }
 
     // MARK: Problems
@@ -232,6 +328,7 @@ final class ClipsWindowView: HeaderMovedWindowView {
         sidebar.onTakenName = {}
         endRenaming()
         sidebar.onTakenName = onTakenName
+        endMappedMinis()
         progressTimer?.invalidate()
         progressTimer = nil
     }

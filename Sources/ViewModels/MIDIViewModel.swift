@@ -1234,7 +1234,12 @@ final class MIDIViewModel: ObservableObject {
         controlKey: MIDIControlKey?
     ) {
         guard canLearn?(map) ?? true else {
-            if let controlKey { MIDIViewModel.mappingGestureSuppressions[controlKey] = handlerId }
+            // A fader need not come back to 0, so only this value of it is kept from what uses it.
+            if map.isCC, map.target.learnsCCAsFader {
+                if let controlKey { suppressCurrentMappingPacket(controlKey, message: message) }
+            } else if let controlKey {
+                MIDIViewModel.mappingGestureSuppressions[controlKey] = handlerId
+            }
             return
         }
         guard store.setMapping(map) else {
