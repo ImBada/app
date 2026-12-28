@@ -375,10 +375,12 @@ final class InputMappingButton: ToolbarControlButton {
 }
 
 /// A bordered button that can be mapped. Normally runs `perform`; in input mapping
-/// mode a click picks the button's action for the next MIDI, OSC or key input.
+/// mode a click picks what the button does for the next MIDI, OSC or key input.
 /// It follows the mapping store's `@Published` values and redraws on the next turn.
 final class MappableControlButton: RoundedControlButton {
-    let mappingAction: MIDIAction
+    /// An action, or something of the Clips window.
+    let mappingTarget: MappingTarget
+    var mappingAction: MIDIAction? { mappingTarget.action }
     let midi: MIDIViewModel
     var perform: () -> Void
     var isActive = false {
@@ -398,8 +400,16 @@ final class MappableControlButton: RoundedControlButton {
     private var subscriptions: Set<AnyCancellable> = []
     private var needsRefresh = false
 
-    init(action: MIDIAction, midi: MIDIViewModel, perform: @escaping () -> Void) {
-        mappingAction = action
+    convenience init(action: MIDIAction, midi: MIDIViewModel, perform: @escaping () -> Void) {
+        self.init(target: .action(action), midi: midi, perform: perform)
+    }
+
+    convenience init(clip: ClipMappingTarget, midi: MIDIViewModel, perform: @escaping () -> Void) {
+        self.init(target: .clip(clip), midi: midi, perform: perform)
+    }
+
+    private init(target: MappingTarget, midi: MIDIViewModel, perform: @escaping () -> Void) {
+        mappingTarget = target
         self.midi = midi
         self.perform = perform
         super.init(frame: NSRect(origin: .zero, size: Self.defaultSize))
@@ -413,10 +423,12 @@ final class MappableControlButton: RoundedControlButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func pressed() {
-        if midi.isMappingMode {
-            midi.selectActionForMapping(mappingAction)
-        } else {
+        if !midi.isMappingMode {
             perform()
+        } else if let action = mappingTarget.action {
+            midi.selectActionForMapping(action)
+        } else if let clip = mappingTarget.clip {
+            midi.selectClipForMapping(clip)
         }
         refresh()
     }
@@ -437,8 +449,9 @@ final class MappableControlButton: RoundedControlButton {
         needsRefresh = false
         let store = midi.store
         let isMappingMode = store.isMappingMode
-        let isPending = store.pendingAction == mappingAction
-        let hasMapping = store.hasMapping(for: mappingAction)
+        let isPending = store.pendingTarget == mappingTarget
+        let hasMapping = store.hasMapping(for: mappingTarget)
+        let name = mappingTarget.clip?.name ?? mappingTarget.title
 
         if isPending {
             fillColor = .systemOrange.withAlphaComponent(0.3)
@@ -471,13 +484,13 @@ final class MappableControlButton: RoundedControlButton {
         if isPending {
             text = "Press a MIDI button, OSC control, or keyboard key to assign..."
         } else if isMappingMode {
-            text = "Click to assign MIDI/OSC/Key → \(mappingAction.rawValue)"
+            text = "Click to assign MIDI/OSC/Key → \(name)"
         } else if let help = self.help {
             text = help
-        } else if let displayString = store.displayString(for: mappingAction) {
-            text = "\(mappingAction.rawValue) — \(displayString)"
+        } else if let displayString = store.displayString(for: mappingTarget) {
+            text = "\(name) — \(displayString)"
         } else {
-            text = mappingAction.rawValue
+            text = name
         }
         if toolTip != text { toolTip = text }
     }
@@ -494,15 +507,16 @@ extension MIDIViewModel {
             .eraseToAnyPublisher()
     }
 
-    /// Sent when the mappings, mapping mode or the action waiting for input changes, and
+    /// Sent when the mappings, mapping mode or what waits for input changes, and
     /// when the store is replaced. Like `@Published`, it sends before the value is stored.
     var mappingChanges: AnyPublisher<Void, Never> {
         $store
             .map { store in
-                Publishers.Merge3(
+                Publishers.Merge4(
                     store.$mappings.map { _ in () },
                     store.$isMappingMode.map { _ in () },
-                    store.$pendingAction.map { _ in () }
+                    store.$pendingAction.map { _ in () },
+                    store.$pendingClip.dropFirst().map { _ in () }
                 )
             }
             .switchToLatest()

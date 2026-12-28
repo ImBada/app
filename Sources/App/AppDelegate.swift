@@ -492,6 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openMenu.addItem(menuItem("New Mini Deck", action: #selector(openNewMiniDeck), key: "N"))
         addToolWindows(.decks, to: openMenu)
         openMenu.addItem(menuItem("Playlist", action: #selector(openPlaylist), key: "p"))
+        addToolWindows(.media, to: openMenu)
         openMenu.addItem(effectsMenuItem)
         openMenu.addItem(menuItem("Master Output", action: #selector(openMasterOutput), key: "m"))
         openMenu.addItem(menuItem("Layers", action: #selector(openMasterLayers), key: "l"))

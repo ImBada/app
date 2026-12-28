@@ -29,6 +29,7 @@ struct WindowLayout: Codable, Equatable {
     var bpmClock: NSRect?
     var timecode: NSRect?
     var cueList: NSRect?
+    var clips: NSRect?
     var dualDeck: NSRect?
     /// Whether that is its minimal view's frame. Nil without the window, and in layouts from before it had that view.
     var isDualDeckMinimal: Bool?

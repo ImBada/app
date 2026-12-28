@@ -85,6 +85,7 @@ final class LayoutStateTests: XCTestCase {
             effects: .init(chains: ["deck1": FXChain([FXInstance(.invert)])], presets: [:], audio: ["deck1": "mic"]),
             effectPresets: [.object(["name": .string("Wash")])],
             cueLists: nil,
+            clips: .init(tabs: [.object(["name": .string("Loops")])], selected: UUID(), tileStep: 2, isSidebarVisible: false, sidebarWidth: 150),
             dashboards: nil,
             timecode: .init(source: "timeOfDay", rate: 25),
             clock: nil,
@@ -113,6 +114,7 @@ final class LayoutStateTests: XCTestCase {
         XCTAssertEqual(read.decks, state.decks)
         XCTAssertEqual(read.effects?.chains["deck1"]?.effects.map(\.kindID), ["invert"])
         XCTAssertEqual(read.effectPresets, state.effectPresets)
+        XCTAssertEqual(read.clips, state.clips)
         XCTAssertEqual(read.decksPlayingOnLoad, [1, 101])
         XCTAssertEqual(read.decksQuantized, [2])
         XCTAssertEqual(read.waveformSeconds, 8)

@@ -75,10 +75,14 @@ final class DashboardWaitingBar: NSView {
 
 extension DashboardModel.TakenInput {
     /// "CC 1: Deck 1 · Volume uses it".
-    var text: String {
+    var text: String { map.text(usedBy: users) }
+}
+
+extension MIDIMap {
+    func text(usedBy users: [MIDIMappingStore.InputUser]) -> String {
         let names = users.map(\.name)
-        guard let first = names.first else { return map.shortInput }
-        return "\(map.shortInput): " + (names.count == 1 ? "\(first) uses it" : "\(first) and \(names.count - 1) more use it")
+        guard let first = names.first else { return shortInput }
+        return "\(shortInput): " + (names.count == 1 ? "\(first) uses it" : "\(first) and \(names.count - 1) more use it")
     }
 }
 

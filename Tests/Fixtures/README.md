@@ -50,6 +50,28 @@ ffmpeg -nostdin -f lavfi -i "nullsrc=s=64x48:r=60,format=yuv420p,geq=lum='20+N':
   -c:v libx264 -g 600 -keyint_min 600 -sc_threshold 0 -crf 12 -c:a aac -b:a 64k core-long-gop-audio.mp4
 ```
 
+`core-b-frames.mp4` and `core-open-gop.mp4` have 180 frames with the same grays, B-frames and a
+keyframe every 60. In the second one the frames before a keyframe need others from after it. They
+are for the pictures of clips, as are the copies of the first one in
+other kinds of file.
+
+```sh
+ffmpeg -nostdin -f lavfi -i "nullsrc=s=64x48:r=30,format=yuv420p,geq=lum='20+N':cb=128:cr=128" -frames:v 180 \
+  -c:v libx264 -g 60 -keyint_min 60 -sc_threshold 0 -crf 12 -an core-b-frames.mp4
+ffmpeg -nostdin -f lavfi -i "nullsrc=s=128x96:r=30,format=yuv420p,geq=lum='20+N':cb=128:cr=128" -frames:v 180 \
+  -c:v libx264 -g 60 -keyint_min 60 -sc_threshold 0 -bf 3 -b_strategy 0 -crf 12 -x264-params open-gop=1 -an core-open-gop.mp4
+ffmpeg -nostdin -i core-b-frames.mp4 -c copy core-b-frames.mkv
+ffmpeg -nostdin -i core-b-frames.mp4 -c copy core-b-frames.ts
+```
+
+`core-mpeg2.ts` has the same grays in MPEG-2. The FFmpeg in the app does not
+mark the keyframes of such a file.
+
+```sh
+ffmpeg -nostdin -f lavfi -i "nullsrc=s=64x48:r=30,format=yuv420p,geq=lum='20+N':cb=128:cr=128" -frames:v 180 \
+  -c:v mpeg2video -g 60 -sc_threshold 0 -bf 2 -q:v 2 -an core-mpeg2.ts
+```
+
 `core-10-bit.mp4` has 60 frames of 10-bit AV1, which FFmpeg decodes in software
 on every Mac. Frame n has the luma 40 + 2n, in 8-bit terms, and a constant tint.
 

@@ -3,7 +3,7 @@ import Combine
 import XCTest
 
 /// The windows whose header stands in for their title bar: Playlist, BPM Clock, Timecode, Cue
-/// List, Dashboard, Layers, Master Output and Effects. What of the header takes a press, and what
+/// List, Clips, Dashboard, Layers, Master Output and Effects. What of the header takes a press, and what
 /// the press does.
 @MainActor
 final class WindowHeaderViewTests: XCTestCase {
@@ -55,6 +55,12 @@ final class WindowHeaderViewTests: XCTestCase {
                      midi: nil, defaults: defaults, now: { 1000 })
     }
 
+    private func makeClips() -> ClipsModel {
+        ClipsModel(library: ClipLibrary(url: cueListURL.deletingLastPathComponent().appendingPathComponent("clips.json"), defaults: defaults),
+                   master: MasterOutputViewModel(), midi: MIDIViewModel(deck: MIDIMappingStore.clipsDeck, liveInputsEnabled: false),
+                   decks: Just([:]).eraseToAnyPublisher(), defaults: defaults)
+    }
+
     private func makeDashboard() -> DashboardModel {
         Dashboards(store: DashboardStore(url: cueListURL.deletingLastPathComponent().appendingPathComponent("dashboard.json")),
                    engine: FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false), app: AppControls(),
@@ -76,6 +82,7 @@ final class WindowHeaderViewTests: XCTestCase {
             ("BPM Clock", BeatClockWindowView(model: clock)),
             ("Timecode", TimecodeWindowView(model: makeTimecode())),
             ("Cue List", CueListWindowView(model: makeCueList(), presets: nil)),
+            ("Clips", ClipsWindowView(model: makeClips())),
             ("Dashboard", DashboardWindowView(model: makeDashboard())),
             ("Layers", LayersWindowView(viewModel: MasterOutputViewModel())),
             ("Master Output", MasterOutputWindowView(viewModel: MasterOutputViewModel(), midi: MIDIViewModel(deck: 5, liveInputsEnabled: false),
@@ -123,8 +130,9 @@ final class WindowHeaderViewTests: XCTestCase {
             XCTAssertNil(hit(subject, NSPoint(x: -20, y: 17)), subject.name)
             guard subject.name != "Playlist" else { continue }
 
-            // The Dashboard has a menu in place of its title.
-            let title = view.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == subject.name }
+            // The Dashboard has a menu in place of its title, and Clips the name of its tab.
+            let name = subject.name == "Clips" ? "Bank 1" : subject.name
+            let title = view.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == name }
             XCTAssertEqual(title == nil, subject.name == "Dashboard", subject.name)
             if let title {
                 XCTAssertTrue(hit(subject, NSPoint(x: title.frame.midX, y: title.frame.midY)) === view, subject.name)

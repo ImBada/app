@@ -46,6 +46,8 @@ struct SettingsMappingSectionView: View {
                 FXMappingAssignmentsSection(store: deckStore)
             } else if deckStore.isDashboard {
                 DashboardMappingAssignmentsSection(store: deckStore)
+            } else if selectedDeck == MIDIMappingStore.clipsDeck {
+                ClipsMappingAssignmentsSection(store: deckStore)
             } else {
                 MIDIMappingAssignmentsSection(
                     deckStore: deckStore,
@@ -199,8 +201,35 @@ private struct DashboardMappingAssignmentsSection: View {
     }
 }
 
+/// The assignments of the Clips window's places, tabs and decks, learned with its link button.
+private struct ClipsMappingAssignmentsSection: View {
+    @ObservedObject var store: MIDIMappingStore
+    @ObservedObject private var midiService = MIDIService.shared
+
+    var body: some View {
+        let targets = store.mappings.keys.compactMap(\.clip).sorted()
+        Section {
+            if targets.isEmpty {
+                Text("No assignments. Turn on mapping with the link button in the Clips window, then click a clip’s place, a tab or a deck.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(targets, id: \.self) { target in
+                FXMappingRow(
+                    target: .clip(target),
+                    store: store,
+                    availableDevices: MIDIDeviceOption.all(from: midiService.availableSources)
+                )
+            }
+        } header: {
+            Text("Assignments")
+        } footer: {
+            Text("“Bank · 5” plays the fifth clip of whichever Bank the Clips window shows. These inputs work only while that window is open.")
+        }
+    }
+}
+
 private struct FXMappingRow: View {
-    /// An effect control, a preset load or a Dashboard control.
+    /// An effect control, a preset load, a Dashboard control or something of the Clips window.
     let target: MappingTarget
     @ObservedObject var store: MIDIMappingStore
     let availableDevices: [MIDIDeviceOption]

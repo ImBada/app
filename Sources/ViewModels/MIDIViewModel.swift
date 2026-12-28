@@ -102,12 +102,7 @@ final class MIDIViewModel: ObservableObject {
     var pendingAction: MIDIAction? { store.pendingAction }
     var pendingEffect: FXMappingTarget? { store.pendingEffect }
     var pendingPreset: FXPresetTarget? { store.pendingPreset }
-    private var pendingTarget: MappingTarget? {
-        store.pendingAction.map(MappingTarget.action)
-            ?? store.pendingEffect.map(MappingTarget.effect)
-            ?? store.pendingPreset.map(MappingTarget.preset)
-            ?? store.pendingDashboard.map(MappingTarget.dashboard)
-    }
+    private var pendingTarget: MappingTarget? { store.pendingTarget }
 
     /// Action handlers — set by DeckController
     var onAction: ((MIDIAction) -> Void)?
@@ -143,6 +138,12 @@ final class MIDIViewModel: ObservableObject {
     /// A Dashboard profile's mappings, on its handler (`MIDIMappingStore.isDashboard`). Its buttons get
     /// presses and releases, and their own mode says what those do.
     var onDashboard: ((DashboardMappingTarget, FXInputEvent, MappingInputKind) -> Void)?
+    /// A press of a mapping of the Clips window, on its handler (`MIDIMappingStore.clipsDeck`).
+    var onClip: ((ClipMappingTarget) -> Void)?
+    /// Asked before a learned mapping is stored: false leaves it out, and what waits goes on waiting.
+    var canLearn: ((MIDIMap) -> Bool)?
+    /// Called once a learned mapping is stored and nothing waits any more.
+    var onLearned: ((MIDIMap) -> Void)?
     /// An input was touched while a Dashboard profile waited for one (`waitForTouch`): its mapping to
     /// a control that is not there yet.
     var onTouch: ((MIDIMap) -> Void)?
@@ -151,6 +152,10 @@ final class MIDIViewModel: ObservableObject {
     /// Whether the owner can act on input now. While false, mapped keys go on to the rest of the
     /// app instead of being consumed (e.g. the Web Browser's mappings while its window is closed).
     var isInputActive: () -> Bool = { true }
+    /// Whether keys that are pressed now can be learned. Otherwise they do what they always do.
+    var learnsKeys: () -> Bool = { true }
+    /// What waits was not picked, but follows what was learned before.
+    private var isGoingOnMapping = false
     /// When the input being handled arrived, in `CACurrentMediaTime` seconds, while its callbacks
     /// run; nil otherwise. Tap tempo measures from it, not from when the main thread got to it.
     private(set) var currentInputTime: CFTimeInterval?
@@ -186,6 +191,9 @@ final class MIDIViewModel: ObservableObject {
         let group: UInt8
     }
     private var lastHotCueFeedback: [MIDIAction: FeedbackPacket] = [:]
+    /// Where the inputs of the Clips window's mappings were last used, and those whose LED is on.
+    private var clipRoutes: [ClipMappingTarget: MIDIControlKey] = [:]
+    private var litClips: [(map: MIDIMap, packet: FeedbackPacket)] = []
     private var desiredHotCueFeedback: [MIDIAction: Bool] = [:]
     private var locallyEditedActions = Set<MIDIAction>()
     private var localEditingCompletionBarriers: [MIDIAction: UInt64] = [:]
@@ -432,6 +440,23 @@ final class MIDIViewModel: ObservableObject {
         store.pendingDashboard = control
     }
 
+    /// The Clips window's handler waits for input to one of its places, tabs or decks.
+    func selectClipForMapping(_ clip: ClipMappingTarget) {
+        guard store.deck == MIDIMappingStore.clipsDeck, beginMappingSelection() else { return }
+        store.pendingClip = clip
+    }
+
+    /// The same right after another one was learned, whose press still goes on: it is not learned
+    /// again here.
+    func goOnMapping(with clip: ClipMappingTarget) {
+        guard store.deck == MIDIMappingStore.clipsDeck, store.isMappingMode,
+              MIDIViewModel.activeMappingHandlerID == handlerId else { return }
+        store.pendingClip = clip
+        isGoingOnMapping = true
+        mappingSelectionStartedAtNanoseconds = DispatchTime.now().uptimeNanoseconds
+        didReportOSCRejectionForSelection = false
+    }
+
     /// A Dashboard profile's handler reports the inputs that are touched from now on, one after
     /// another, until `stopWaitingForTouch`. Until then no input does what it is mapped to.
     func waitForTouch() {
@@ -459,6 +484,7 @@ final class MIDIViewModel: ObservableObject {
 
     private func beginMappingSelection() -> Bool {
         guard store.isMappingMode else { return false }
+        isGoingOnMapping = false
         // The new pick replaces the last one: an effect control picked before a preset
         // would otherwise keep the input, since it comes first in `pendingTarget`.
         store.clearPendingTargets()
@@ -563,9 +589,15 @@ final class MIDIViewModel: ObservableObject {
                 && pendingTarget != nil
                 && MIDIViewModel.activeMappingDeck == store.deck
                 && MIDIViewModel.activeMappingHandlerID == handlerId
+                && canLearnKey(event)
         }
 
         return ignoredKeyboardKeyUps.contains(input.keyCode)
+    }
+
+    /// Not a menu's shortcut unless a control was picked for it: it is meant for the menu.
+    private func canLearnKey(_ event: NSEvent) -> Bool {
+        learnsKeys() && !(isGoingOnMapping && event.modifierFlags.contains(.command))
     }
 
     private func handleKeyboardEventResult(_ event: NSEvent) -> KeyboardEventHandling {
@@ -578,7 +610,8 @@ final class MIDIViewModel: ObservableObject {
            store.isMappingMode,
            MIDIViewModel.activeMappingDeck == store.deck,
            MIDIViewModel.activeMappingHandlerID == handlerId,
-           let target = pendingTarget {
+           let target = pendingTarget,
+           canLearnKey(event) {
             guard !event.isARepeat else { return .captured }
             if !target.acceptsButtons {
                 ignoredKeyboardKeyUps.insert(input.keyCode)
@@ -586,6 +619,10 @@ final class MIDIViewModel: ObservableObject {
                 return .captured
             }
             let map = MIDIMap(target: target, keyboardInput: input)
+            guard canLearn?(map) ?? true else {
+                ignoredKeyboardKeyUps.insert(input.keyCode)
+                return .captured
+            }
             guard store.setMapping(map) else {
                 cancelMapping()
                 return .captured
@@ -594,6 +631,7 @@ final class MIDIViewModel: ObservableObject {
             store.clearPendingTargets()
             ignoredKeyboardKeyUps.insert(input.keyCode)
             print("[Keyboard] Deck \(store.deck): Mapped \(target.title) → \(map.displayString)")
+            onLearned?(map)
             return .captured
         }
 
@@ -1002,6 +1040,12 @@ final class MIDIViewModel: ObservableObject {
     }
 
     private func storeLearnedOSCMapping(_ map: MIDIMap, message: OSCInputMessage) {
+        guard canLearn?(map) ?? true else {
+            MIDIViewModel.oscLearningGestureSuppressions[message.address] = OSCLearningGestureSuppression(
+                ownerID: handlerId, lastMessageAtNanoseconds: message.receivedAtNanoseconds
+            )
+            return
+        }
         guard store.setMapping(map) else {
             cancelMapping()
             return
@@ -1034,6 +1078,7 @@ final class MIDIViewModel: ObservableObject {
         pendingRelativeMode = nil
         store.clearPendingTargets()
         print("[OSC] Deck \(store.deck): Mapped \(map.target.title) → \(map.displayString)")
+        onLearned?(map)
     }
 
     private func releaseOSCInput(for address: String) {
@@ -1067,6 +1112,11 @@ final class MIDIViewModel: ObservableObject {
             }
         } else if let control = map.dashboard {
             onDashboard?(control, event, map.kind)
+        } else if let clip = map.clip {
+            switch event {
+            case .press, .tap: onClip?(clip)
+            case .value, .nearest, .steps, .release: return
+            }
         }
     }
 
@@ -1096,6 +1146,7 @@ final class MIDIViewModel: ObservableObject {
         // A zero-valued CC without a matching press-time entry is not a press.
         guard msg.data2 > 0, let controlKey else { return }
         activeEffectMIDIInputs[controlKey] = map
+        if let clip = map.clip { clipRoutes[clip] = controlKey }
         sendEffect(map, .press(map.switchMode))
     }
 
@@ -1182,6 +1233,10 @@ final class MIDIViewModel: ObservableObject {
         message: MIDIMessageWithSource,
         controlKey: MIDIControlKey?
     ) {
+        guard canLearn?(map) ?? true else {
+            if let controlKey { MIDIViewModel.mappingGestureSuppressions[controlKey] = handlerId }
+            return
+        }
         guard store.setMapping(map) else {
             cancelMapping()
             return
@@ -1211,7 +1266,9 @@ final class MIDIViewModel: ObservableObject {
         } else {
             onFeedbackSyncRequested?()
         }
+        if let clip = map.clip, let controlKey { clipRoutes[clip] = controlKey }
         print("[MIDI] Deck \(store.deck): Mapped \(map.target.title) → \(map.displayString)")
+        onLearned?(map)
     }
 
     // MARK: Touches
@@ -1345,6 +1402,30 @@ final class MIDIViewModel: ObservableObject {
         }
     }
 
+    /// Lights the LEDs of these of the Clips window's mappings, and puts out those lit before.
+    /// `again`: also sends what is lit already, which a controller may have missed.
+    func showClipFeedback(for clips: Set<ClipMappingTarget>, again: Bool = false) {
+        var lit: [(map: MIDIMap, packet: FeedbackPacket)] = []
+        for clip in clips.sorted() {
+            guard let map = store.mappings(for: .clip(clip)).first(where: \.isMIDI) else { continue }
+            let route = clipRoutes[clip]
+            lit.append((map, FeedbackPacket(
+                number: map.noteOrCC, velocity: 127, channel: map.channel == 255 ? (route?.channel ?? 0) : map.channel, isCC: map.isCC,
+                deviceID: map.deviceID == 0 ? (route?.sourceID ?? 0) : map.deviceID, group: map.group ?? route?.group ?? 0
+            )))
+        }
+        // First those that go out. One that another window uses now shows that one's state.
+        for old in litClips where !lit.contains(where: { $0.packet == old.packet }) && store.otherUsers(of: old.map).isEmpty {
+            let packet = old.packet
+            _ = send(FeedbackPacket(number: packet.number, velocity: 0, channel: packet.channel, isCC: packet.isCC,
+                                    deviceID: packet.deviceID, group: packet.group))
+        }
+        // One that could not be sent, as with its controller gone, is tried again next time.
+        litClips = lit.filter { new in
+            !again && litClips.contains { $0.packet == new.packet } || send(new.packet)
+        }
+    }
+
     private func sendPressFeedback(for input: ActiveMIDIInput) {
         guard !input.action.usesStateFeedback else { return }
         sendFeedback(for: input, velocity: 127)
@@ -1370,24 +1451,22 @@ final class MIDIViewModel: ObservableObject {
         )
         let isHotCue = action.hotCueIndex != nil
         guard !isHotCue || lastHotCueFeedback[action] != packet else { return }
-        let didSend: Bool
+        // Failed/unavailable output must remain eligible for retry.
+        if send(packet), isHotCue { lastHotCueFeedback[action] = packet }
+    }
+
+    /// Whether it was sent.
+    private func send(_ packet: FeedbackPacket) -> Bool {
         #if DEBUG || VJDECK_TESTING
         if let feedbackSenderForTesting {
-            didSend = feedbackSenderForTesting(MIDIMessageWithSource(
+            return feedbackSenderForTesting(MIDIMessageWithSource(
                 status: (packet.isCC ? 0xB0 : (packet.velocity > 0 ? 0x90 : 0x80)) | packet.channel,
                 data1: packet.number, data2: packet.velocity,
                 sourceID: packet.deviceID, sourceName: "Feedback", group: packet.group
             ))
-        } else {
-            guard liveInputsEnabled else { return }
-            didSend = transmitFeedback(packet)
         }
-        #else
-        guard liveInputsEnabled else { return }
-        didSend = transmitFeedback(packet)
         #endif
-        // Failed/unavailable output must remain eligible for retry.
-        if isHotCue && didSend { lastHotCueFeedback[action] = packet }
+        return liveInputsEnabled && transmitFeedback(packet)
     }
 
     private func transmitFeedback(_ packet: FeedbackPacket) -> Bool {
@@ -1541,6 +1620,7 @@ final class MIDIViewModel: ObservableObject {
         feedbackRoutes = feedbackRoutes.filter {
             !interruptedSourceIDs.contains($0.value.sourceID)
         }
+        clipRoutes = clipRoutes.filter { !interruptedSourceIDs.contains($0.value.sourceID) }
         absoluteRelativeValues = absoluteRelativeValues.filter {
             !interruptedSourceIDs.contains($0.key.sourceID)
         }
