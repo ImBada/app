@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Combine
 
 @MainActor
@@ -506,7 +506,8 @@ final class PlaylistViewModel: ObservableObject {
         }
 
         var items: [PlaylistItem] = []
-        for fileURL in M3UPlaylistParser.fileURLs(from: content, playlistURL: url) {
+        // Playlists could have folders once, and were exported with them.
+        for fileURL in M3UPlaylistParser.fileURLs(from: content, playlistURL: url) where !MediaFolders.isFolder(fileURL) {
             if FileManager.default.fileExists(atPath: fileURL.path),
                let item = try? PlaylistItem(url: fileURL) {
                 items.append(item)
@@ -522,17 +523,31 @@ final class PlaylistViewModel: ObservableObject {
         save()
     }
 
+    /// Adds files, and the media files in folders, at the end once they were read off the main thread.
     func addDroppedURLs(_ urls: [URL], to playlistID: UUID) {
-        guard !isLibraryReadOnly,
-              library.playlists[playlistID] != nil,
-              !library.isHistoryPlaylist(playlistID) else { return }
-        for url in urls {
-            if let item = try? PlaylistItem(url: url) {
-                library.playlists[playlistID]?.items.append(item)
+        guard canEditPlaylist(playlistID) else { return }
+        Self.fileQueue.async { [weak self] in
+            let items = MediaFolders.expand(urls).compactMap { try? PlaylistItem(url: $0) }
+            // ALL asks for these on the main thread, which takes long for a large folder.
+            for item in items { _ = PlaylistItemLocationCache.shared.path(for: item) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.canEditPlaylist(playlistID) else { return }
+                    guard !items.isEmpty else {
+                        // Only FastFind has a place for a message.
+                        guard self.isFastFindSelected else { return NSSound.beep() }
+                        self.fastFind.errorMessage = "No available files were found."
+                        return
+                    }
+                    self.library.playlists[playlistID]?.items += items
+                    self.save()
+                }
             }
         }
-        save()
     }
+
+    /// One after another, so that what is added first also comes first.
+    private static let fileQueue = DispatchQueue(label: "com.bada.VJDeck.playlist-files", qos: .userInitiated)
 
     // MARK: - Deck integration
 

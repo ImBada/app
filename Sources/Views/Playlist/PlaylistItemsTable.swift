@@ -40,27 +40,6 @@ enum PlaylistFileDrop {
         guard !types.contains(PlaylistItemsTable.Coordinator.itemType) else { return false }
         return types.contains(searchFilesType) || types.contains(.fileURL)
     }
-
-    /// Adds the files once AppKit has finished the drag, so checking and bookmarking
-    /// a large drop does not hold the drag itself. Folders are left out when
-    /// `skipFolders` is set; a drop with nothing else left reports that in FastFind.
-    static func add(_ urls: [URL], to playlistID: UUID, vm: PlaylistViewModel, skipFolders: Bool) {
-        DispatchQueue.main.async { [weak vm] in
-            guard let vm, vm.canEditPlaylist(playlistID) else { return }
-            guard skipFolders else {
-                vm.addDroppedURLs(urls, to: playlistID)
-                return
-            }
-            let files = urls.filter {
-                (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == false
-            }
-            guard !files.isEmpty else {
-                vm.fastFind.errorMessage = "No available files were found in the drop."
-                return
-            }
-            vm.addDroppedURLs(files, to: playlistID)
-        }
-    }
 }
 
 // MARK: - Native Playlist Table

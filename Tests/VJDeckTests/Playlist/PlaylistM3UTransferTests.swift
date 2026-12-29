@@ -13,8 +13,10 @@ final class PlaylistM3UTransferTests: XCTestCase {
         let clips = ["one.mp4", "two.mov"].map { folder.appendingPathComponent($0) }
         for clip in clips { try Data().write(to: clip) }
         let missing = folder.appendingPathComponent("gone.mp4")
+        let link = folder.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
         let source = folder.appendingPathComponent("Set \(UUID().uuidString).m3u")
-        try (["#EXTM3U"] + (clips + [missing]).map(\.path)).joined(separator: "\n")
+        try (["#EXTM3U"] + (clips + [folder, link, missing]).map(\.path)).joined(separator: "\n")
             .write(to: source, atomically: true, encoding: .utf8)
 
         let before = Set(vm.library.playlists.keys)
@@ -29,7 +31,8 @@ final class PlaylistM3UTransferTests: XCTestCase {
         }
         let imported = try XCTUnwrap(vm.library.playlists[importedID])
         XCTAssertEqual(imported.name, source.deletingPathExtension().lastPathComponent)
-        XCTAssertEqual(imported.items.count, 3, "a missing file stays as a missing entry")
+        XCTAssertEqual(imported.items.map(\.displayName), ["one.mp4", "two.mov", "gone.mp4"],
+                       "a missing file stays as a missing entry, a folder is none")
         XCTAssertEqual(vm.selectedPlaylistID, importedID)
 
         let exported = folder.appendingPathComponent("out.m3u")

@@ -485,13 +485,17 @@ final class ClipsModelTests: XCTestCase {
         XCTAssertEqual(names(), ["a"])
         XCTAssertEqual(library.tab(tab)?.clips.map(\.name), ["b", "c", "a"])
 
-        // Files from Finder, what cannot be a clip left out.
+        // Files and folders from Finder, what cannot be a clip left out.
         let text = directory.appendingPathComponent("notes.txt")
         try Data("x".utf8).write(to: text)
+        let folder = directory.appendingPathComponent("Folder/Inner", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["y.mp4", "z.asf", "z.txt"] { try Data("x".utf8).write(to: folder.appendingPathComponent(name)) }
+        try Data("x".utf8).write(to: folder.deletingLastPathComponent().appendingPathComponent("x.mkv"))
         pasteboard.clearContents()
-        pasteboard.writeObjects([text as NSURL, directory as NSURL, directory.appendingPathComponent("b.mp4") as NSURL])
+        pasteboard.writeObjects([text as NSURL, folder.deletingLastPathComponent() as NSURL, directory.appendingPathComponent("b.mp4") as NSURL])
         XCTAssertTrue(model.paste(pasteboard, to: other, at: library.selected.place(of: clips[0])))
-        try await waitUntil("added") { names() == ["b", "a"] }
+        try await waitUntil("added") { names() == ["x", "y", "z", "b", "a"] }
         pasteboard.clearContents()
         pasteboard.writeObjects([text as NSURL])
         XCTAssertTrue(model.paste(pasteboard, to: other))

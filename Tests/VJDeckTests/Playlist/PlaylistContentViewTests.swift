@@ -204,8 +204,18 @@ final class PlaylistContentViewTests: XCTestCase {
 
         XCTAssertTrue(scope.view.dropFiles(from: pasteboard))
         XCTAssertEqual(scope.playlist?.items.count, 0, "nothing is added inside the drop")
-        nextTurn()
-        XCTAssertEqual(scope.playlist?.items.count, 1)
+        wait { scope.playlist?.items.count == 1 }
+
+        // A folder comes as the files in it, never as itself, and after what was dropped before it.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("content-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Inner"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["Inner/c.mov", "b.mkv", "a.txt"] { try Data().write(to: folder.appendingPathComponent(name)) }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([folder as NSURL])
+        XCTAssertTrue(scope.view.dropFiles(from: pasteboard))
+        wait { scope.playlist?.items.count == 3 }
+        XCTAssertEqual(scope.playlist?.items.dropFirst().map(\.displayName), ["b.mkv", "c.mov"])
 
         scope.vm.selectedPlaylistID = PlaylistLibrary.allPlaylistID
         XCTAssertFalse(scope.view.dropFiles(from: pasteboard))
