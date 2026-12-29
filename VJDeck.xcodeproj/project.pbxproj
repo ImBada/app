@@ -103,6 +103,7 @@
 		16AC51629CA45B4C5AB897B3 /* WebBrowserPlaybackBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3DCABB2518AA59E6316EAFA /* WebBrowserPlaybackBar.swift */; };
 		16AFA9002A00731663DE1158 /* FXTimeGlitch.metal in Sources */ = {isa = PBXBuildFile; fileRef = 2B61946BC16B7052EF226406 /* FXTimeGlitch.metal */; };
 		170156584C8565BFD94C7B86 /* PresentationLatency.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76E165DEE19F60C5EB146BD4 /* PresentationLatency.swift */; };
+		174FB851E09DA72F4D063B94 /* core-b-frames-360p.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 0003095729E7654BE879ACD5 /* core-b-frames-360p.mp4 */; };
 		17C673D33AE674C80031B87A /* FXEdgeDetect.metal in Sources */ = {isa = PBXBuildFile; fileRef = 95655D2295786561B6A3D08C /* FXEdgeDetect.metal */; };
 		17EBB567250C4CEB0DF48F40 /* PlaylistFileCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EBEBF2451984941F62C42B /* PlaylistFileCheck.swift */; };
 		1825359BCAD42D1423865860 /* FXASCIIArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C6E6118097A1A0A14273B24 /* FXASCIIArt.swift */; };
@@ -242,6 +243,7 @@
 		38EB64346DA1BFA63027F171 /* BeatGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45374ADB384A532C3A29923F /* BeatGrid.swift */; };
 		396B2F66C310BE9CF055BFD1 /* ToolWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 581E6D06A4AE6EC5B54C75CE /* ToolWindowController.swift */; };
 		3A1D560E7BA2620694DD6C9B /* FXTimeGlitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15A9AA7602DE261C6F9B518F /* FXTimeGlitch.swift */; };
+		3A3E7A4B1437A7E40876F166 /* PreDecodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56972735CA85B07624603DC6 /* PreDecodeTests.swift */; };
 		3A589C01E559CDBB76E696B1 /* ClipsColumnHeads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31466656348F25150ABF91B9 /* ClipsColumnHeads.swift */; };
 		3AA773BC178CEB046846E821 /* FXChromaKey.metal in Sources */ = {isa = PBXBuildFile; fileRef = 4F728200C5610A1F6B5653D8 /* FXChromaKey.metal */; };
 		3AC95CF1FA9B57AD63600BF2 /* ClipsSidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A83906F95997106D70022DE /* ClipsSidebarView.swift */; };
@@ -1215,6 +1217,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		0003095729E7654BE879ACD5 /* core-b-frames-360p.mp4 */ = {isa = PBXFileReference; path = "core-b-frames-360p.mp4"; sourceTree = "<group>"; };
 		0058D1914740800DB24EEB84 /* deno */ = {isa = PBXFileReference; path = deno; sourceTree = "<group>"; };
 		009A99C31C27986A379365CB /* ClipsProfilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipsProfilesTests.swift; sourceTree = "<group>"; };
 		011EDF4D90E53E3A45AF9476 /* RightClickOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RightClickOverlay.swift; sourceTree = "<group>"; };
@@ -1480,6 +1483,7 @@
 		55D9FC3F869001028671841D /* TimeFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeFormatter.swift; sourceTree = "<group>"; };
 		564FB21F8F89E800D3EC55A4 /* DualDeckNumbersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DualDeckNumbersView.swift; sourceTree = "<group>"; };
 		568DF687D9E1C91C39ACAA6E /* MasterOutputViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasterOutputViewModel.swift; sourceTree = "<group>"; };
+		56972735CA85B07624603DC6 /* PreDecodeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreDecodeTests.swift; sourceTree = "<group>"; };
 		571C89F2D70E529AB09C0AE5 /* DeckHotCueRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckHotCueRowView.swift; sourceTree = "<group>"; };
 		5803A0453B2A309A834B3274 /* DashboardAppControlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardAppControlTests.swift; sourceTree = "<group>"; };
 		581E6D06A4AE6EC5B54C75CE /* ToolWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolWindowController.swift; sourceTree = "<group>"; };
@@ -2795,6 +2799,7 @@
 				8D6EA59BDEEDF5D6565AE802 /* PlaybackSeekFailureTrackerTests.swift */,
 				320FE448FC216D991F64544D /* PlayerSoundTests.swift */,
 				CF79DDD0A5C02DD8ED2CB63C /* PlayerViewModelLifecycleTests.swift */,
+				56972735CA85B07624603DC6 /* PreDecodeTests.swift */,
 				8A46F946C5DB452DC715B51C /* PresentationLatencyTests.swift */,
 				54F4E4D07B50AD5CB3760D67 /* RealPlayerLifecycleTests.swift */,
 				4DFB427AB1E00402CD1B4A12 /* ReversePlaybackTests.swift */,
@@ -3289,6 +3294,7 @@
 			children = (
 				90388966FCB8A8F37E270877 /* core-10-bit.mp4 */,
 				C3168B16A4003E25308600D8 /* core-alpha.mov */,
+				0003095729E7654BE879ACD5 /* core-b-frames-360p.mp4 */,
 				EA7710311706CFE95AD8DB35 /* core-b-frames.mkv */,
 				45BD32EDF41CF94D9388D6D5 /* core-b-frames.mp4 */,
 				02EF8F89015C0838F14FBFE9 /* core-b-frames.ts */,
@@ -3549,6 +3555,7 @@
 				EC7673F55D6C41AA8F18A16D /* WebBrowserVideoTracker+Start.js in Resources */,
 				F2C31F7ADD073715A949F1B1 /* core-10-bit.mp4 in Resources */,
 				975D43794E69EE06FBD9B296 /* core-alpha.mov in Resources */,
+				174FB851E09DA72F4D063B94 /* core-b-frames-360p.mp4 in Resources */,
 				0B91760CC0F1FAF9373639B1 /* core-b-frames.mkv in Resources */,
 				D3DC28D8E83898C13718BBF4 /* core-b-frames.mp4 in Resources */,
 				70967911DE79647EE8182BE0 /* core-b-frames.ts in Resources */,
@@ -4626,6 +4633,7 @@
 				D2BE907795A724013F956ABF /* PlaylistViewportTracker.swift in Sources */,
 				2733A6B18D83757BB740BE6F /* PlaylistVisibleRowsTests.swift in Sources */,
 				E7BD1301E6680A32C884B13F /* PlaylistWindowView.swift in Sources */,
+				3A3E7A4B1437A7E40876F166 /* PreDecodeTests.swift in Sources */,
 				DA875F1CDDAC681733B7EF26 /* PresentationLatency.swift in Sources */,
 				4099CD8DFA5FB6C7619103E0 /* PresentationLatencyTests.swift in Sources */,
 				B82DB9F6CC452D310DADF18B /* ProfileWindows.swift in Sources */,

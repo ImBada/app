@@ -53,7 +53,8 @@ ffmpeg -nostdin -f lavfi -i "nullsrc=s=64x48:r=60,format=yuv420p,geq=lum='20+N':
 `core-b-frames.mp4` and `core-open-gop.mp4` have 180 frames with the same grays, B-frames and a
 keyframe every 60. In the second one the frames before a keyframe need others from after it. They
 are for the pictures of clips, as are the copies of the first one in
-other kinds of file.
+other kinds of file. `core-b-frames-360p.mp4` has larger pictures, of which the smallest frame cache
+holds only 12.
 
 ```sh
 ffmpeg -nostdin -f lavfi -i "nullsrc=s=64x48:r=30,format=yuv420p,geq=lum='20+N':cb=128:cr=128" -frames:v 180 \
@@ -62,6 +63,8 @@ ffmpeg -nostdin -f lavfi -i "nullsrc=s=128x96:r=30,format=yuv420p,geq=lum='20+N'
   -c:v libx264 -g 60 -keyint_min 60 -sc_threshold 0 -bf 3 -b_strategy 0 -crf 12 -x264-params open-gop=1 -an core-open-gop.mp4
 ffmpeg -nostdin -i core-b-frames.mp4 -c copy core-b-frames.mkv
 ffmpeg -nostdin -i core-b-frames.mp4 -c copy core-b-frames.ts
+ffmpeg -nostdin -f lavfi -i "nullsrc=s=640x360:r=30,format=yuv420p,geq=lum='20+N':cb=128:cr=128" -frames:v 180 \
+  -c:v libx264 -g 60 -keyint_min 60 -sc_threshold 0 -crf 18 -an core-b-frames-360p.mp4
 ```
 
 `core-mpeg2.ts` has the same grays in MPEG-2. The FFmpeg in the app does not
