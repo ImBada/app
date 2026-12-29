@@ -110,6 +110,15 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var workerThreadStartsForTesting = 0
     var workerThreadStartCountForTesting: Int { stateLock.withLock { workerThreadStartsForTesting } + timelinePreview.threadStartsForTesting }
     var isDecodeThreadActiveForTesting: Bool { isDecodeThreadActive }
+    private var preDecodedFramesForTesting = 0
+    /// The frames decoded ahead, cached or not.
+    var preDecodedFrameCountForTesting: Int { stateLock.withLock { preDecodedFramesForTesting } }
+    private var preDecodeRestsForTesting: PreDecodeTarget?
+    /// Whether decoding ahead has filled the cache for how things are now.
+    var isPreDecodingAtRestForTesting: Bool {
+        let target = preDecodeTarget
+        return target != nil && stateLock.withLock { preDecodeRestsForTesting } == target
+    }
     #endif
     private let scrubRefinementQueue = DispatchQueue(label: "com.bada.VJDeck.scrub-refinement", qos: .userInitiated)
 
@@ -539,6 +548,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         isSeekPreviewing = false
         pcmAudio?.pause()
         stopDisplayLink()
+        stateLock.withLock { playbackEnds += 1 }
         // Stopping the decoder empties the queue.
         let shown = frameQueue.lastTaken
         let position = currentPlaybackTime()
@@ -568,6 +578,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         pcmAudio?.stop()
         if start > 0 { pcmAudio?.seek(to: start) }
         stopDisplayLink()
+        stateLock.withLock { playbackEnds += 1 }
         let decodeStopped = stopDecodeThread()
         frameQueue.flush()
         recentFrameCache.flush()
@@ -1096,6 +1107,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     @discardableResult
     private func outputCachedFrame(near target: Double, at time: CMTime) -> Bool {
         bidirectionalCache.updatePosition(target)
+        preDecodeWake.signal()
 
         if let pb = bidirectionalCache.pixelBuffer(nearPTS: target) {
             #if DEBUG
@@ -1406,6 +1418,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     }
     private var preDecodeStoppedSemaphore: DispatchSemaphore?
     private let preDecodeLifecycleLock = NSLock()
+    /// Ends the rest of the pre-decode thread, when it is to stop or the position was moved.
+    private let preDecodeWake = DispatchSemaphore(value: 0)
     /// Asked for before its context was open. Under `preDecodeLifecycleLock`.
     private var preDecodeIsWanted = false
 
@@ -1501,6 +1515,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         }
         _preDecodeShouldStop = true
         stateLock.unlock()
+        preDecodeWake.signal()
 
         guard stoppedSemaphore.wait(timeout: .now() + timeout) == .success else {
             print("[FFmpegLib] Pre-decode thread stop timed out")
@@ -1512,6 +1527,35 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         preDecodeStoppedSemaphore = nil
         stateLock.unlock()
         return true
+    }
+
+    /// What the cache is filled for. Once it is, decoding ahead rests until one of these changes.
+    private struct PreDecodeTarget: Equatable {
+        var position: Double
+        let isReversing: Bool
+        let duration: Double
+        let byteBudget: Int
+        let playbackEnds: Int
+
+        /// Whether `other` differs only in a position this close.
+        func isNear(_ other: PreDecodeTarget, within distance: Double) -> Bool {
+            var moved = self
+            moved.position = other.position
+            return moved == other && abs(position - other.position) <= distance
+        }
+    }
+
+    /// How often playback was paused or stopped. The thread runs on while a scratched deck plays, which
+    /// drops the frames it cached, and a loop and a stop both start over at the same position.
+    /// Under `stateLock`, and counted once the display link no longer moves the cache's position.
+    private var playbackEnds = 0
+
+    /// Nil while the duration is unknown.
+    private var preDecodeTarget: PreDecodeTarget? {
+        guard let duration = boundedDurationSeconds else { return nil }
+        let ends = stateLock.withLock { playbackEnds }
+        return PreDecodeTarget(position: clock.offset, isReversing: isReversing, duration: duration,
+                               byteBudget: bidirectionalCache.byteBudget, playbackEnds: ends)
     }
 
     private func preDecodeLoop() {
@@ -1529,27 +1573,27 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         }
         let converter = SoftwareFrameConverter(width: Int(frameWidth), height: Int(frameHeight))
 
-        // HAP files are too large to be read on and on once the window is full.
-        let stopsWhenFull = HapDecoder.canDecode(fmtCtx.pointee.streams[Int(preVideoStreamIdx)]!.pointee.codecpar.pointee)
-        var full: (position: Double, isReversing: Bool)?
-
-        var lastTargetPTS: Double = -1
+        // What the window is being read for since the last seek, and what it was last read to its end for.
+        var reading: PreDecodeTarget?
+        var filled: PreDecodeTarget?
+        // Moved while it was read, the cache dropped frames for those near another position, even if it is back.
+        var movedWhileReading = false
+        // Where the position stood still for a whole rest.
+        var restedAt: Double?
 
         while !preDecodeShouldStop {
-            let targetPTS = clock.offset
-            let now = (position: targetPTS, isReversing: isReversing)
-            if let last = full {
-                guard last != now else {
-                    // The cache may be made smaller meanwhile.
-                    decoder.releaseUnusedPictures()
-                    Thread.sleep(forTimeInterval: 0.05)
-                    continue
-                }
-                full = nil
-                lastTargetPTS = -1
+            guard let target = preDecodeTarget else {
+                waitForPreDecodeWake()
+                continue
             }
-            guard let dur = boundedDurationSeconds else {
-                Thread.sleep(forTimeInterval: 0.1)
+            // Read from the window's start after a significant move, or once it was read to its end and the
+            // position rests elsewhere. Not after every move: a long keyframe interval would never be decoded
+            // to its end, and a small cache would drop what the way back needs.
+            let moveThreshold = target.isReversing ? 0.2 : 0.5
+            if let filled, target == filled && !movedWhileReading
+                || target.isNear(filled, within: moveThreshold) && target.position != restedAt {
+                decoder.releaseUnusedPictures()
+                restedAt = waitForPreDecodeWake() ? nil : target.position
                 continue
             }
 
@@ -1560,17 +1604,26 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             let windowStart: Double
             let windowEnd: Double
             if isReversing {
-                windowStart = max(0, targetPTS - windowTotal * 0.9)
-                windowEnd = min(dur, targetPTS + windowTotal * 0.1)
+                windowStart = max(0, target.position - windowTotal * 0.9)
+                windowEnd = min(target.duration, target.position + windowTotal * 0.1)
             } else {
-                windowStart = max(0, targetPTS - windowTotal * 0.3)
-                windowEnd = min(dur, targetPTS + windowTotal * 0.7)
+                windowStart = max(0, target.position - windowTotal * 0.3)
+                windowEnd = min(target.duration, target.position + windowTotal * 0.7)
             }
 
-            // If target moved significantly, re-seek
-            let moveThreshold = isReversing ? 0.2 : 0.5
-            if abs(targetPTS - lastTargetPTS) > moveThreshold {
-                lastTargetPTS = targetPTS
+            let readingFor: PreDecodeTarget
+            if let reading, abs(target.position - reading.position) <= moveThreshold {
+                readingFor = reading
+            } else {
+                readingFor = target
+                reading = target
+                filled = nil
+                movedWhileReading = false
+                #if VJDECK_TESTING
+                stateLock.withLock { preDecodeRestsForTesting = nil }
+                #endif
+                // The cache drops what is farthest from it.
+                bidirectionalCache.updatePosition(target.position)
 
                 // Seek pre-decode context to window start (nearest keyframe before)
                 let ts = Int64((windowStart + timelineStartSeconds) / av_q2d(preVideoTimeBase))
@@ -1581,28 +1634,25 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             // Decode frames until we fill the window or target moves
             var framesDecoded = 0
             let maxPerBatch = 30
+            var reachedEnd = false
 
-            while !preDecodeShouldStop && framesDecoded < maxPerBatch {
-                let readRet = av_read_frame(fmtCtx, packet)
-                if readRet < 0 {
-                    if stopsWhenFull { full = now }
-                    // EOF — seek back to start of window
-                    let ts = Int64((windowStart + timelineStartSeconds) / av_q2d(preVideoTimeBase))
-                    av_seek_frame(fmtCtx, preVideoStreamIdx, ts, AVSEEK_FLAG_BACKWARD)
-                    decoder.flush()
-                    break
+            while !preDecodeShouldStop && !reachedEnd && framesDecoded < maxPerBatch {
+                if av_read_frame(fmtCtx, packet) < 0 {
+                    // The file's last frames are still in the decoder.
+                    decoder.send(nil)
+                    reachedEnd = true
+                } else {
+                    defer { av_packet_unref(packet) }
+                    guard packet.pointee.stream_index == preVideoStreamIdx else { continue }
+                    decoder.send(packet)
                 }
-
-                if packet.pointee.stream_index != preVideoStreamIdx {
-                    av_packet_unref(packet)
-                    continue
-                }
-
-                decoder.send(packet)
-                av_packet_unref(packet)
 
                 while !preDecodeShouldStop {
                     guard decoder.receive(frame) else { break }
+                    defer { av_frame_unref(frame) }
+                    #if VJDECK_TESTING
+                    stateLock.withLock { preDecodedFramesForTesting += 1 }
+                    #endif
 
                     var rawPTS = frame.pointee.pts
                     if rawPTS == LibavTime.noPTS {
@@ -1610,10 +1660,9 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     }
                     let pts = LibavTime.correctedTimestamp(Double(rawPTS) * av_q2d(preVideoTimeBase) - timelineStartSeconds)
 
-                    // Skip frames outside window
+                    // Frames come in the order of their times: the rest is past the window too.
                     if pts > windowEnd {
-                        if stopsWhenFull { full = now }
-                        av_frame_unref(frame)
+                        reachedEnd = true
                         break
                     }
 
@@ -1624,19 +1673,38 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                             framesDecoded += 1
                         }
                     }
-
-                    av_frame_unref(frame)
                 }
 
                 // Check if target moved during decode
-                if full != nil || abs(clock.offset - lastTargetPTS) > 0.5 {
-                    break
-                }
+                let moved = abs(clock.offset - readingFor.position)
+                if moved > 0 { movedWhileReading = true }
+                if moved > 0.5 { break }
+            }
+
+            if reachedEnd {
+                filled = readingFor
+                reading = nil
+                #if VJDECK_TESTING
+                if !movedWhileReading { stateLock.withLock { preDecodeRestsForTesting = readingFor } }
+                #endif
             }
 
             // Sleep briefly before next check
-            Thread.sleep(forTimeInterval: framesDecoded > 0 ? 0.01 : 0.05)
+            if framesDecoded > 0 {
+                Thread.sleep(forTimeInterval: 0.01)
+            } else {
+                waitForPreDecodeWake()
+            }
         }
+    }
+
+    /// Rests for a moment, or until the position is moved or the thread is to stop, which `play` waits
+    /// for. Whether it was one of these.
+    @discardableResult
+    private func waitForPreDecodeWake() -> Bool {
+        guard preDecodeWake.wait(timeout: .now() + 0.05) == .success else { return false }
+        while preDecodeWake.wait(timeout: .now()) == .success {}
+        return true
     }
 
     /// Fills the cache around the position with frames that can each be decoded by itself, the nearest
@@ -1670,7 +1738,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             guard let missing else {
                 // The cache may be made smaller meanwhile.
                 decoder.releaseUnusedPictures()
-                Thread.sleep(forTimeInterval: 0.05)
+                waitForPreDecodeWake()
                 continue
             }
 
