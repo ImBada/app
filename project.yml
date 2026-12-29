@@ -36,11 +36,15 @@ targets:
       - path: Sources
         excludes:
           - ThirdParty/signalsmith/SignalsmithStretchBridge.mm
+          - Services/Playback/Hap/VJDeckSnappy.c
       # The time stretcher primes inside an audio callback when playback starts. Without optimization,
       # as in Debug, that takes longer than the callback has and the sound drops out. -Os is what
       # Release uses anyway.
       - path: Sources/ThirdParty/signalsmith/SignalsmithStretchBridge.mm
         compilerFlags: -Os
+      # Every frame of a HAP video goes through it, megabytes at a time: too slow without optimization.
+      - path: Sources/Services/Playback/Hap/VJDeckSnappy.c
+        compilerFlags: -O2
       - path: Resources
       # FFmpeg comes from a pinned vjdeck/ffmpeg release (scripts/fetch-ffmpeg.sh).
       - path: .ffmpeg/arm64/bin
@@ -375,6 +379,11 @@ targets:
           - REGRESSION_MATRIX.md
       - path: Sources/Models
       - path: Sources/Services
+        excludes:
+          - Playback/Hap/VJDeckSnappy.c
+      # Optimized in Debug too, as in the app target.
+      - path: Sources/Services/Playback/Hap/VJDeckSnappy.c
+        compilerFlags: -O2
       - path: Sources/Rendering
       - path: Sources/Utilities
       - path: Sources/ViewModels

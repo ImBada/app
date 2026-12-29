@@ -193,10 +193,19 @@ final class TimelinePreview: @unchecked Sendable {
         var interval = max(0.05, sampling.interval)
         let converter = SoftwareFrameConverter(width: sampling.width, height: sampling.height)
 
+        // Without them, all of the file is read.
+        let stream = context.formatCtx.pointee.streams[Int(context.streamIdx)]!
+        var timestamps = (HapDecoder.frameTimestamps(of: stream) ?? [])[...]
+
         var nextSamplePTS = 0.0
         var inserted = 0
         var decoded = 0
         let batchSize = 120
+        #if DEBUG
+        defer {
+            if inserted > 0 { print("[FFmpegLib] Timeline preview cache filled: \(inserted) frames") }
+        }
+        #endif
 
         while isCurrent(generation) {
             let readRet = av_read_frame(context.formatCtx, packet)
@@ -207,12 +216,11 @@ final class TimelinePreview: @unchecked Sendable {
                 continue
             }
 
-            avcodec_send_packet(context.codecCtx, packet)
+            context.decoder.send(packet)
             av_packet_unref(packet)
 
             while isCurrent(generation) {
-                let recvRet = avcodec_receive_frame(context.codecCtx, frame)
-                if recvRet < 0 { break }
+                guard context.decoder.receive(frame) else { break }
                 decoded += 1
                 if decoded == 1 {
                     lock.withLock {
@@ -247,6 +255,16 @@ final class TimelinePreview: @unchecked Sendable {
                     while nextSamplePTS <= pts {
                         nextSamplePTS += interval
                     }
+                    if !timestamps.isEmpty {
+                        // One taken a little early is not followed by another at the time itself.
+                        while nextSamplePTS <= pts + interval * 0.25 {
+                            nextSamplePTS += interval
+                        }
+                        let next = (nextSamplePTS - interval * 0.25 + timelineStartSeconds) / av_q2d(context.timeBase)
+                        timestamps = timestamps.drop { $0 <= rawPTS || Double($0) < next }
+                        guard let timestamp = timestamps.first else { return }
+                        av_seek_frame(context.formatCtx, context.streamIdx, timestamp, AVSEEK_FLAG_BACKWARD)
+                    }
                 }
 
                 av_frame_unref(frame)
@@ -256,12 +274,6 @@ final class TimelinePreview: @unchecked Sendable {
                 }
             }
         }
-
-        #if DEBUG
-        if inserted > 0 {
-            print("[FFmpegLib] Timeline preview cache filled: \(inserted) frames")
-        }
-        #endif
     }
 
     // MARK: - Sizes

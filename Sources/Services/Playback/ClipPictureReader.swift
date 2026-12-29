@@ -157,7 +157,7 @@ enum ClipPictureReader {
         }
 
         /// No other frame needs them, so the ones that are left still come out right.
-        func skipUnreferencedFrames() { context.codecCtx.pointee.skip_frame = AVDISCARD_NONREF }
+        func skipUnreferencedFrames() { context.decoder.skippedFrames = AVDISCARD_NONREF }
 
         /// A picture from about `time`, with its own time. If the video is read through: the last keyframe
         /// before it, or the frame at it when that keyframe was passed. Else always the keyframe, which can
@@ -204,7 +204,7 @@ enum ClipPictureReader {
                 context.renewDecoder()
                 hasDecoded = false
             } else {
-                avcodec_flush_buffers(context.codecCtx)
+                context.decoder.flush()
             }
             position = nil
             isDraining = false
@@ -231,7 +231,7 @@ enum ClipPictureReader {
         private func readFrame() -> Bool {
             guard let packet, let next else { return false }
             while true {
-                if avcodec_receive_frame(context.codecCtx, next) >= 0 {
+                if context.decoder.receive(next) {
                     var time = next.pointee.pts
                     if time == LibavTime.noPTS { time = next.pointee.best_effort_timestamp }
                     guard time != LibavTime.noPTS, let frame else {
@@ -246,11 +246,11 @@ enum ClipPictureReader {
                 guard !isDraining else { return false }
                 guard av_read_frame(context.formatCtx, packet) >= 0 else {
                     isDraining = true
-                    avcodec_send_packet(context.codecCtx, nil)
+                    context.decoder.send(nil)
                     continue
                 }
                 if packet.pointee.stream_index == context.streamIdx, isDecodable(packet) {
-                    avcodec_send_packet(context.codecCtx, packet)
+                    context.decoder.send(packet)
                     hasDecoded = true
                 }
                 av_packet_unref(packet)

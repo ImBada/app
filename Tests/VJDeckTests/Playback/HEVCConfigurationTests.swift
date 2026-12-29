@@ -44,13 +44,13 @@ final class HEVCConfigurationTests: XCTestCase {
             av_packet_free(&packet)
             av_frame_free(&frame)
         }
-        while avcodec_receive_frame(context.codecCtx, frame) != 0 {
+        while try !context.decoder.receive(XCTUnwrap(frame)) {
             guard av_read_frame(context.formatCtx, packet) >= 0 else {
-                avcodec_send_packet(context.codecCtx, nil)
-                guard avcodec_receive_frame(context.codecCtx, frame) == 0 else { return XCTFail("No picture") }
+                context.decoder.send(nil)
+                guard try context.decoder.receive(XCTUnwrap(frame)) else { return XCTFail("No picture") }
                 break
             }
-            if packet?.pointee.stream_index == context.streamIdx { avcodec_send_packet(context.codecCtx, packet) }
+            if packet?.pointee.stream_index == context.streamIdx { context.decoder.send(packet) }
             av_packet_unref(packet)
         }
         guard let picture = frame?.pointee, picture.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue, let data = picture.data.3 else {

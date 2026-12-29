@@ -88,3 +88,13 @@ ffmpeg -nostdin -f lavfi -i color=c=white@0.5:size=128x128:rate=30,format=bgra -
   -c:v hevc_videotoolbox -alpha_quality 0.8 -tag:v hvc1 -b:v 200k \
   -colorspace bt709 -color_primaries bt709 -color_trc bt709 core-alpha.mov
 ```
+
+`core-hap.mov` has 30 frames of Hap Alpha, 62 x 34, so the last blocks are cut. Frame n is one half
+transparent color, red 8n and green 255 - 8n. FFmpeg writes HAP only when it is built with Snappy, so a
+script makes the file. `core-hap-edited.mov` is the same with an edit list that keeps frames 3 to 12 and
+18 to 27, and starts both parts in the middle of the frame before:
+
+```sh
+python3 Tests/Scripts/make-hap-fixture.py Tests/Fixtures/core-hap.mov
+python3 Tests/Scripts/make-hap-fixture.py Tests/Fixtures/core-hap-edited.mov edited
+```
