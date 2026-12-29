@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 
-/// The clips of the tab shown: a Bank's in rows that fill the window's width, a Matrix's each in its place,
+/// The clips of the tab shown: a Bank's in rows of `ClipsModel.perRow` that fill the window's width, a Matrix's each in its place,
 /// beside and under the heads of its rows and columns (`ClipsDeckHeads`, `ClipsColumnHeads`). Only those in sight have a view.
 @MainActor
 final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
@@ -102,6 +102,8 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
     private var isMapping: Bool { model.midi.store.isMappingMode }
     private(set) var columns = 1
     private(set) var tileSize = NSSize(width: 100, height: 71)
+    /// From one column to the next. Not whole points in a Bank, so that its rows end at the window's edge.
+    private(set) var pitch: CGFloat = 106
     /// From one row to the next.
     var rowHeight: CGFloat { tileSize.height + (isMatrix ? Self.rowGap : Self.gap) }
 
@@ -109,11 +111,11 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
     private func bankPlaces(_ tab: ClipTab) -> Int {
         let count = tab.clips.count + 1
         guard isMapping else { return count }
-        return max(ClipsModel.mappedPlaces, (count + columns - 1) / columns * columns)
+        return (max(count, ClipsModel.mappedPlaces) + columns - 1) / columns * columns
     }
 
     private func frame(column: Int, row: Int) -> NSRect {
-        NSRect(x: (isMatrix ? 0 : Self.padding) + CGFloat(column) * (tileSize.width + Self.gap),
+        NSRect(x: (isMatrix ? 0 : Self.padding) + (CGFloat(column) * pitch).rounded(),
                y: (isMatrix ? 0 : Self.top) + CGFloat(row) * rowHeight, width: tileSize.width, height: tileSize.height)
     }
 
@@ -137,7 +139,7 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
             let end = min(rows.upperBound * columns, count)
             return (min(rows.lowerBound * columns, end)..<end).map(ClipPlace.bank)
         }
-        let shown = range(rect.minX, rect.maxX, tileSize.width + Self.gap, tab.columns)
+        let shown = range(rect.minX, rect.maxX, pitch, tab.columns)
         return tab.rows[range(rect.minY, rect.maxY, rowHeight, tab.rows.count)].flatMap { row in
             shown.map { .matrix(deck: row.deck, column: $0) }
         }
@@ -146,7 +148,7 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
     /// The place of a Matrix at a point, also a little beside its tile.
     func matrixPlace(at point: NSPoint) -> ClipPlace? {
         guard isMatrix, point.x >= 0, point.y >= 0 else { return nil }
-        let (column, row) = (Int(point.x / (tileSize.width + Self.gap)), Int(point.y / rowHeight))
+        let (column, row) = (Int(point.x / pitch), Int(point.y / rowHeight))
         guard column < tab.columns, tab.rows.indices.contains(row) else { return nil }
         return .matrix(deck: tab.rows[row].deck, column: column)
     }
@@ -167,10 +169,12 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
         if tab.kind == .matrix {
             columns = tab.columns
             tileSize.width = ClipsModel.tileWidths[model.tileStep]
+            pitch = tileSize.width + Self.gap
         } else {
             let width = max(view.width - 2 * Self.padding, 40)
-            columns = max(Int((width + Self.gap) / (ClipsModel.tileWidths[model.tileStep] + Self.gap)), 1)
-            tileSize.width = ((width - CGFloat(columns - 1) * Self.gap) / CGFloat(columns)).rounded(.down)
+            columns = model.perRow
+            pitch = (width + Self.gap) / CGFloat(columns)
+            tileSize.width = max((pitch - Self.gap).rounded(.down), 1)
         }
         tileSize.height = (tileSize.width * 9 / 16).rounded() + ClipTileView.nameHeight
         if tab.kind == .matrix {
@@ -495,7 +499,7 @@ final class ClipsGridView: NSView, NSDraggingSource, NSMenuItemValidation {
     func insertion(at point: NSPoint) -> (index: Int, line: NSRect) {
         let count = tab.clips.count
         let row = min(max(Int((point.y - Self.top) / (tileSize.height + Self.gap)), 0), count / columns)
-        let column = min(max(Int(((point.x - Self.padding) / (tileSize.width + Self.gap)).rounded()), 0), columns)
+        let column = min(max(Int(((point.x - Self.padding) / pitch).rounded()), 0), columns)
         let index = min(row * columns + column, count)
         let isAtRowEnd = index > row * columns && index % columns == 0
         let tile = frame(of: .bank(isAtRowEnd ? index - 1 : index))

@@ -41,7 +41,8 @@ final class ClipNameField: NSView, NSTextFieldDelegate {
 
     override func layout() {
         super.layout()
-        field.frame = bounds.insetBy(dx: 4, dy: 2)
+        // Not `insetBy`: a tile can be narrower than both margins.
+        field.frame = NSRect(x: 4, y: 2, width: max(bounds.width - 8, 0), height: max(bounds.height - 4, 0))
     }
 
     func begin() {

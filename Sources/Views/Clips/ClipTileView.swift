@@ -10,6 +10,8 @@ enum ClipsLook {
 
     /// One line in the middle of `rect`, cut off at its end.
     static func draw(_ text: String, font: NSFont, color: NSColor, in rect: NSRect, alignment: NSTextAlignment = .center) {
+        // The tiles of a long row in a small window have no room for it.
+        guard rect.width > 0 else { return }
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         style.alignment = alignment

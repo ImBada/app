@@ -197,8 +197,7 @@ final class ClipsWindowTests: XCTestCase {
         addClips((1...200).map { "clip \($0)" })
         let width = grid.frame.width
         let size = window.frame.size
-        XCTAssertGreaterThan(grid.columns, 2)
-        XCTAssertEqual(grid.frame(of: .bank(grid.columns - 1)).maxX, width - 8, accuracy: CGFloat(grid.columns))
+        XCTAssertEqual(grid.frame(of: .bank(grid.columns - 1)).maxX, width - 8, accuracy: 1)
         XCTAssertLessThan(grid.tiles.count, 40)
         XCTAssertEqual(grid.tiles[.bank(0)]?.content.name, "clip 1")
         let last = grid.frame(of: .bank(200))
@@ -221,14 +220,80 @@ final class ClipsWindowTests: XCTestCase {
         XCTAssertEqual(grid.scrollView.contentView.bounds.minY, y)
         XCTAssertEqual(window.frame.size, size)
 
-        let columns = grid.columns
-        view.largerButton.onPress()
-        settle()
-        XCTAssertLessThan(grid.columns, columns)
         view.sidebarButton.onPress()
         settle()
         XCTAssertGreaterThan(grid.frame.width, width)
         XCTAssertEqual(window.frame.size, size)
+    }
+
+    /// The places are mapped, so nothing but the number moves a clip to another row.
+    func testARowOfABankHasAsManyClipsAsWasChosen() throws {
+        addClips((1...40).map { "clip \($0)" })
+        XCTAssertFalse(view.perRowButton.isHidden)
+        XCTAssertTrue(view.smallerButton.isHidden && view.largerButton.isHidden)
+        for count in [ClipsModel.usualPerRow, 8, 16, 1, 5] {
+            if count != model.perRow {
+                let menu = view.perRowMenu()
+                menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { $0.title == "\(count)" }))
+            }
+            settle()
+            XCTAssertEqual(view.perRowButton.count, count)
+            XCTAssertEqual(view.perRowMenu().items.filter { $0.state == .on }.map(\.title), ["\(count)"])
+            for size in [ClipsWindowView.minimumSize, NSSize(width: 1500, height: 700), ClipsWindowView.defaultSize] {
+                window.setContentSize(size)
+                settle()
+                XCTAssertEqual(grid.columns, count)
+                let row = (0..<count).map { grid.frame(of: .bank($0)) }
+                XCTAssertEqual(Set(row.map(\.minY)).count, 1)
+                XCTAssertEqual(row[0].minX, 8)
+                XCTAssertEqual(row[count - 1].maxX, grid.frame.width - 8, accuracy: 1, "\(count) in \(size)")
+                for (left, right) in zip(row, row.dropFirst()) { XCTAssertEqual(right.minX - left.maxX, 6, accuracy: 1) }
+                let next = grid.frame(of: .bank(count))
+                XCTAssertEqual([next.minX, next.minY], [8, row[0].maxY + 6])
+                XCTAssertEqual(grid.insertion(at: NSPoint(x: next.minX, y: next.midY)).index, count)
+            }
+        }
+        // Whole rows while they are mapped, at least 16 places.
+        library.addTab()
+        view.mappingButton.onPress()
+        settle()
+        XCTAssertEqual(grid.columns, 5, "The same for every Bank, as the mappings are")
+        XCTAssertEqual(model.shownPlaces, 20)
+        // One that goes with a shorter row does not wait out of sight.
+        model.midi.selectClipForMapping(.place(.bank(15)))
+        model.setPerRow(4)
+        settle()
+        XCTAssertEqual(model.shownPlaces, 16)
+        XCTAssertEqual(model.midi.store.pendingClip, .place(.bank(15)))
+        model.setPerRow(5)
+        settle()
+        model.midi.selectClipForMapping(.place(.bank(16)))
+        model.setPerRow(4)
+        settle()
+        XCTAssertNil(model.midi.store.pendingClip)
+        XCTAssertTrue(model.midi.store.isMappingMode)
+        view.mappingButton.onPress()
+
+        // A Matrix has columns of its own, and tiles of a chosen size.
+        library.addTab(.matrix, rows: [1])
+        settle()
+        XCTAssertEqual(grid.columns, ClipTab.usualColumns)
+        XCTAssertTrue(view.perRowButton.isHidden)
+        XCTAssertFalse(view.smallerButton.isHidden || view.largerButton.isHidden)
+    }
+
+    func testTheFieldForANameStaysInTheSmallestTile() throws {
+        addClips(["a"])
+        model.setPerRow(16)
+        window.setContentSize(ClipsWindowView.minimumSize)
+        settle()
+        XCTAssertLessThan(grid.tileSize.width, 8)
+        grid.beginRenaming(library.selected.clips[0].id)
+        settle()
+        let field = try XCTUnwrap(grid.nameField)
+        XCTAssertEqual(field.field.frame.origin, NSPoint(x: 4, y: 2))
+        XCTAssertLessThan(field.field.frame.width, 1)
+        grid.endRenaming(saving: false)
     }
 
     func testAPressOnThePicturePlaysAndOneOnTheNameSelects() throws {
