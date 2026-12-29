@@ -43,6 +43,8 @@ struct LayoutState: Codable {
         /// As in its file, those this build cannot read too.
         var tabs: [JSONValue]
         var selected: UUID
+        /// How many clips a Bank has in a row. Not in layouts from up to 2.1.0-b7.
+        var perRow: Int?
         /// Into `ClipsModel.tileWidths`.
         var tileStep: Int
         var isSidebarVisible: Bool
@@ -149,6 +151,7 @@ extension LayoutState.Clips {
             name: try container.decodeIfPresent(String.self, forKey: .name) ?? ClipLibrary.firstName,
             tabs: try container.decode([JSONValue].self, forKey: .tabs),
             selected: try container.decode(UUID.self, forKey: .selected),
+            perRow: try container.decodeIfPresent(Int.self, forKey: .perRow),
             tileStep: try container.decode(Int.self, forKey: .tileStep),
             isSidebarVisible: try container.decode(Bool.self, forKey: .isSidebarVisible),
             sidebarWidth: try container.decode(Double.self, forKey: .sidebarWidth)

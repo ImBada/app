@@ -19,7 +19,7 @@ final class ClipPictures {
         let picture: CGImage
     }
 
-    /// Enough for the largest tiles on a Retina display without weighing much: 400 KB each.
+    /// Sharp on a Retina display in tiles up to 216 points wide, softer in larger ones: 400 KB each.
     private nonisolated static let size = CGSize(width: 432, height: 243)
     private nonisolated static let stripSize = CGSize(width: 256, height: 144)
     nonisolated static let stripCount = 24

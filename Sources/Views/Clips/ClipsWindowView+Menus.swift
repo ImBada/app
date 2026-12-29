@@ -174,6 +174,16 @@ extension ClipsWindowView {
         alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { action() } }
     }
 
+    // MARK: A Bank's rows
+
+    func perRowMenu() -> NSMenu {
+        menu([.sectionHeader(title: "Clips per Row")] + ClipsModel.perRowCounts.map { count in
+            let item = item("\(count)") { [model] in model.setPerRow(count) }
+            item.state = count == model.perRow ? .on : .off
+            return item
+        })
+    }
+
     // MARK: A tab
 
     func newTabMenu() -> NSMenu {

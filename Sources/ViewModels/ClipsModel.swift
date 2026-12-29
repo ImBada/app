@@ -9,12 +9,17 @@ import UniformTypeIdentifiers
 /// (`ClipsProfiles`).
 @MainActor
 final class ClipsModel {
-    /// How wide the tiles are at least: they fill the window's width.
+    /// How many clips a Bank has in a row, however wide the window is: the places are mapped to pads,
+    /// which stand in rows as well.
+    nonisolated static let perRowCounts = 1...16
+    nonisolated static let usualPerRow = 4
+    /// How wide a Matrix's tiles are.
     nonisolated static let tileWidths: [CGFloat] = [92, 116, 144, 180, 226, 284]
     nonisolated static let usualTileStep = 1
     /// "Clips" and the button for a new tab fit in the header of the smallest, "Clips 12" in the usual one.
     nonisolated static let sidebarWidths: ClosedRange<CGFloat> = 134...260
     nonisolated static let usualSidebarWidth: CGFloat = 150
+    nonisolated static let perRowKey = "clipsPerRow"
     nonisolated static let tileStepKey = "clipsTileStep"
     nonisolated static let sidebarHiddenKey = "clipsSidebarHidden"
     nonisolated static let sidebarWidthKey = "clipsSidebarWidth"
@@ -53,6 +58,8 @@ final class ClipsModel {
 
     /// The clip whose name is lit, for the Edit menu's shortcuts and Delete.
     private(set) var selectedClip: UUID?
+    /// The same for all Banks, as their mappings are.
+    private(set) var perRow: Int
     private(set) var tileStep: Int
     private(set) var isSidebarVisible: Bool
     private(set) var sidebarWidth: CGFloat
@@ -75,6 +82,7 @@ final class ClipsModel {
         self.downloads = downloads ?? ClipDownloads()
         self.pictures = pictures ?? ClipPictures()
         self.defaults = defaults
+        perRow = Self.perRow(defaults.object(forKey: ClipLibrary.key(Self.perRowKey, library.id)) as? Int)
         tileStep = Self.tileStep(defaults.object(forKey: ClipLibrary.key(Self.tileStepKey, library.id)) as? Int)
         isSidebarVisible = !defaults.bool(forKey: ClipLibrary.key(Self.sidebarHiddenKey, library.id))
         sidebarWidth = Self.sidebarWidth(defaults.object(forKey: ClipLibrary.key(Self.sidebarWidthKey, library.id)) as? Double)
@@ -156,14 +164,23 @@ final class ClipsModel {
         midi.cancelMapping()
         (subscriptions, deckSubscriptions) = ([], [])
         downloads.forget(self)
-        for key in [Self.tileStepKey, Self.sidebarHiddenKey, Self.sidebarWidthKey] {
+        for key in [Self.perRowKey, Self.tileStepKey, Self.sidebarHiddenKey, Self.sidebarWidthKey] {
             defaults.removeObject(forKey: ClipLibrary.key(key, library.id))
         }
     }
 
+    private static func perRow(_ count: Int?) -> Int { min(max(count ?? usualPerRow, perRowCounts.lowerBound), perRowCounts.upperBound) }
     private static func tileStep(_ step: Int?) -> Int { min(max(step ?? usualTileStep, 0), tileWidths.count - 1) }
     private static func sidebarWidth(_ width: Double?) -> CGFloat {
         min(max(width.map { CGFloat($0) } ?? usualSidebarWidth, sidebarWidths.lowerBound), sidebarWidths.upperBound)
+    }
+
+    func setPerRow(_ count: Int) {
+        let count = Self.perRow(count)
+        guard count != perRow else { return }
+        perRow = count
+        defaults.set(count, forKey: ClipLibrary.key(Self.perRowKey, library.id))
+        changes.send()
     }
 
     func setTileStep(_ step: Int) {
@@ -508,12 +525,13 @@ final class ClipsModel {
     // MARK: - Layouts
 
     var layoutState: LayoutState.Clips {
-        .init(id: library.id, name: library.name, tabs: library.records, selected: library.selectedID, tileStep: tileStep, isSidebarVisible: isSidebarVisible,
-              sidebarWidth: Double(sidebarWidth))
+        .init(id: library.id, name: library.name, tabs: library.records, selected: library.selectedID, perRow: perRow, tileStep: tileStep,
+              isSidebarVisible: isSidebarVisible, sidebarWidth: Double(sidebarWidth))
     }
 
     /// All but its name (`ClipLibraries.arrange`).
     func restore(_ saved: LayoutState.Clips) {
+        if let perRow = saved.perRow { setPerRow(perRow) }
         setTileStep(saved.tileStep)
         setSidebarVisible(saved.isSidebarVisible)
         setSidebarWidth(CGFloat(saved.sidebarWidth))
@@ -522,6 +540,7 @@ final class ClipsModel {
 
     /// The same tabs as another Clips has, with clips of its own, and the same look.
     func show(copyOf other: ClipsModel) {
+        setPerRow(other.perRow)
         setTileStep(other.tileStep)
         setSidebarVisible(other.isSidebarVisible)
         setSidebarWidth(other.sidebarWidth)
@@ -539,7 +558,12 @@ final class ClipsModel {
     }
     private(set) var takenInput: TakenInput?
     /// How many places the window has room for, for the next one that waits.
-    var shownPlaces = ClipsModel.mappedPlaces
+    var shownPlaces = ClipsModel.mappedPlaces {
+        didSet {
+            // One that is not there any more would learn an input out of sight.
+            if case .place(.bank(let index))? = midi.store.pendingClip, index >= shownPlaces { midi.store.pendingClip = nil }
+        }
+    }
 
     private func setUpMapping() {
         midi.isInputActive = { [weak self] in self?.isWindowOpen ?? false }

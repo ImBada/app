@@ -37,6 +37,8 @@ final class ClipsWindowView: HeaderMovedWindowView {
     let sidebarButton = ToolbarControlButton(symbol: "sidebar.left", pointSize: 11, weight: .medium, size: toolSize)
     let nameButton = WindowNameButton()
     let tabLabel = WindowChrome.shownNameLabel()
+    /// Of a Bank, whose clips fill the width. A Matrix has the two for their size there.
+    let perRowButton = ClipsPerRowButton()
     let smallerButton = ToolbarControlButton(symbol: "minus", pointSize: 11, weight: .medium, size: toolSize)
     let largerButton = ToolbarControlButton(symbol: "plus", pointSize: 11, weight: .medium, size: toolSize)
     let moreButton = ToolbarControlButton(symbol: "ellipsis", pointSize: 12, weight: .bold, size: toolSize)
@@ -84,7 +86,7 @@ final class ClipsWindowView: HeaderMovedWindowView {
         problemLabel.isHidden = true
 
         for view in [sidebarHeader, sidebar, deckRow, grid.scrollView, deckHeads, columnHeads, resizeHandle, headerLine, addTabButton, sidebarButton, nameButton, tabLabel,
-                     smallerButton, largerButton, moreButton, mappingButton, mappingBar, problemLabel] as [NSView] {
+                     perRowButton, smallerButton, largerButton, moreButton, mappingButton, mappingBar, problemLabel] as [NSView] {
             addSubview(view)
         }
 
@@ -100,6 +102,11 @@ final class ClipsWindowView: HeaderMovedWindowView {
             self.addTabButton.popUp(self.newTabMenu(), at: NSPoint(x: 0, y: self.addTabButton.bounds.maxY + 4))
         }
         sidebarButton.onPress = { [weak model] in if let model { model.setSidebarVisible(!model.isSidebarVisible) } }
+        perRowButton.onPress = { [weak self] in
+            guard let self else { return }
+            self.endRenaming()
+            self.perRowButton.popUp(self.perRowMenu(), at: NSPoint(x: 0, y: self.perRowButton.bounds.maxY + 4))
+        }
         smallerButton.toolTip = "Smaller Clips"
         smallerButton.onPress = { [weak model] in if let model { model.setTileStep(model.tileStep - 1) } }
         largerButton.toolTip = "Larger Clips"
@@ -179,6 +186,9 @@ final class ClipsWindowView: HeaderMovedWindowView {
         // A hidden field takes no keys.
         if !model.isSidebarVisible { sidebar.endRenaming(saving: true) }
         sidebarButton.toolTip = model.isSidebarVisible ? "Hide Tabs" : "Show Tabs"
+        perRowButton.count = model.perRow
+        perRowButton.isHidden = isMatrix
+        (smallerButton.isHidden, largerButton.isHidden) = (!isMatrix, !isMatrix)
         smallerButton.isEnabled = model.tileStep > 0
         largerButton.isEnabled = model.tileStep < ClipsModel.tileWidths.count - 1
         for view in [sidebarHeader, sidebar, resizeHandle, addTabButton] as [NSView] { view.isHidden = !model.isSidebarVisible }
@@ -221,6 +231,8 @@ final class ClipsWindowView: HeaderMovedWindowView {
             place(button, x: right)
             right -= ToolbarButtonLook.spacing
         }
+        // In the place of both.
+        perRowButton.setFrame(shape: smallerButton.frame.union(largerButton.frame))
         // As in the other windows, and in the same place without the sidebar.
         let nameX = WindowChrome.trafficLightInset - WindowNameButton.inset
         let nameEnd = model.isSidebarVisible ? addTabButton.frame.minX : right - Self.toolSize.width - 9 - Self.minimumTabNameWidth
@@ -362,6 +374,33 @@ final class ClipsWindowView: HeaderMovedWindowView {
         endMappedMinis()
         progressTimer?.invalidate()
         progressTimer = nil
+    }
+}
+
+/// How many clips a Bank has in a row, with the menu to change it. Not mappable, so without a border.
+@MainActor
+final class ClipsPerRowButton: ToolbarControlButton {
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+
+    var count = 0 { didSet { if count != oldValue { needsDisplay = true } } }
+
+    init() {
+        super.init(symbol: nil)
+        toolTip = "Clips per Row"
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawShape()
+        let rect = shapeRect
+        let scale = window?.backingScaleFactor ?? 2
+        SymbolImageCache.draw("rectangle.split.3x1", pointSize: 10.5, weight: .medium, color: .white.withAlphaComponent(ToolbarButtonLook.iconAlpha),
+                              centeredIn: NSRect(x: rect.minX + 3, y: rect.minY, width: 16, height: rect.height), scale: scale)
+        ClipsLook.draw("\(count)", font: Self.font, color: .white.withAlphaComponent(ToolbarButtonLook.iconAlpha),
+                       in: NSRect(x: rect.minX + 19, y: rect.minY, width: 17, height: rect.height))
+        SymbolImageCache.draw("chevron.down", pointSize: 7, weight: .bold, color: .white.withAlphaComponent(0.5),
+                              centeredIn: NSRect(x: rect.maxX - 12, y: rect.minY, width: 8, height: rect.height), scale: scale)
     }
 }
 

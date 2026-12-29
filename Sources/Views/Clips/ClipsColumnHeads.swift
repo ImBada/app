@@ -35,7 +35,7 @@ final class ClipsColumnHeads: NSView {
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { NSApp.isActive }
 
-    private var pitch: CGFloat { (grid?.tileSize.width ?? 0) + ClipsGridView.gap }
+    private var pitch: CGFloat { grid?.pitch ?? ClipsGridView.gap }
     private var offset: CGFloat { grid?.scrollView.contentView.bounds.minX ?? 0 }
 
     func rect(of column: Int) -> NSRect {
