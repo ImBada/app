@@ -83,6 +83,8 @@ extension ClipsWindowView {
         MIDIMappingStore.stopWaitingForInput()
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.message = "Select videos, images, PDFs, or folders of them"
         panel.allowedContentTypes = MediaFileSupport.pickerContentTypes
         panel.beginSheetModal(for: window) { [weak model] response in
             if response == .OK { model?.add(panel.urls, to: tab, at: place) }

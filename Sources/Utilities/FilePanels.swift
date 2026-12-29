@@ -26,14 +26,14 @@ enum FilePanels {
         return url
     }
 
-    /// Files to add to a playlist.
+    /// Files, and folders of them, to add to a playlist.
     static func chooseMediaFiles() -> [URL] {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = MediaFileSupport.pickerContentTypes
         panel.allowsOtherFileTypes = true
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.message = "Select videos, images, or PDFs to add to playlist"
+        panel.canChooseDirectories = true
+        panel.message = "Select videos, images, PDFs, or folders of them to add to playlist"
         guard panel.runModal() == .OK else { return [] }
         return panel.urls
     }

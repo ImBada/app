@@ -573,11 +573,9 @@ final class PlaylistContentView: NSView {
     @discardableResult
     func dropFiles(from pasteboard: NSPasteboard) -> Bool {
         guard let playlistID = acceptingDropPlaylistID() else { return false }
-        let isFromFastFind = pasteboard.types?.contains(PlaylistFileDrop.searchFilesType) == true
         let urls = PlaylistFileDrop.urls(on: pasteboard)
         guard !urls.isEmpty else { return false }
-        // FastFind's results can include folders, which are skipped as before.
-        PlaylistFileDrop.add(urls, to: playlistID, vm: vm, skipFolders: isFromFastFind)
+        vm.addDroppedURLs(urls, to: playlistID)
         return true
     }
 }

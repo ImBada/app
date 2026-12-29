@@ -209,8 +209,11 @@ final class PlaylistSidebarTests: XCTestCase {
         try Data().write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         scope.vm.addDroppedURLs([file], to: scope.playlistID)
+        let added = expectation(for: NSPredicate { _, _ in
+            MainActor.assumeIsolated { scope.vm.library.playlists[scope.playlistID]?.items.count == 1 }
+        }, evaluatedWith: nil)
+        wait(for: [added], timeout: 5)
         let itemIDs = try XCTUnwrap(scope.vm.library.playlists[scope.playlistID]?.items.map(\.id))
-        XCTAssertEqual(itemIDs.count, 1)
         let targetID = try XCTUnwrap(scope.vm.createPlaylist(name: "Sidebar \(UUID().uuidString)"))
         defer { scope.vm.deletePlaylist(id: targetID) }
         scope.view.reconcile()

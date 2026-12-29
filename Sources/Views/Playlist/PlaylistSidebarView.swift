@@ -556,7 +556,7 @@ final class PlaylistSidebarView: NSView, NSTableViewDataSource, NSTableViewDeleg
         case .addFiles:
             let urls = PlaylistFileDrop.urls(on: pasteboard)
             guard !urls.isEmpty else { return false }
-            PlaylistFileDrop.add(urls, to: target.id, vm: vm, skipFolders: true)
+            vm.addDroppedURLs(urls, to: target.id)
             return true
         case .moveSidebarItem(let sourceID):
             let sourceIsGroup = vm.library.group(for: sourceID) != nil

@@ -425,19 +425,19 @@ final class ClipsModel {
         return [.movie, .video, .image, .pdf].contains { type.conforms(to: $0) } || !type.isDeclared || type == .data
     }
 
-    /// Adds files and links to web videos to a tab, as `ClipLibrary.add` does, once their files were
-    /// read off the main thread.
+    /// Adds files, the media files in folders, and links to web videos to a tab, as `ClipLibrary.add` does,
+    /// once they were read off the main thread.
     func add(_ urls: [URL], to tab: UUID, at place: ClipPlace? = nil) {
         // Before that clip in a Bank, instead of it in a Matrix. It can have moved on by then, and another
         // one can be at that place of a Matrix, which stays.
         let there = place.flatMap { library.tab(tab)?.clip(at: $0)?.id }
         let place = if case .bank? = place { ClipPlace?.none } else { place }
         Self.queue.async { [weak self] in
-            let clips = urls.compactMap { url -> Clip? in
+            let clips = MediaFolders.expand(urls, accepts: { !$0.isFileURL || Self.canBeClip($0) }).compactMap { url -> Clip? in
                 guard url.isFileURL else {
                     return (try? WebVideoURLValidator.validate(url.absoluteString)).map { Clip(webURL: $0.sourceURL) }
                 }
-                return Self.canBeClip(url) ? Clip(file: url) : nil
+                return Clip(file: url)
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
