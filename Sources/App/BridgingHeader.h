@@ -12,6 +12,7 @@
 
 // Signalsmith Stretch bridge
 #import "SignalsmithStretchBridge.h"
+#import "VJDeckSnappy.h"
 #import "AVAudioEngineExceptionGuard.h"
 #import "VJDeckCEFBridge.h"
 #import "VJDeckCEFTransitionType.h"

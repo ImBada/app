@@ -18,9 +18,9 @@ case "$#:${1:-}" in
 esac
 
 # Tags are v<FFmpeg version>-r<n>; the assets are FFmpeg-<FFmpeg version>-<arch>.zip.
-FFMPEG_RELEASE="v9.1-r1"
-FFMPEG_ARM64_SHA256="525bc5f5e2c7c73430c112408cce971ae71c444a3cea0be1e8dede9daaa86a64"
-FFMPEG_X86_64_SHA256="fd07eef15a37fcce866883d47b04f14c3628f4da1bd3bf2d8dc0f1ac7a3b490c"
+FFMPEG_RELEASE="v9.1-r2"
+FFMPEG_ARM64_SHA256="72964def9fc93075c25793ec8a63d4891ae166926df079c9448c7bcd823f0341"
+FFMPEG_X86_64_SHA256="9438265867aa8baa15127eeb654ac88bfe7d9f879a3f706d560c5d582ff1352c"
 FFMPEG_VERSION="${FFMPEG_RELEASE#v}"
 FFMPEG_VERSION="${FFMPEG_VERSION%-r*}"
 FFMPEG_RELEASE_URL="https://github.com/vjdeck/ffmpeg/releases/download/$FFMPEG_RELEASE"

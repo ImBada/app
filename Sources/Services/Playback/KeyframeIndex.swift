@@ -124,6 +124,13 @@ final class KeyframeIndex: @unchecked Sendable {
         let timeBase = stream.pointee.time_base
         let timelineStartSeconds = LibavTime.timelineStart(in: openedFmtCtx)
 
+        func seconds(_ timestamp: Int64) -> Double {
+            LibavTime.correctedTimestamp(Double(timestamp) * av_q2d(timeBase) - timelineStartSeconds)
+        }
+        if let timestamps = HapDecoder.frameTimestamps(of: stream) {
+            return timestamps.map(seconds).filter { $0.isFinite && $0 >= 0 }.sorted()
+        }
+
         var keyframes: [Double] = []
         var pkt = av_packet_alloc()
         defer { av_packet_free(&pkt) }
@@ -140,7 +147,7 @@ final class KeyframeIndex: @unchecked Sendable {
                packet.pointee.flags & AV_PKT_FLAG_KEY != 0 {
                 let rawPTS = packet.pointee.pts != LibavTime.noPTS ? packet.pointee.pts : packet.pointee.dts
                 if rawPTS != LibavTime.noPTS {
-                    let pts = LibavTime.correctedTimestamp(Double(rawPTS) * av_q2d(timeBase) - timelineStartSeconds)
+                    let pts = seconds(rawPTS)
                     if pts.isFinite && pts >= 0 {
                         keyframes.append(pts)
                     }

@@ -73,8 +73,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
     // libav state
     private var formatCtx: UnsafeMutablePointer<AVFormatContext>?
-    private var codecCtx: UnsafeMutablePointer<AVCodecContext>?
-    /// For the pictures of `codecCtx`. Under `libavLock`.
+    private var decoder: VideoDecoder?
+    /// For the pictures of `decoder`. Under `libavLock`.
     private var frameConverter: SoftwareFrameConverter?
     private var decoderNeedsDrain = false  // protected by libavLock
     private var videoStreamIdx: Int32 = -1
@@ -135,7 +135,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private var _decodeShouldStop = false
     private var decodeStoppedSemaphore: DispatchSemaphore?
 
-    /// Protects codecCtx/formatCtx access between decode thread and main thread
+    /// Protects decoder/formatCtx access between decode thread and main thread
     private let libavLock = NSRecursiveLock()
 
     /// Protects shared playback state accessed from display link, decode, and main threads
@@ -452,7 +452,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private func decodeFirstFrame(at seconds: Double) -> CVPixelBuffer? {
         libavLock.lock()
         defer { libavLock.unlock() }
-        guard let formatCtx, let codecCtx else { return nil }
+        guard let formatCtx, let decoder else { return nil }
         seekLibav(to: seconds)
 
         var pkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
@@ -467,8 +467,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             guard !Task.isCancelled, av_read_frame(formatCtx, packet) >= 0 else { break }
             defer { av_packet_unref(packet) }
             guard packet.pointee.stream_index == videoStreamIdx else { continue }
-            avcodec_send_packet(codecCtx, packet)
-            while avcodec_receive_frame(codecCtx, frame) >= 0 {
+            decoder.send(packet)
+            while decoder.receive(frame) {
                 defer { av_frame_unref(frame) }
                 if let pixelBuffer = firstFrameToPixelBuffer(frame) { return pixelBuffer }
             }
@@ -542,6 +542,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         // Stopping the decoder empties the queue.
         let shown = frameQueue.lastTaken
         let position = currentPlaybackTime()
+        // Decoding ahead goes on from here, not from where playback started.
+        clock.move(to: position)
         // A pause within the waveform's lead (or a vsync) before a loop's wrap
         // keeps its place in the next pass; the display link's frame is from
         // this one.
@@ -761,7 +763,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             av_frame_free(&frm)
         }
         guard let packet = pkt, let frame = frm,
-              formatCtx != nil, codecCtx != nil else { return }
+              formatCtx != nil, let decoder else { return }
 
         // Read packets until we decode a video frame
         // Some codecs (VP9) need multiple packets before producing a frame
@@ -774,13 +776,12 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 continue
             }
 
-            avcodec_send_packet(codecCtx, packet)
+            decoder.send(packet)
             av_packet_unref(packet)
 
             // Drain all available frames from decoder
             while true {
-                let recvRet = avcodec_receive_frame(codecCtx, frame)
-                if recvRet < 0 { break }
+                guard decoder.receive(frame) else { break }
 
                 if let pb = frameToPixelBuffer(frame) {
                     let time = currentTime
@@ -1002,11 +1003,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private func adoptPreparedScrubPlayback(_ prepared: PreparedScrubPlayback) {
         libavLock.lock()
         let previous = formatCtx.flatMap { format in
-            codecCtx.map { AuxiliaryDecodeContext(formatCtx: format, codecCtx: $0,
-                                                  streamIdx: videoStreamIdx, timeBase: videoTimeBase) }
+            decoder.map { AuxiliaryDecodeContext(formatCtx: format, decoder: $0,
+                                                 streamIdx: videoStreamIdx, timeBase: videoTimeBase) }
         }
         formatCtx = prepared.context.formatCtx
-        codecCtx = prepared.context.codecCtx
+        decoder = prepared.context.decoder
         videoStreamIdx = prepared.context.streamIdx
         videoTimeBase = prepared.context.timeBase
         // Refinement may have returned before draining the current packet.
@@ -1025,7 +1026,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         guard isScrubRefinementCurrent(generation) else { return nil }
         let timestamp = Int64((target + startSeconds) * Double(AV_TIME_BASE))
         guard av_seek_frame(context.formatCtx, -1, timestamp, AVSEEK_FLAG_BACKWARD) >= 0 else { return nil }
-        avcodec_flush_buffers(context.codecCtx)
+        context.decoder.flush()
 
         var pkt = av_packet_alloc()
         var frm = av_frame_alloc()
@@ -1057,16 +1058,16 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         while CACurrentMediaTime() < deadline && isScrubRefinementCurrent(generation) {
             let readResult = av_read_frame(context.formatCtx, packet)
             if readResult < 0 {
-                avcodec_send_packet(context.codecCtx, nil)
+                context.decoder.send(nil)
             } else if packet.pointee.stream_index != context.streamIdx {
                 av_packet_unref(packet)
                 continue
             } else {
-                avcodec_send_packet(context.codecCtx, packet)
+                context.decoder.send(packet)
                 av_packet_unref(packet)
             }
             while CACurrentMediaTime() < deadline && isScrubRefinementCurrent(generation) {
-                guard avcodec_receive_frame(context.codecCtx, frame) >= 0 else { break }
+                guard context.decoder.receive(frame) else { break }
                 let rawPTS = frame.pointee.pts != LibavTime.noPTS ? frame.pointee.pts : frame.pointee.best_effort_timestamp
                 guard rawPTS != LibavTime.noPTS else { av_frame_unref(frame); continue }
                 let pts = LibavTime.correctedTimestamp(Double(rawPTS) * av_q2d(context.timeBase) - startSeconds)
@@ -1242,33 +1243,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             self.fpsValue = Double(avgFrameRate.num) / Double(avgFrameRate.den)
         }
 
-        // Find decoder
-        let codec = avcodec_find_decoder(codecParams.pointee.codec_id)
-        guard codec != nil else {
-            throw FFmpegDecoder.DecoderError.transcodeFailed("Codec not found: \(codecParams.pointee.codec_id)")
-        }
-
-        // Allocate codec context
-        let cdcCtx = avcodec_alloc_context3(codec)
-        guard let cdcCtx = cdcCtx else {
-            throw FFmpegDecoder.DecoderError.transcodeFailed("avcodec_alloc_context3 failed")
-        }
-        self.codecCtx = cdcCtx
-
-        ret = avcodec_parameters_to_context(cdcCtx, codecParams)
-        guard ret >= 0 else {
-            throw FFmpegDecoder.DecoderError.transcodeFailed("avcodec_parameters_to_context failed: \(ret)")
-        }
-
-        // Try VideoToolbox HW acceleration
-        cdcCtx.enableVideoToolbox()
-
-        // Open codec
-        ret = avcodec_open2(cdcCtx, codec, nil)
-        guard ret == 0 else {
-            throw FFmpegDecoder.DecoderError.transcodeFailed("avcodec_open2 failed: \(ret)")
-        }
-
+        decoder = try VideoDecoder(codecParams)
         frameConverter = SoftwareFrameConverter(width: Int(frameWidth), height: Int(frameHeight))
     }
 
@@ -1420,7 +1395,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     // MARK: - Pre-decode Thread (separate ffmpeg context)
 
     private var preFmtCtx: UnsafeMutablePointer<AVFormatContext>?
-    private var preCodecCtx: UnsafeMutablePointer<AVCodecContext>?
+    private var preDecoder: VideoDecoder?
     private var preVideoStreamIdx: Int32 = -1
     private var preVideoTimeBase: AVRational = AVRational(num: 1, den: 1)
     private var preDecodeThread: Thread?
@@ -1443,7 +1418,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         defer { preDecodeLifecycleLock.unlock() }
         guard !isTearingDown, preFmtCtx == nil else { return context.close() }
         preFmtCtx = context.formatCtx
-        preCodecCtx = context.codecCtx
+        preDecoder = context.decoder
         preVideoStreamIdx = context.streamIdx
         preVideoTimeBase = context.timeBase
         if preDecodeIsWanted { startPreDecodeThreadLocked() }
@@ -1452,7 +1427,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     private func closePreDecodeContext() {
         preDecodeLifecycleLock.lock()
         defer { preDecodeLifecycleLock.unlock() }
-        if preCodecCtx != nil { avcodec_free_context(&preCodecCtx) }
+        preDecoder?.close()
+        preDecoder = nil
         if preFmtCtx != nil { avformat_close_input(&preFmtCtx) }
         preVideoStreamIdx = -1
     }
@@ -1489,6 +1465,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
             guard let self else { return }
             self.preDecodeLoop()
+            self.preDecoder?.releaseUnusedPictures()
         }
         thread.name = "FFmpegPreDecodeThread"
         thread.qualityOfService = .userInitiated
@@ -1538,7 +1515,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     }
 
     private func preDecodeLoop() {
-        guard let fmtCtx = preFmtCtx, let cdcCtx = preCodecCtx else { return }
+        guard let fmtCtx = preFmtCtx, let decoder = preDecoder else { return }
 
         var pkt = av_packet_alloc()
         var frm = av_frame_alloc()
@@ -1547,12 +1524,30 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             av_frame_free(&frm)
         }
         guard let packet = pkt, let frame = frm else { return }
+        if let timestamps = HapDecoder.frameTimestamps(of: fmtCtx.pointee.streams[Int(preVideoStreamIdx)]!) {
+            return preDecodeListedFrames(timestamps, packet: packet, frame: frame)
+        }
         let converter = SoftwareFrameConverter(width: Int(frameWidth), height: Int(frameHeight))
+
+        // HAP files are too large to be read on and on once the window is full.
+        let stopsWhenFull = HapDecoder.canDecode(fmtCtx.pointee.streams[Int(preVideoStreamIdx)]!.pointee.codecpar.pointee)
+        var full: (position: Double, isReversing: Bool)?
 
         var lastTargetPTS: Double = -1
 
         while !preDecodeShouldStop {
             let targetPTS = clock.offset
+            let now = (position: targetPTS, isReversing: isReversing)
+            if let last = full {
+                guard last != now else {
+                    // The cache may be made smaller meanwhile.
+                    decoder.releaseUnusedPictures()
+                    Thread.sleep(forTimeInterval: 0.05)
+                    continue
+                }
+                full = nil
+                lastTargetPTS = -1
+            }
             guard let dur = boundedDurationSeconds else {
                 Thread.sleep(forTimeInterval: 0.1)
                 continue
@@ -1580,7 +1575,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 // Seek pre-decode context to window start (nearest keyframe before)
                 let ts = Int64((windowStart + timelineStartSeconds) / av_q2d(preVideoTimeBase))
                 av_seek_frame(fmtCtx, preVideoStreamIdx, ts, AVSEEK_FLAG_BACKWARD)
-                avcodec_flush_buffers(cdcCtx)
+                decoder.flush()
             }
 
             // Decode frames until we fill the window or target moves
@@ -1590,10 +1585,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             while !preDecodeShouldStop && framesDecoded < maxPerBatch {
                 let readRet = av_read_frame(fmtCtx, packet)
                 if readRet < 0 {
+                    if stopsWhenFull { full = now }
                     // EOF — seek back to start of window
                     let ts = Int64((windowStart + timelineStartSeconds) / av_q2d(preVideoTimeBase))
                     av_seek_frame(fmtCtx, preVideoStreamIdx, ts, AVSEEK_FLAG_BACKWARD)
-                    avcodec_flush_buffers(cdcCtx)
+                    decoder.flush()
                     break
                 }
 
@@ -1602,12 +1598,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     continue
                 }
 
-                avcodec_send_packet(cdcCtx, packet)
+                decoder.send(packet)
                 av_packet_unref(packet)
 
                 while !preDecodeShouldStop {
-                    let recvRet = avcodec_receive_frame(cdcCtx, frame)
-                    if recvRet < 0 { break }
+                    guard decoder.receive(frame) else { break }
 
                     var rawPTS = frame.pointee.pts
                     if rawPTS == LibavTime.noPTS {
@@ -1617,6 +1612,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
                     // Skip frames outside window
                     if pts > windowEnd {
+                        if stopsWhenFull { full = now }
                         av_frame_unref(frame)
                         break
                     }
@@ -1633,13 +1629,68 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 }
 
                 // Check if target moved during decode
-                if abs(clock.offset - lastTargetPTS) > 0.5 {
+                if full != nil || abs(clock.offset - lastTargetPTS) > 0.5 {
                     break
                 }
             }
 
             // Sleep briefly before next check
             Thread.sleep(forTimeInterval: framesDecoded > 0 ? 0.01 : 0.05)
+        }
+    }
+
+    /// Fills the cache around the position with frames that can each be decoded by itself, the nearest
+    /// first. Only those are read: a second of such a video can be tens of megabytes.
+    private func preDecodeListedFrames(_ timestamps: [Int64], packet: UnsafeMutablePointer<AVPacket>,
+                                       frame: UnsafeMutablePointer<AVFrame>) {
+        guard let fmtCtx = preFmtCtx, let decoder = preDecoder else { return }
+        let times = timestamps.map { LibavTime.correctedTimestamp(Double($0) * av_q2d(preVideoTimeBase) - timelineStartSeconds) }
+        // Once for each position: one may be damaged, or as far away as another that the cache keeps instead.
+        var tried: Set<Int> = []
+        var lastPosition = -1.0
+        var frameBytes = max(1, Int(frameWidth) * Int(frameHeight) * 4)
+
+        while !preDecodeShouldStop {
+            let position = clock.offset
+            if position != lastPosition {
+                lastPosition = position
+                tried.removeAll()
+            }
+            // The cache drops what is farthest from it.
+            bidirectionalCache.updatePosition(position)
+            let capacity = max(1, bidirectionalCache.byteBudget / frameBytes)
+            let nearest = times.firstIndex { $0 >= position } ?? times.count
+            let missing = (0..<capacity).lazy
+                .flatMap { [nearest + $0, nearest - 1 - $0] }
+                .prefix(capacity)
+                .first { [self] index in
+                    times.indices.contains(index) && !tried.contains(index)
+                        && bidirectionalCache.frame(nearPTS: times[index], tolerance: 0.001) == nil
+                }
+            guard let missing else {
+                // The cache may be made smaller meanwhile.
+                decoder.releaseUnusedPictures()
+                Thread.sleep(forTimeInterval: 0.05)
+                continue
+            }
+
+            decoder.flush()
+            av_seek_frame(fmtCtx, preVideoStreamIdx, timestamps[missing], AVSEEK_FLAG_BACKWARD)
+            tried.insert(missing)
+            while !preDecodeShouldStop, av_read_frame(fmtCtx, packet) >= 0 {
+                defer { av_packet_unref(packet) }
+                guard packet.pointee.stream_index == preVideoStreamIdx,
+                      packet.pointee.flags & AV_PKT_FLAG_DISCARD == 0 else { continue }
+                decoder.send(packet)
+                if decoder.receive(frame) {
+                    if let cached = captureFrameForCache(frame, pts: times[missing], displayed: nil) {
+                        bidirectionalCache.insert(cached)
+                        frameBytes = cached.byteSize
+                    }
+                    av_frame_unref(frame)
+                }
+                break
+            }
         }
     }
 
@@ -1659,9 +1710,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         decoderNeedsDrain = false
 
         frameConverter = nil
-        if codecCtx != nil {
-            avcodec_free_context(&codecCtx)
-        }
+        decoder?.close()
+        decoder = nil
         if formatCtx != nil {
             avformat_close_input(&formatCtx)
         }
@@ -1678,9 +1728,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         let ts = Int64((target + timelineStartSeconds) * Double(AV_TIME_BASE))
         av_seek_frame(fmtCtx, -1, ts, AVSEEK_FLAG_BACKWARD)
 
-        if let cdcCtx = codecCtx {
-            avcodec_flush_buffers(cdcCtx)
-        }
+        decoder?.flush()
     }
 
     // MARK: - Decode Thread
@@ -1762,6 +1810,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     self.decodeLoop()
                 }
             }
+            self.libavLock.withLock { self.decoder?.releaseUnusedPictures() }
         }
         thread.name = "FFmpegDecodeThread"
         thread.qualityOfService = .userInteractive
@@ -1864,7 +1913,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 }
 
                 libavLock.lock()
-                guard let fmtCtx = formatCtx, let cdcCtx = codecCtx else {
+                guard let fmtCtx = formatCtx, let decoder else {
                     libavLock.unlock()
                     break outer
                 }
@@ -1877,21 +1926,20 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     readRet = av_read_frame(fmtCtx, packet)
                     if readRet < 0 {
                         // Flush delayed frames before handling EOF.
-                        avcodec_send_packet(cdcCtx, nil)
+                        decoder.send(nil)
                     } else if packet.pointee.stream_index != videoStreamIdx {
                         av_packet_unref(packet)
                         libavLock.unlock()
                         continue
                     } else {
-                        avcodec_send_packet(cdcCtx, packet)
+                        decoder.send(packet)
                         av_packet_unref(packet)
                     }
                 }
 
                 let rangeEnd = playbackBounds.earlyEnd
                 while !decodeShouldStop {
-                    let recvRet = avcodec_receive_frame(cdcCtx, frame)
-                    if recvRet < 0 { break }
+                    guard decoder.receive(frame) else { break }
 
                     var rawPTS = frame.pointee.pts
                     if rawPTS == LibavTime.noPTS {
@@ -2648,7 +2696,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
 
             decodeRound: while !decodeShouldStop {
                 libavLock.lock()
-                guard let fmtCtx = formatCtx, let cdcCtx = codecCtx else {
+                guard let fmtCtx = formatCtx, let decoder else {
                     libavLock.unlock()
                     break
                 }
@@ -2656,19 +2704,18 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                 let readRet = av_read_frame(fmtCtx, packet)
                 if readRet < 0 {
                     // The file's last frames are still in the decoder.
-                    avcodec_send_packet(cdcCtx, nil)
+                    decoder.send(nil)
                 } else if packet.pointee.stream_index != videoStreamIdx {
                     av_packet_unref(packet)
                     libavLock.unlock()
                     continue
                 } else {
-                    avcodec_send_packet(cdcCtx, packet)
+                    decoder.send(packet)
                     av_packet_unref(packet)
                 }
 
                 while !decodeShouldStop {
-                    let recvRet = avcodec_receive_frame(cdcCtx, frame)
-                    if recvRet < 0 { break }
+                    guard decoder.receive(frame) else { break }
 
                     var rawPTS = frame.pointee.pts
                     if rawPTS == LibavTime.noPTS {

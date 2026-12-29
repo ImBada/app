@@ -3,6 +3,7 @@
 
 #import "FXShaderTypes.h"
 #import "SignalsmithStretchBridge.h"
+#import "VJDeckSnappy.h"
 #import "AVAudioEngineExceptionGuard.h"
 #import "VJDeckCookieScope.h"
 #import "VJDeckSystemZoneStandIn.h"

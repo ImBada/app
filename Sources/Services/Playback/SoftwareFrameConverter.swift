@@ -20,6 +20,15 @@ final class SoftwareFrameConverter {
         CVBufferCopyAttachment(pixelBuffer, alphaAttachmentKey, nil) != nil
     }
 
+    static func mark(_ pixelBuffer: CVPixelBuffer, hasAlpha: Bool) {
+        if hasAlpha {
+            CVBufferSetAttachment(pixelBuffer, alphaAttachmentKey, kCFBooleanTrue, .shouldNotPropagate)
+        } else {
+            // The pools give buffers again with what was attached to them.
+            CVBufferRemoveAttachment(pixelBuffer, alphaAttachmentKey)
+        }
+    }
+
     init(width: Int, height: Int) {
         self.width = width
         self.height = height
@@ -86,14 +95,12 @@ final class SoftwareFrameConverter {
         let target: [UnsafeMutablePointer<UInt8>?] = [base.assumingMemoryBound(to: UInt8.self), nil, nil, nil]
         let targetStrides = [Int32(CVPixelBufferGetBytesPerRow(pixelBuffer)), 0, 0, 0]
         sws_scale(context, planes, strides, 0, frame.pointee.height, target, targetStrides)
-        if Self.carriesAlpha(AVPixelFormat(rawValue: newSource.2)) {
+        let hasAlpha = Self.carriesAlpha(AVPixelFormat(rawValue: newSource.2))
+        if hasAlpha {
             Self.premultiply(base, bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer), width: width, height: height,
                              isStraight: frame.pointee.alpha_mode == AVALPHA_MODE_STRAIGHT)
-            CVBufferSetAttachment(pixelBuffer, Self.alphaAttachmentKey, kCFBooleanTrue, .shouldNotPropagate)
-        } else {
-            // The pool gives buffers again with what was attached to them.
-            CVBufferRemoveAttachment(pixelBuffer, Self.alphaAttachmentKey)
         }
+        Self.mark(pixelBuffer, hasAlpha: hasAlpha)
         return pixelBuffer
     }
 
