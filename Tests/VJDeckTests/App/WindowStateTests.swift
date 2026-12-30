@@ -58,8 +58,21 @@ final class WindowStateTests: XCTestCase {
         let recorder = WindowStateRecorder(matching: { $0 === window }, save: { visibleAtSave.append(window.isVisible) })
         window.orderFront(nil)
         window.close()
-        spinMainQueue()
+        // A late move notice from the window server can put the save off by `settleDelay`.
+        let deadline = Date().addingTimeInterval(2)
+        while visibleAtSave.isEmpty, Date() < deadline { spinMainQueue() }
         XCTAssertEqual(visibleAtSave, [false])
+        withExtendedLifetime(recorder) {}
+    }
+
+    /// Without a move after it, a close does not wait for `settleDelay`.
+    func testACloseSavesAtOnce() {
+        let window = makeWindow()
+        var saves = 0
+        let recorder = WindowStateRecorder(matching: { $0 === window }, save: { saves += 1 })
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
+        spinMainQueue()
+        XCTAssertEqual(saves, 1)
         withExtendedLifetime(recorder) {}
     }
 

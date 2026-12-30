@@ -237,9 +237,16 @@ final class EffectsWindowTests: XCTestCase {
         // The controller's recorder saves the close, so it must outlive it.
         withExtendedLifetime(controller) {
             window.close()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            waitUntilForgotten(key)
         }
         XCTAssertNil(UserDefaults.standard.object(forKey: key), "Closed by the user, it does not reopen")
+    }
+
+    /// A late move notice from the window server can put the save of a close off by `WindowStateRecorder.settleDelay`.
+    private func waitUntilForgotten(_ key: String) {
+        let deadline = Date().addingTimeInterval(2)
+        repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        while UserDefaults.standard.object(forKey: key) != nil && Date() < deadline
     }
 
     /// The selected tab is saved with the open window and comes back at launch, or Master when its
@@ -287,7 +294,7 @@ final class EffectsWindowTests: XCTestCase {
         }
         withExtendedLifetime(opened) {
             openedWindow.close()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            waitUntilForgotten(EffectsWindowController.tabKey)
         }
         XCTAssertNil(UserDefaults.standard.object(forKey: EffectsWindowController.tabKey),
                      "Closed by the user, it forgets its tab with its place")

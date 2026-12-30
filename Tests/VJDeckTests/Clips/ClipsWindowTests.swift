@@ -42,7 +42,8 @@ final class ClipsWindowTests: XCTestCase {
         model = ClipsModel(library: library, master: master, midi: midi, downloads: downloads, decks: decks.eraseToAnyPublisher(), defaults: defaults)
         view = ClipsWindowView(model: model, openLink: { [weak self] in self?.opened.append($0) }, miniDeck: { [weak self] in self?.minis[$0] },
                                showDeck: { [weak self] in self?.shownDecks.append($0) })
-        window = NSWindow(contentRect: view.frame, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+        // Not deferred: a deferred window never shown does not know its sheets, and leaves them on screen.
+        window = NSWindow(contentRect: view.frame, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = true
         window.contentView = view
@@ -56,7 +57,7 @@ final class ClipsWindowTests: XCTestCase {
         weak var closedMaster = master
         view.stop()
         window.close()
-        // AppKit keeps a window that had a sheet.
+        // AppKit keeps a window closed with its sheet up.
         window.contentView = nil
         (window, view) = (nil, nil)
         model.windowDidClose()
