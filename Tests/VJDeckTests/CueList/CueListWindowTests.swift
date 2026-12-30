@@ -27,7 +27,8 @@ final class CueListWindowTests: XCTestCase {
         model = CueListModel(library: CueListLibrary(url: url), timecode: timecode, stage: stage, midi: midi,
                              defaults: defaults, now: { [unowned self] in self.time })
         view = CueListWindowView(model: model, presets: nil)
-        window = NSWindow(contentRect: view.frame, styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        // Not deferred: a deferred window never shown does not know its sheets, and leaves them on screen.
+        window = NSWindow(contentRect: view.frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = view
         lay()
