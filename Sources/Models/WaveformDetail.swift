@@ -54,6 +54,13 @@ final class WaveformDetail: Sendable {
             return sign | UInt16(result)
             #endif
         }
+
+        /// The value of half-float bits: 0 or more, and finite.
+        static func value(half bits: UInt16) -> Float {
+            let exponent = UInt32(bits >> 10), mantissa = UInt32(bits & 0x3FF)
+            guard exponent > 0 else { return Float(mantissa) * 0x1p-24 } // subnormal
+            return Float(bitPattern: (exponent + 112) << 23 | mantissa << 13)
+        }
     }
 
     struct Level: Equatable {
@@ -94,9 +101,17 @@ final class WaveformDetail: Sendable {
         let count = peaks.count
         guard count > 0, meanSquares.count == count, low.count == count,
               mid.count == count, high.count == count else { return nil }
+        let (levels, bins) = Self.merged(peaks: peaks, meanSquares: meanSquares, low: low, mid: mid, high: high,
+                                         binDuration: baseBinDuration, maxLevels: maxLevels)
+        self.init(duration: duration, levels: levels, bins: bins, peak: peaks.max() ?? 0, hasRMS: hasRMS)
+    }
+
+    /// The levels from per-bin values of level 0, and their bins.
+    private static func merged(peaks: [Float], meanSquares: [Float], low: [Float], mid: [Float], high: [Float],
+                               binDuration baseBinDuration: Double, maxLevels: Int) -> ([Level], [Bin]) {
         var levels: [Level] = []
         var bins: [Bin] = []
-        bins.reserveCapacity(count + count / 3 + Self.levelCount)
+        bins.reserveCapacity(peaks.count + peaks.count / 3 + levelCount)
         var level = (peaks: peaks, meanSquares: meanSquares, low: low, mid: mid, high: high)
         var binDuration = baseBinDuration
         for index in 0..<maxLevels {
@@ -112,12 +127,68 @@ final class WaveformDetail: Sendable {
                 ))
             }
             guard index + 1 < maxLevels, levelCount > 1 else { break }
-            level = (Self.reduced(level.peaks, by: max), Self.reduced(level.meanSquares, by: +, average: true),
-                     Self.reduced(level.low, by: +, average: true), Self.reduced(level.mid, by: +, average: true),
-                     Self.reduced(level.high, by: +, average: true))
-            binDuration *= Double(Self.reduction)
+            level = (reduced(level.peaks, by: max), reduced(level.meanSquares, by: +, average: true),
+                     reduced(level.low, by: +, average: true), reduced(level.mid, by: +, average: true),
+                     reduced(level.high, by: +, average: true))
+            binDuration *= Double(reduction)
         }
-        self.init(duration: duration, levels: levels, bins: bins, peak: peaks.max() ?? 0, hasRMS: hasRMS)
+        return (levels, bins)
+    }
+
+    /// The bins for a smooth waveform (`AppSettings.smoothWaveform`), in the same levels: level 0
+    /// smoothed as `WaveformSmoothing` says, and the others merged from it.
+    ///
+    /// A bin is shorter than a cycle of the bass, so the level swings from bin to bin with the
+    /// sound wave itself: a comb of spikes a pixel or two wide, which shimmers as it scrolls.
+    /// Peaks hold on between cycles, falling slowly, so a hit still rises at once.
+    func smoothedBins() -> [Bin] {
+        guard let first = levels.first, first.count > 0 else { return bins }
+        let base = bins[first.offset..<first.offset + first.count]
+        let kept = Float(exp(-first.binDuration / WaveformSmoothing.peakFall))
+        var held: Float = 0
+        let peaks = Self.blurred(base.map { bin -> Float in
+            held = max(Bin.value(half: bin.peak), held * kept)
+            return held
+        }, sigma: WaveformSmoothing.peakBlur / first.binDuration)
+        func power(_ value: (Bin) -> Float) -> [Float] {
+            Self.blurred(base.map(value), sigma: WaveformSmoothing.powerBlur / first.binDuration)
+        }
+        // The wider blur would bring the RMS out of the peaks ahead of a hit.
+        let meanSquares = zip(power { bin in
+            let value = Bin.value(half: bin.rms)
+            return value * value
+        }, peaks).map { min($0, $1 * $1) }
+        var low = power { BandLevel.powers[Int($0.low)] }
+        var mid = power { BandLevel.powers[Int($0.mid)] }
+        var high = power { BandLevel.powers[Int($0.high)] }
+        // Where the sound stops, a held peak outlasts the bands: it keeps the last color they gave
+        // it, not that of the noise a lossy file leaves after a cut. A peak that sounds with no
+        // band measured stays without one.
+        for (i, bin) in base.enumerated().dropFirst()
+        where peaks[i] > WaveformSmoothing.quietPeak && Bin.value(half: bin.peak) < WaveformSmoothing.quietPeak
+            && max(low[i], mid[i], high[i]) < WaveformSmoothing.quietPeak * WaveformSmoothing.quietPeak {
+            (low[i], mid[i], high[i]) = (low[i - 1], mid[i - 1], high[i - 1])
+        }
+        let (smoothedLevels, smoothed) = Self.merged(
+            peaks: peaks, meanSquares: meanSquares,
+            low: low, mid: mid, high: high, binDuration: first.binDuration, maxLevels: levels.count)
+        // A damaged cache file can hold levels that do not follow from the first.
+        return smoothedLevels == levels ? smoothed : bins
+    }
+
+    /// `values` under a Gaussian of `sigma` bins; past the ends, the end values go on.
+    private static func blurred(_ values: [Float], sigma: Double) -> [Float] {
+        let reach = Int((3 * sigma).rounded(.up))
+        // Narrower than the bins, as with a long web video: nothing to blur.
+        guard sigma > 0.25, let end = values.indices.last else { return values }
+        let bell = (-reach...reach).map { Float(exp(-0.5 * pow(Double($0) / sigma, 2))) }
+        let sum = bell.reduce(0, +)
+        let weights = bell.map { $0 / sum }
+        return values.indices.map { i in
+            var value: Float = 0
+            for (k, weight) in weights.enumerated() { value += weight * values[min(max(i + k - reach, 0), end)] }
+            return value
+        }
     }
 
     /// A web video's waveform: levels of its peaks, colored by its band ratios. A short
@@ -251,6 +322,18 @@ final class WaveformDetail: Sendable {
     }
 }
 
+/// How much a smooth waveform is smoothed, in seconds.
+enum WaveformSmoothing {
+    /// A peak falls to about a third in this time: longer than a cycle of the bass.
+    static let peakFall = 0.04
+    /// The Gaussian over the peaks after that.
+    static let peakBlur = 0.004
+    /// The Gaussian over the RMS and the bands.
+    static let powerBlur = 0.01
+    /// A peak this low, 0…1, is hardly drawn.
+    static let quietPeak: Float = 0.01
+}
+
 /// A band's mean square stored in a byte: −72 dBFS and below at 0, 0 dBFS at 255.
 enum BandLevel {
     static let floorDecibels: Float = -72
@@ -267,6 +350,12 @@ enum BandLevel {
         guard level > 0 else { return 0 }
         let decibels = Float(level) / 255 * -floorDecibels + floorDecibels
         return pow(10, decibels / 20)
+    }
+
+    /// The mean square of every stored level.
+    static let powers = (0...255).map { level -> Float in
+        let value = amplitude(UInt8(level))
+        return value * value
     }
 }
 

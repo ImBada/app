@@ -138,6 +138,7 @@ final class DeckWaveformStripView: NSView {
         player.$browserVideoLinked.sink(receiveValue: changed).store(in: &subscriptions)
         midi.mappingChanges.sink(receiveValue: changed).store(in: &subscriptions)
         AppSettings.shared.$waveformColorStyle.sink(receiveValue: changed).store(in: &subscriptions)
+        AppSettings.shared.$smoothWaveform.sink(receiveValue: changed).store(in: &subscriptions)
         AppSettings.shared.$waveformPlayheadPosition.sink { [weak self] _ in
             self?.needsLayout = true
             self?.setNeedsReconcile()
@@ -196,6 +197,7 @@ final class DeckWaveformStripView: NSView {
             }
             metalView?.update(waveform: waveform, visibleSeconds: visibleSeconds,
                               colorStyle: AppSettings.shared.waveformColorStyle,
+                              smooth: AppSettings.shared.smoothWaveform,
                               playheadFraction: Self.playheadFraction, playheadOffset: playheadOffset)
         } else if let metalView {
             metalView.removeFromSuperview()
@@ -263,6 +265,7 @@ final class DeckWaveformStripView: NSView {
         if let waveform, !waveform.isEmpty {
             metalView?.update(waveform: waveform, visibleSeconds: visibleSeconds,
                               colorStyle: AppSettings.shared.waveformColorStyle,
+                              smooth: AppSettings.shared.smoothWaveform,
                               playheadFraction: Self.playheadFraction, playheadOffset: playheadOffset)
         }
     }

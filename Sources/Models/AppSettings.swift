@@ -160,6 +160,13 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(waveformColorStyle.rawValue, forKey: WaveformColorStyle.defaultsKey) }
     }
 
+    /// Draws the deck waveform without its finest spikes.
+    @Published var smoothWaveform: Bool = {
+        UserDefaults.standard.bool(forKey: "smoothWaveform")
+    }() {
+        didSet { UserDefaults.standard.set(smoothWaveform, forKey: "smoothWaveform") }
+    }
+
     @Published var waveformPlayheadPosition: WaveformPlayheadPosition = {
         WaveformPlayheadPosition.stored()
     }() {

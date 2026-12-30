@@ -50,11 +50,13 @@ final class LayoutStateTests: XCTestCase {
         defer { LayoutSetting.apply(before, to: settings) }
         settings.slowRate = 0.7
         settings.waveformColorStyle = .energy
+        settings.smoothWaveform = true
         settings.outputBackground = .black
         settings.oscAllowedSenders = "10.0.0.1"
         let saved = try stored(LayoutSetting.values(of: settings))
         settings.slowRate = 0.9
         settings.waveformColorStyle = .classic
+        settings.smoothWaveform = false
         settings.outputBackground = .transparent
         settings.oscAllowedSenders = ""
 
@@ -65,6 +67,7 @@ final class LayoutStateTests: XCTestCase {
         partial["slowRate"] = .string("fast")
         LayoutSetting.apply(partial, to: settings)
         XCTAssertEqual(settings.waveformColorStyle, .energy)
+        XCTAssertTrue(settings.smoothWaveform)
         XCTAssertEqual(settings.outputBackground, .black)
         XCTAssertEqual(settings.oscAllowedSenders, "", "One the layout lacks stays")
         XCTAssertEqual(settings.slowRate, 0.9, "And one that cannot be read")
