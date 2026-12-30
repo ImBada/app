@@ -250,6 +250,8 @@ final class FXPresetButton: RoundedControlButton {
         for preset in FXAutomation.Shape.presets {
             let item = DeckClosureMenuItem(title: preset.title) { [weak self] in self?.picked(preset) }
             item.image = FXAutomationGlyph.image(FXDrawnShape(preset), isUpsideDown: isUpsideDown)
+            // macOS 27 hides menu images unless asked to show them.
+            if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }
             item.toolTip = Self.help(preset)
             item.state = preset.title == name ? .on : .off
             menu.addItem(item)
