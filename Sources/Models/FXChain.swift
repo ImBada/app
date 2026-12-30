@@ -209,14 +209,14 @@ struct FXInstance: Identifiable, Codable, Sendable {
 
     /// Same kind, On/Off, Mix, blend, effective parameter values, automations,
     /// patterns, beat times and kept unread values; the ID does not count, and an override equal to
-    /// the default matches its absence.
+    /// the default matches its absence. Links are the chain's to compare.
     func hasSameContent(as other: FXInstance) -> Bool {
         kindID == other.kindID && enabled == other.enabled && mix == other.mix && blendMode == other.blendMode
             && definition.parameters.allSatisfy { $0.uniform(parameters[$0.id]) == $0.uniform(other.parameters[$0.id])
                 && $0.text(parameters[$0.id]) == $0.text(other.parameters[$0.id])
                 && $0.font(parameters[$0.id]) == $0.font(other.parameters[$0.id])
                 && $0.pageText(parameters[$0.id]) == $0.pageText(other.parameters[$0.id]) }
-            && automations == other.automations && patterns == other.patterns && snaps == other.snaps
+            && automations.mapValues(\.unlinked) == other.automations.mapValues(\.unlinked) && patterns == other.patterns && snaps == other.snaps
             && keptUnread == other.keptUnread
     }
 
@@ -694,6 +694,35 @@ struct FXChain: Codable, Sendable {
         return copy
     }
 
+    /// The same chain with links of its own (`FXAutomation.link`): controls that share a drawn shape
+    /// here still do, and none shares one with another chain. For a preset, which loads as it was
+    /// saved and can load on several decks.
+    func withOwnLinks() -> FXChain {
+        let shared = sharedLinks.mapValues { _ in UUID() }
+        var copy = self
+        copy.effects = effects.map { effect in
+            var effect = effect
+            for (control, var automation) in effect.automations {
+                guard let link = automation.link else { continue }
+                if let own = shared[link] { automation.share(own) } else { automation.unlink() }
+                effect.automations[control] = automation
+            }
+            return effect
+        }
+        return copy
+    }
+
+    /// The links that two or more controls of this chain have, with those controls.
+    private var sharedLinks: [UUID: Set<String>] {
+        var controls: [UUID: Set<String>] = [:]
+        for (index, effect) in effects.enumerated() {
+            for (control, automation) in effect.automations {
+                if let link = automation.link { controls[link, default: []].insert("\(index)/\(control.path)") }
+            }
+        }
+        return controls.filter { $0.value.count > 1 }
+    }
+
     /// For each unknown effect, the index of the effect it is written after
     /// now, or -1 when it comes first.
     private var unknownPlacements: [Int] {
@@ -708,11 +737,13 @@ struct FXChain: Codable, Sendable {
     }
 
     /// Same effects in the same order, by `FXInstance.hasSameContent`, and
-    /// the same unknown effects in the same places.
+    /// the same unknown effects in the same places. The same controls share a drawn shape; whether
+    /// others in another chain do too does not count.
     func hasSameContent(as other: FXChain) -> Bool {
         effects.count == other.effects.count && zip(effects, other.effects).allSatisfy { $0.hasSameContent(as: $1) }
             && unknownEffects.map(\.record) == other.unknownEffects.map(\.record)
             && unknownPlacements == other.unknownPlacements
+            && Set(sharedLinks.values) == Set(other.sharedLinks.values)
     }
 
     func encode(to encoder: Encoder) throws {

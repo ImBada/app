@@ -132,6 +132,9 @@ struct FXAutomation: Equatable, Sendable {
     private(set) var lfo: Shape
     /// The shape drawn by hand, while the LFO's is.
     private(set) var drawing: FXDrawnShape?
+    /// The controls whose automations have the same one share the drawn shape
+    /// (`FXMappingEngine.show(_:on:)`). Nil for a shape of its own.
+    private(set) var link: UUID?
     /// Where it moves, when set by hand: then for every shape. Nil leaves it to the shape.
     var ownMove: Move?
     /// The period, in beats.
@@ -168,10 +171,36 @@ struct FXAutomation: Equatable, Sendable {
         shape = .drawn
     }
 
+    /// The same with a shape that others have too.
+    mutating func draw(_ drawing: FXDrawnShape, link: UUID) {
+        draw(drawing)
+        self.link = link
+    }
+
+    /// Lets others share the drawn shape.
+    mutating func share(_ link: UUID) {
+        if drawing != nil { self.link = link }
+    }
+
+    /// Takes the shape the others have now, whatever moves the control.
+    mutating func follow(_ drawing: FXDrawnShape) {
+        if self.drawing != nil { self.drawing = drawing }
+    }
+
+    /// Keeps the shape, for itself.
+    mutating func unlink() { link = nil }
+
+    var unlinked: FXAutomation {
+        var copy = self
+        copy.unlink()
+        return copy
+    }
+
     /// `lfo` follows the shape, and a preset takes a drawn shape's place.
     private mutating func keepLFO() {
         if shape.isLFO { lfo = shape }
         drawing = lfo == .drawn ? drawing ?? FXDrawnShape(.pulse) : nil
+        if drawing == nil { link = nil }
     }
 
     /// The LFO's shape as points, to draw on from.
@@ -220,10 +249,10 @@ struct FXAutomation: Equatable, Sendable {
 }
 
 extension FXAutomation: Codable {
-    private enum CodingKeys: String, CodingKey { case on, shape, every, fall, depth, move, lfo, drawing }
+    private enum CodingKeys: String, CodingKey { case on, shape, every, fall, depth, move, lfo, drawing, link }
 
     /// The shape is required, and one this build does not know fails, so the record is kept as
-    /// read; so does an unknown fall, direction or drawing. Missing On, period, fall and depth take
+    /// read; so does an unknown fall, direction, drawing or link. Missing On, period, fall and depth take
     /// their defaults.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -250,6 +279,7 @@ extension FXAutomation: Codable {
         if let drawing = try container.decodeIfPresent(FXDrawnShape.self, forKey: .drawing) {
             self.drawing = drawing
             lfo = .drawn
+            link = try container.decodeIfPresent(UUID.self, forKey: .link)
         } else if shape == .drawn {
             throw DecodingError.dataCorruptedError(forKey: .drawing, in: container, debugDescription: "No drawing")
         } else if let name = try container.decodeIfPresent(String.self, forKey: .lfo) {
@@ -271,6 +301,7 @@ extension FXAutomation: Codable {
         // The same for these.
         try container.encodeIfPresent(ownMove, forKey: .move)
         try container.encodeIfPresent(drawing, forKey: .drawing)
+        try container.encodeIfPresent(link, forKey: .link)
         if !shape.isLFO, drawing == nil, lfo != .pulse { try container.encode(lfo.rawValue, forKey: .lfo) }
     }
 }

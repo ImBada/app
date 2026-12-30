@@ -108,6 +108,51 @@ final class FXPresetEngineTests: XCTestCase {
         XCTAssertEqual(engine.currentPreset(for: .master)?.id, wash.id)
     }
 
+    /// Controls that share a drawn shape in a preset do so wherever it loads, but not with the
+    /// chain it was saved from or another it loads into.
+    func testAPresetSharesShapesWithinItsChainOnly() throws {
+        let inside = UUID(), across = UUID()
+        func drawn(_ link: UUID?) -> FXAutomation {
+            var automation = FXAutomation(drawing: FXDrawnShape(.ramp))
+            if let link { automation.share(link) }
+            return automation
+        }
+        func links(_ scope: FXScope) throws -> [UUID?] {
+            let effects = try XCTUnwrap(engine.chain(for: scope)).effects
+            return [effects[0].automations[.mix]?.link, effects[1].automations[.mix]?.link, effects[2].automations[.mix]?.link]
+        }
+        engine.set(FXChain([
+            FXInstance(try definition("blur"), automations: [.mix: drawn(inside)]),
+            FXInstance(try definition("glow"), automations: [.mix: drawn(inside)]),
+            FXInstance(try definition("vhs"), automations: [.mix: drawn(across)]),
+        ]), for: .deck(1))
+        let preset = try XCTUnwrap(try engine.savePreset(named: "Shared", from: .deck(1)))
+        engine.loadPreset(preset.id, into: .deck(2))
+        engine.loadPreset(preset.id, into: .master)
+        let deck2 = try links(.deck(2)), master = try links(.master)
+        XCTAssertNotNil(deck2[0])
+        XCTAssertEqual(deck2[0], deck2[1])
+        XCTAssertNil(deck2[2])
+        XCTAssertNotNil(master[0])
+        XCTAssertEqual(master[0], master[1])
+        XCTAssertEqual(Set([inside, deck2[0], master[0]]).count, 3)
+        XCTAssertFalse(engine.isEdited(.deck(2)))
+
+        // An edit stays in its chain. Taking the controls apart is an edit too.
+        var edited = FXDrawnShape(.gate)
+        edited.moveJump(1, to: 0.25)
+        engine.show(edited, on: try XCTUnwrap(deck2[0]))
+        func shapes(_ scope: FXScope) -> [FXDrawnShape?] {
+            engine.chain(for: scope)?.effects.map { $0.automations[.mix]?.drawing } ?? []
+        }
+        XCTAssertEqual(shapes(.deck(2)), [edited, edited, FXDrawnShape(.ramp)])
+        XCTAssertEqual(shapes(.deck(1)), Array(repeating: FXDrawnShape(.ramp), count: 3))
+        XCTAssertEqual(shapes(.master), shapes(.deck(1)))
+        var apart = try XCTUnwrap(engine.chain(for: .master))
+        apart.effects[1].automations[.mix]?.unlink()
+        XCTAssertFalse(apart.hasSameContent(as: preset.chain))
+    }
+
     func testLoadingAPresetPublishesOneChain() throws {
         let dark = try library.save(named: "Dark", chain: try darkChain())
         engine.set(try washChain(), for: .deck(2))

@@ -253,6 +253,18 @@ final class FXDrawnShapeTests: XCTestCase {
         preset.shape = .random
         XCTAssertEqual(try record(preset)["lfo"] as? String, "wave")
         XCTAssertEqual(try read(record(preset)), preset)
+        // With the controls that share it, until a preset takes its place.
+        XCTAssertNil(saved["link"])
+        let link = UUID()
+        var shared = automation
+        shared.share(link)
+        XCTAssertEqual(try record(shared)["link"] as? String, link.uuidString)
+        XCTAssertEqual(try read(record(shared)), shared)
+        XCTAssertNotEqual(shared, automation)
+        shared.shape = .gate
+        XCTAssertNil(shared.link)
+        shared.share(link)
+        XCTAssertNil(shared.link, "only a drawn shape")
         // In a chain, as layouts and presets keep it.
         let chain = FXChain([FXInstance(.blur, automations: [radius: automation])])
         let decoded = try JSONDecoder().decode(FXChain.self, from: JSONEncoder().encode(chain))
@@ -262,7 +274,7 @@ final class FXDrawnShapeTests: XCTestCase {
         XCTAssertEqual(Set(try record(FXAutomation(shape: .wave)).keys), ["on", "shape", "every", "depth"])
 
         // What this build cannot read fails, so the record is kept.
-        for (key, value) in [("move", "sideways"), ("drawing", ["points": [[0, 0]]]), ("drawing", ["points": [[0], [1, 1]]])] as [(String, Any)] {
+        for (key, value) in [("move", "sideways"), ("link", "one"), ("drawing", ["points": [[0, 0]]]), ("drawing", ["points": [[0], [1, 1]]])] as [(String, Any)] {
             var bad = saved
             bad[key] = value
             XCTAssertThrowsError(try read(bad), key)

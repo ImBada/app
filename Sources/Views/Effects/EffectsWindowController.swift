@@ -394,6 +394,9 @@ final class EffectsWindowView: HeaderMovedWindowView, NSMenuDelegate {
             } else {
                 reload()
             }
+        } else {
+            // A control on another tab may share the shape, or no longer.
+            automationSettings?.refresh()
         }
         if model.targets.contains(where: { shownActive[$0] != !model.chain(for: $0).steps.isEmpty }) {
             refreshTabs()

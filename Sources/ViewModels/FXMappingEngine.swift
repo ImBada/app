@@ -394,7 +394,7 @@ final class FXMappingEngine {
             return false
         }
         // Made now, so the frames before and after the main thread's turn run the same chain.
-        waitingPresets[scope] = WaitingPreset(id: id, chain: preset.chain.withNewInstanceIDs())
+        waitingPresets[scope] = WaitingPreset(id: id, chain: preset.chain.withNewInstanceIDs().withOwnLinks())
         quantizer.wait(for: .preset(scope)) { [weak self] in self?.applyWaitingPreset(in: scope) }
         setNext(for: scope)
         return false
@@ -445,7 +445,7 @@ final class FXMappingEngine {
     @discardableResult
     func loadPreset(_ id: UUID, into scope: FXScope) -> Bool {
         guard let preset = presets?.preset(id: id), chain(for: scope) != nil else { return false }
-        replaceChain(with: preset.chain.withNewInstanceIDs(), preset: id, in: scope)
+        replaceChain(with: preset.chain.withNewInstanceIDs().withOwnLinks(), preset: id, in: scope)
         return true
     }
 
@@ -529,7 +529,7 @@ final class FXMappingEngine {
     /// The chain a cue loads, with IDs of its own; nil when it loads none, or one that is gone.
     private func loadedChain(_ change: FXCueChange) -> FXChain? {
         switch change.load {
-        case .preset(let id)?: return presets?.preset(id: id)?.chain.withNewInstanceIDs()
+        case .preset(let id)?: return presets?.preset(id: id)?.chain.withNewInstanceIDs().withOwnLinks()
         case .nothing?: return FXChain()
         case nil: return nil
         }

@@ -179,11 +179,32 @@ enum FXAutomationGlyph {
 
     /// For a menu item.
     static func image(_ shape: FXDrawnShape, isUpsideDown: Bool) -> NSImage {
-        let image = NSImage(size: NSSize(width: 36, height: 14), flipped: false) { rect in
+        menuImage { rect in
             let path = path(shape, periods: 3, in: rect.insetBy(dx: 1, dy: 2), flipped: isUpsideDown)
             path.lineWidth = 1.3
             NSColor.black.setStroke()
             path.stroke()
+        }
+    }
+
+    /// For the menu items of the drawn shapes, as wide as theirs so the names line up.
+    static let scribble = symbolImage("scribble")
+    static let shared = symbolImage(sharedSymbol)
+    /// For a shape that several controls share. The chain link stands for a mapped input.
+    static let sharedSymbol = "app.connected.to.app.below.fill"
+
+    private static func symbolImage(_ name: String) -> NSImage {
+        menuImage { rect in
+            guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .medium)) else { return }
+            symbol.draw(at: NSPoint(x: rect.midX - symbol.size.width / 2, y: rect.midY - symbol.size.height / 2),
+                        from: .zero, operation: .sourceOver, fraction: 1)
+        }
+    }
+
+    private static func menuImage(_ draw: @escaping (NSRect) -> Void) -> NSImage {
+        let image = NSImage(size: NSSize(width: 36, height: 14), flipped: false) { rect in
+            draw(rect)
             return true
         }
         image.isTemplate = true
@@ -191,7 +212,8 @@ enum FXAutomationGlyph {
     }
 }
 
-/// The LFO's shape by name, with its outline: a click opens the presets.
+/// The LFO's shape by name, with its outline: a click opens the presets and the shapes drawn for
+/// other controls, which it then shares, with a sign while it does.
 final class FXPresetButton: RoundedControlButton {
     /// The LFO's shape and points now.
     private var name = ""
@@ -201,6 +223,12 @@ final class FXPresetButton: RoundedControlButton {
     /// As the graph is (`FXAutomationGraph.isUpsideDown`).
     private let isUpsideDown: Bool
     var picked: (FXAutomation.Shape) -> Void = { _ in }
+    /// The other controls that share the shape.
+    private var linked: [FXMappingTarget] = []
+    /// The controls that have a drawn shape, read as the menu opens, and the one picked.
+    var drawnElsewhere: () -> [FXMappingEngine.DrawnControl] = { [] }
+    var pickedDrawn: (FXMappingEngine.DrawnControl) -> Void = { _ in }
+    var unlinked: () -> Void = {}
 
     init(isUpsideDown: Bool) {
         self.isUpsideDown = isUpsideDown
@@ -208,7 +236,7 @@ final class FXPresetButton: RoundedControlButton {
         bordersInside = true
         borderWidth = 0
         cornerRadius = 4
-        toolTip = "Start from a preset"
+        toolTip = Self.help
         onPress = { [weak self] in
             guard let self else { return }
             makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY + 3), in: self)
@@ -217,7 +245,14 @@ final class FXPresetButton: RoundedControlButton {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(name: String, shape: FXDrawnShape, isActive: Bool) {
+    private static let help = "Start from a preset, or share a shape drawn for another control"
+
+    func show(name: String, shape: FXDrawnShape, isActive: Bool, linked: [FXMappingTarget] = []) {
+        if linked != self.linked {
+            self.linked = linked
+            toolTip = linked.isEmpty ? Self.help : (["Shares its shape with:"] + linked.map(\.title)).joined(separator: "\n")
+            needsDisplay = true
+        }
         guard name != self.name || shape != self.shape || isActive != self.isActive else { return }
         self.name = name
         self.shape = shape
@@ -243,20 +278,61 @@ final class FXPresetButton: RoundedControlButton {
         SymbolImageCache.draw("chevron.down", pointSize: 7, weight: .bold, color: .white.withAlphaComponent(0.5 * alpha),
                               centeredIn: NSRect(x: bounds.maxX - 17, y: 0, width: 10, height: bounds.height),
                               scale: window?.backingScaleFactor ?? 2)
+        guard !linked.isEmpty else { return }
+        SymbolImageCache.draw(FXAutomationGlyph.sharedSymbol, pointSize: 8, weight: .bold, color: .systemCyan.withAlphaComponent(alpha),
+                              centeredIn: NSRect(x: bounds.maxX - 32, y: 0, width: 14, height: bounds.height),
+                              scale: window?.backingScaleFactor ?? 2)
     }
 
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
         for preset in FXAutomation.Shape.presets {
             let item = DeckClosureMenuItem(title: preset.title) { [weak self] in self?.picked(preset) }
-            item.image = FXAutomationGlyph.image(FXDrawnShape(preset), isUpsideDown: isUpsideDown)
-            // macOS 27 hides menu images unless asked to show them.
-            if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }
+            show(FXAutomationGlyph.image(FXDrawnShape(preset), isUpsideDown: isUpsideDown), on: item)
             item.toolTip = Self.help(preset)
             item.state = preset.title == name ? .on : .off
             menu.addItem(item)
         }
+        menu.addItem(makeDrawnItem())
+        if !linked.isEmpty {
+            let item = DeckClosureMenuItem(title: "Unlink") { [weak self] in self?.unlinked() }
+            show(FXAutomationGlyph.shared, on: item)
+            item.toolTip = "Keep the shape, and change it here alone"
+            menu.addItem(item)
+        }
         return menu
+    }
+
+    /// "Custom ▸ Master ▸ Blur ▸ Radius", dimmed while nothing is drawn elsewhere.
+    private func makeDrawnItem() -> NSMenuItem {
+        let title = FXAutomation.Shape.drawn.title
+        let drawn = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        drawn.toolTip = "Share a shape drawn for another control: an edit of one changes both"
+        drawn.state = name == title ? .on : .off
+        show(FXAutomationGlyph.scribble, on: drawn)
+        /// The submenu of the last item if it has that title, or of a new one.
+        func submenu(_ title: String, of item: NSMenuItem) -> NSMenuItem {
+            let menu = item.submenu ?? NSMenu()
+            item.submenu = menu
+            if let last = menu.items.last, last.title == title { return last }
+            return menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+        }
+        for control in drawnElsewhere() {
+            let target = control.target
+            let effect = submenu(target.effectTitle, of: submenu(target.scope.title, of: drawn))
+            let item = DeckClosureMenuItem(title: target.controlTitle) { [weak self] in self?.pickedDrawn(control) }
+            show(FXAutomationGlyph.image(control.shape, isUpsideDown: isUpsideDown), on: item)
+            item.state = linked.contains(target) ? .on : .off
+            if effect.submenu == nil { effect.submenu = NSMenu() }
+            effect.submenu?.addItem(item)
+        }
+        return drawn
+    }
+
+    private func show(_ image: NSImage, on item: NSMenuItem) {
+        item.image = image
+        // macOS 27 hides menu images unless asked to show them.
+        if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }
     }
 
     private static func help(_ shape: FXAutomation.Shape) -> String? {
@@ -436,6 +512,16 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
         let moveWidth: CGFloat = 84
         presets.frame = NSRect(x: inset, y: rowY, width: width - moveWidth - 6, height: 20)
         presets.picked = { [weak self] preset in self?.pick(shape: preset) }
+        presets.drawnElsewhere = { [weak self] in
+            guard let self else { return [] }
+            return model.drawnControls(except: effectID, control)
+        }
+        presets.pickedDrawn = { [weak self] drawn in
+            guard let self else { return }
+            model.link(effectID, control, to: drawn)
+            refresh()
+        }
+        presets.unlinked = { [weak self] in self?.edit { $0?.unlink() } }
         move.frame = NSRect(x: inset + width - moveWidth, y: rowY, width: moveWidth, height: 20)
         move.toolTip = "Which way it moves from the set value (the dashed line), or around it"
         move.changed = { [weak self] index in
@@ -480,7 +566,8 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
         graph.show(shown.lfoPoints, move: shown.move, isOn: isOn)
         steps.show(move: shown.move, isOn: isOn)
         bands.show(isSound ? shown.shape : nil, isOn: isOn)
-        presets.show(name: shown.lfo.title, shape: shown.lfoPoints, isActive: isOn && shown.shape.isLFO)
+        presets.show(name: shown.lfo.title, shape: shown.lfoPoints, isActive: isOn && shown.shape.isLFO,
+                     linked: model.linkedControls(effectID, control))
         move.isEnabled = automation != nil
         move.selected = automation.flatMap { moves.firstIndex(of: $0.move) }
         everyLabel.stringValue = isSound ? "Fall" : "Every"
