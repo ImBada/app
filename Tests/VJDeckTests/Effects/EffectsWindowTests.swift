@@ -727,6 +727,28 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertTrue(model.isAutomating)
     }
 
+    /// The marker of a control that an LFO moves shows its graph; Random, the sound and Off have none.
+    func testAutomationMarkersShowTheGraphOfTheLFO() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let view = EffectsWindowView(model: model)
+        let id = model.add(.blur)
+        view.automate.onPress()
+        let marker = try XCTUnwrap(view.rows[0].automationMarkers.last)
+        XCTAssertNil(marker.graph)
+        var drawing = FXDrawnShape(.ramp)
+        drawing.movePoint(0, to: 0, 0.4)
+        func graph(_ change: @escaping (inout FXAutomation?) -> Void) -> FXDrawnShape? {
+            model.setAutomation(id, .mix, change)
+            view.showChainValues()
+            return marker.graph
+        }
+        XCTAssertEqual(graph { $0 = FXAutomation(drawing: drawing) }, drawing)
+        XCTAssertNil(graph { $0?.shape = .random })
+        XCTAssertNil(graph { $0?.shape = .low })
+        XCTAssertEqual(graph { $0?.shape = .wave }, FXDrawnShape(.wave))
+        XCTAssertNil(graph { $0?.isOn = false })
+    }
+
     /// The settings: a source turns it on, Off keeps what it was, and the row shows it.
     func testAutomationSettingsEditTheChain() throws {
         let model = EffectsViewModel(master: MasterOutputViewModel())
