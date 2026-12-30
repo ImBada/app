@@ -754,8 +754,8 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .wave))
         XCTAssertTrue(slider.isAutomated)
         XCTAssertTrue(view.rows[0].isAutomated)
-        XCTAssertEqual(popover.presets.makeMenu().items.map(\.title), ["Pulse", "Wave", "Ramp", "Gate"])
-        XCTAssertEqual(popover.presets.makeMenu().items.map(\.state), [.off, .on, .off, .off])
+        XCTAssertEqual(popover.presets.makeMenu().items.map(\.title), ["Pulse", "Wave", "Ramp", "Gate", "Custom"])
+        XCTAssertEqual(popover.presets.makeMenu().items.map(\.state), [.off, .on, .off, .off, .off])
         // Each has its outline beside the name, which takes up room in the menu.
         let menu = popover.presets.makeMenu(), width = menu.size.width
         menu.items.forEach { $0.image = nil }
@@ -774,7 +774,8 @@ final class EffectsWindowTests: XCTestCase {
         drawing.moveJump(1, to: 0.25)
         popover.graph.drawn(drawing, true)
         XCTAssertEqual(model.automation(id, radius), FXAutomation(drawing: drawing, every: 4, depth: 0.2))
-        XCTAssertEqual(popover.presets.makeMenu().items.map(\.state), [.off, .off, .off, .off])
+        XCTAssertEqual(popover.presets.makeMenu().items.map(\.state), [.off, .off, .off, .off, .on])
+        XCTAssertNil(popover.presets.makeMenu().items[4].submenu, "drawn nowhere else")
         try pick(.random)
         XCTAssertEqual(model.automation(id, radius)?.shape, .random)
         XCTAssertFalse(popover.steps.isHidden)
@@ -827,6 +828,180 @@ final class EffectsWindowTests: XCTestCase {
         // Controls that cannot move are refused.
         model.setAutomation(id, .on) { $0 = FXAutomation(shape: .pulse) }
         XCTAssertNil(model.automation(id, .on))
+    }
+
+    /// Custom in the preset menu lists the shapes drawn for other controls by tab, effect and
+    /// control. Picking one shares it until Unlink.
+    func testAShapeDrawnElsewhereCanBeShared() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let player = PlayerViewModel()
+        defer { player.cleanup() }
+        model.updateDecks([1: player])
+        var pulse = FXDrawnShape(.pulse), gate = FXDrawnShape(.gate), edited = FXDrawnShape(.ramp)
+        pulse.movePoint(1, to: 1, 0.3)
+        gate.moveJump(1, to: 0.25)
+        edited.movePoint(0, to: 0, 0.4)
+        let radius = FXControl.parameter("radius")
+
+        model.select(.deck(1))
+        let onDeck = model.add(.blur)
+        model.setAutomation(onDeck, radius) { $0 = FXAutomation(drawing: pulse) }
+        model.setAutomation(onDeck, .mix) { $0 = FXAutomation(shape: .wave) }
+        model.select(.master)
+        let first = model.add(.blur), second = model.add(.blur)
+        model.setAutomation(first, .mix) { $0 = FXAutomation(drawing: gate, every: 4, move: .down) }
+        // Not in use now, but still there.
+        model.setAutomation(second, radius) {
+            $0 = FXAutomation(drawing: pulse)
+            $0?.shape = .random
+            $0?.isOn = false
+        }
+        model.setAutomation(second, .mix) { $0 = FXAutomation(shape: .ramp, every: 2, depth: 0.2) }
+
+        let popover = FXAutomationPopover(model: model, effect: second, control: .mix, target: FXMappingTarget(
+            scope: .master, kindID: "blur", number: 2, control: .mix))
+        popover.loadViewIfNeeded()
+        func tree(_ menu: NSMenu?) -> [String] {
+            (menu?.items ?? []).flatMap { item in
+                item.submenu == nil ? [item.title + (item.state == .on ? " ✓" : "")]
+                    : tree(item.submenu).map { "\(item.title) > \($0)" }
+            }
+        }
+        func custom() throws -> NSMenu { try XCTUnwrap(popover.presets.makeMenu().items[4].submenu) }
+        func pick(_ path: Int...) throws {
+            var menu = try custom()
+            for index in path.dropLast() { menu = try XCTUnwrap(menu.items[index].submenu) }
+            menu.performActionForItem(at: try XCTUnwrap(path.last))
+        }
+        func drawing(_ id: UUID, _ control: FXControl, in scope: FXScope = .master) -> FXDrawnShape? {
+            model.chain(for: scope).effects.first { $0.id == id }?.automations[control]?.drawing
+        }
+        XCTAssertEqual(tree(try custom()), ["Deck 1 > Blur > Radius", "Master > Blur > Mix", "Master > Blur 2 > Radius"])
+
+        // The shape only, as with a preset.
+        try pick(1, 0, 0)
+        XCTAssertEqual(model.automation(second, .mix)?.unlinked, FXAutomation(drawing: gate, every: 2, depth: 0.2))
+        XCTAssertEqual(model.automation(first, .mix)?.unlinked, FXAutomation(drawing: gate, every: 4, move: .down))
+        XCTAssertEqual(tree(try custom()), ["Deck 1 > Blur > Radius", "Master > Blur > Mix ✓", "Master > Blur 2 > Radius"])
+        XCTAssertEqual(popover.presets.makeMenu().items.map(\.title), ["Pulse", "Wave", "Ramp", "Gate", "Custom", "Unlink"])
+        XCTAssertEqual(popover.presets.toolTip, "Shares its shape with:\nMaster · Blur · Mix")
+
+        // An edit of either shows on both, and nowhere else.
+        popover.graph.drawn(edited, true)
+        XCTAssertEqual(drawing(second, .mix), edited)
+        XCTAssertEqual(drawing(first, .mix), edited)
+        XCTAssertEqual(drawing(second, radius), pulse)
+        model.setAutomation(first, .mix) { $0?.draw(gate) }
+        XCTAssertEqual(drawing(second, .mix), gate)
+
+        // On another tab, off and on Random too.
+        try pick(0, 0, 0)
+        model.setAutomation(second, radius) { $0?.share(self.linkOf(model.automation(second, .mix))) }
+        XCTAssertEqual(drawing(second, .mix), pulse)
+        popover.graph.drawn(edited, true)
+        XCTAssertEqual(drawing(onDeck, radius, in: .deck(1)), edited)
+        XCTAssertEqual(drawing(second, radius), edited)
+        XCTAssertEqual(model.automation(second, radius)?.shape, .random)
+        XCTAssertEqual(model.automation(second, radius)?.isOn, false)
+        XCTAssertEqual(drawing(first, .mix), gate, "it left that one")
+
+        // Unlinked, it keeps the shape for itself.
+        let unlink = popover.presets.makeMenu()
+        unlink.performActionForItem(at: 5)
+        XCTAssertEqual(model.automation(second, .mix), FXAutomation(drawing: edited, every: 2, depth: 0.2))
+        XCTAssertEqual(popover.presets.makeMenu().items.count, 5)
+        popover.graph.drawn(gate, true)
+        XCTAssertEqual(drawing(onDeck, radius, in: .deck(1)), edited)
+        XCTAssertEqual(drawing(second, radius), edited)
+
+        // So it does when a preset takes the shape's place.
+        try pick(0, 0, 0)
+        popover.presets.picked(.wave)
+        XCTAssertEqual(model.automation(second, .mix), FXAutomation(shape: .wave, every: 2, depth: 0.2))
+        XCTAssertEqual(drawing(onDeck, radius, in: .deck(1)), edited)
+
+        // Without an automation it gets one. One that is gone since the menu opened leaves its shape,
+        // to this control alone.
+        model.setAutomation(second, .mix) { $0 = nil }
+        let open = try XCTUnwrap(custom().items[0].submenu?.items[0].submenu)
+        model.select(.deck(1))
+        model.remove(onDeck)
+        model.select(.master)
+        open.performActionForItem(at: 0)
+        XCTAssertEqual(model.automation(second, .mix), FXAutomation(drawing: edited))
+
+        try pick(0, 0, 0)
+        model.setAutomation(second, .mix) { $0?.draw(gate) }
+        XCTAssertEqual(drawing(first, .mix), gate)
+        let stale = try XCTUnwrap(custom().items[0].submenu?.items[1].submenu)
+        model.setAutomation(second, radius) { $0 = nil }
+        stale.performActionForItem(at: 0)
+        XCTAssertEqual(model.automation(second, .mix), FXAutomation(drawing: edited))
+        XCTAssertEqual(drawing(first, .mix), gate, "it left that one first")
+    }
+
+    /// The open settings show at once that a control on another tab took another shape.
+    func testOpenSettingsFollowTheLinkOnAnotherTab() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        let player = PlayerViewModel()
+        defer { player.cleanup() }
+        model.updateDecks([1: player])
+        model.select(.deck(1))
+        model.setAutomation(model.add(.blur), .mix) { $0 = FXAutomation(drawing: FXDrawnShape(.ramp)) }
+        model.select(.master)
+        let id = model.add(.blur)
+        model.link(id, .mix, to: try XCTUnwrap(model.drawnControls(except: id, .mix).first))
+        let view = EffectsWindowView(model: model)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 580), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+        model.openAutomation(id, .mix, view.rows[0])
+        let popover = try XCTUnwrap(NSApp.windows.lazy.compactMap { $0.contentViewController as? FXAutomationPopover }.first)
+        XCTAssertEqual(popover.presets.makeMenu().items.last?.title, "Unlink")
+
+        model.engine.set(FXChain([FXInstance(.blur, automations: [.mix: FXAutomation(drawing: FXDrawnShape(.gate))])]), for: .deck(1))
+        model.engine.published.send(.deck(1))
+        let shown = expectation(description: "shown")
+        DispatchQueue.main.async { shown.fulfill() }
+        wait(for: [shown], timeout: 5)
+        XCTAssertEqual(popover.presets.makeMenu().items.last?.title, "Custom")
+        XCTAssertEqual(model.automation(id, .mix)?.drawing, FXDrawnShape(.ramp))
+    }
+
+    private func linkOf(_ automation: FXAutomation?) -> UUID { automation?.link ?? UUID() }
+
+    /// A closed deck's chain takes part, and comes back with the shape as it is now.
+    func testSharedShapesReachClosedDecks() throws {
+        let url = FXStorage.directory.appendingPathComponent("links-\(UUID().uuidString).json")
+        let autosave = FXChainAutosave(url: url, delay: 60)
+        let engine = FXMappingEngine(master: MasterOutputViewModel(), liveInputsEnabled: false, autosave: autosave)
+        let model = EffectsViewModel(engine: engine)
+        let first = PlayerViewModel(), second = PlayerViewModel()
+        defer { first.cleanup(); second.cleanup() }
+        model.updateDecks([1: first])
+        model.select(.deck(1))
+        model.setAutomation(model.add(.blur), .mix) { $0 = FXAutomation(drawing: FXDrawnShape(.ramp)) }
+        model.select(.master)
+        let id = model.add(.blur)
+        model.link(id, .mix, to: try XCTUnwrap(model.drawnControls(except: id, .mix).first))
+        model.updateDecks([:])
+        XCTAssertTrue(model.drawnControls(except: id, .mix).isEmpty, "the menu has the open tabs")
+        XCTAssertEqual(model.linkedControls(id, .mix).map(\.title), ["Deck 1 · Blur · Mix"])
+
+        var edited = FXDrawnShape(.gate)
+        edited.moveJump(1, to: 0.3)
+        model.setAutomation(id, .mix) { $0?.draw(edited) }
+        autosave.flush()
+        for chain in [autosave.chains[.deck(1)], FXChainAutosave(url: url).chains[.deck(1)]] {
+            XCTAssertEqual(chain?.effects.first?.automations[.mix]?.drawing, edited)
+            XCTAssertEqual(chain?.effects.first?.automations[.mix]?.link, model.automation(id, .mix)?.link)
+        }
+        model.updateDecks([1: second])
+        XCTAssertEqual(model.chain(for: .deck(1)).effects.first?.automations[.mix]?.drawing, edited)
     }
 
     /// A point's Y grows downward on its pad: ↑ makes it smaller, and the graph is upside down.

@@ -108,7 +108,8 @@ final class EffectsViewModel {
         chain.effects.first { $0.id == id }?.automations[control]
     }
 
-    /// Edits the control's automation; nil removes it.
+    /// Edits the control's automation; nil removes it. A drawn shape changes on the controls that
+    /// share it too.
     func setAutomation(_ id: UUID, _ control: FXControl, _ change: (inout FXAutomation?) -> Void) {
         // A mapped change not yet published comes first, so the edit starts from it.
         engine.flush()
@@ -121,7 +122,37 @@ final class EffectsViewModel {
         update(id) {
             if let automation { $0.automations[control] = automation } else { $0.removeAutomation(control) }
         }
+        if let link = automation?.link, let shape = automation?.drawing { engine.show(shape, on: link) }
         automationDidChange()
+    }
+
+    /// The controls on the open tabs with a drawn shape, but for this one.
+    func drawnControls(except id: UUID, _ control: FXControl) -> [FXMappingEngine.DrawnControl] {
+        engine.drawnControls.filter { targets.contains($0.target.scope) && !isControl(id, control, $0) }
+    }
+
+    /// The other controls that share the control's drawn shape, on closed decks too.
+    func linkedControls(_ id: UUID, _ control: FXControl) -> [FXMappingTarget] {
+        guard let link = automation(id, control)?.link else { return [] }
+        return engine.drawnControls.filter { $0.link == link && !isControl(id, control, $0) }.map(\.target)
+    }
+
+    private func isControl(_ id: UUID, _ control: FXControl, _ drawn: FXMappingEngine.DrawnControl) -> Bool {
+        drawn.target.scope == selection && drawn.effect == id && drawn.target.control == control
+    }
+
+    /// Moves the control with the other's drawn shape, which the two then share: an edit of one
+    /// shows on both. If the other is gone meanwhile, the control gets the shape alone.
+    func link(_ id: UUID, _ control: FXControl, to drawn: FXMappingEngine.DrawnControl) {
+        let shared = engine.link(of: drawn)
+        setAutomation(id, control) { automation in
+            var linked = automation ?? FXAutomation(shape: .pulse)
+            // Not on to the controls it shared a shape with before.
+            linked.unlink()
+            if let shared { linked.draw(shared.shape, link: shared.link) } else { linked.draw(drawn.shape) }
+            linked.isOn = true
+            automation = linked
+        }
     }
 
     /// The control's beat pattern in the selected chain (#241).
