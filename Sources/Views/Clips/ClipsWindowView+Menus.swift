@@ -85,7 +85,7 @@ extension ClipsWindowView {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
         panel.message = "Select videos, images, PDFs, or folders of them"
-        panel.allowedContentTypes = MediaFileSupport.pickerContentTypes
+        panel.allowedContentTypes = MediaFileSupport.clipContentTypes
         panel.beginSheetModal(for: window) { [weak model] response in
             if response == .OK { model?.add(panel.urls, to: tab, at: place) }
         }
@@ -95,7 +95,7 @@ extension ClipsWindowView {
         guard let window else { return }
         MIDIMappingStore.stopWaitingForInput()
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = MediaFileSupport.pickerContentTypes
+        panel.allowedContentTypes = MediaFileSupport.clipContentTypes
         if keepsName, let name = model.library.clip(id)?.file?.name { panel.message = "Find “\(name)”" }
         panel.beginSheetModal(for: window) { [weak model] response in
             if response == .OK, let url = panel.url { model?.setFile(url, of: id, keepsName: keepsName) }

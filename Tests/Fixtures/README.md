@@ -37,6 +37,25 @@ ffmpeg -nostdin -f lavfi -i color=c=green:s=32x32:r=8:d=1 \
   -c:v mpeg4 -q:v 2 -c:a aac -b:a 64k -shortest core-green-silent-track.mp4
 ```
 
+`core-sound-only.m4a` is one second of AAC and no video stream, as a song without a cover.
+
+```sh
+ffmpeg -nostdin -f lavfi -i sine=frequency=440:duration=1:sample_rate=44100 -ac 2 -c:a aac -b:a 64k \
+  -map_metadata -1 -fflags +bitexact -flags:a +bitexact core-sound-only.m4a
+```
+
+`core-sound-png-cover.m4a` is the same with a PNG cover, which the bundled FFmpeg cannot decode.
+`core-sound-uneven.aac` is six seconds of raw AAC, one of noise and five of almost nothing. The file
+does not say how long it is, and FFmpeg guesses three seconds from its bitrate.
+
+```sh
+ffmpeg -nostdin -f lavfi -i sine=frequency=440:duration=1:sample_rate=44100 -f lavfi -i color=c=red:s=16x16:d=1:r=1 \
+  -map 0:a -map 1:v -frames:v 1 -ac 2 -c:a aac -b:a 64k -c:v png -disposition:v attached_pic \
+  -map_metadata -1 -fflags +bitexact -flags:a +bitexact core-sound-png-cover.m4a
+ffmpeg -nostdin -f lavfi -i "aevalsrc='if(lt(t,1),0.5*(random(0)*2-1),0.0005*sin(2764*t))':d=6:s=22050" \
+  -c:a aac -q:a 1 -map_metadata -1 -fflags +bitexact -flags:a +bitexact core-sound-uneven.aac
+```
+
 `core-long-gop.mp4` has 200 frames after a single keyframe, and B-frames;
 `core-long-gop-audio.mp4` has 150, and 2.5 seconds of sound. Frame n is the gray
 20 + n. They are for reverse playback, which decodes from the keyframe before

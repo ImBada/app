@@ -56,7 +56,16 @@ struct MediaRenderSourceID: Hashable, Sendable {
 }
 
 enum MediaFileSupport {
-    static let pickerContentTypes: [UTType] = videoContentTypes + [.image, .pdf]
+    /// What a deck and a playlist open.
+    static let pickerContentTypes: [UTType] = clipContentTypes + soundContentTypes
+    static let clipContentTypes: [UTType] = videoContentTypes + [.image, .pdf]
+    /// The songs that the bundled FFmpeg reads: no AIFF.
+    private static let soundContentTypes: [UTType] = [.mpeg4Audio, .mp3, .wav]
+        + ["m4a", "aac", "flac", "ogg", "opus"].compactMap { UTType(filenameExtension: $0) }
+    /// By its extension: does not read the file.
+    static func isSong(named name: String) -> Bool {
+        UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .audio) == true
+    }
     /// What a mini deck opens: video only.
     static let videoContentTypes: [UTType] = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .avi]
 
