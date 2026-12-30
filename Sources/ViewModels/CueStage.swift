@@ -223,8 +223,10 @@ final class CueStage: CueStaging {
 
     private func hasMedia(_ player: PlayerViewModel) -> Bool { player.isVideoLoaded || player.browserInputActive }
 
-    private func isEmpty(_ number: Int) -> Bool {
-        decks[number].map { !hasMedia($0) && !$0.syphonInputActive } ?? false
+    /// The deck has no picture: it is empty, or plays a song without a cover.
+    private func hasNoPicture(_ number: Int) -> Bool {
+        guard let player = decks[number], !player.syphonInputActive, !player.browserInputActive else { return false }
+        return !player.isVideoLoaded || !player.frameOutput.copyMediaFrameSnapshot().hasPicture
     }
 
     /// The file can be played there. Its sound may still be on its way, and joins it then.
@@ -240,21 +242,23 @@ final class CueStage: CueStaging {
             guard let player = decks[number] else { return false }
             return player.playbackState == .playing || player.syphonInputActive || player.browserInputActive
                 || (player.isVideoLoaded && player.isStillImage)
-                || (isEmpty(number) && effects.chain(for: .deck(number))?.drawsAlone == true)
+                || (hasNoPicture(number) && effects.chain(for: .deck(number))?.drawsAlone == true)
         }
         var stack = master.layerStack
         // Those that `earlier` changed.
         var chains: [FXScope: FXChain] = [:]
         func chain(_ scope: FXScope) -> FXChain? { chains[scope] ?? effects.chain(for: scope) }
+        // Decks where `earlier` opens a song, which may have no picture.
+        var songs: Set<Int> = []
         func isShown(_ crossfade: Float) -> Bool {
             let visibility = BeatClockSourceRules.visibility(
                 layersEnabled: master.isLayersModeEnabled, stack: stack, deckA: master.deckA, deckB: master.deckB,
                 crossfade: Double(crossfade), openDecks: Set(decks.keys))
             var shown = Set(visibility.filter { $0.value.weight > 0 }.keys)
-            // A keyer shows the other deck behind its own, and so do effects on an empty deck.
+            // A keyer shows the other deck behind its own, and so do effects on a deck without a picture.
             func hasGaps(_ number: Int) -> Bool {
                 guard let chain = chain(.deck(number)) else { return false }
-                return chain.producesAlpha || (chain.drawsAlone && isEmpty(number))
+                return chain.producesAlpha || (chain.drawsAlone && (songs.contains(number) || hasNoPicture(number)))
             }
             if !master.isLayersModeEnabled || stack.isABMixerEffectivelyVisible, let a = master.deckA, let b = master.deckB {
                 if shown.contains(a), hasGaps(a) { shown.insert(b) }
@@ -275,6 +279,8 @@ final class CueStage: CueStaging {
             case .abLayer, .layer:
                 layers.append(layerChange(cue))
                 stack = master.layerStack(after: layers)
+            case .deck(let deck):
+                if cue.kind.usesFile, let file = cue.file, MediaFileSupport.isSong(named: file.name) { songs.insert(deck) }
             default: break
             }
             // Those of one time change together.

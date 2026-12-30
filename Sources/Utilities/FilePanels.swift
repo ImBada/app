@@ -16,7 +16,7 @@ enum FilePanels {
         panel.allowsOtherFileTypes = true
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.message = videoOnly ? "Select a video file" : "Select a video, image, or PDF file"
+        panel.message = videoOnly ? "Select a video file" : "Select a video, song, image, or PDF file"
 
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         if videoOnly, MediaFileSupport.kind(for: url) != .video {
@@ -33,7 +33,7 @@ enum FilePanels {
         panel.allowsOtherFileTypes = true
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
-        panel.message = "Select videos, images, PDFs, or folders of them to add to playlist"
+        panel.message = "Select videos, songs, images, PDFs, or folders of videos, images, and PDFs to add to playlist"
         guard panel.runModal() == .OK else { return [] }
         return panel.urls
     }

@@ -918,7 +918,7 @@ final class CueStageTests: XCTestCase {
         master.crossfade = 0
         master.activate()
         let files = try await follow([try media("core-long-silent.mp4"), try media("core-red-silent.mp4")])
-        let play = cue(.deck(2), .play) { $0.file = files[0] }
+        let play = cue(.deck(2), .play) { $0.file = files[0]; $0.time = 10 }
         func isSeen() -> Bool { stage.problem(for: play, after: [], isNear: true) != nil }
         effects.set(FXChain([FXInstance(.invert)]), for: .deck(1))
         XCTAssertFalse(isSeen())
@@ -927,6 +927,21 @@ final class CueStageTests: XCTestCase {
         // Its own picture covers the deck behind.
         try await load(try media("core-red-silent.mp4"), on: deckA)
         XCTAssertFalse(isSeen())
+        // A song has none, and neither has the deck once a cue has opened one.
+        let song = try media("core-sound-only.m4a")
+        let playSong = cue(.deck(1), .play) { $0.file = try? CueFile(url: song) }
+        XCTAssertEqual(stage.problem(for: play, after: [playSong], isNear: true), "Deck 2 shows on Master before: opens at its time")
+        FFmpegDecoder.setExecutableForTesting(try BundledFFmpegForTests.executablePath(), for: song)
+        defer { FFmpegDecoder.setExecutableForTesting(nil, for: song) }
+        deckA.playerService.makeOfflineAudioEngineForTesting = { samples in
+            let engine = PCMAudioEngine()
+            engine.prepareOffline(samples: samples)
+            return engine
+        }
+        try await load(song, on: deckA)
+        try await waitUntil("the song") { self.isSame(deckA, song) && deckA.audioProcessing == .ready }
+        XCTAssertTrue(isSeen())
+        XCTAssertFalse(stage.loadAhead(play, after: []))
     }
 
     /// So will one that an effect shows only after a cue.

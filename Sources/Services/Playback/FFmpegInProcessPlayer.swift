@@ -77,7 +77,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     /// For the pictures of `decoder`. Under `libavLock`.
     private var frameConverter: SoftwareFrameConverter?
     private var decoderNeedsDrain = false  // protected by libavLock
+    /// Negative for a file that is only a sound. It has no decoder either.
     private var videoStreamIdx: Int32 = -1
+    /// A song without a cover: it plays with no picture. Set while opening, before any thread runs.
+    private var isSoundOnly = false
     private var videoTimeBase: AVRational = AVRational(num: 1, den: 1)
     private var timelineStartSeconds: Double = 0
     private(set) var fpsValue: Double = 30.0
@@ -211,7 +214,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         if let durationSec = boundedDurationSeconds {
             timelinePreview.configure(width: Int(frameWidth), height: Int(frameHeight), durationSec: durationSec)
         }
-        if let sourceURL {
+        if let sourceURL, !isSoundOnly {
             timelinePreview.start(url: sourceURL)
         }
     }
@@ -323,10 +326,17 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         var durationSec = videoDurationSeconds()
         if durationSec == nil {
             let soundDuration = await soundURL == nil ? nil : feed.duration
-            durationSec = Self.validDurationSeconds(soundDuration) ?? otherStreamDurationSeconds()
+            durationSec = Self.validDurationSeconds(soundDuration)
+            // The stream of a sound alone has the guessed length, which says nothing if none was decoded.
+            if durationSec == nil, !isSoundOnly { durationSec = otherStreamDurationSeconds() }
             try Task.checkCancellation()
         }
         self.duration = CMTimeMakeWithSeconds(durationSec ?? 0, preferredTimescale: 600)
+        // Without a length it would loop without a pause.
+        if isSoundOnly, boundedDurationSeconds == nil {
+            closeLibav()
+            throw FFmpegDecoder.DecoderError.transcodeFailed("No sound in the file")
+        }
         updatePlaybackBounds()
         // What lies before the in point was cut off: it must not flash up.
         let saved = await kept
@@ -354,9 +364,11 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         state = .paused
         videoReady()
         delegate?.playerDidLoadVideo(item, firstFrame: firstFrame, saved: saved, loadID: loadID)
-        keyframeIndex.start(url: url)
-        timelinePreview.start(url: url)
-        async let scrubbingReady: Void = preparePreDecoding(url: url)
+        if !isSoundOnly {
+            keyframeIndex.start(url: url)
+            timelinePreview.start(url: url)
+        }
+        async let scrubbingReady: Void = isSoundOnly ? () : await preparePreDecoding(url: url)
 
         // A long file's sound starts with the part that is decoded.
         await feed.waitUntilItCanStart()
@@ -621,7 +633,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     func finalizeScratchPosition() {
         guard !isTearingDown else { return }
         guard seek(toSeconds: clock.offset) else { return }
-        guard !isDecodeThreadActive else { return }
+        guard !isDecodeThreadActive, !isSoundOnly else { return }
 
         // If seek didn't produce a visible frame (VP9 edge case after reverse),
         // briefly play to capture one frame then stop.
@@ -938,7 +950,7 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     @MainActor
     func refinePausedScrubFrame(toSeconds seconds: Double) {
         guard !isTearingDown else { return }
-        guard state == .paused || state == .stopped, !isReversing, let url = sourceURL else { return }
+        guard state == .paused || state == .stopped, !isReversing, !isSoundOnly, let url = sourceURL else { return }
         let target = clampedPlaybackSeconds(seconds)
         guard abs(currentPlaybackTime() - target) <= LibavTime.tolerance else { return }
         let generation = cancelScrubRefinement()
@@ -1237,11 +1249,24 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         timelineStartSeconds = LibavTime.timelineStart(in: fmtCtx)
 
         // Find best video stream
-        let streamIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
-        guard streamIdx >= 0 else {
-            throw FFmpegDecoder.DecoderError.transcodeFailed("No video stream found")
+        var streamIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
+        // A song's cover that cannot be decoded, such as a PNG, does not keep its sound from playing.
+        if streamIdx >= 0, let picture = fmtCtx.pointee.streams[Int(streamIdx)],
+           picture.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0,
+           avcodec_find_decoder(picture.pointee.codecpar.pointee.codec_id) == nil {
+            streamIdx = -1
         }
         self.videoStreamIdx = streamIdx
+        isSoundOnly = streamIdx < 0
+        if isSoundOnly {
+            (frameWidth, frameHeight) = (0, 0)
+            // Without a sound that can be decoded, there is nothing to play.
+            var soundDecoder: UnsafePointer<AVCodec>?
+            guard av_find_best_stream(fmtCtx, AVMEDIA_TYPE_AUDIO, -1, -1, &soundDecoder, 0) >= 0, soundDecoder != nil else {
+                throw FFmpegDecoder.DecoderError.transcodeFailed("No video or decodable audio stream found")
+            }
+            return
+        }
 
         let stream = fmtCtx.pointee.streams[Int(streamIdx)]!
         let codecParams = stream.pointee.codecpar!
@@ -1352,13 +1377,16 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
         return position
     }
 
-    /// The container's duration, else its video stream's. Nil if neither says:
-    /// some report AV_NOPTS_VALUE or 0 although the sound's length is known.
+    /// The container's duration, else its video stream's, if it has one. Nil if neither says:
+    /// some report AV_NOPTS_VALUE or 0 although the sound's length is known, and a song's may
+    /// only be guessed from its bitrate.
     private func videoDurationSeconds() -> Double? {
         libavLock.withLock {
             guard let formatCtx else { return nil }
+            if isSoundOnly, formatCtx.pointee.duration_estimation_method == AVFMT_DURATION_FROM_BITRATE { return nil }
             return Self.formatDurationSeconds(formatCtx.pointee.duration)
-                ?? formatCtx.pointee.streams[Int(videoStreamIdx)].flatMap { Self.streamDurationSeconds($0.pointee) }
+                ?? (isSoundOnly ? nil
+                    : formatCtx.pointee.streams[Int(videoStreamIdx)].flatMap { Self.streamDurationSeconds($0.pointee) })
         }
     }
 
@@ -1786,7 +1814,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
     }
 
     private func seekLibav(to seconds: Double) {
-        guard seconds.isFinite else { return }
+        // Nothing reads a sound's file here, and a far seek in an MP3 reads up to there.
+        guard seconds.isFinite, !isSoundOnly else { return }
         libavLock.lock()
         defer { libavLock.unlock() }
         decoderNeedsDrain = false
@@ -1873,7 +1902,8 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
             guard let self else { return }
             if !self.decodeShouldStop {
                 if self.isReversing {
-                    self.reverseDecodeLoop()
+                    // A sound alone goes back by its own clock.
+                    if !self.isSoundOnly { self.reverseDecodeLoop() }
                 } else {
                     self.decodeLoop()
                 }
@@ -1962,6 +1992,10 @@ final class FFmpegInProcessPlayer: @unchecked Sendable {
                     Thread.sleep(forTimeInterval: 0.005)
                     continue
                 }
+
+                // Nothing to decode: at its end at once, which `handleEOF`
+                // waits for, taking the sound's loop wraps.
+                if isSoundOnly { break }
 
                 // The audio is back at the loop's start before the decoder
                 // reached the end: follow it now. Frames past the clock would
