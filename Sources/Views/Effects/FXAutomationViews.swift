@@ -6,10 +6,13 @@ extension FXControl {
         if case .axis(_, let axis) = self { return axis.rawValue.uppercased() }
         return nil
     }
+
+    /// Its value grows downward: a point's Y does, as on its pad.
+    var isUpsideDown: Bool { axisName == "Y" }
 }
 
 /// In automation mode (#130), covers a control that can move with the beat or the sound, like an
-/// input mapping marker in cyan: the automation's shape and period or its band (#131), the pattern
+/// input mapping marker in cyan: the automation's graph, shape and period or its band (#131), the pattern
 /// and its step (#241) or the time in beats (#242), when it has one, otherwise empty. On/Off is
 /// too narrow and keeps a power sign. A click opens the settings.
 final class FXAutomationMarker: RoundedControlButton {
@@ -49,6 +52,12 @@ final class FXAutomationMarker: RoundedControlButton {
         return nil
     }
 
+    /// The LFO's shape, while that moves the control.
+    var graph: FXDrawnShape? {
+        guard let automation, automation.isOn, automation.shape.isLFO else { return nil }
+        return automation.lfoPoints
+    }
+
     init(control: FXControl, title: String) {
         self.control = control
         controlTitle = title
@@ -79,7 +88,8 @@ final class FXAutomationMarker: RoundedControlButton {
         needsDisplay = true
     }
 
-    /// The axis on the left, the shape and period on the right; stacked in a point pad's tall halves.
+    /// The axis on the left, the shape and period on the right, and the graph in the room between;
+    /// stacked in a point pad's tall halves.
     override func draw(_ dirtyRect: NSRect) {
         drawShape()
         if control == .on {
@@ -115,31 +125,56 @@ final class FXAutomationMarker: RoundedControlButton {
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
             attributes: [.font: font, .foregroundColor: NSColor(white: 0.95, alpha: 1), .paragraphStyle: style]
         )
+        guard let graph else { return }
+        let end = shape.maxX - (title as NSString).size(withAttributes: [.font: font]).width - 8
+        // In a narrow marker the name comes first.
+        guard end - left >= 20 else { return }
+        drawGraph(graph, in: NSRect(x: left, y: bounds.midY - 5, width: end - left, height: 10))
     }
 
-    /// The axis, then the shape and the period on lines of their own, centered.
+    private func drawGraph(_ graph: FXDrawnShape, in rect: NSRect) {
+        let path = FXAutomationGlyph.path(graph, periods: max(1, min(4, Int(rect.width / 24))), in: rect,
+                                          flipped: isFlipped != control.isUpsideDown)
+        path.lineWidth = 1.2
+        NSColor.systemCyan.setStroke()
+        path.stroke()
+    }
+
+    /// The axis, then the graph, the shape and the period on lines of their own, centered.
     private func drawStacked() {
-        var lines: [(String, NSFont, CGFloat)] = []
-        if let axis = control.axisName { lines.append((axis, .systemFont(ofSize: 9, weight: .bold), 0.9)) }
+        var texts: [NSAttributedString] = []
+        func add(_ text: String, _ weight: NSFont.Weight, _ alpha: CGFloat) {
+            texts.append(NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: 9, weight: weight), .foregroundColor: NSColor.white.withAlphaComponent(alpha),
+            ]))
+        }
+        if let axis = control.axisName { add(axis, .bold, 0.9) }
+        let graphLine = texts.count
         if let automation, automation.isOn {
             let isSound = automation.shape.band != nil
-            lines.append((isSound ? automation.shortTitle : automation.shape.title, .systemFont(ofSize: 9, weight: .semibold), 0.95))
-            if !isSound { lines.append((FXAutomation.everyTitle(automation.every), .systemFont(ofSize: 9), 0.6)) }
-        }
-        let texts = lines.map { text, font, alpha in
-            NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white.withAlphaComponent(alpha)])
+            add(isSound ? automation.shortTitle : automation.shape.title, .semibold, 0.95)
+            if !isSound { add(FXAutomation.everyTitle(automation.every), .regular, 0.6) }
         }
         let gap: CGFloat = 2
-        let heights = texts.map { ceil($0.size().height) }
-        let total = heights.reduce(0, +) + gap * CGFloat(max(0, texts.count - 1))
+        var heights = texts.map { ceil($0.size().height) }
+        let graphHeight: CGFloat = 12
+        let graph = heights.reduce(0) { $0 + $1 + gap } + graphHeight <= bounds.height - 6 ? graph : nil
+        if graph != nil { heights.insert(graphHeight, at: graphLine) }
+        let total = heights.reduce(0, +) + gap * CGFloat(max(0, heights.count - 1))
         // Top down, whichever way the view is flipped.
         var top = bounds.midY + (isFlipped ? -total / 2 : total / 2)
-        for (text, height) in zip(texts, heights) {
-            let width = min(text.size().width, bounds.width - 8)
-            let y = isFlipped ? top : top - height
-            text.draw(with: NSRect(x: round(bounds.midX - width / 2), y: round(y), width: width, height: height),
-                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        for (line, height) in heights.enumerated() {
+            let y = round(isFlipped ? top : top - height)
             top += isFlipped ? height + gap : -(height + gap)
+            if let graph, line == graphLine {
+                let width = min(bounds.width - 12, 40)
+                drawGraph(graph, in: NSRect(x: bounds.midX - width / 2, y: y + 1, width: width, height: height - 2))
+                continue
+            }
+            let text = texts[graph != nil && line > graphLine ? line - 1 : line]
+            let width = min(text.size().width, bounds.width - 8)
+            text.draw(with: NSRect(x: round(bounds.midX - width / 2), y: y, width: width, height: height),
+                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
     }
 }
@@ -464,23 +499,20 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
         titleLabel = NSTextField(labelWithString: target.controlTitle)
         detailLabel = NSTextField(labelWithString: "\(target.scope.title) · \(target.effectTitle)")
         steps = FXRandomGraph(seed: FXAutomationCurve.seed(for: control))
-        // A point's X runs to the right and its Y down, as on its pad.
-        var isUpsideDown = false
         switch control {
         case .axis(_, .x):
             move = FXAutomationSegments(["←", "↔", "→"])
             moves = [.down, .around, .up]
         case .axis(_, .y):
-            isUpsideDown = true
             move = FXAutomationSegments(["↑", "↕", "↓"])
             moves = [.down, .around, .up]
         case .on, .mix, .parameter:
             move = FXAutomationSegments(["↑", "↕", "↓"])
             moves = [.up, .around, .down]
         }
-        presets = FXPresetButton(isUpsideDown: isUpsideDown)
-        graph.isUpsideDown = isUpsideDown
-        steps.isUpsideDown = isUpsideDown
+        presets = FXPresetButton(isUpsideDown: control.isUpsideDown)
+        graph.isUpsideDown = control.isUpsideDown
+        steps.isUpsideDown = control.isUpsideDown
         var change: (Float) -> Void = { _ in }
         depth = FXSlider(range: 0...1, value: 0.5, format: .percent, readoutWidth: 32) { change($0) }
         super.init(nibName: nil, bundle: nil)
