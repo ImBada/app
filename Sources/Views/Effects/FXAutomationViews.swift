@@ -144,117 +144,127 @@ final class FXAutomationMarker: RoundedControlButton {
     }
 }
 
-/// A shape's outline, as the popover's tiles draw it: a few periods across `rect`.
+/// A shape's outline, as the preset menu and its button draw it: a few periods across `rect`.
 enum FXAutomationGlyph {
-    static func path(_ shape: FXAutomation.Shape?, in rect: NSRect, flipped: Bool) -> NSBezierPath {
-        func y(_ level: CGFloat) -> CGFloat {
-            let normalized = shape?.isUpward == true ? level : (level + 1) / 2
-            return flipped ? rect.maxY - rect.height * normalized : rect.minY + rect.height * normalized
-        }
+    /// The shape within `rect`, whose top is its smallest y when `flipped`.
+    static func path(_ shape: FXDrawnShape, periods: Int, in rect: NSRect, flipped: Bool) -> NSBezierPath {
         let path = NSBezierPath()
-        guard let shape else {
-            path.move(to: NSPoint(x: rect.minX, y: rect.midY))
-            path.line(to: NSPoint(x: rect.maxX, y: rect.midY))
-            path.setLineDash([2, 3], count: 2, phase: 0)
-            return path
+        let width = rect.width / CGFloat(periods)
+        for period in 0..<periods {
+            let place = NSRect(x: rect.minX + width * CGFloat(period), y: rect.minY, width: width, height: rect.height)
+            add(shape, to: path, in: place, flipped: flipped)
         }
-        let periods = 3.0
-        let samples = 90
-        var previousPeriod: Int64?
-        for index in 0...samples {
-            let position = Double(index) / Double(samples) * periods
-            let period = Int64(min(position, periods - 0.0001))
-            let phase = min(position - Double(period), 0.9999)
-            let level = CGFloat(shape.level(phase: phase, period: period, seed: 7))
-            let point = NSPoint(x: rect.minX + rect.width * CGFloat(position / periods), y: y(level))
-            if index == 0 {
-                path.move(to: point)
-            } else {
-                if let previousPeriod, previousPeriod != period {
-                    // A jump at the period's start draws as a straight edge.
-                    let start = CGFloat(shape.level(phase: 0, period: period, seed: 7))
-                    path.line(to: NSPoint(x: point.x, y: path.currentPoint.y))
-                    path.line(to: NSPoint(x: point.x, y: y(start)))
-                }
-                path.line(to: point)
-            }
-            previousPeriod = period
-        }
+        path.lineJoinStyle = .round
         return path
+    }
+
+    /// Adds one period, joined to what the path has with a straight edge.
+    static func add(_ shape: FXDrawnShape, to path: NSBezierPath, in rect: NSRect, flipped: Bool) {
+        func place(_ x: Double, _ y: Double) -> NSPoint {
+            NSPoint(x: rect.minX + rect.width * x, y: flipped ? rect.maxY - rect.height * y : rect.minY + rect.height * y)
+        }
+        let first = place(0, shape.points[0].y)
+        if path.isEmpty { path.move(to: first) } else { path.line(to: first) }
+        for (index, (from, to)) in zip(shape.points, shape.points.dropFirst()).enumerated() {
+            if from.bend != 0.5, !shape.isJump(index) {
+                let steps = max(4, Int(rect.width * (to.x - from.x) / 2))
+                for step in 1..<steps {
+                    let x = from.x + (to.x - from.x) * Double(step) / Double(steps)
+                    path.line(to: place(x, shape.height(at: x)))
+                }
+            }
+            path.line(to: place(to.x, to.y))
+        }
+    }
+
+    /// For a menu item.
+    static func image(_ shape: FXDrawnShape, isUpsideDown: Bool) -> NSImage {
+        let image = NSImage(size: NSSize(width: 36, height: 14), flipped: false) { rect in
+            let path = path(shape, periods: 3, in: rect.insetBy(dx: 1, dy: 2), flipped: isUpsideDown)
+            path.lineWidth = 1.3
+            NSColor.black.setStroke()
+            path.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 }
 
-/// One of the popover's shape choices: its outline, or a band's level now, over its name.
-private final class FXShapeTile: RoundedControlButton {
-    let shape: FXAutomation.Shape?
-    private var meter: FXLevelMeter?
-    var isSelected = false { didSet { if isSelected != oldValue { refresh() } } }
+/// The LFO's shape by name, with its outline: a click opens the presets.
+final class FXPresetButton: RoundedControlButton {
+    /// The LFO's shape and points now.
+    private var name = ""
+    private var shape = FXDrawnShape(.pulse)
+    /// False while the control moves with something else, or not at all. A preset can still be picked.
+    private var isActive = true
+    /// As the graph is (`FXAutomationGraph.isUpsideDown`).
+    private let isUpsideDown: Bool
+    var picked: (FXAutomation.Shape) -> Void = { _ in }
 
-    init(shape: FXAutomation.Shape?) {
-        self.shape = shape
+    init(isUpsideDown: Bool) {
+        self.isUpsideDown = isUpsideDown
         super.init(frame: .zero)
         bordersInside = true
-        cornerRadius = 5
-        toolTip = shape.map(Self.help) ?? "Stop moving; the settings are kept"
-        if shape?.band != nil {
-            let meter = FXLevelMeter(bars: 1, isVertical: false)
-            addSubview(meter)
-            self.meter = meter
+        borderWidth = 0
+        cornerRadius = 4
+        toolTip = "Start from a preset"
+        onPress = { [weak self] in
+            guard let self else { return }
+            makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY + 3), in: self)
         }
-        refresh()
-    }
-
-    /// The band's level, for its bar.
-    func show(level: Float) { meter?.show([level]) }
-
-    override func layout() {
-        super.layout()
-        meter?.frame = NSRect(x: bounds.midX - 17, y: 10, width: 34, height: 5)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private static func help(_ shape: FXAutomation.Shape) -> String {
-        switch shape {
-        case .pulse: return "Jumps up on the beat and falls back"
-        case .wave: return "Swings smoothly around the set value, highest on the beat"
-        case .ramp: return "Rises over each period and drops back on the next"
-        case .gate: return "Up for the first half of each period, down for the second"
-        case .random: return "Jumps to a new value each period"
-        case .low: return "Rises with kicks and bass, below 250 Hz"
-        case .mid: return "Rises with snares, claps and voices, 250 Hz to 4 kHz"
-        case .high: return "Rises with hi-hats and cymbals, above 4 kHz"
-        case .all: return "Rises with the whole sound"
-        }
-    }
-
-    override func hoverDidChange() { refresh() }
-
-    private func refresh() {
-        fillColor = isSelected ? .systemCyan.withAlphaComponent(0.22)
-            : .white.withAlphaComponent(isHovering ? 0.1 : 0.06)
-        borderColor = isSelected ? .systemCyan.withAlphaComponent(0.65) : .clear
-        borderWidth = isSelected ? 1 : 0
+    func show(name: String, shape: FXDrawnShape, isActive: Bool) {
+        guard name != self.name || shape != self.shape || isActive != self.isActive else { return }
+        self.name = name
+        self.shape = shape
+        self.isActive = isActive
         needsDisplay = true
     }
 
+    override func hoverDidChange() { fillColor = .white.withAlphaComponent(isHovering ? 0.1 : 0.06) }
+
     override func draw(_ dirtyRect: NSRect) {
         drawShape()
-        let color = isSelected ? NSColor(srgbRed: 0.85, green: 0.95, blue: 1, alpha: 1) : .white.withAlphaComponent(0.75)
-        if meter == nil {
-            // Buttons draw top down.
-            let glyph = NSRect(x: bounds.midX - 17, y: 6, width: 34, height: 12)
-            let path = FXAutomationGlyph.path(shape, in: glyph, flipped: isFlipped)
-            path.lineWidth = 1.3
-            path.lineJoinStyle = .round
-            color.setStroke()
-            path.stroke()
-        }
-        let text = NSAttributedString(string: shape?.title ?? "Off", attributes: [
-            .font: NSFont.systemFont(ofSize: 9.5, weight: .medium), .foregroundColor: color,
+        let alpha: CGFloat = isActive ? 1 : 0.4
+        // Buttons draw top down.
+        let path = FXAutomationGlyph.path(shape, periods: 2, in: NSRect(x: 8, y: bounds.midY - 4.5, width: 26, height: 9),
+                                          flipped: isFlipped != isUpsideDown)
+        path.lineWidth = 1.2
+        NSColor.systemCyan.withAlphaComponent(alpha).setStroke()
+        path.stroke()
+        let text = NSAttributedString(string: name, attributes: [
+            .font: NSFont.systemFont(ofSize: 9.5, weight: .medium), .foregroundColor: NSColor.white.withAlphaComponent(0.8 * alpha),
         ])
-        let size = text.size()
-        text.draw(at: NSPoint(x: round(bounds.midX - size.width / 2), y: round(bounds.maxY - size.height - 4)))
+        text.draw(at: NSPoint(x: 41, y: round(bounds.midY - text.size().height / 2)))
+        SymbolImageCache.draw("chevron.down", pointSize: 7, weight: .bold, color: .white.withAlphaComponent(0.5 * alpha),
+                              centeredIn: NSRect(x: bounds.maxX - 17, y: 0, width: 10, height: bounds.height),
+                              scale: window?.backingScaleFactor ?? 2)
+    }
+
+    func makeMenu() -> NSMenu {
+        let menu = NSMenu()
+        for preset in FXAutomation.Shape.presets {
+            let item = DeckClosureMenuItem(title: preset.title) { [weak self] in self?.picked(preset) }
+            item.image = FXAutomationGlyph.image(FXDrawnShape(preset), isUpsideDown: isUpsideDown)
+            item.toolTip = Self.help(preset)
+            item.state = preset.title == name ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private static func help(_ shape: FXAutomation.Shape) -> String? {
+        switch shape {
+        case .pulse: return "Jumps on the beat and falls back"
+        case .wave: return "Swings smoothly back and forth"
+        case .ramp: return "Moves steadily over each period and jumps back on the next"
+        case .gate: return "One side for the first half of each period, the other for the second"
+        case .drawn, .random, .low, .mid, .high, .all: return nil
+        }
     }
 }
 
@@ -333,28 +343,40 @@ protocol FXAutomationSettings: NSViewController {
     var isLive: Bool { get }
 }
 
-/// A control's automation settings (#130): a shape with its period, or a band of the sound (#131)
-/// with its fall, and the depth. Every change applies at once. It reads the chain each time it
-/// changes, so a mapping or another window's edit shows.
+/// A control's automation settings (#130): what moves it, a graph of that, and how far and how
+/// often. The LFO's shape is drawn on its graph, from one of the presets; Random shows its values
+/// and the sound (#131) its bands to pick from. Every change applies at once. It reads the chain
+/// each time it changes, so a mapping or another window's edit shows.
 final class FXAutomationPopover: NSViewController, FXAutomationSettings {
     static let width: CGFloat = 236
-    /// The bands' tiles show their levels.
+    /// The graphs show where the control is.
     let isLive = true
+
+    enum Source: String, CaseIterable {
+        case off = "Off", lfo = "LFO", random = "Random", sound = "Sound"
+    }
 
     private let model: EffectsViewModel
     let effectID: UUID
     let control: FXControl
     private let titleLabel: NSTextField
     private let detailLabel: NSTextField
-    /// The beat shapes and Off, then the bands.
-    private let tiles: [FXShapeTile]
-    private let bandTiles: [FXShapeTile]
+    let sources = FXAutomationSegments(Source.allCases.map(\.rawValue))
+    let graph = FXShapeGraph()
+    let steps: FXRandomGraph
+    let bands = FXBandPicker()
+    let presets: FXPresetButton
+    /// Arrows as the control moves on screen, and what each sets.
+    let move: FXAutomationSegments
+    private let moves: [FXAutomation.Move]
     let every = FXAutomationSegments(FXAutomation.everyChoices.map(FXAutomation.everyTitle))
     /// In the period's place for a band, which has none.
     let fall = FXAutomationSegments(AudioFall.allCases.map(\.title))
     private let everyLabel = NSTextField(labelWithString: "Every")
     private let depthLabel = NSTextField(labelWithString: "Depth")
     private let depth: FXSlider
+    /// The band the sound was last on here, for coming back to it.
+    private var lastBand = FXAutomation.Shape.low
 
     /// `target` names the control: "Radius" with "Deck 1 · Blur" beside it.
     init(model: EffectsViewModel, effect: UUID, control: FXControl, target: FXMappingTarget) {
@@ -363,8 +385,24 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
         self.control = control
         titleLabel = NSTextField(labelWithString: target.controlTitle)
         detailLabel = NSTextField(labelWithString: "\(target.scope.title) · \(target.effectTitle)")
-        tiles = FXAutomation.Shape.beatShapes.map(FXShapeTile.init) + [FXShapeTile(shape: nil)]
-        bandTiles = FXAutomation.Shape.soundShapes.map(FXShapeTile.init)
+        steps = FXRandomGraph(seed: FXAutomationCurve.seed(for: control))
+        // A point's X runs to the right and its Y down, as on its pad.
+        var isUpsideDown = false
+        switch control {
+        case .axis(_, .x):
+            move = FXAutomationSegments(["←", "↔", "→"])
+            moves = [.down, .around, .up]
+        case .axis(_, .y):
+            isUpsideDown = true
+            move = FXAutomationSegments(["↑", "↕", "↓"])
+            moves = [.down, .around, .up]
+        case .on, .mix, .parameter:
+            move = FXAutomationSegments(["↑", "↕", "↓"])
+            moves = [.up, .around, .down]
+        }
+        presets = FXPresetButton(isUpsideDown: isUpsideDown)
+        graph.isUpsideDown = isUpsideDown
+        steps.isUpsideDown = isUpsideDown
         var change: (Float) -> Void = { _ in }
         depth = FXSlider(range: 0...1, value: 0.5, format: .percent, readoutWidth: 32) { change($0) }
         super.init(nibName: nil, bundle: nil)
@@ -374,28 +412,35 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let view = FXAutomationLook.FlippedView(frame: NSRect(x: 0, y: 0, width: Self.width, height: 172))
+        let view = FXAutomationLook.FlippedView(frame: NSRect(x: 0, y: 0, width: Self.width, height: 0))
         let inset: CGFloat = 8
         let width = Self.width - inset * 2
         FXAutomationLook.placeHeader(titleLabel, detailLabel, inset: inset, width: width)
         FXAutomationLook.styleSettingLabels([everyLabel, depthLabel])
-        let gap: CGFloat = 5
-        let tileWidth = (width - gap * 2) / 3
-        let tileHeight: CGFloat = 36
-        for (index, tile) in tiles.enumerated() {
-            tile.frame = NSRect(x: inset + CGFloat(index % 3) * (tileWidth + gap),
-                                y: 32 + CGFloat(index / 3) * (tileHeight + gap), width: tileWidth, height: tileHeight)
+        sources.frame = NSRect(x: inset, y: 32, width: width, height: 20)
+        sources.toolTip = "What moves it: a shape repeated with the beat, a new value each period, or the sound"
+        sources.changed = { [weak self] index in self?.pick(Source.allCases[index]) }
+        let graphFrame = NSRect(x: inset, y: sources.frame.maxY + 6, width: width, height: FXShapeGraph.height)
+        for view in [graph, steps, bands] { view.frame = graphFrame }
+        graph.drawn = { [weak self] shape, turnsOn in
+            self?.edit(creating: true) {
+                $0?.draw(shape)
+                // Turned off by OSC during a drag, it stays off.
+                if turnsOn { $0?.isOn = true }
+            }
         }
-        let bandWidth = (width - gap * 3) / 4
-        for (index, tile) in bandTiles.enumerated() {
-            tile.frame = NSRect(x: inset + CGFloat(index) * (bandWidth + gap), y: 32 + (tileHeight + gap) * 2,
-                                width: bandWidth, height: tileHeight)
+        bands.picked = { [weak self] band in self?.pick(shape: band) }
+        let rowY = graphFrame.maxY + 6
+        let moveWidth: CGFloat = 84
+        presets.frame = NSRect(x: inset, y: rowY, width: width - moveWidth - 6, height: 20)
+        presets.picked = { [weak self] preset in self?.pick(shape: preset) }
+        move.frame = NSRect(x: inset + width - moveWidth, y: rowY, width: moveWidth, height: 20)
+        move.toolTip = "Which way it moves from the set value (the dashed line), or around it"
+        move.changed = { [weak self] index in
+            guard let self else { return }
+            edit { $0?.move = self.moves[index] }
         }
-        for tile in tiles + bandTiles {
-            let shape = tile.shape
-            tile.onPress = { [weak self] in self?.pick(shape) }
-        }
-        let everyY = 32 + tileHeight * 3 + gap * 2 + 10
+        let everyY = rowY + 20 + 8
         everyLabel.frame = NSRect(x: inset, y: everyY + 2, width: 38, height: 14)
         every.frame = NSRect(x: inset + 40, y: everyY, width: width - 40, height: 18)
         every.changed = { [weak self] index in self?.edit { $0?.every = FXAutomation.everyChoices[index] } }
@@ -407,18 +452,35 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
         depth.frame = NSRect(x: inset + 40, y: depthY, width: width - 40, height: 18)
         depth.toolTip = "How much of the control's range it moves through"
         view.frame.size.height = depthY + 18 + 10
-        ([titleLabel, detailLabel, everyLabel, every, fall, depthLabel, depth] + tiles + bandTiles).forEach(view.addSubview)
+        [titleLabel, detailLabel, sources, graph, steps, bands, presets, move, everyLabel, every, fall, depthLabel, depth]
+            .forEach(view.addSubview)
         self.view = view
         preferredContentSize = view.frame.size
         refresh()
     }
 
-    /// Shows the chain's automation for the control.
+    private static func source(_ automation: FXAutomation?) -> Source {
+        guard let automation, automation.isOn else { return .off }
+        return automation.shape == .random ? .random : automation.shape.band != nil ? .sound : .lfo
+    }
+
+    /// Shows the chain's automation for the control. Off shows what it would turn on again, dimmed.
     func refresh() {
         let automation = model.automation(effectID, control)
-        let shape = automation.flatMap { $0.isOn ? $0.shape : nil }
-        for tile in tiles + bandTiles { tile.isSelected = tile.shape == shape }
-        let isSound = automation?.shape.band != nil
+        let shown = automation ?? FXAutomation(shape: .pulse)
+        let isSound = shown.shape.band != nil
+        let isOn = automation?.isOn == true
+        if isSound { lastBand = shown.shape }
+        sources.selected = Source.allCases.firstIndex(of: Self.source(automation))
+        graph.isHidden = !shown.shape.isLFO
+        steps.isHidden = shown.shape != .random
+        bands.isHidden = !isSound
+        graph.show(shown.lfoPoints, move: shown.move, isOn: isOn)
+        steps.show(move: shown.move, isOn: isOn)
+        bands.show(isSound ? shown.shape : nil, isOn: isOn)
+        presets.show(name: shown.lfo.title, shape: shown.lfoPoints, isActive: isOn && shown.shape.isLFO)
+        move.isEnabled = automation != nil
+        move.selected = automation.flatMap { moves.firstIndex(of: $0.move) }
         everyLabel.stringValue = isSound ? "Fall" : "Every"
         every.isHidden = isSound
         fall.isHidden = !isSound
@@ -430,23 +492,33 @@ final class FXAutomationPopover: NSViewController, FXAutomationSettings {
         depth.slider.isEnabled = automation != nil
     }
 
-    /// The levels of the tab's sound on the bands' tiles, falling as the control does.
+    /// Where in its shape the control is, or the levels of the tab's sound, falling as it does.
     func showNow(beats: Double, sound: AudioReading?) {
-        let fall = model.automation(effectID, control)?.fall ?? .medium
-        for tile in bandTiles {
-            if let band = tile.shape?.band { tile.show(level: sound?.level(band, fall: fall) ?? 0) }
+        let automation = model.automation(effectID, control)
+        let position = beats / (automation?.every ?? 1)
+        graph.showNow(position - position.rounded(.down))
+        steps.showNow(position)
+        let fall = automation?.fall ?? .medium
+        bands.showNow(FXAutomation.Shape.soundShapes.map { $0.band.flatMap { sound?.level($0, fall: fall) } ?? 0 })
+    }
+
+    /// Off keeps the settings. The LFO comes back with its last shape, the sound with its last band.
+    private func pick(_ source: Source) {
+        switch source {
+        case .off: edit { $0?.isOn = false }
+        case .lfo: pick(shape: model.automation(effectID, control)?.lfo ?? .pulse)
+        case .random: pick(shape: .random)
+        case .sound: pick(shape: lastBand)
         }
+        // Off before there is anything to turn off.
+        refresh()
     }
 
     /// A shape turns the automation on, starting it at a Pulse's defaults if there was none.
-    private func pick(_ shape: FXAutomation.Shape?) {
-        edit(creating: shape != nil) { automation in
-            if let shape {
-                automation?.shape = shape
-                automation?.isOn = true
-            } else {
-                automation?.isOn = false
-            }
+    private func pick(shape: FXAutomation.Shape) {
+        edit(creating: true) { automation in
+            automation?.shape = shape
+            automation?.isOn = true
         }
     }
 

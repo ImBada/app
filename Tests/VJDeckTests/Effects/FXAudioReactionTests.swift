@@ -9,7 +9,7 @@ final class FXAudioReactionTests: XCTestCase {
     private static let binDuration = WaveformDetail.baseBinDuration
 
     /// A track with `low`, `mid` and `high` amplitudes in each bin.
-    private static func track(seconds: Double, low: (Double) -> Float = { _ in 0 }, mid: (Double) -> Float = { _ in 0 },
+    static func track(seconds: Double, low: (Double) -> Float = { _ in 0 }, mid: (Double) -> Float = { _ in 0 },
                               high: (Double) -> Float = { _ in 0 }) throws -> WaveformDetail {
         let count = Int(seconds / binDuration)
         func squares(_ amplitude: (Double) -> Float) -> [Float] {
@@ -22,7 +22,7 @@ final class FXAudioReactionTests: XCTestCase {
     }
 
     /// 50 ms of `amplitude` every half second: a kick at 120 BPM.
-    private static func hits(_ amplitude: Float) -> (Double) -> Float {
+    static func hits(_ amplitude: Float) -> (Double) -> Float {
         { $0.truncatingRemainder(dividingBy: 0.5) < 0.05 ? amplitude : 0 }
     }
 

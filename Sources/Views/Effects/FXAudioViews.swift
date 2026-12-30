@@ -10,7 +10,7 @@ final class FXAudioSourceButton: ToolbarControlButton {
     private static let chevronWidth: CGFloat = 8
 
     private let model: EffectsViewModel
-    private let meter = FXLevelMeter(bars: 3, isVertical: true)
+    private let meter = FXLevelMeter(bars: 3)
     private var name = ""
     private var warns = false
 
@@ -43,7 +43,7 @@ final class FXAudioSourceButton: ToolbarControlButton {
 
     /// Its width for the name it shows.
     var fittingWidth: CGFloat {
-        Self.inset * 2 + ceil(label.size().width) + Self.gap + FXLevelMeter.verticalSize.width + Self.gap + Self.chevronWidth
+        Self.inset * 2 + ceil(label.size().width) + Self.gap + FXLevelMeter.size.width + Self.gap + Self.chevronWidth
     }
 
     /// Shows the selected tab's source, in orange while the microphone cannot be heard or costs a
@@ -69,7 +69,7 @@ final class FXAudioSourceButton: ToolbarControlButton {
 
     override func layout() {
         super.layout()
-        let size = FXLevelMeter.verticalSize
+        let size = FXLevelMeter.size
         meter.frame = NSRect(x: bounds.maxX - Self.inset - Self.chevronWidth - Self.gap - size.width,
                              y: round((bounds.height - size.height) / 2), width: size.width, height: size.height)
     }
@@ -131,31 +131,24 @@ private extension FXMicrophone {
     }
 }
 
-/// Bars that show levels: three upright ones in the source button, or a lying one in a tile. They
-/// are layers, so a level that changes every frame draws nothing again.
+/// Upright bars that show levels, in the source button. They are layers, so a level that changes
+/// every frame draws nothing again.
 final class FXLevelMeter: NSView {
-    static let verticalSize = NSSize(width: 16, height: 14)
+    static let size = NSSize(width: 16, height: 14)
     private let bars: [CALayer]
-    private let isVertical: Bool
     private var levels: [Float]
 
-    init(bars count: Int, isVertical: Bool) {
-        self.isVertical = isVertical
+    init(bars count: Int) {
         levels = [Float](repeating: 0, count: count)
         bars = (0..<count).map { _ in CALayer() }
         super.init(frame: .zero)
         let layer = CALayer()
         self.layer = layer
         wantsLayer = true
-        if !isVertical {
-            layer.backgroundColor = NSColor.white.withAlphaComponent(0.13).cgColor
-            layer.cornerRadius = 2
-            layer.masksToBounds = true
-        }
         for bar in bars {
             bar.backgroundColor = NSColor(srgbRed: 0.35, green: 0.78, blue: 0.96, alpha: 1).cgColor
             bar.anchorPoint = .zero
-            if isVertical { bar.cornerRadius = 1 }
+            bar.cornerRadius = 1
             layer.addSublayer(bar)
         }
     }
@@ -181,11 +174,7 @@ final class FXLevelMeter: NSView {
         CATransaction.setDisableActions(true)
         for (index, bar) in bars.enumerated() {
             let level = CGFloat(min(max(levels[index], 0), 1))
-            if isVertical {
-                bar.frame = CGRect(x: CGFloat(index) * 6, y: 0, width: 4, height: max(1, bounds.height * level))
-            } else {
-                bar.frame = CGRect(x: 0, y: 0, width: bounds.width * level, height: bounds.height)
-            }
+            bar.frame = CGRect(x: CGFloat(index) * 6, y: 0, width: 4, height: max(1, bounds.height * level))
         }
         CATransaction.commit()
     }
