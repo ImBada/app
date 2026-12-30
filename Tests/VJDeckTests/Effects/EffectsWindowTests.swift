@@ -756,6 +756,10 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertTrue(view.rows[0].isAutomated)
         XCTAssertEqual(popover.presets.makeMenu().items.map(\.title), ["Pulse", "Wave", "Ramp", "Gate"])
         XCTAssertEqual(popover.presets.makeMenu().items.map(\.state), [.off, .on, .off, .off])
+        // Each has its outline beside the name, which takes up room in the menu.
+        let menu = popover.presets.makeMenu(), width = menu.size.width
+        menu.items.forEach { $0.image = nil }
+        XCTAssertGreaterThan(width, menu.size.width + 30)
         model.setAutomation(id, radius) { $0?.every = 4; $0?.depth = 0.2 }
         try pick(.off)
         XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .wave, every: 4, depth: 0.2, isOn: false))
