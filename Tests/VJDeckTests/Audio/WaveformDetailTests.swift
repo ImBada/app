@@ -45,6 +45,68 @@ final class WaveformDetailTests: XCTestCase {
         XCTAssertEqual(Float(Float16(bitPattern: second.rms)), (0.16 / 4 as Float).squareRoot(), accuracy: 0.002)
     }
 
+    /// A bin is shorter than a cycle of a 40 Hz tone, so its peak swings with the wave; a smooth
+    /// waveform shows the tone's steady loudness instead.
+    func testASmoothWaveformLeavesOutTheBassCycles() throws {
+        let detail = try detail(tone(40, amplitude: 0.5))
+        let steady = 50..<250
+        let measured = detail.bins[steady].map { WaveformDetail.Bin.value(half: $0.peak) }
+        let drawn = detail.smoothedBins()[steady].map { WaveformDetail.Bin.value(half: $0.peak) }
+        XCTAssertGreaterThan(measured.max()! - measured.min()!, 0.1)
+        XCTAssertLessThan(drawn.max()! - drawn.min()!, 0.05)
+        XCTAssertEqual(drawn.max()!, 0.5, accuracy: 0.04)
+    }
+
+    func testASmoothWaveformStillRisesAtOnce() throws {
+        var samples = [Float](repeating: 0, count: 256 * 100)
+        for i in (256 * 50)..<(256 * 51) { samples[i] = 0.8 }
+        let detail = try detail(samples)
+        let smoothed = detail.smoothedBins()
+        let drawn = smoothed[0..<100].map { WaveformDetail.Bin.value(half: $0.peak) }
+        XCTAssertLessThan(drawn[47], 0.01, "nothing well before the hit")
+        XCTAssertGreaterThan(drawn.max()!, 0.6)
+        XCTAssertTrue((50...51).contains(drawn.firstIndex(of: drawn.max()!)!))
+        XCTAssertLessThan(drawn[99], 0.01, "and it falls back to silence")
+        XCTAssertEqual(smoothed.count, detail.bins.count)
+        // The RMS is drawn over the peaks and stays inside them, before the hit too.
+        for bin in smoothed {
+            XCTAssertLessThanOrEqual(WaveformDetail.Bin.value(half: bin.rms),
+                                     WaveformDetail.Bin.value(half: bin.peak) + 0.001)
+        }
+        // Coarser levels are merged from the smoothed one.
+        let coarse = detail.levels[1]
+        XCTAssertEqual(smoothed[coarse.offset + 12].peak, smoothed[48..<52].map(\.peak).max())
+    }
+
+    /// A peak held after the sound stops keeps a color, instead of the gray of a peak with no band.
+    func testASmoothWaveformKeepsItsColorWhereTheSoundStops() throws {
+        let detail = try detail(tone(100, amplitude: 0.8, seconds: 0.5) + [Float](repeating: 0, count: 22_050))
+        let smoothed = detail.smoothedBins()
+        func gray(_ bins: ArraySlice<WaveformDetail.Bin>) -> Int {
+            bins.filter { WaveformDetail.Bin.value(half: $0.peak) > 0.011 && max($0.low, $0.mid, $0.high) == 0 }.count
+        }
+        for level in detail.levels {
+            XCTAssertEqual(gray(smoothed[level.offset..<level.offset + level.count]), 0)
+        }
+        XCTAssertEqual(smoothed[detail.levels[0].count - 1].low, 0, "silence itself has none")
+    }
+
+    /// A lossy file leaves a little noise after a cut; the held peak keeps the music's color.
+    func testASmoothWaveformDoesNotTakeTheColorOfNoiseAfterACut() throws {
+        let detail = try detail(tone(100, amplitude: 0.8, seconds: 0.5) + tone(9_000, amplitude: 0.001, seconds: 0.5))
+        let cut = Int(0.5 / WaveformDetail.baseBinDuration)
+        for bin in detail.smoothedBins()[cut..<cut + 40] where WaveformDetail.Bin.value(half: bin.peak) > 0.011 {
+            XCTAssertGreaterThan(bin.low, bin.high)
+        }
+    }
+
+    func testHalfFloatBitsReadBack() {
+        for value: Float in [0, 0x1p-24, 1e-5, 0.1, 0.5, 0.75, 1] {
+            let bits = WaveformDetail.Bin.half(value)
+            XCTAssertEqual(WaveformDetail.Bin.value(half: bits), Float(Float16(bitPattern: bits)))
+        }
+    }
+
     func testBandsFollowWhereTheToneIs() throws {
         for (frequency, loudest) in [(60.0, 0), (1_000.0, 1), (9_000.0, 2)] {
             let bin = try detail(tone(frequency)).bins[150]
@@ -252,5 +314,28 @@ final class WaveformLevelCacheTests: XCTestCase {
         reloaded.loadWaveform(from: audioURL.appendingPathExtension("early"), cacheKey: sourceURL)
         XCTAssertTrue(reloaded.waveformData?.detail === levels)
         XCTAssertFalse(reloaded.isLoading)
+    }
+
+    // MARK: Columns
+
+    /// The columns stay on the same audio whatever fraction of a pixel the waveform has scrolled:
+    /// it moves by their shift alone, so a peak keeps its shape.
+    func testColumnsKeepTheirAudioWhileTheWaveformScrolls() {
+        let secondsPerPixel = 8.0 / 1100
+        let pixelsPerFrame = 1100.0 / 8 / 60
+        for first in [-300.0, 0, 5_000_000] {
+            for frame in 0..<120 {
+                let left = first + Double(frame) * pixelsPerFrame
+                let columns = WaveformColumns(leftSeconds: left * secondsPerPixel, secondsPerPixel: secondsPerPixel)
+                let column = columns.start / secondsPerPixel
+                XCTAssertEqual(column, column.rounded(), accuracy: 1e-6)
+                XCTAssertTrue((0..<1).contains(columns.shift), "\(columns.shift)")
+                // The strip's left edge is `shift` into the first column.
+                XCTAssertEqual(column + columns.shift, left, accuracy: 1e-6)
+                // The last pixel's farthest column, as the shader counts them, is worked out.
+                let last = (Double(1100) - 1 + columns.shift + 0.5).rounded(.down) + 2
+                XCTAssertLessThan(Int(last), WaveformColumns.count(width: 1100))
+            }
+        }
     }
 }

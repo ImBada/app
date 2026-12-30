@@ -5,8 +5,8 @@ import QuartzCore
 // MARK: - Metal-backed waveform (renders on a display-link queue)
 
 // Must match WaveformLevel in MetalShaders.metal. `base + frac` is the bin
-// (fractional) at the drawable's left edge, so the shader works in small
-// numbers relative to it instead of track-sized ones.
+// (fractional) where the strip's first column starts (`WaveformColumns`), so
+// the shader works in small numbers relative to it instead of track-sized ones.
 private struct WaveformLevelUniform {
     var offset: Int32      // the level's first bin in the bin buffer
     var count: Int32
@@ -42,6 +42,29 @@ private struct WaveformUniforms {
     var pointScale: Float    // pixels in a point
     var laneHeight: Float    // the space above and below the waveform
     var badgeSide: Float     // a hot cue's numbered square
+    var columnShift: Float   // WaveformColumns.shift
+}
+
+/// The waveform's columns, a pixel wide each and counted from the start of the audio, so one
+/// shows the same audio, and keeps its shape, in every frame while the waveform scrolls.
+struct WaveformColumns: Equatable {
+    /// Where the first column on the strip starts, in seconds of the audio.
+    let start: Double
+    /// How far it starts left of the strip's left edge, 0..<1 pixel.
+    let shift: Double
+
+    /// Bytes of a WaveformColumn in MetalShaders.metal.
+    static let stride = 32
+    /// How many columns a strip `width` pixels wide shows: its pixels mix a column on either side
+    /// of theirs, and the scroll reaches into one more.
+    static func count(width: Int) -> Int { width + 3 }
+
+    init(leftSeconds: Double, secondsPerPixel: Double) {
+        let left = leftSeconds / secondsPerPixel
+        let first = left.rounded(.down)
+        start = first * secondsPerPixel
+        shift = left - first
+    }
 }
 
 /// The strip's space above and below the waveform, which the beat grid's ticks, the marks'
@@ -78,9 +101,9 @@ final class WaveformMetalView: NSView {
     override var isOpaque: Bool { true }
 
     /// `visibleSeconds` is the audio the strip spans at 1×; the drawn span eases toward it.
-    func update(waveform: WaveformData, visibleSeconds: Double, colorStyle: WaveformColorStyle,
+    func update(waveform: WaveformData, visibleSeconds: Double, colorStyle: WaveformColorStyle, smooth: Bool,
                 playheadFraction: Double, playheadOffset: CGFloat) {
-        driver.update(waveform: waveform, visibleSeconds: visibleSeconds, colorStyle: colorStyle,
+        driver.update(waveform: waveform, visibleSeconds: visibleSeconds, colorStyle: colorStyle, smooth: smooth,
                       playheadFraction: playheadFraction, playheadOffset: playheadOffset)
     }
 
@@ -117,6 +140,8 @@ final class WaveformMetalDriver {
     private var waveformVersion = 0
     private var targetVisibleSeconds = WaveformZoom.defaultSeconds
     private var colorStyle = WaveformColorStyle.standard
+    /// `AppSettings.smoothWaveform`.
+    private var smooth = false
     private var playheadFraction = WaveformPlayheadPosition.standard.fraction
     /// Added to that, in points.
     private var playheadOffset: CGFloat = 0
@@ -175,6 +200,9 @@ final class WaveformMetalDriver {
     }
 
     private var waveformPipeline: MTLRenderPipelineState?
+    private var columnsPipeline: MTLComputePipelineState?
+    /// The strip's columns, worked out by `waveformColumns` ahead of each frame. GPU only.
+    private var columnBuffer: MTLBuffer?
     /// The hot cues' numbers at the size they are drawn at.
     private var hotCueDigits: MTLTexture?
     private var frameBuffers: [WaveformFrameBuffers] = []
@@ -191,12 +219,16 @@ final class WaveformMetalDriver {
     static let offscreen: Float = 1e9
 
     func update(waveform newWaveform: WaveformData, visibleSeconds: Double, colorStyle newStyle: WaveformColorStyle,
-                playheadFraction newFraction: Double, playheadOffset newOffset: CGFloat) {
+                smooth newSmooth: Bool, playheadFraction newFraction: Double, playheadOffset newOffset: CGFloat) {
         lock.lock()
         if waveform != newWaveform {
             // Normalize changes only the gain over a file's levels: no new upload.
             if !Self.drawsSameBins(waveform, newWaveform) { waveformVersion += 1 }
             waveform = newWaveform
+        }
+        if smooth != newSmooth {
+            smooth = newSmooth
+            waveformVersion += 1
         }
         targetVisibleSeconds = visibleSeconds
         colorStyle = newStyle
@@ -273,13 +305,14 @@ final class WaveformMetalDriver {
         let version = waveformVersion
         let targetSeconds = targetVisibleSeconds
         let style = colorStyle
+        let smooth = self.smooth
         let fraction = playheadFraction
         let offset = Double(playheadOffset)
         // A web video's peaks are normalized already.
         let gain = waveform?.detail != nil ? waveform?.detailGain ?? 1 : 1
         lock.unlock()
         if version != uploadedVersion {
-            drawn = waveform.flatMap { upload($0, device: renderer.device) }
+            drawn = waveform.flatMap { upload($0, smooth: smooth, device: renderer.device) }
             // A buffer the GPU did not give is asked for again next frame.
             if drawn != nil || waveform.map(Self.waitsForLevels) ?? true { uploadedVersion = version }
         }
@@ -288,7 +321,8 @@ final class WaveformMetalDriver {
         let lanes = WaveformLanes(stripHeight: Double(h) / pointScale)
         prepareHotCueDigits(side: Int((lanes.badgeSide * pointScale).rounded()), device: renderer.device)
         guard let pipeline = waveformPipeline, !frameBuffers.isEmpty, let hotCueDigits,
-              let binsBuffer = drawn?.bins ?? noBins else {
+              let binsBuffer = drawn?.bins ?? noBins, let columnsPipeline,
+              let columnBuffer = columnBuffer(count: WaveformColumns.count(width: w), device: renderer.device) else {
             if let drawable = layer.nextDrawable() {
                 renderer.clearDrawable(drawable)
             }
@@ -370,12 +404,13 @@ final class WaveformMetalDriver {
         func pixelX(normalized: Double) -> Float {
             pixelX(seconds: normalized * mediaDuration)
         }
+        let columns = WaveformColumns(leftSeconds: leftSeconds, secondsPerPixel: secondsPerPixel)
         // Until a track's levels arrive, the marks are drawn over no waveform.
         let detail = drawn?.detail
         func levelUniform(_ index: Int) -> WaveformLevelUniform {
             guard let detail, detail.levels.indices.contains(index) else { return .none }
             let level = detail.levels[index]
-            let startBin = leftSeconds / level.binDuration
+            let startBin = columns.start / level.binDuration
             guard startBin.isFinite else { return .none }
             let base = min(max(startBin.rounded(.down), Double(Int32.min)), Double(Int32.max))
             return WaveformLevelUniform(
@@ -458,19 +493,30 @@ final class WaveformMetalDriver {
             gridBarAlpha: Float(gridStrength.bars),
             pointScale: Float(pointScale),
             laneHeight: Float(lanes.height * pointScale),
-            badgeSide: Float(lanes.badgeSide * pointScale)
+            badgeSide: Float(lanes.badgeSide * pointScale),
+            columnShift: Float(columns.shift)
         )
+
+        guard let cb = renderer.commandQueue.makeCommandBuffer(),
+              let columnsEncoder = cb.makeComputeCommandEncoder() else { return }
+        columnsEncoder.setComputePipelineState(columnsPipeline)
+        columnsEncoder.setBuffer(buffers.uniforms, offset: 0, index: 0)
+        columnsEncoder.setBuffer(binsBuffer, offset: 0, index: 1)
+        columnsEncoder.setBuffer(columnBuffer, offset: 0, index: 2)
+        columnsEncoder.dispatchThreads(
+            MTLSize(width: WaveformColumns.count(width: w), height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: columnsPipeline.threadExecutionWidth, height: 1, depth: 1))
+        columnsEncoder.endEncoding()
 
         // Render directly to drawable
         let rpd = MTLRenderPassDescriptor()
         rpd.colorAttachments[0].loadAction = .dontCare
         rpd.colorAttachments[0].storeAction = .store
         rpd.colorAttachments[0].texture = drawable.texture
-        guard let cb = renderer.commandQueue.makeCommandBuffer(),
-              let enc = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBuffer(buffers.uniforms, offset: 0, index: 0)
-        enc.setFragmentBuffer(binsBuffer, offset: 0, index: 1)
+        enc.setFragmentBuffer(columnBuffer, offset: 0, index: 1)
         enc.setFragmentBuffer(buffers.markers, offset: 0, index: 3)
         enc.setFragmentBuffer(buffers.hotCues, offset: 0, index: 4)
         enc.setFragmentBuffer(buffers.gridLines, offset: 0, index: 5)
@@ -490,12 +536,12 @@ final class WaveformMetalDriver {
 
     /// Puts a waveform's bins on the GPU once; frames after it only write uniforms.
     /// A web video's waveform has no levels of its own; they are built from its peaks.
-    private func upload(_ waveform: WaveformData, device: MTLDevice) -> DrawnWaveform? {
+    private func upload(_ waveform: WaveformData, smooth: Bool, device: MTLDevice) -> DrawnWaveform? {
         let fileDetail = waveform.detail
         // A file's levels are on their way: draw no waveform for the moment, not its peaks.
         if Self.waitsForLevels(waveform) { return nil }
         guard let detail = fileDetail ?? WaveformDetail(legacy: waveform), !detail.bins.isEmpty,
-              let bins = detail.bins.withUnsafeBytes({ bytes in
+              let bins = (smooth ? detail.smoothedBins() : detail.bins).withUnsafeBytes({ bytes in
                   device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
               }) else { return nil }
         return DrawnWaveform(
@@ -517,16 +563,26 @@ final class WaveformMetalDriver {
         hotCueDigits = texture
     }
 
+    private func columnBuffer(count: Int, device: MTLDevice) -> MTLBuffer? {
+        let length = count * WaveformColumns.stride
+        if columnBuffer.map({ $0.length < length }) ?? true {
+            columnBuffer = device.makeBuffer(length: length, options: .storageModePrivate)
+        }
+        return columnBuffer
+    }
+
     private func setupPipeline(device: MTLDevice) {
         guard let library = device.makeDefaultLibrary()
                 ?? (try? device.makeDefaultLibrary(bundle: Bundle(for: WaveformMetalDriver.self))),
               let vertFn = library.makeFunction(name: "waveformVertex"),
-              let fragFn = library.makeFunction(name: "waveformFragment") else { return }
+              let fragFn = library.makeFunction(name: "waveformFragment"),
+              let columnsFn = library.makeFunction(name: "waveformColumns") else { return }
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = vertFn
         desc.fragmentFunction = fragFn
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        guard let pipeline = try? device.makeRenderPipelineState(descriptor: desc) else { return }
+        guard let pipeline = try? device.makeRenderPipelineState(descriptor: desc),
+              let columnsPipeline = try? device.makeComputePipelineState(function: columnsFn) else { return }
 
         let newFrameBuffers = (0..<Self.maxFramesInFlight).compactMap { _ -> WaveformFrameBuffers? in
             guard let uniforms = device.makeBuffer(length: MemoryLayout<WaveformUniforms>.size, options: .storageModeShared),
@@ -544,6 +600,7 @@ final class WaveformMetalDriver {
 
         self.noBins = noBins
         waveformPipeline = pipeline
+        self.columnsPipeline = columnsPipeline
         frameBuffers = newFrameBuffers
         frameBufferIndex = 0
     }

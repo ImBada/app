@@ -916,7 +916,8 @@ struct WaveformBin {
     uchar4 bands;   // low, mid, high band levels (BandLevel), reserved
 };
 
-// A level as this frame reads it: `base + frac` is the bin at the left edge.
+// A level as this frame reads it: `base + frac` is the bin at the left edge of
+// column 0 (see WaveformUniforms.columnShift).
 struct WaveformLevel {
     int offset;
     int count;
@@ -948,6 +949,7 @@ struct WaveformUniforms {
     float pointScale;   // pixels in a point
     float laneHeight;   // the space above and below the waveform
     float badgeSide;    // a hot cue's numbered square
+    float columnShift;  // how far column 0 starts left of the left edge, 0…1 pixel
 };
 
 vertex VertexOut waveformVertex(uint vertexID [[vertex_id]]) {
@@ -970,6 +972,23 @@ vertex VertexOut waveformVertex(uint vertexID [[vertex_id]]) {
 // fractions of a pixel instead of snapping to whole pixels.
 static inline float spanCoverage(float x, float a, float b) {
     return clamp(min(x + 0.5, b) - max(x - 0.5, a), 0.0, 1.0);
+}
+
+static inline float3 toLight(float3 color) {
+    return select(pow((color + 0.055) / 1.055, 2.4), color / 12.92, color <= 0.04045);
+}
+
+static inline float3 fromLight(float3 light) {
+    return select(1.055 * pow(light, 1.0 / 2.4) - 0.055, light * 12.92, light <= 0.0031308);
+}
+
+// `over` on the part of the pixel it covers and `base` on the rest, mixed as light.
+// Mixed as sRGB values, something small gives off less light on the frames in which
+// it lies between two pixels, and flickers as it scrolls.
+static inline float3 cover(float3 base, float3 over, float coverage) {
+    if (coverage <= 0.0) return base;
+    if (coverage >= 1.0) return over;
+    return fromLight(mix(toLight(base), toLight(over), coverage));
 }
 
 // The beat grid: `lines` holds each line's pixel x, ascending, and 1 for a bar
@@ -1000,18 +1019,19 @@ static inline float3 drawBeatGrid(float3 color, float x, float y, constant Wavef
         alpha *= u.gridBarAlpha;
         float wide = spanCoverage(x, line.x - 1.25 * s, line.x + 1.25 * s);
         float through = spanCoverage(x, line.x - 0.5 * s, line.x + 0.5 * s);
-        color = mix(color, float3(0), 0.55 * alpha * wide * (1.0 - spanCoverage(fromEdge, 0.0, u.laneHeight)));
-        color = mix(color, float3(1), 0.9 * alpha * through);
-        return mix(color, float3(1), alpha * wide * spanCoverage(fromEdge, 0.0, tickEnd));
+        float edge = 0.55 * alpha * (1.0 - spanCoverage(fromEdge, 0.0, u.laneHeight));
+        color = cover(color, mix(color, float3(0), edge), wide);
+        color = cover(color, mix(color, float3(1), 0.9 * alpha), through);
+        return cover(color, mix(color, float3(1), alpha * spanCoverage(fromEdge, 0.0, tickEnd)), wide);
     }
-    float tick = spanCoverage(x, line.x - 0.5 * s, line.x + 0.5 * s) * spanCoverage(fromEdge, tickEnd * 0.3, tickEnd);
-    return mix(color, float3(1), 0.55 * alpha * u.gridBeatAlpha * tick);
+    float tick = 0.55 * alpha * u.gridBeatAlpha * spanCoverage(fromEdge, tickEnd * 0.3, tickEnd);
+    return cover(color, mix(color, float3(1), tick), spanCoverage(x, line.x - 0.5 * s, line.x + 0.5 * s));
 }
 
 // The line of a mark at markerX, with a dark edge.
 static float3 drawMarkLine(float3 base, float x, float markerX, float s, float3 fill) {
-    float3 color = mix(base, float3(0), 0.7 * spanCoverage(x, markerX - 1.5 * s, markerX + 1.5 * s));
-    return mix(color, fill, spanCoverage(x, markerX - 0.75 * s, markerX + 0.75 * s));
+    float3 color = cover(base, base * 0.3, spanCoverage(x, markerX - 1.5 * s, markerX + 1.5 * s));
+    return cover(color, fill, spanCoverage(x, markerX - 0.75 * s, markerX + 0.75 * s));
 }
 
 // The CUE point or a marker: a line with a triangle pointing down from the top edge.
@@ -1026,9 +1046,9 @@ static float3 drawTriangleMark(float3 base, float x, float y, float markerX,
     float edge = 0.75 * s * length(float2(halfWidth, height)) / height;
     float side = halfWidth * (1.0 - y / height);
     float outer = max(side + edge, 0.0);
-    color = mix(color, float3(0), 0.85 * spanCoverage(x, markerX - outer, markerX + outer));
+    color = cover(color, color * 0.15, spanCoverage(x, markerX - outer, markerX + outer));
     float inner = max(side, 0.0);
-    return mix(color, fill, spanCoverage(x, markerX - inner, markerX + inner));
+    return cover(color, fill, spanCoverage(x, markerX - inner, markerX + inner));
 }
 
 // How much of the pixel a rounded square covers; `p` is from its center.
@@ -1047,8 +1067,8 @@ static float3 drawHotCue(float3 base, float x, float y, float markerX, constant 
     float2 p = float2(x - markerX, y - halfSide);
     if (abs(p.x) > halfSide + 2.0 * s) return base;
     float3 color = drawMarkLine(base, x, markerX, s, fill);
-    color = mix(color, float3(0), 0.8 * roundedSquareCoverage(p, halfSide + 0.75 * s, 2.0 * s));
-    color = mix(color, fill, roundedSquareCoverage(p, halfSide, 1.5 * s));
+    color = cover(color, color * 0.2, roundedSquareCoverage(p, halfSide + 0.75 * s, 2.0 * s));
+    color = cover(color, fill, roundedSquareCoverage(p, halfSide, 1.5 * s));
     float2 cell = p / u.badgeSide + 0.5;
     if (any(cell < 0.0) || any(cell > 1.0)) return color;
     constexpr sampler smooth(filter::linear, address::clamp_to_edge);
@@ -1065,12 +1085,12 @@ float3 drawRangeBracket(float3 base, float x, float y, float viewHeight, float e
         float cap = direction > 0 ? edgeX : edgeX - 7.0;
         coverage = max(coverage, spanCoverage(x, cap, cap + 7.0));
     }
-    return mix(base, float3(1), coverage);
+    return cover(base, float3(1), coverage);
 }
 
 // What a pixel column of the waveform shows: amplitudes 0…1 and the RMS
 // amplitude of each band.
-struct WaveformColumn {
+struct WaveformColumn {   // 32 bytes: WaveformColumns.stride
     float peak;
     float rms;
     float3 bands;
@@ -1090,8 +1110,8 @@ static inline WaveformBin waveformBin(device const WaveformBin *bins, WaveformLe
     return bins[level.offset + index];
 }
 
-// The two bins around the pixel center, interpolated, so a bin wider than a
-// pixel is not drawn as a block.
+// The two bins around the center of the column at `x`, interpolated, so a bin
+// wider than a column is not drawn as a block.
 static WaveformColumn interpolatedColumn(device const WaveformBin *bins, WaveformLevel level, float x) {
     // Bin i's center is at i + 0.5.
     float position = level.frac + x * level.binsPerPixel - 0.5;
@@ -1107,8 +1127,8 @@ static WaveformColumn interpolatedColumn(device const WaveformBin *bins, Wavefor
     return column;
 }
 
-// The bins the pixel covering [x - 0.5, x + 0.5] overlaps, merged: the highest
-// peak, and RMS and band power averaged by how much of the pixel each covers.
+// The bins the column covering [x - 0.5, x + 0.5] overlaps, merged: the highest
+// peak, and RMS and band power averaged by how much of the column each covers.
 static WaveformColumn mergedColumn(device const WaveformBin *bins, WaveformLevel level, float x) {
     WaveformColumn column = { 0, 0, float3(0) };
     float start = level.frac + (x - 0.5) * level.binsPerPixel;
@@ -1120,7 +1140,9 @@ static WaveformColumn mergedColumn(device const WaveformBin *bins, WaveformLevel
     float weight = 0;
     for (int i = first; i <= last; i++) {
         float overlap = min(end, float(i + 1)) - max(start, float(i));
-        if (overlap <= 0) continue;
+        // Not a bin that only touches the column's edge: rounding would let its
+        // peak in on some frames and not on others.
+        if (overlap <= 1e-3) continue;
         WaveformBin bin = waveformBin(bins, level, level.base + i);
         column.peak = max(column.peak, float(bin.peak));
         power += float(bin.rms) * float(bin.rms) * overlap;
@@ -1135,9 +1157,9 @@ static WaveformColumn mergedColumn(device const WaveformBin *bins, WaveformLevel
     return column;
 }
 
-// What the pixel covering [x - 0.5, x + 0.5] shows: the bins it covers merged at
-// a bin or more a pixel, interpolated when zoomed in further. Between half a bin
-// and a bin a pixel it fades from one to the other, so the peaks do not jump
+// What the column covering [x - 0.5, x + 0.5] shows: the bins it covers merged at
+// a bin or more a column, interpolated when zoomed in further. Between half a bin
+// and a bin a column it fades from one to the other, so the peaks do not jump
 // where the merge takes over.
 static WaveformColumn waveformColumn(device const WaveformBin *bins, WaveformLevel level, float x) {
     float bpp = level.binsPerPixel;
@@ -1224,9 +1246,45 @@ static float3 drawThreeBands(float3 color, WaveformColumn column, constant Wavef
     return mix(color, layers, alpha);
 }
 
+// A column of the waveform over `color` at `distance` from the center line.
+// The peak envelope, darker, with the RMS envelope over it.
+static float3 drawWaveformColumn(float3 color, WaveformColumn shown, constant WaveformUniforms &u,
+                                 float distance, float scale, float brightness, float alpha) {
+    if (u.colorStyle == 2 && u.hasBands != 0) {
+        return drawThreeBands(color, shown, u, distance, scale, brightness, alpha);
+    }
+    float3 fill = waveformColor(shown, u) * brightness;
+    float peakHeight = max(min(shown.peak * u.gain, 1.0) * scale, 0.5);
+    float peakCoverage = clamp(peakHeight - distance + 0.5, 0.0, 1.0);
+    color = mix(color, u.hasRMS != 0 ? fill * 0.6 : fill, peakCoverage * alpha);
+    if (u.hasRMS != 0) {
+        float rmsHeight = min(shown.rms * u.gain, 1.0) * scale;
+        float rmsCoverage = clamp(rmsHeight - distance + 0.5, 0.0, 1.0);
+        color = mix(color, fill, rmsCoverage * alpha);
+    }
+    return color;
+}
+
+// Works out the strip's columns once a frame for all the pixels above each other. Entry `id`
+// is column `id - 1`: the edge pixels show a column past the strip.
+kernel void waveformColumns(constant WaveformUniforms &u [[buffer(0)]],
+                            device const WaveformBin *bins [[buffer(1)]],
+                            device WaveformColumn *columns [[buffer(2)]],
+                            uint id [[thread_position_in_grid]]) {
+    float center = float(id) - 0.5;
+    WaveformColumn shown = waveformColumn(bins, u.fine, center);
+    if (u.blend > 0) {
+        WaveformColumn coarse = waveformColumn(bins, u.coarse, center);
+        shown.peak = mix(shown.peak, coarse.peak, u.blend);
+        shown.rms = mix(shown.rms, coarse.rms, u.blend);
+        shown.bands = mix(shown.bands, coarse.bands, u.blend);
+    }
+    columns[id] = shown;
+}
+
 fragment float4 waveformFragment(VertexOut in [[stage_in]],
                                   constant WaveformUniforms &u [[buffer(0)]],
-                                  device const WaveformBin *bins [[buffer(1)]],
+                                  device const WaveformColumn *columns [[buffer(1)]],
                                   constant float *markers [[buffer(3)]],
                                   constant float4 *hotCues [[buffer(4)]],
                                   constant float2 *gridLines [[buffer(5)]],
@@ -1241,15 +1299,7 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
         // Center line (white at 8% blended over bg)
         color = float3(1) * 0.08 + bg * 0.92;
     } else {
-        // The peak envelope, darker, with the RMS envelope over it; both
-        // mirrored around the center line, the lower half dimmer.
-        WaveformColumn column = waveformColumn(bins, u.fine, x);
-        if (u.blend > 0) {
-            WaveformColumn coarse = waveformColumn(bins, u.coarse, x);
-            column.peak = mix(column.peak, coarse.peak, u.blend);
-            column.rms = mix(column.rms, coarse.rms, u.blend);
-            column.bands = mix(column.bands, coarse.bands, u.blend);
-        }
+        // Both halves are mirrored around the center line, the lower one dimmer.
         float alpha = (y < midY) ? 1.0 : 0.7;
         // Audio outside the playback range never plays; draw it faintly.
         if (x < u.rangeStartX || x > u.rangeEndX) alpha *= 0.3;
@@ -1260,19 +1310,21 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]],
         // The loudest audio ends a point short of the lanes.
         float scale = max(midY - u.laneHeight - u.pointScale, 1.0);
         float distance = abs(y - midY);
-        if (u.colorStyle == 2 && u.hasBands != 0) {
-            color = drawThreeBands(color, column, u, distance, scale, brightness, alpha);
-        } else {
-            float3 fill = waveformColor(column, u) * brightness;
-            float peakHeight = max(min(column.peak * u.gain, 1.0) * scale, 0.5);
-            float peakCoverage = clamp(peakHeight - distance + 0.5, 0.0, 1.0);
-            color = mix(color, u.hasRMS != 0 ? fill * 0.6 : fill, peakCoverage * alpha);
-            if (u.hasRMS != 0) {
-                float rmsHeight = min(column.rms * u.gain, 1.0) * scale;
-                float rmsCoverage = clamp(rmsHeight - distance + 0.5, 0.0, 1.0);
-                color = mix(color, fill, rmsCoverage * alpha);
-            }
+        // The waveform is made of columns a pixel wide that stay on the same audio while it
+        // scrolls. A pixel shows the three nearest, weighed by a quadratic B-spline and mixed
+        // as light, so a peak is as sharp and as bright at every fraction of a pixel. Picking a
+        // height for the pixel itself would change the peaks' shape with every fraction, and
+        // the outline would flicker.
+        float position = x + u.columnShift - 0.5;
+        float column = floor(position + 0.5);
+        float t = position - column;
+        const float weights[3] = { 0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t) };
+        float3 light = float3(0);
+        for (int i = 0; i < 3; i++) {
+            light += weights[i] * toLight(drawWaveformColumn(bg, columns[int(column) + i], u, distance,
+                                                             scale, brightness, alpha));
         }
+        color = fromLight(light);
     }
 
     color = drawBeatGrid(color, x, y, u, gridLines);

@@ -199,6 +199,7 @@ struct LayoutSetting {
         LayoutSetting("selectedOutputDevice", \.selectedOutputDevice),
         LayoutSetting("normalizeAudio", \.normalizeAudio),
         LayoutSetting("waveformColorStyle", \.waveformColorStyle),
+        LayoutSetting("smoothWaveform", \.smoothWaveform),
         LayoutSetting("waveformPlayheadPosition", \.waveformPlayheadPosition),
         LayoutSetting("masterTempo", \.masterTempo),
         LayoutSetting("slowRate", \.slowRate),

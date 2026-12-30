@@ -352,6 +352,11 @@ struct SettingsView: View {
                     Text(waveformColorStyleDescription)
                 }
 
+                Toggle(isOn: $settings.smoothWaveform) {
+                    Text("Smooth Waveform")
+                    Text("Softer outline without the finest spikes")
+                }
+
                 Picker(selection: $settings.waveformPlayheadPosition) {
                     Text("Left").tag(WaveformPlayheadPosition.left)
                     Text("Center").tag(WaveformPlayheadPosition.center)
