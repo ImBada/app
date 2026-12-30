@@ -727,7 +727,7 @@ final class EffectsWindowTests: XCTestCase {
         XCTAssertTrue(model.isAutomating)
     }
 
-    /// The settings: a shape turns it on, Off keeps the period and depth, and the row shows it.
+    /// The settings: a source turns it on, Off keeps what it was, and the row shows it.
     func testAutomationSettingsEditTheChain() throws {
         let model = EffectsViewModel(master: MasterOutputViewModel())
         let view = EffectsWindowView(model: model)
@@ -736,45 +736,123 @@ final class EffectsWindowTests: XCTestCase {
         let radius = FXControl.parameter("radius")
         let popover = FXAutomationPopover(model: model, effect: id, control: radius,
                                           target: FXMappingTarget(scope: .master, kindID: "blur", number: 1, control: radius))
-        let tiles = popover.view.subviews.compactMap { $0 as? RoundedControlButton }
-        XCTAssertEqual(tiles.count, 10, "five beat shapes, Off and four bands")
+        popover.loadViewIfNeeded()
+        func pick(_ source: FXAutomationPopover.Source) throws {
+            popover.sources.changed(try XCTUnwrap(FXAutomationPopover.Source.allCases.firstIndex(of: source)))
+        }
+        var source: FXAutomationPopover.Source? { popover.sources.selected.map { FXAutomationPopover.Source.allCases[$0] } }
         let slider = try XCTUnwrap(view.rows[0].parameters[0].control as? FXSlider)
         XCTAssertFalse(slider.isAutomated)
+        XCTAssertEqual(source, .off)
+        try pick(.off)
+        XCTAssertNil(model.automation(id, radius))
+        XCTAssertFalse(popover.move.isEnabled)
 
-        tiles[1].onPress()
+        try pick(.lfo)
+        XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .pulse))
+        popover.presets.picked(.wave)
         XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .wave))
         XCTAssertTrue(slider.isAutomated)
         XCTAssertTrue(view.rows[0].isAutomated)
+        XCTAssertEqual(popover.presets.makeMenu().items.map(\.title), ["Pulse", "Wave", "Ramp", "Gate"])
+        XCTAssertEqual(popover.presets.makeMenu().items.map(\.state), [.off, .on, .off, .off])
         model.setAutomation(id, radius) { $0?.every = 4; $0?.depth = 0.2 }
-        tiles[5].onPress()
+        try pick(.off)
         XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .wave, every: 4, depth: 0.2, isOn: false))
         XCTAssertFalse(slider.isAutomated, "off shows no band")
-        tiles[3].onPress()
+        XCTAssertFalse(popover.graph.isHidden, "and still what it would turn on")
+        popover.presets.picked(.gate)
         XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .gate, every: 4, depth: 0.2))
         XCTAssertEqual(model.chain.steps.first?.automations.count, 1, "the live chain moves it")
+
+        // Drawing makes it a shape of its own, which Random and the sound leave alone.
+        var drawing = popover.graph.shape
+        drawing.moveJump(1, to: 0.25)
+        popover.graph.drawn(drawing, true)
+        XCTAssertEqual(model.automation(id, radius), FXAutomation(drawing: drawing, every: 4, depth: 0.2))
+        XCTAssertEqual(popover.presets.makeMenu().items.map(\.state), [.off, .off, .off, .off])
+        try pick(.random)
+        XCTAssertEqual(model.automation(id, radius)?.shape, .random)
+        XCTAssertFalse(popover.steps.isHidden)
+        XCTAssertTrue(popover.graph.isHidden)
+        try pick(.lfo)
+        XCTAssertEqual(model.automation(id, radius)?.drawing, drawing)
+        XCTAssertFalse(popover.graph.isHidden)
+
+        // Where it moves from the set value.
+        XCTAssertEqual(popover.move.selected, 1)
+        popover.move.changed(2)
+        XCTAssertEqual(model.automation(id, radius)?.move, .down)
 
         // A band of the sound (#131) keeps the period for later and has a fall in its place.
         XCTAssertFalse(popover.every.isHidden)
         XCTAssertTrue(popover.fall.isHidden)
-        tiles[6].onPress()
-        XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .low, every: 4, depth: 0.2))
+        try pick(.sound)
+        XCTAssertEqual(source, .sound)
+        XCTAssertEqual(model.automation(id, radius)?.shape, .low)
+        XCTAssertEqual(model.automation(id, radius)?.move, .down)
+        XCTAssertFalse(popover.bands.isHidden)
         XCTAssertTrue(popover.every.isHidden)
         XCTAssertFalse(popover.fall.isHidden)
         XCTAssertEqual(popover.fall.selected, 1)
         popover.fall.changed(0)
         XCTAssertEqual(model.automation(id, radius)?.fall, .fast)
+        popover.bands.picked(.high)
+        XCTAssertEqual(model.automation(id, radius)?.shape, .high)
         XCTAssertTrue(view.rows[0].isAutomated)
         XCTAssertTrue(model.chain.hearsSound)
-        tiles[5].onPress()
+        try pick(.off)
         XCTAssertFalse(popover.fall.isHidden, "Off keeps the band's settings in view")
         XCTAssertFalse(model.chain.hearsSound)
-        tiles[0].onPress()
-        XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .pulse, every: 4, fall: .fast, depth: 0.2))
+        try pick(.lfo)
+        XCTAssertEqual(model.automation(id, radius)?.drawing, drawing)
+        try pick(.sound)
+        XCTAssertEqual(model.automation(id, radius)?.shape, .high, "the band it was on")
+        popover.presets.picked(.pulse)
+        XCTAssertEqual(model.automation(id, radius), FXAutomation(shape: .pulse, every: 4, fall: .fast, depth: 0.2, move: .down))
         XCTAssertFalse(popover.every.isHidden)
+
+        // A drag that goes on after OSC turned it off leaves it off.
+        model.setAutomation(id, radius) { $0?.isOn = false }
+        popover.graph.drawn(drawing, false)
+        XCTAssertEqual(model.automation(id, radius)?.isOn, false)
+        XCTAssertEqual(model.automation(id, radius)?.drawing, drawing)
+        popover.graph.drawn(FXDrawnShape(.ramp), true)
+        XCTAssertEqual(model.automation(id, radius)?.isOn, true)
 
         // Controls that cannot move are refused.
         model.setAutomation(id, .on) { $0 = FXAutomation(shape: .pulse) }
         XCTAssertNil(model.automation(id, .on))
+    }
+
+    /// A point's Y grows downward on its pad: ↑ makes it smaller, and the graph is upside down.
+    func testTheArrowsFollowAPointOnItsPad() throws {
+        let model = EffectsViewModel(master: MasterOutputViewModel())
+        model.add(.transform)
+        let id = model.chain.effects[0].id
+        func popover(_ control: FXControl) -> FXAutomationPopover {
+            model.setAutomation(id, control) { $0 = FXAutomation(shape: .wave, depth: 0.4) }
+            let popover = FXAutomationPopover(model: model, effect: id, control: control, target: FXMappingTarget(
+                scope: .master, kindID: "transform", number: 1, control: control))
+            popover.loadViewIfNeeded()
+            return popover
+        }
+        let y = FXControl.axis("position", .y), x = FXControl.axis("position", .x), scale = FXControl.parameter("scale")
+        let onY = popover(y)
+        onY.move.changed(0)
+        XCTAssertEqual(model.automation(id, y)?.move, .down)
+        XCTAssertEqual(onY.move.selected, 0)
+        let curve = try XCTUnwrap(model.chain.effects[0].automationCurve(for: y))
+        XCTAssertEqual(curve.band.upperBound, 0.5, accuracy: 0.0001, "up on the pad")
+        XCTAssertGreaterThan(onY.graph.place(0, 1).y, onY.graph.place(0, 0).y)
+        XCTAssertEqual(onY.graph.height(at: onY.graph.place(0, 0.3).y), 0.3, accuracy: 0.0001)
+        let onX = popover(x)
+        onX.move.changed(2)
+        XCTAssertEqual(model.automation(id, x)?.move, .up, "→")
+        let onScale = popover(scale)
+        onScale.move.changed(0)
+        XCTAssertEqual(model.automation(id, scale)?.move, .up)
+        XCTAssertLessThan(onScale.graph.place(0, 1).y, onScale.graph.place(0, 0).y)
     }
 
     /// The source button shows in automation mode, beside Add, and sets its tab's source (#131).

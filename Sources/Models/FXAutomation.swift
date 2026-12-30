@@ -1,13 +1,14 @@
 import Foundation
 
 /// A control that moves on its own with the beat (#130): a shape repeated every few beats of
-/// the BPM Clock, around or up from the value set by hand or a mapping. Or with the sound (#131):
-/// up from that value as far as a band of the music is loud, falling back after each hit. The
+/// the BPM Clock, one of the presets or drawn by hand, around, up or down from the value set by
+/// hand or a mapping. Or with the sound (#131): as far as a band of the music is loud, falling
+/// back after each hit. The
 /// render thread works out the value for each frame from the clock or the track
 /// (`FXAutomationCurve`); nothing is sent per frame.
 ///
 /// Off keeps the shape, period, fall and depth, so turning it on again brings them back, and so
-/// does a change between a beat shape and a band.
+/// does a change between a beat shape and a band. Random and the bands also keep the LFO's shape.
 struct FXAutomation: Equatable, Sendable {
     enum Shape: String, CaseIterable, Sendable {
         /// Jumps up on the beat and falls back over the period.
@@ -18,20 +19,22 @@ struct FXAutomation: Equatable, Sendable {
         case ramp
         /// High for the first half of the period, low for the second.
         case gate
+        /// Drawn by hand (`FXAutomation.drawing`).
+        case drawn
         /// A new value each period.
         case random
         /// As high as a band of the sound is loud (`AudioBand`).
         case low, mid, high, all
 
-        /// The shapes that repeat with the beat, in the popover's order.
-        static let beatShapes: [Shape] = [.pulse, .wave, .ramp, .gate, .random]
+        /// The LFO's presets, in the popover's order.
+        static let presets: [Shape] = [.pulse, .wave, .ramp, .gate]
         /// The ones that follow the sound.
         static let soundShapes: [Shape] = [.low, .mid, .high, .all]
 
         /// The band of the sound it follows; nil for a shape that repeats with the beat.
         var band: AudioBand? {
             switch self {
-            case .pulse, .wave, .ramp, .gate, .random: return nil
+            case .pulse, .wave, .ramp, .gate, .drawn, .random: return nil
             case .low: return .low
             case .mid: return .mid
             case .high: return .high
@@ -39,12 +42,16 @@ struct FXAutomation: Equatable, Sendable {
             }
         }
 
+        /// A preset or the drawn shape: the same every period.
+        var isLFO: Bool { self == .drawn || Self.presets.contains(self) }
+
         var title: String {
             switch self {
             case .pulse: return "Pulse"
             case .wave: return "Wave"
             case .ramp: return "Ramp"
             case .gate: return "Gate"
+            case .drawn: return "Custom"
             case .random: return "Random"
             case .low: return "Low"
             case .mid: return "Mid"
@@ -53,27 +60,33 @@ struct FXAutomation: Equatable, Sendable {
             }
         }
 
-        /// Pulse, Ramp and the sound rise from the set value; the others swing around it.
-        var isUpward: Bool { self == .pulse || self == .ramp || band != nil }
+        /// Where it moves from the set value on its own: Pulse, Ramp and the sound rise from it, the
+        /// others swing around it.
+        var move: Move {
+            switch self {
+            case .pulse, .ramp, .drawn, .low, .mid, .high, .all: return .up
+            case .wave, .gate, .random: return .around
+            }
+        }
 
-        /// How far into its swing the shape is, `phase` (0..<1) into period number `period`:
-        /// 0...1 for upward shapes, −1...1 for the others. A band of the sound has no periods and
-        /// rests here at 0.
-        func level(phase: Double, period: Int64, seed: UInt64) -> Float {
+        /// How high in its swing the shape is, 0...1, `phase` (0..<1) into period number `period`.
+        /// A band of the sound has no periods and rests here at 0, and so does a drawn shape, whose
+        /// height is in its drawing.
+        func height(phase: Double, period: Int64, seed: UInt64) -> Double {
             switch self {
             case .pulse:
                 let rest = 1 - phase
-                return Float(rest * rest * rest)
+                return rest * rest * rest
             case .wave:
-                return Float(cos(2 * Double.pi * phase))
+                return (cos(2 * Double.pi * phase) + 1) / 2
             case .ramp:
-                return Float(phase)
+                return phase
             case .gate:
-                return phase < 0.5 ? 1 : -1
+                return phase < 0.5 ? 1 : 0
             case .random:
                 let bits = Self.randomBits(UInt64(bitPattern: period), seed: seed)
-                return Float(Double(bits >> 11) / Double(1 << 53)) * 2 - 1
-            case .low, .mid, .high, .all:
+                return Double(bits >> 11) / Double(1 << 53)
+            case .drawn, .low, .mid, .high, .all:
                 return 0
             }
         }
@@ -92,13 +105,35 @@ struct FXAutomation: Equatable, Sendable {
         }
     }
 
+    /// Where a control moves from its set value.
+    enum Move: String, CaseIterable, Codable, Sendable {
+        case up, around, down
+
+        /// How far from the set value a shape is at a height of 0...1, in depths.
+        func offset(_ height: Float) -> Float {
+            switch self {
+            case .up: return height
+            case .around: return height - 0.5
+            case .down: return height - 1
+            }
+        }
+    }
+
     /// The periods the popover offers, in beats: half a beat, one, two, a bar of four and four bars.
     static let everyChoices: [Double] = [0.5, 1, 2, 4, 16]
     /// Periods a record may hold, in beats: a later build may offer more.
     static let everyRange: ClosedRange<Double> = 1.0 / 64...256
 
     var isOn: Bool
-    var shape: Shape
+    var shape: Shape {
+        didSet { keepLFO() }
+    }
+    /// The LFO's shape: `shape`, or the last one before Random or a band.
+    private(set) var lfo: Shape
+    /// The shape drawn by hand, while the LFO's is.
+    private(set) var drawing: FXDrawnShape?
+    /// Where it moves, when set by hand: then for every shape. Nil leaves it to the shape.
+    var ownMove: Move?
     /// The period, in beats.
     var every: Double {
         didSet { every = Self.clampedEvery(every) }
@@ -110,12 +145,45 @@ struct FXAutomation: Equatable, Sendable {
         didSet { depth = Self.clampedDepth(depth) }
     }
 
-    init(shape: Shape, every: Double = 1, fall: AudioFall = .medium, depth: Float = 0.5, isOn: Bool = true) {
+    init(shape: Shape, every: Double = 1, fall: AudioFall = .medium, depth: Float = 0.5, isOn: Bool = true,
+         move: Move? = nil) {
         self.isOn = isOn
         self.shape = shape
+        lfo = .pulse
+        ownMove = move
         self.every = Self.clampedEvery(every)
         self.fall = fall
         self.depth = Self.clampedDepth(depth)
+        keepLFO()
+    }
+
+    init(drawing: FXDrawnShape, every: Double = 1, depth: Float = 0.5, move: Move? = nil) {
+        self.init(shape: .pulse, every: every, depth: depth, move: move)
+        draw(drawing)
+    }
+
+    /// Makes a drawn shape the LFO's, and the automation's.
+    mutating func draw(_ drawing: FXDrawnShape) {
+        self.drawing = drawing
+        shape = .drawn
+    }
+
+    /// `lfo` follows the shape, and a preset takes a drawn shape's place.
+    private mutating func keepLFO() {
+        if shape.isLFO { lfo = shape }
+        drawing = lfo == .drawn ? drawing ?? FXDrawnShape(.pulse) : nil
+    }
+
+    /// The LFO's shape as points, to draw on from.
+    var lfoPoints: FXDrawnShape { drawing ?? FXDrawnShape(lfo) }
+
+    /// Where the shape moves on its own.
+    private var shapeMove: Move { shape == .drawn ? drawing?.move ?? shape.move : shape.move }
+
+    /// Where it moves. Setting what the shape does anyway leaves it to the shape again.
+    var move: Move {
+        get { ownMove ?? shapeMove }
+        set { ownMove = newValue == shapeMove ? nil : newValue }
     }
 
     static func clampedEvery(_ beats: Double) -> Double {
@@ -152,10 +220,11 @@ struct FXAutomation: Equatable, Sendable {
 }
 
 extension FXAutomation: Codable {
-    private enum CodingKeys: String, CodingKey { case on, shape, every, fall, depth }
+    private enum CodingKeys: String, CodingKey { case on, shape, every, fall, depth, move, lfo, drawing }
 
     /// The shape is required, and one this build does not know fails, so the record is kept as
-    /// read; so does an unknown fall. Missing On, period, fall and depth take their defaults.
+    /// read; so does an unknown fall, direction or drawing. Missing On, period, fall and depth take
+    /// their defaults.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let name = try container.decode(String.self, forKey: .shape)
@@ -175,7 +244,20 @@ extension FXAutomation: Codable {
             fall = known
         }
         self.init(shape: shape, every: every, fall: fall, depth: depth,
-                  isOn: try container.decodeIfPresent(Bool.self, forKey: .on) ?? true)
+                  isOn: try container.decodeIfPresent(Bool.self, forKey: .on) ?? true,
+                  move: try container.decodeIfPresent(Move.self, forKey: .move))
+        guard !Shape.presets.contains(shape) else { return }
+        if let drawing = try container.decodeIfPresent(FXDrawnShape.self, forKey: .drawing) {
+            self.drawing = drawing
+            lfo = .drawn
+        } else if shape == .drawn {
+            throw DecodingError.dataCorruptedError(forKey: .drawing, in: container, debugDescription: "No drawing")
+        } else if let name = try container.decodeIfPresent(String.self, forKey: .lfo) {
+            guard let known = Shape(rawValue: name), Shape.presets.contains(known) else {
+                throw DecodingError.dataCorruptedError(forKey: .lfo, in: container, debugDescription: "Unknown LFO")
+            }
+            lfo = known
+        }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -186,6 +268,10 @@ extension FXAutomation: Codable {
         // Only when it says something, so a beat automation is written as before.
         if shape.band != nil || fall != .medium { try container.encode(fall.rawValue, forKey: .fall) }
         try container.encode(depth, forKey: .depth)
+        // The same for these.
+        try container.encodeIfPresent(ownMove, forKey: .move)
+        try container.encodeIfPresent(drawing, forKey: .drawing)
+        if !shape.isLFO, drawing == nil, lfo != .pulse { try container.encode(lfo.rawValue, forKey: .lfo) }
     }
 }
 
@@ -193,6 +279,9 @@ extension FXAutomation: Codable {
 /// the Effects window use it.
 struct FXAutomationCurve: Equatable, Sendable {
     let shape: FXAutomation.Shape
+    /// The drawn shape, when that is the one.
+    let drawing: FXDrawnShape?
+    let move: FXAutomation.Move
     let every: Double
     let fall: AudioFall
     /// The value set by hand or a mapping.
@@ -207,6 +296,8 @@ struct FXAutomationCurve: Equatable, Sendable {
 
     init(_ automation: FXAutomation, base: Float, range: ClosedRange<Float>, whole: Bool, seed: UInt64) {
         shape = automation.shape
+        drawing = automation.shape == .drawn ? automation.drawing : nil
+        move = automation.move
         every = automation.every
         fall = automation.fall
         self.base = base
@@ -219,25 +310,28 @@ struct FXAutomationCurve: Equatable, Sendable {
     /// The value `beats` into the BPM Clock's count, or for a band of the sound at `sound`; nil
     /// when nothing is heard.
     func value(atBeats beats: Double, sound: AudioReading? = nil) -> Float {
-        let level: Float
+        let offset: Float
         if let band = shape.band {
-            level = sound?.level(band, fall: fall) ?? 0
+            let level = sound?.level(band, fall: fall) ?? 0
+            // Down, silence rests at the set value and a hit goes down from it.
+            offset = move == .down ? -level : move.offset(level)
         } else {
             let position = beats / every
             guard position.isFinite else { return base }
             let period = position.rounded(.down)
-            level = shape.level(phase: position - period, period: Int64(max(min(period, 9e18), -9e18)), seed: seed)
+            offset = move.offset(Float(drawing?.height(at: position - period)
+                ?? shape.height(phase: position - period, period: Int64(max(min(period, 9e18), -9e18)), seed: seed)))
         }
-        let value = base + (shape.isUpward ? level * span : level * span / 2)
+        let value = base + offset * span
         let clamped = min(max(value, range.lowerBound), range.upperBound)
         return whole ? clamped.rounded() : clamped
     }
 
-    /// The values it moves through: up from the set value for Pulse, Ramp and the sound, around
-    /// it for the others, within the range.
+    /// The values it moves through, within the range.
     var band: ClosedRange<Float> {
-        let low = shape.isUpward ? base : base - span / 2
-        let high = shape.isUpward ? base + span : base + span / 2
+        let heights = drawing?.heights ?? 0...1
+        let low = base + move.offset(Float(heights.lowerBound)) * span
+        let high = base + move.offset(Float(heights.upperBound)) * span
         func clamp(_ v: Float) -> Float { min(max(v, range.lowerBound), range.upperBound) }
         return clamp(low)...clamp(high)
     }
