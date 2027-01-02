@@ -348,6 +348,34 @@ final class DashboardTouchTests: DashboardTestCase {
         XCTAssertEqual(deck.mappings(for: volume).map(\.noteOrCC), [9])
     }
 
+    /// The deck plays and lit its pad. The new control does nothing yet. Undone, the pad is the deck's again.
+    func testAPadThatMovesHereGoesOut() async throws {
+        let deck = MIDIViewModel(deck: 1, liveInputsEnabled: false)
+        deck.onAction = { _ in }
+        deck.onFeedbackSyncRequested = { [weak deck] in deck?.updateFeedback(action: .playPause, isOn: true) }
+        app.add(deck)
+        deck.store.setMapping(MIDIMap(target: .action(.playPause), channel: 0, noteOrCC: 36, isCC: false, deviceID: 0, deviceName: "All"))
+        var sent: [[UInt8]] = []
+        for handler in [midi!, deck] { handler.feedbackSenderForTesting = { sent.append([$0.data1, $0.data2]); return true } }
+        deck.requestFeedbackSync()
+        XCTAssertEqual(sent, [[36, 127]])
+        wait(at: 0, 0)
+        // Also into a profile that is off: the input is taken all the same.
+        for isOn in [true, false] {
+            model.setOn(isOn)
+            time = DispatchTime.now().uptimeNanoseconds
+            hit(36)
+            await nextTurn()
+            XCTAssertEqual(sent.last, [36, 127])
+            model.moveInputHere()
+            await nextTurn()
+            XCTAssertEqual(sent.last, [36, 0], "\(isOn)")
+            model.undoManager.undo()
+            await nextTurn()
+            XCTAssertEqual(sent.last, [36, 127], "\(isOn)")
+        }
+    }
+
     func testAnotherProfilesInputIsUsedTogether() throws {
         let other = dashboards.model(dashboards.add())
         other.setEditing(true)

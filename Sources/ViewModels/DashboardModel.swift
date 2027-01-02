@@ -140,10 +140,22 @@ final class DashboardModel {
 
     /// Whether a button shows as on: with everything it reaches at its on value, or down, when it
     /// holds that or only presses.
-    func isOn(_ control: DashboardControl) -> Bool {
+    func isOn(_ control: DashboardControl) -> Bool { isOn(control, by: reach.shownValue) }
+
+    private func isOn(_ control: DashboardControl, by value: (DashboardTarget) -> Float?) -> Bool {
         let hasValues = control.links.contains { !$0.target.isPress }
         if pressed[control.id] != nil, control.mode == .hold || !hasValues { return true }
-        return isOn(hasValues ? control.links.filter { !$0.target.isPress } : control.links, by: reach.shownValue)
+        return isOn(hasValues ? control.links.filter { !$0.target.isPress } : control.links, by: value)
+    }
+
+    /// The LEDs on controllers of the buttons here, and whether each is lit. While the profile is off none
+    /// is: its inputs stay taken, so what lit one before does not put it out.
+    var leds: [MIDIFeedbackLED: Bool] {
+        var leds: [MIDIFeedbackLED: Bool] = [:]
+        for control in controls where control.kind == .button {
+            if let led = midi.led(of: control.mappingTarget) { leds[led] = isOn && isOn(control, by: reach.ledValue) }
+        }
+        return leds
     }
 
     private func isOn(_ links: [DashboardLink], by value: (DashboardTarget) -> Float?) -> Bool {
@@ -653,6 +665,7 @@ final class DashboardModel {
                 guard let store = MIDIMappingStore.shared[user.deck], store.isInputFree(user.map),
                       !store.mappings(for: user.map.target).contains(where: { $0.kind == user.map.kind }) else { continue }
                 store.setMapping(user.map)
+                reach.app.inputCameBack(to: user.deck)
             }
             return
         }

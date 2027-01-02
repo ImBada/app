@@ -744,6 +744,182 @@ final class DashboardAppControlTests: DashboardTestCase {
         XCTAssertTrue(model.isOn(try control(button)))
     }
 
+    // MARK: LEDs
+
+    /// What the controller was told last of each LED, by note, and how many messages that took.
+    private var leds: [UInt8: UInt8] = [:]
+    private var ledMessages = 0
+
+    private func watchLEDs() {
+        for handler in dashboards.handlers {
+            handler.feedbackSenderForTesting = { [unowned self] message in
+                self.leds[message.data1] = message.data2
+                self.ledMessages += 1
+                return true
+            }
+        }
+    }
+
+    func testAPadIsLitWhileItsDeckPlays() async throws {
+        let deck = open(1, [.playPause: 0, .hotCue1: 0])
+        let play = add(.button, [link(1, .playPause)]), stop = add(.button, [link(1, .stop)]), cue = add(.button, [link(1, .hotCue1)])
+        for (button, number) in [(play, 36), (stop, 37), (cue, 38)] as [(UUID, UInt8)] { try map(button, note: number) }
+        try map(add(.fader, [link(1, .volume)]), cc: 7)
+        watchLEDs()
+        await nextTurn()
+        XCTAssertEqual(leds, [:], "an input from all devices: which one has it is not known yet")
+
+        note(36, on: true)
+        await nextTurn()
+        XCTAssertEqual(leds, [36: 127])
+        note(36, on: false)
+        await nextTurn()
+        XCTAssertEqual([leds[36], UInt8(ledMessages)], [127, 1], "nothing changed")
+        // It ends by itself.
+        deck.values[.playPause] = 0
+        deck.midi.valueChanges.send()
+        await nextTurn()
+        XCTAssertEqual(leds, [36: 0])
+
+        // What only presses is lit while it is down, and a hot cue while it is set.
+        note(37, on: true)
+        await nextTurn()
+        XCTAssertEqual(leds[37], 127)
+        note(37, on: false)
+        await nextTurn()
+        XCTAssertEqual(leds[37], 0)
+        note(38, on: true)
+        note(38, on: false)
+        deck.values[.hotCue1] = 1
+        deck.midi.valueChanges.send()
+        await nextTurn()
+        XCTAssertEqual(leds[38], 127)
+        XCTAssertFalse(model.isOn(try control(cue)), "the window shows one that is empty instead")
+
+        cc(7, 100)
+        await nextTurn()
+        XCTAssertNil(leds[7], "a value could move a motor fader")
+        note(36, on: true)
+        note(36, on: false)
+        await nextTurn()
+        XCTAssertEqual(leds[36], 127)
+        deck.isOpen = false
+        deck.midi.valueChanges.send()
+        await nextTurn()
+        XCTAssertEqual(leds, [36: 0, 37: 0, 38: 0], "its window closed")
+    }
+
+    func testLEDsFollowTheMappings() async throws {
+        let deck = open(1, [.playPause: 1])
+        let play = add(.button, [link(1, .playPause)])
+        var input = MIDIMap(target: .dashboard(try control(play).mappingTarget), channel: 3, noteOrCC: 36, isCC: true,
+                            deviceID: 42, deviceName: "Test")
+        XCTAssertTrue(midi.store.setMapping(input))
+        makeDashboards()
+        var sent: [MIDIMessageWithSource] = []
+        midi.feedbackSenderForTesting = { sent.append($0); return true }
+        func last() -> [Int] { sent.last.map { [Int($0.status), Int($0.data1), Int($0.data2), Int($0.sourceID)] } ?? [] }
+        await nextTurn()
+        XCTAssertEqual(last(), [0xB3, 36, 127, 42], "from launch, with a device of its own")
+
+        // The controller is unplugged, and connected again.
+        midi.processMIDISourcesForTesting([])
+        await nextTurn()
+        sent = []
+        midi.processMIDISourcesForTesting([MIDIDeviceInfo(endpointRef: 1, name: "Test", uniqueID: 42)])
+        await nextTurn()
+        await nextTurn()
+        XCTAssertEqual(last(), [0xB3, 36, 127, 42])
+        input.noteOrCC = 37
+        midi.store.setMapping(input)
+        await nextTurn()
+        XCTAssertEqual(sent.suffix(2).map { [$0.data1, $0.data2] }, [[36, 0], [37, 127]])
+        // A deck takes it, and shows its own state there from then on.
+        sent = []
+        MIDIMappingStore.forDeck(2).setMapping(MIDIMap(target: .action(.playPause), channel: 3, noteOrCC: 37, isCC: true,
+                                                       deviceID: 42, deviceName: "Test"))
+        await nextTurn()
+        XCTAssertEqual(last(), [0xB3, 37, 0, 42])
+        deck.midi.valueChanges.send()
+        await nextTurn()
+        XCTAssertEqual(sent.count, 1)
+    }
+
+    /// Two profiles can use the same pad.
+    func testAPadIsLitForEitherProfile() async throws {
+        let one = open(1, [.playPause: 0]), two = open(2, [.playPause: 1])
+        try map(add(.button, [link(1, .playPause)]), note: 36)
+        let second = dashboards.add()
+        let other = dashboards.model(second)
+        var button = DashboardControl(kind: .button, place: DashboardPlace(x: 0, y: 0))
+        button.links = [link(2, .playPause)]
+        other.profile.set([button])
+        other.midi.store.setMapping(MIDIMap(target: .dashboard(button.mappingTarget), channel: 0, noteOrCC: 36, isCC: false,
+                                            deviceID: 42, deviceName: "Test"))
+        watchLEDs()
+        await nextTurn()
+        XCTAssertEqual(leds, [36: 127])
+        // Its own button is known to be there from the first press.
+        note(36, on: true)
+        note(36, on: false)
+        two.values[.playPause] = 0
+        two.midi.valueChanges.send()
+        await nextTurn()
+        XCTAssertEqual([leds[36], UInt8(ledMessages)], [127, 1])
+        one.values[.playPause] = 0
+        one.midi.valueChanges.send()
+        await nextTurn()
+        XCTAssertEqual(leds, [36: 0])
+
+        two.values[.playPause] = 1
+        two.midi.valueChanges.send()
+        await nextTurn()
+        XCTAssertEqual(leds, [36: 127])
+        other.setOn(false)
+        await nextTurn()
+        XCTAssertEqual(leds, [36: 0])
+        other.setOn(true)
+        await nextTurn()
+        XCTAssertEqual(leds, [36: 127])
+        model.setOn(false)
+        dashboards.delete(second)
+        await nextTurn()
+        XCTAssertEqual(leds, [36: 0])
+    }
+
+    /// What waits for a beat turns on screen. An LED that did would swallow presses (`MIDIService` takes
+    /// one right after it is lit for an echo).
+    func testLEDsAreSteadyWhileAPressWaits() async throws {
+        let (quantizer, start) = try makeQuantizer()
+        let library = try makeLibrary(quantizer)
+        let wash = try library.save(named: "Wash", chain: FXChain([FXInstance(.blur)]))
+        let master = openMaster(quantizer)
+        master.crossfade = 0
+        master.masterOpacity = 1
+        try map(add(.button, [DashboardLink(target: .preset(.init(scope: .deck(1), id: wash.id)))]), note: 36)
+        try map(add(.button, [link(5, .masterCrossfadeB)]), note: 37)
+        try map(add(.button, [link(5, .masterToggle)]), note: 38)
+        watchLEDs()
+        quantizer.setMode(.bar)
+        for number in 36...38 as ClosedRange<UInt8> {
+            note(number, on: true)
+            note(number, on: false)
+        }
+        await nextTurn()
+        XCTAssertEqual(leds, [36: 127, 37: 127, 38: 0])
+        XCTAssertEqual(ledMessages, 3)
+        // Half a beat later the window shows what they are now.
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(ledMessages, 3)
+        note(36, on: true)
+        note(36, on: false)
+        await nextTurn()
+        XCTAssertEqual(leds[36], 0, "taken back")
+        quantizer.runIfDue(at: start + 10)
+        await nextTurn()
+        XCTAssertEqual([leds[36], leds[38]], [0, 0])
+    }
+
     // MARK: Editing
 
     func testUndoingAFadersEndMovesItBack() throws {

@@ -138,6 +138,8 @@ enum WindowLayouts {
         for (handler, inputs) in zip(stayingHandlers, feedbackInputs) {
             handler.releaseReplacedInputs(from: inputs)
         }
+        // And the LEDs of Dashboard buttons that lost their input.
+        Dashboards.shared.updateLEDs()
         // Every old input is off before any new one lights: an input may have moved between them.
         for handler in stayingHandlers { handler.requestFeedbackSync() }
         func openDecks() {

@@ -75,6 +75,19 @@ final class AppControls {
         return handler(target.surface)?.onValueRequested?(target.action, afterWait)
     }
 
+    /// What an LED shows of it: `value(of:)`, steady at what comes while a press waits for a beat,
+    /// and of a hot cue whether it is set.
+    func ledValue(of target: AppControlTarget) -> Float? {
+        handler(target.surface)?.onValueRequested?(target.action, true)
+    }
+
+    /// An input is the window's again without being learned. Its LED shows the window's state once what
+    /// had the input meanwhile has put it out.
+    func inputCameBack(to surface: Int) {
+        guard let handler = handler(surface) else { return }
+        DispatchQueue.main.async { handler.requestFeedbackSync() }
+    }
+
     // MARK: Working them
 
     /// `time`: when the input arrived, for what goes by it, such as Tap Tempo.
