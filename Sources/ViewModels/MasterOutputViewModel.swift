@@ -856,8 +856,9 @@ final class MasterOutputViewModel: ObservableObject {
         switch action {
         // Moves with every frame of a fade.
         case .masterCrossfade: return afterWait ? waitingFade?.target ?? fader.value : fader.value
-        case .masterCrossfadeA: return pressLook.crossfadeTarget == 0 ? 1 : 0
-        case .masterCrossfadeB: return pressLook.crossfadeTarget == 1 ? 1 : 0
+        case .masterCrossfadeA, .masterCrossfadeB:
+            let target = (afterWait ? waitingFade?.target : nil) ?? pressLook.crossfadeTarget
+            return target == (action == .masterCrossfadeA ? 0 : 1) ? 1 : 0
         case .masterOpacity: return afterWait ? waitingMasterOpacity ?? masterOpacity : masterOpacity
         case .masterToggle:
             let isOn = afterWait ? waitingMasterOpacity.map { $0 > 0 } : pressLook.masterIsOn

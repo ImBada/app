@@ -11,7 +11,11 @@ final class Dashboards: WindowProfiles {
     let store: DashboardStore
     let recent: RecentProfiles
     private var models: [Int: DashboardModel] = [:]
-    private var subscriptions: [Int: AnyCancellable] = [:]
+    private var subscriptions: [Int: [AnyCancellable]] = [:]
+    /// The LEDs that were told whether they are lit, and by which handler.
+    private var shownLEDs: [MIDIFeedbackLED: (isLit: Bool, midi: MIDIViewModel)] = [:]
+    private var needsLEDs = false
+    private var sendsAllLEDs = false
     /// Sent after a profile was added or deleted, and after `DashboardModel.changes` of any.
     let changes = PassthroughSubject<Void, Never>()
     /// Opens a profile's window or brings it forward.
@@ -44,12 +48,44 @@ final class Dashboards: WindowProfiles {
         let model = DashboardModel(profile: profile, engine: engine, app: app, midi: makeMIDI(id))
         model.showWindow = { [weak self] in self?.showWindow(id) }
         models[id] = model
-        subscriptions[id] = model.changes.sink { [weak self, weak model] in
-            guard let self, let model else { return }
-            // The Effects window links to one control at a time.
-            if model.isEditing { for other in self.models.values where other !== model { other.setEditing(false) } }
-            self.changes.send()
+        model.midi.onFeedbackSyncRequested = { [weak self] in
+            self?.sendsAllLEDs = true
+            self?.setNeedsLEDs()
         }
+        subscriptions[id] = [
+            model.changes.sink { [weak self, weak model] in
+                guard let self, let model else { return }
+                // The Effects window links to one control at a time.
+                if model.isEditing { for other in self.models.values where other !== model { other.setEditing(false) } }
+                self.changes.send()
+            },
+            model.changes.merge(with: model.valueChanges, model.midi.store.$mappings.map { _ in () })
+                .sink { [weak self] in self?.setNeedsLEDs() },
+        ]
+    }
+
+    // MARK: - LEDs
+
+    /// Values change hundreds of times a second: the LEDs look at theirs once on the next turn.
+    private func setNeedsLEDs() {
+        guard !needsLEDs else { return }
+        needsLEDs = true
+        DispatchQueue.main.async { [weak self] in self?.updateLEDs() }
+    }
+
+    /// Shows on the controllers' buttons whether the buttons they work are on. One that works buttons of
+    /// several profiles is lit while any of them is on.
+    func updateLEDs() {
+        needsLEDs = false
+        var leds: [MIDIFeedbackLED: (isLit: Bool, midi: MIDIViewModel)] = [:]
+        for model in models.values {
+            for (led, isLit) in model.leds { leds[led] = (isLit || leds[led]?.isLit == true, model.midi) }
+        }
+        // First those that work nothing here any more: what uses them now shows its own state after that.
+        for (led, shown) in shownLEDs where shown.isLit && leds[led] == nil { shown.midi.light(led, isOn: false) }
+        for (led, new) in leds where sendsAllLEDs || shownLEDs[led]?.isLit != new.isLit { new.midi.light(led, isOn: new.isLit) }
+        shownLEDs = leds
+        sendsAllLEDs = false
     }
 
     /// The one used last, of those with a window if any has one. Nil without profiles.
@@ -129,6 +165,7 @@ final class Dashboards: WindowProfiles {
         recent.remove(id)
         subscriptions[id] = nil
         MIDIMappingStore.removeProfile(id)
+        setNeedsLEDs()
         changes.send()
     }
 }

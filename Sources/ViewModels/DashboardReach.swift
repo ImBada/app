@@ -55,6 +55,20 @@ struct DashboardReach {
         }
     }
 
+    /// What the LED on a controller's button shows of it. What waits for a beat shows as it will be and
+    /// does not turn: for a moment after an LED is lit, `MIDIService` takes a press of its button for
+    /// the controller's echo.
+    func ledValue(of target: DashboardTarget) -> Float? {
+        switch target {
+        case .effect(let target): return engine.valueAfterWait(of: target)
+        case .app(let target): return app.ledValue(of: target)
+        case .preset(let target):
+            guard isThere(.preset(target)) else { return nil }
+            let next = engine.waitingPreset(in: target.scope)?.preset ?? engine.currentPreset(for: target.scope)
+            return next?.id == target.id ? 1 : 0
+        }
+    }
+
     /// On/Off waits for the beat while Quantize is on.
     func set(_ value: Float, of target: DashboardTarget, from button: UUID, at time: CFTimeInterval? = nil,
              fromFader: Bool = false) {

@@ -34,6 +34,15 @@ struct MIDIControlKey: Hashable {
     }
 }
 
+/// The LED of a note or CC on a controller.
+struct MIDIFeedbackLED: Hashable {
+    let number: UInt8
+    let channel: UInt8
+    let isCC: Bool
+    let deviceID: Int32
+    let group: UInt8
+}
+
 private struct ActiveMIDIInput {
     let action: MIDIAction
     let map: MIDIMap
@@ -183,17 +192,14 @@ final class MIDIViewModel: ObservableObject {
     private var absoluteRelativeValues: [MIDIControlKey: UInt8] = [:]
     private var feedbackRoutes: [MIDIAction: MIDIControlKey] = [:]
     private struct FeedbackPacket: Equatable {
-        let number: UInt8
+        let led: MIDIFeedbackLED
         let velocity: UInt8
-        let channel: UInt8
-        let isCC: Bool
-        let deviceID: Int32
-        let group: UInt8
     }
     private var lastHotCueFeedback: [MIDIAction: FeedbackPacket] = [:]
-    /// Where the inputs of the Clips window's mappings were last used, and those whose LED is on.
-    private var clipRoutes: [ClipMappingTarget: MIDIControlKey] = [:]
-    private var litClips: [(map: MIDIMap, packet: FeedbackPacket)] = []
+    /// Where the buttons of mappings to something else than an action were last used.
+    private var buttonRoutes: [MappingTarget: MIDIControlKey] = [:]
+    /// The Clips window's mappings whose LED is on.
+    private var litClips: [(map: MIDIMap, led: MIDIFeedbackLED)] = []
     private var desiredHotCueFeedback: [MIDIAction: Bool] = [:]
     private var locallyEditedActions = Set<MIDIAction>()
     private var localEditingCompletionBarriers: [MIDIAction: UInt64] = [:]
@@ -1146,7 +1152,7 @@ final class MIDIViewModel: ObservableObject {
         // A zero-valued CC without a matching press-time entry is not a press.
         guard msg.data2 > 0, let controlKey else { return }
         activeEffectMIDIInputs[controlKey] = map
-        if let clip = map.clip { clipRoutes[clip] = controlKey }
+        buttonRoutes[map.target] = controlKey
         sendEffect(map, .press(map.switchMode))
     }
 
@@ -1271,7 +1277,7 @@ final class MIDIViewModel: ObservableObject {
         } else {
             onFeedbackSyncRequested?()
         }
-        if let clip = map.clip, let controlKey { clipRoutes[clip] = controlKey }
+        if map.action == nil, let controlKey { buttonRoutes[map.target] = controlKey }
         print("[MIDI] Deck \(store.deck): Mapped \(map.target.title) → \(map.displayString)")
         onLearned?(map)
     }
@@ -1294,11 +1300,16 @@ final class MIDIViewModel: ObservableObject {
             return map
         }
         guard controlKey.isCC else {
-            touches.press(source, at: time, startedAt: startedAt) { onTouch?(map(.button)) }
+            touches.press(source, at: time, startedAt: startedAt) { report(map(.button), touchedAt: controlKey) }
             return
         }
         touches.read(Double(message.data2), of: source, coarse: controlKey.coarse.map(TouchSource.midi), isOSC: false,
-                     at: time, startedAt: startedAt) { [weak self] in self?.onTouch?(map($0.kind)) }
+                     at: time, startedAt: startedAt) { [weak self] in self?.report(map($0.kind), touchedAt: controlKey) }
+    }
+
+    private func report(_ map: MIDIMap, touchedAt controlKey: MIDIControlKey) {
+        buttonRoutes[map.target] = controlKey
+        onTouch?(map)
     }
 
     private func readTouch(_ message: OSCInputMessage) {
@@ -1411,26 +1422,43 @@ final class MIDIViewModel: ObservableObject {
     /// `again`: also sends what is lit already, which a controller may have missed. `others`: the handlers
     /// of the other Clips windows, which can use the same inputs. What one of them lights stays lit.
     func showClipFeedback(for clips: Set<ClipMappingTarget>, again: Bool = false, beside others: [MIDIViewModel] = []) {
-        var lit: [(map: MIDIMap, packet: FeedbackPacket)] = []
+        var lit: [(map: MIDIMap, led: MIDIFeedbackLED)] = []
         for clip in clips.sorted() {
             guard let map = store.mappings(for: .clip(clip)).first(where: \.isMIDI) else { continue }
-            let route = clipRoutes[clip]
-            lit.append((map, FeedbackPacket(
-                number: map.noteOrCC, velocity: 127, channel: map.channel == 255 ? (route?.channel ?? 0) : map.channel, isCC: map.isCC,
-                deviceID: map.deviceID == 0 ? (route?.sourceID ?? 0) : map.deviceID, group: map.group ?? route?.group ?? 0
-            )))
+            lit.append((map, led(of: map, lastUsedAt: buttonRoutes[map.target])))
         }
         // First those that go out. One that another window uses now shows that one's state.
-        for old in litClips where !lit.contains(where: { $0.packet == old.packet }) && store.otherUsers(of: old.map).isEmpty
-            && !others.contains(where: { $0.litClips.contains { $0.packet == old.packet } }) {
-            let packet = old.packet
-            _ = send(FeedbackPacket(number: packet.number, velocity: 0, channel: packet.channel, isCC: packet.isCC,
-                                    deviceID: packet.deviceID, group: packet.group))
+        for old in litClips where !lit.contains(where: { $0.led == old.led }) && store.otherUsers(of: old.map).isEmpty
+            && !others.contains(where: { $0.litClips.contains { $0.led == old.led } }) {
+            light(old.led, isOn: false)
         }
         // One that could not be sent, as with its controller gone, is tried again next time.
         litClips = lit.filter { new in
-            !again && litClips.contains { $0.packet == new.packet } || send(new.packet)
+            !again && litClips.contains { $0.led == new.led } || light(new.led, isOn: true)
         }
+    }
+
+    /// The LED of the input that works a Dashboard button. Nil without a MIDI input, and for one from
+    /// all devices until it is used: which controller has it is not known before.
+    func led(of button: DashboardMappingTarget) -> MIDIFeedbackLED? {
+        guard let map = store.mappings[.dashboard(button)]?.first(where: \.isMIDI) else { return nil }
+        let led = led(of: map, lastUsedAt: buttonRoutes[map.target])
+        return led.deviceID == MIDIMap.allDevicesID ? nil : led
+    }
+
+    /// Turns an LED on or off. Whether that was sent.
+    @discardableResult
+    func light(_ led: MIDIFeedbackLED, isOn: Bool) -> Bool { send(FeedbackPacket(led: led, velocity: isOn ? 127 : 0)) }
+
+    /// `route` says what the mapping leaves open: the device, the channel or the group.
+    private func led(of map: MIDIMap, lastUsedAt route: MIDIControlKey?) -> MIDIFeedbackLED {
+        MIDIFeedbackLED(
+            number: map.noteOrCC,
+            channel: map.channel == 255 ? (route?.channel ?? 0) : map.channel,
+            isCC: map.isCC,
+            deviceID: map.deviceID == 0 ? (route?.sourceID ?? 0) : map.deviceID,
+            group: map.group ?? route?.group ?? 0
+        )
     }
 
     private func sendPressFeedback(for input: ActiveMIDIInput) {
@@ -1448,14 +1476,7 @@ final class MIDIViewModel: ObservableObject {
 
     /// `map` is the action's input: the stored one, or one a layout preset just replaced.
     private func sendFeedback(for action: MIDIAction, map: MIDIMap, velocity: UInt8) {
-        let route = feedbackRoutes[action]
-        let packet = FeedbackPacket(
-            number: map.noteOrCC, velocity: velocity,
-            channel: map.channel == 255 ? (route?.channel ?? 0) : map.channel,
-            isCC: map.isCC,
-            deviceID: map.deviceID == 0 ? (route?.sourceID ?? 0) : map.deviceID,
-            group: map.group ?? route?.group ?? 0
-        )
+        let packet = FeedbackPacket(led: led(of: map, lastUsedAt: feedbackRoutes[action]), velocity: velocity)
         let isHotCue = action.hotCueIndex != nil
         guard !isHotCue || lastHotCueFeedback[action] != packet else { return }
         // Failed/unavailable output must remain eligible for retry.
@@ -1464,12 +1485,13 @@ final class MIDIViewModel: ObservableObject {
 
     /// Whether it was sent.
     private func send(_ packet: FeedbackPacket) -> Bool {
+        let led = packet.led
         #if DEBUG || VJDECK_TESTING
         if let feedbackSenderForTesting {
             return feedbackSenderForTesting(MIDIMessageWithSource(
-                status: (packet.isCC ? 0xB0 : (packet.velocity > 0 ? 0x90 : 0x80)) | packet.channel,
-                data1: packet.number, data2: packet.velocity,
-                sourceID: packet.deviceID, sourceName: "Feedback", group: packet.group
+                status: (led.isCC ? 0xB0 : (packet.velocity > 0 ? 0x90 : 0x80)) | led.channel,
+                data1: led.number, data2: packet.velocity,
+                sourceID: led.deviceID, sourceName: "Feedback", group: led.group
             ))
         }
         #endif
@@ -1478,9 +1500,9 @@ final class MIDIViewModel: ObservableObject {
 
     private func transmitFeedback(_ packet: FeedbackPacket) -> Bool {
         midi.sendFeedback(
-            noteOrCC: packet.number, velocity: packet.velocity,
-            channel: packet.channel, isCC: packet.isCC,
-            deviceID: packet.deviceID, group: packet.group
+            noteOrCC: packet.led.number, velocity: packet.velocity,
+            channel: packet.led.channel, isCC: packet.led.isCC,
+            deviceID: packet.led.deviceID, group: packet.led.group
         )
     }
 
@@ -1619,7 +1641,7 @@ final class MIDIViewModel: ObservableObject {
         let changedSourceIDs = interruptedSourceIDs.union(currentIDs.subtracting(previousIDs))
         if !changedSourceIDs.isEmpty {
             lastHotCueFeedback = lastHotCueFeedback.filter {
-                $0.value.deviceID != MIDIMap.allDevicesID && !changedSourceIDs.contains($0.value.deviceID)
+                $0.value.led.deviceID != MIDIMap.allDevicesID && !changedSourceIDs.contains($0.value.led.deviceID)
             }
         }
         knownMIDISourceEndpoints = currentEndpoints
@@ -1627,7 +1649,7 @@ final class MIDIViewModel: ObservableObject {
         feedbackRoutes = feedbackRoutes.filter {
             !interruptedSourceIDs.contains($0.value.sourceID)
         }
-        clipRoutes = clipRoutes.filter { !interruptedSourceIDs.contains($0.value.sourceID) }
+        buttonRoutes = buttonRoutes.filter { !interruptedSourceIDs.contains($0.value.sourceID) }
         absoluteRelativeValues = absoluteRelativeValues.filter {
             !interruptedSourceIDs.contains($0.key.sourceID)
         }
